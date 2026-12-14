@@ -223,16 +223,10 @@ static const float POLL_RATE = 2.0f; // Poll every 2 seconds
                     }
                     // Real 127.0.0.1 probe failed: never fake StateOnline; fall through to WAN/Offline.
                 } else {
-                    NSInteger basePort = (peer.basePort >= 1029 && peer.basePort <= 65514)
-                        ? peer.basePort
-                        : TailscaleDefaultBasePort;
-                    if (basePort == TailscaleDefaultBasePort) {
-                        NSDictionary<NSString *, id> *binding = [tsManager persistedBindingForHostUUID:_host.uuid];
-                        id portVal = binding[@"basePort"];
-                        if ([portVal isKindOfClass:NSNumber.class] && [(NSNumber *)portVal integerValue] > 0) {
-                            basePort = [(NSNumber *)portVal integerValue];
-                        }
-                    }
+                    NSDictionary<NSString *, id> *binding = [tsManager persistedBindingForHostUUID:_host.uuid];
+                    id portVal = binding[@"basePort"];
+                    NSInteger persistedPort = [portVal isKindOfClass:NSNumber.class] ? [(NSNumber *)portVal integerValue] : 0;
+                    NSInteger basePort = [peer resolvedBasePortWithFallback:persistedPort];
                     BOOL reachable = [tsManager probeHostIP:peer.ip basePort:basePort timeoutMs:2500 error:nil];
                     if (self.cancelled) {
                         return;

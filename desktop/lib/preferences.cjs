@@ -3,15 +3,28 @@ const COEXIST_HOST_PORT = 48989;
 const MIN_HOST_PORT = 1029;
 const MAX_HOST_PORT = 65514;
 const DEV_PORT_ISOLATION_RADIUS = 32;
+const DISCOVERY_PORT = 47980;
+const RESERVED_HOST_PORTS = new Set([DISCOVERY_PORT - 21, DISCOVERY_PORT, DISCOVERY_PORT + 5]);
 
-function isValidHostPort(port) {
-  return Number.isInteger(port) && port >= MIN_HOST_PORT && port <= MAX_HOST_PORT;
+function isReservedHostPort(port) {
+  return RESERVED_HOST_PORTS.has(port);
 }
 
-function validateHostPort(port, { installed = true } = {}) {
+function isValidHostPort(port) {
+  return Number.isInteger(port) && port >= MIN_HOST_PORT && port <= MAX_HOST_PORT && !isReservedHostPort(port);
+}
+
+function validateHostPort(port, { installed = true, translateError } = {}) {
   const numeric = typeof port === 'string' && port.trim() !== '' ? Number(port.trim()) : port;
-  if (!isValidHostPort(numeric)) {
-    throw new Error(`主机端口必须是 ${MIN_HOST_PORT} 到 ${MAX_HOST_PORT} 之间的整数。`);
+  if (!Number.isInteger(numeric) || numeric < MIN_HOST_PORT || numeric > MAX_HOST_PORT) {
+    throw new Error(translateError
+      ? translateError('hostPortRangeInvalid')
+      : `主机端口必须是 ${MIN_HOST_PORT} 到 ${MAX_HOST_PORT} 之间的整数。`);
+  }
+  if (isReservedHostPort(numeric)) {
+    throw new Error(translateError
+      ? translateError('hostPortReservedDiscovery', { port: DISCOVERY_PORT })
+      : `端口 ${numeric} 会与远程发现保留端口（${DISCOVERY_PORT}）冲突，请选择其他端口。`);
   }
   if (!installed && Math.abs(numeric - DEFAULT_HOST_PORT) < DEV_PORT_ISOLATION_RADIUS) {
     throw new Error('测试实例需要一组与 Sunshine 默认端口（47989）独立的端口。');
@@ -69,6 +82,9 @@ module.exports = {
   COEXIST_HOST_PORT,
   MIN_HOST_PORT,
   MAX_HOST_PORT,
+  DISCOVERY_PORT,
+  RESERVED_HOST_PORTS,
+  isReservedHostPort,
   isValidHostPort,
   validateHostPort,
   resolveActiveHostPort,

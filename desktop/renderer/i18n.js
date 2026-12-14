@@ -420,6 +420,7 @@
     hostPortHelp: ['Default 47989 matches standard Moonlight/Sunshine. Change it (e.g., 48989) to run SideLantern alongside upstream Sunshine or forks.', '默认 47989 兼容原版 Moonlight/Sunshine。如需与原版 Sunshine 或其他分支共存，可改为 48989 等端口。'],
     hostPortRange: ['Port range: {start}–{end} (management port {mgmt} is local-only).', '占用端口范围：{start}–{end}（管理端口 {mgmt} 仅本机可访问）。'],
     hostPortRangeInvalid: ['Enter an integer port between 1029 and 65514.', '请输入 1029 到 65514 之间的整数端口。'],
+    hostPortReservedDiscovery: ['Ports 47959, 47980, and 47985 collide with the reserved remote discovery port ({port}). Choose another port.', '端口 47959、47980 和 47985 会与远程发现保留端口（{port}）冲突，请选择其他端口。'],
     hostPortPresetCoexist: ['Use 48989 (Coexist)', '设为 48989（共存）'],
     hostPortResetDefault: ['Reset to 47989', '恢复默认 47989'],
     hostPortApplyRestart: ['Apply & restart', '应用并重启'],

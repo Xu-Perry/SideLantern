@@ -326,6 +326,8 @@ func (h *helper) logout() {
 	hostingEnabled := h.hostingEnabled
 	h.lastAuth = ""
 	h.lastPeersJSON = ""
+	h.peerBasePorts = nil
+	h.peerPortLastProbe = nil
 	h.mu.Unlock()
 
 	if proxy != nil {
@@ -509,7 +511,25 @@ func (h *helper) schedulePeerPortDiscovery(peers []PeerInfo, force bool) {
 				}
 				port, err := QueryPeerBasePort(ctx, srv, ip, timeout)
 				<-sem
-				if err != nil || ctx.Err() != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				if err != nil {
+					if !isActiveDiscoveryRefusal(err) {
+						continue
+					}
+					cleared := false
+					h.mu.Lock()
+					if h.ctx == ctx && h.server == srv && h.peerBasePorts != nil {
+						if _, existed := h.peerBasePorts[ip]; existed {
+							delete(h.peerBasePorts, ip)
+							cleared = true
+						}
+					}
+					h.mu.Unlock()
+					if cleared {
+						h.refreshPeers(false)
+					}
 					continue
 				}
 				changed := false

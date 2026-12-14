@@ -17,6 +17,7 @@ Enable SideLantern Host to coexist cleanly on the same machine with upstream Sun
 Aligned consistently across Sunshine (`src/config.cpp`), Desktop (`preferences.cjs`, `profile.cjs`, `engine.cjs`, `windows-service.cjs`, `index.html`), Windows Service (`HostProtocol.cs`, `SelfTest.cs`), `tsnet` (`protocol.go`), and `tsnet-mobile` (`types.go`):
 
 - **Valid base port range**: **`1029..65514`** (inclusive), guaranteeing `port - 5 >= 1024` and `port + 21 <= 65535`.
+- **Reserved discovery-colliding base ports**: **`{47959, 47980, 47985}`** are disallowed in Desktop validation because their derived TCP ports (`port + 21`, `port`, `port - 5`) collide with the Tailscale `DiscoveryPort = 47980`.
 - **Default port**: `47989` (derived range `47984–48010`).
 - **Suggested coexistence preset**: `48989` (derived range `48984–49010`).
 - **Derived ports for base port `P`**:
@@ -32,15 +33,16 @@ Aligned consistently across Sunshine (`src/config.cpp`), Desktop (`preferences.c
 
 - **Single source of truth**: `preferences.hostPort` in `userData/preferences.json` (optional integer in `1029..65514`; omitted/default means `47989` in installed mode or `SIDELANTERN_TEST_PORT ?? 48989` in dev mode).
   - Storing `hostPort` in `preferences.json` ensures the setting is readable and editable even when the Sunshine engine is stopped or failed to start due to a port conflict.
-- **`sunshine.conf` synchronization**: `syncProfilePort(configPath, port)` atomically updates `port = <N>` in `host/config/sunshine.conf` (preserving all other directives and comments) both inside `prepareProfile` and during runtime port changes. Engine launch also continues passing `port=<N>` on the command line (macOS/dev) and via `OPEN <N>` (Windows Service).
-- **Runtime change flow (`setHostPort` IPC)**:
-  1. Validate `port` in `1029..65514` (plus dev isolation when `!installed`).
-  2. **Active-stream guard**: If host is `running`, refresh live sessions; if `!Array.isArray(sessions) || sessions.length > 0`, reject the change without interrupting the stream. If host is `starting` or `stopping`, reject as busy.
-  3. If `nextPort` does not overlap the currently running port (`|nextPort - currentPort| >= 32`) and host is `running`, run `ensurePortsAvailable(nextPort)` *before* stopping the running engine so an occupied target port fails fast without tearing down a healthy host.
-  4. Persist `hostPort` to `preferences.json` (serialized via `preferencesWrite`) and sync `sunshine.conf`.
-  5. Update `tailscale.setHosting(allowRemoteControl, nextPort)` so `tsnet` rebinds its inbound listeners and stores `nextPort` as the current port across future restarts.
-  6. Restart/start host:
-     - If previously `running`: `host.stop()` -> `host.start()` -> `syncRemoteAccessToEngine()` -> `refreshDisplay(true)`.
+- **`sunshine.conf` synchronization**: `syncProfilePort(configPath, port)` atomically replaces the first `port =` directive and strips any duplicate subsequent `port =` lines in `host/config/sunshine.conf` (preserving all other directives and comments) both inside `prepareProfile` and during runtime port changes. Engine launch also continues passing `port=<N>` on the command line (macOS/dev) and via `OPEN <N>` (Windows Service).
+- **Runtime change flow (`setHostPort` IPC, serialized)**:
+  1. Serialize concurrent `setHostPort` calls through a promise queue so overlapping requests cannot interleave.
+  2. Validate `port` in `1029..65514` excluding `{47959, 47980, 47985}` (plus dev isolation when `!installed`).
+  3. **Active-stream guard**: If host is `running`, refresh live sessions; if `!Array.isArray(sessions) || sessions.length > 0`, reject the change without interrupting the stream. If host is `starting` or `stopping`, reject as busy.
+  4. If `nextPort` does not overlap the currently running port (`|nextPort - currentPort| >= 32`) and host is `running`, run `ensurePortsAvailable(nextPort)` *before* stopping the running engine so an occupied target port fails fast without tearing down a healthy host.
+  5. Persist `hostPort` to `preferences.json` (serialized via `preferencesWrite`) and sync `sunshine.conf`.
+  6. Update `tailscale.setHosting(allowRemoteControl, nextPort)` so `tsnet` rebinds its inbound listeners and stores `nextPort` as the current port across future restarts.
+  7. Restart/start host:
+     - If previously `running`: `host.stop()` -> `host.start()` -> `syncRemoteAccessToEngine()` -> `refreshDisplay(true)`. If `host.start()` fails on an overlapping port (`|nextPort - currentPort| < 32`), roll back `hostPort`, `preferences.json`, `sunshine.conf`, and `tailscale` hosting port to `currentPort` and attempt to restart the engine on `currentPort`.
      - If previously `error` and `allowRemoteControl` is `true` (startup conflict recovery): `host.start()` -> `syncRemoteAccessToEngine()` -> `refreshDisplay(true)`.
      - If `stopped`: persist only; next `start()` uses the new port.
 
@@ -86,8 +88,8 @@ Sunshine's `/launch` and `/resume` run over end-to-end mutual TLS HTTPS (`port -
   - When a valid `basePort` (`1029..65514`) is returned and differs from cached state, updates the peer cache and emits an updated `peers` event.
   - `remote-devices.cjs` uses `peer.basePort || 47989` for `port`, `httpsPort`, and dedup key `${ip}:${port}`.
 - **Mobile Clients (`desktop/native/tsnet-mobile/`, `clients/ios/`, `clients/android/`)**:
-  - `tsnet-mobile` `Peer` adds `basePort int` (`json:"basePort,omitempty"`) and runs the same non-blocking background `DiscoveryPort = 47980` probe for online `IsSideLantern` peers, emitting updated `State` snapshots.
-  - iOS (`TailscaleState`, `TailscaleManager`, `DiscoveryWorker`) and Android (`TailscaleState`, `TailscaleManager`, `TailscaleDialog`) parse `peer.basePort` (defaulting to `47989`), pass it to `setTarget` / `probeHost` / `bindHostUuid`, and use `127.0.0.1:<basePort>` when `basePort != 47989`.
+  - `tsnet-mobile` `Peer` adds `basePort int` (`json:"basePort,omitempty"`) and runs the same non-blocking background `DiscoveryPort = 47980` probe for online `IsSideLantern` peers, clearing cached ports on lifecycle transitions (`Start`/`Stop`/`Resume`/`Logout`) and on active refusal (`ECONNREFUSED` / invalid response), and forcing re-probe on explicit `RefreshPeers()`.
+  - iOS (`TailscaleState`, `TailscaleManager`, `DiscoveryWorker`, `MainFrameViewController`) and Android (`TailscaleState`, `TailscaleManager`, `TailscaleDialog`, `PcView`, `ComputerManagerService`) track `hasDiscoveredBasePort` separately from fallback defaults so an explicit `47989` overrides a stale `48989` binding while legacy peers (omitted `basePort`) preserve persisted bindings; loopback addresses preserve `127.0.0.1:<basePort>` when `basePort != 47989`.
 - **Backward Compatibility**:
   - Newer client -> older host (no port `47980`): immediate TCP refusal, falls back cleanly to `47989`.
   - Older client -> newer host on `47989`: identical behavior.

@@ -51,14 +51,28 @@ async function syncProfilePort(config, port) {
     throw error;
   }
   const lineEnding = current.includes('\r\n') ? '\r\n' : '\n';
-  const portPattern = /^[ \t]*port[ \t]*=.*$/m;
-  let updated;
-  if (portPattern.test(current)) {
-    updated = current.replace(portPattern, `port = ${port}`);
-  } else {
-    const prefix = current.length > 0 && !current.endsWith('\n') ? lineEnding : '';
-    updated = `${current}${prefix}port = ${port}${lineEnding}`;
+  const portLinePattern = /^[ \t]*port[ \t]*=.*$/;
+  const hasTrailingNewline = current.endsWith('\n');
+  const rawLines = current.split(/\r?\n/);
+  if (hasTrailingNewline) rawLines.pop();
+
+  let replacedFirst = false;
+  const nextLines = [];
+  for (const line of rawLines) {
+    if (portLinePattern.test(line)) {
+      if (!replacedFirst) {
+        nextLines.push(`port = ${port}`);
+        replacedFirst = true;
+      }
+      // Drop any duplicate subsequent port directives.
+      continue;
+    }
+    nextLines.push(line);
   }
+  if (!replacedFirst) {
+    nextLines.push(`port = ${port}`);
+  }
+  const updated = nextLines.join(lineEnding) + (hasTrailingNewline || !replacedFirst ? lineEnding : '');
   if (updated === current) return false;
 
   const temporaryFile = `${config}.${randomBytes(8).toString('hex')}.tmp`;

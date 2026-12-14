@@ -35,12 +35,18 @@ test('validates and resolves custom hostPort for installed and dev/test modes', 
   assert.deepEqual(validatePreferences({...base, hostPort: 65514}, 'en'), {...base, hostPort: 65514});
   assert.throws(() => validatePreferences({...base, hostPort: 1028}, 'en'), /设置/);
   assert.throws(() => validatePreferences({...base, hostPort: 65515}, 'en'), /设置/);
+  assert.throws(() => validatePreferences({...base, hostPort: 47980}, 'en'), /设置/);
+  assert.throws(() => validatePreferences({...base, hostPort: 47985}, 'en'), /设置/);
+  assert.throws(() => validatePreferences({...base, hostPort: 47959}, 'en'), /设置/);
   assert.throws(() => validatePreferences({...base, hostPort: '48989'}, 'en'), /设置/);
 
   assert.equal(validateHostPort(47989, {installed: true}), 47989);
   assert.equal(validateHostPort('48989', {installed: true}), 48989);
   assert.throws(() => validateHostPort(1028, {installed: true}), /1029/);
   assert.throws(() => validateHostPort(65515, {installed: true}), /65514/);
+  assert.throws(() => validateHostPort(47959, {installed: true}), /47980/);
+  assert.throws(() => validateHostPort(47980, {installed: true}), /47980/);
+  assert.throws(() => validateHostPort(47985, {installed: true}), /47980/);
   assert.throws(() => validateHostPort(47989, {installed: false}), /默认端口/);
   assert.equal(validateHostPort(48989, {installed: false}), 48989);
 

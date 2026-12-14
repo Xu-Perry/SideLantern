@@ -212,11 +212,12 @@ test('prepareProfile accepts custom installed host ports and syncProfilePort upd
   const profile = await prepareProfile({source, target, port: 48989, storage, installed: true, platform: 'win32'});
   assert.match(await fs.readFile(profile.config, 'utf8'), /^port = 48989$/m);
 
-  // Changing port on an existing profile preserves other settings and updates port line atomically
-  await fs.appendFile(profile.config, 'encoder = nvenc\n');
+  // Changing port on an existing profile preserves other settings and deduplicates multiple port directives
+  await fs.appendFile(profile.config, 'encoder = nvenc\nport = 47989\n  port = 46000\n');
   const changed = await syncProfilePort(profile.config, 49989);
   assert.equal(changed, true);
   const updatedConf = await fs.readFile(profile.config, 'utf8');
+  assert.equal(updatedConf.match(/^[ \t]*port[ \t]*=/gm)?.length, 1);
   assert.match(updatedConf, /^port = 49989$/m);
   assert.match(updatedConf, /^encoder = nvenc$/m);
   assert.equal(await syncProfilePort(profile.config, 49989), false);

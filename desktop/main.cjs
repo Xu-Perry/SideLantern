@@ -8,7 +8,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { promisify } = require('node:util');
 const { createHostController } = require('./lib/host-controller.cjs');
-const { applyHostPortChange } = require('./lib/host-port.cjs');
+const { applyHostPortChange, createSerializedRunner } = require('./lib/host-port.cjs');
 const { prepareProfile, syncProfilePort } = require('./lib/profile.cjs');
 const { ensurePortsAvailable, launchEngine, waitForEngine } = require('./lib/engine.cjs');
 const { createSunshineClient } = require('./lib/sunshine-api.cjs');
@@ -556,7 +556,7 @@ async function loadPreferences() {
   });
 }
 
-async function setHostPort(rawPort) {
+const setHostPort = createSerializedRunner(async (rawPort) => {
   const previousPort = hostPort;
   const phase = host.getState().phase;
   await applyHostPortChange({
@@ -576,14 +576,14 @@ async function setHostPort(rawPort) {
     updateTailscaleHosting: (enabled, nextPort) => tailscale.setHosting(enabled, nextPort),
     syncRemoteAccess: syncRemoteAccessToEngine,
     refreshDisplay,
-    translateError: key => translate(preferences.language, key),
+    translateError: (key, values) => translate(preferences.language, key, values),
     onApplied: nextPort => { hostPort = nextPort; }
   });
   updateTrayMenu();
   publish();
   logDesktop(`hostPort active=${hostPort}`);
   return state();
-}
+});
 
 async function setPreferences(patch) {
   const updated = validatePreferences({...preferences, ...patch}, preferences.language);

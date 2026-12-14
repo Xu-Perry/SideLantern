@@ -2,6 +2,8 @@ const { DEFAULT_HOST_PORT, validateHostPort } = require('./preferences.cjs');
 
 /**
  * Orchestrates validating, persisting, syncing, and applying a custom host base port.
+ * On overlapping-range restart failure, rolls back persisted/config/Tailscale state
+ * and attempts to restore the previously running engine on currentPort.
  */
 async function applyHostPortChange({
   rawPort,
@@ -18,7 +20,7 @@ async function applyHostPortChange({
   translateError = key => key,
   onApplied = () => {}
 }) {
-  const nextPort = validateHostPort(rawPort, { installed });
+  const nextPort = validateHostPort(rawPort, { installed, translateError });
   const phase = host.getState().phase;
   if (phase === 'starting' || phase === 'stopping') {
     throw new Error(translateError('hostPortChangeTransition'));
@@ -26,6 +28,7 @@ async function applyHostPortChange({
 
   const wasRunning = phase === 'running';
   const wasError = phase === 'error';
+  const overlapping = Math.abs(nextPort - currentPort) < 32;
   if (wasRunning) {
     const { sessions } = await host.refresh();
     if (!Array.isArray(sessions) || sessions.length > 0) {
@@ -35,7 +38,7 @@ async function applyHostPortChange({
     if (nextPort === currentPort) {
       return { port: currentPort, restarted: false, started: false };
     }
-    if (Math.abs(nextPort - currentPort) >= 32) {
+    if (!overlapping) {
       await ensurePortsAvailable(nextPort);
     }
   }
@@ -49,10 +52,27 @@ async function applyHostPortChange({
   let started = false;
   if (wasRunning) {
     await host.stop();
-    await host.start();
-    await syncRemoteAccess();
-    await refreshDisplay(true);
-    restarted = true;
+    try {
+      await host.start();
+      await syncRemoteAccess();
+      await refreshDisplay(true);
+      restarted = true;
+    } catch (startError) {
+      if (overlapping) {
+        await persistPort(currentPort).catch(() => {});
+        onApplied(currentPort);
+        await syncConfigPort(currentPort).catch(() => {});
+        await updateTailscaleHosting(allowRemoteControl, currentPort).catch(() => {});
+        try {
+          await host.start();
+          await syncRemoteAccess();
+          await refreshDisplay(true);
+        } catch {
+          // Best-effort restore; still surface the original port-change failure.
+        }
+      }
+      throw startError;
+    }
   } else if (wasError && allowRemoteControl) {
     await host.start();
     await syncRemoteAccess();
@@ -63,6 +83,15 @@ async function applyHostPortChange({
   return { port: nextPort, restarted, started };
 }
 
+function createSerializedRunner(operation) {
+  let queue = Promise.resolve();
+  return (...args) => {
+    const job = queue.then(() => operation(...args));
+    queue = job.catch(() => {});
+    return job;
+  };
+}
+
 function suggestCoexistencePort(conflictBasePort) {
   if (conflictBasePort === 48989) return 49989;
   return 48989;
@@ -71,5 +100,6 @@ function suggestCoexistencePort(conflictBasePort) {
 module.exports = {
   DEFAULT_HOST_PORT,
   applyHostPortChange,
+  createSerializedRunner,
   suggestCoexistencePort
 };

@@ -714,3 +714,25 @@ func TestPortProxyDiscoveryEndpointAndQuery(t *testing.T) {
 		t.Fatalf("expected discovery server to be nil when basePort-5 == DiscoveryPort")
 	}
 }
+
+func TestPortProxyConcurrentStartAndCloseNoRace(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	proxy := &PortProxy{}
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			port := 48989 + idx*40
+			for j := 0; j < 5; j++ {
+				srv := &realLoopbackDiscoveryServer{}
+				_ = proxy.Start(ctx, srv, port, []string{"100.64.0.10"})
+				_ = proxy.Close()
+			}
+		}(i)
+	}
+	wg.Wait()
+	_ = proxy.Close()
+}

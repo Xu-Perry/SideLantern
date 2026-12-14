@@ -919,12 +919,19 @@ function suggestedConflictPort(conflict) {
   return Number(conflict?.basePort) === 48989 ? 49989 : 48989;
 }
 
+const RESERVED_HOST_PORTS = new Set([47959, 47980, 47985]);
+
 function parseHostPortInput(raw) {
   const trimmed = String(raw ?? '').trim();
-  if (!/^\d+$/.test(trimmed)) return null;
+  if (!/^\d+$/.test(trimmed)) return { ok: false, port: null, errorKey: 'hostPortRangeInvalid' };
   const num = Number(trimmed);
-  if (!Number.isInteger(num) || num < 1029 || num > 65514) return null;
-  return num;
+  if (!Number.isInteger(num) || num < 1029 || num > 65514) {
+    return { ok: false, port: null, errorKey: 'hostPortRangeInvalid' };
+  }
+  if (RESERVED_HOST_PORTS.has(num)) {
+    return { ok: false, port: null, errorKey: 'hostPortReservedDiscovery', errorValues: { port: 47980 } };
+  }
+  return { ok: true, port: num, errorKey: '' };
 }
 
 function setHostPortFeedback(message, { isError = false, key = '', values } = {}) {
@@ -978,12 +985,13 @@ function renderHostPort(snapshot) {
   if (!hostPortDirty) {
     input.value = String(activePort);
   }
-  const candidate = parseHostPortInput(input.value);
+  const parsed = parseHostPortInput(input.value);
+  const candidate = parsed.ok ? parsed.port : null;
   if (rangeNote) {
-    rangeNote.textContent = candidate !== null
+    rangeNote.textContent = parsed.ok
       ? t('hostPortRange', { start: candidate - 5, end: candidate + 21, mgmt: candidate + 1 })
-      : t('hostPortRangeInvalid');
-    rangeNote.className = candidate !== null ? 'port-range-note' : 'port-range-note error-text';
+      : t(parsed.errorKey, parsed.errorValues);
+    rangeNote.className = parsed.ok ? 'port-range-note' : 'port-range-note error-text';
   }
 
   const controlsDisabled = busy || hostPortSaving || transitioning || hasActiveStreams;
@@ -1824,11 +1832,11 @@ byId('host-port-reset')?.addEventListener('click', () => {
 byId('host-port-form')?.addEventListener('submit', async (event) => {
   event.preventDefault();
   const parsed = parseHostPortInput(byId('host-port')?.value);
-  if (parsed === null) {
-    setHostPortFeedback('', { key: 'hostPortRangeInvalid', isError: true });
+  if (!parsed.ok) {
+    setHostPortFeedback('', { key: parsed.errorKey, values: parsed.errorValues, isError: true });
     return;
   }
-  await applyHostPort(parsed);
+  await applyHostPort(parsed.port);
 });
 byId('host-port-conflict-switch')?.addEventListener('click', () => {
   if (!state?.portConflict) return;

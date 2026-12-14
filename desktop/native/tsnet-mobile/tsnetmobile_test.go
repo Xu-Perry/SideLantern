@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -2081,6 +2082,7 @@ func TestClientDiscoversPeerCustomBasePort(t *testing.T) {
 		}
 	}()
 
+	var refuseDiscovery atomic.Bool
 	c, err := NewClient(t.TempDir(), "iphone-client", nil)
 	if err != nil {
 		t.Fatalf("NewClient: %v", err)
@@ -2094,13 +2096,17 @@ func TestClientDiscoversPeerCustomBasePort(t *testing.T) {
 			},
 			dialFn: func(ctx context.Context, network, address string) (net.Conn, error) {
 				if address == fmt.Sprintf("100.64.0.20:%d", DiscoveryPort) {
+					if refuseDiscovery.Load() {
+						return nil, syscall.ECONNREFUSED
+					}
 					return net.DialTimeout("tcp4", discLn.Addr().String(), time.Second)
 				}
 				return nil, fmt.Errorf("refused %s", address)
 			},
 		}
 	}
-	c.peerPortCooldown = 10 * time.Millisecond
+	// Long cooldown verifies explicit RefreshPeers() forces re-probe immediately.
+	c.peerPortCooldown = 30 * time.Second
 	c.peerPortTimeout = 500 * time.Millisecond
 
 	if err := c.Start(); err != nil {
@@ -2119,4 +2125,23 @@ func TestClientDiscoversPeerCustomBasePort(t *testing.T) {
 		}
 		return false
 	}, "peer BasePort updated to 48989 via discovery endpoint")
+
+	// Simulate downgraded host actively refusing DiscoveryPort; explicit RefreshPeers bypasses 30s cooldown
+	// and clears the stale cached 48989 back to 0 (default 47989).
+	refuseDiscovery.Store(true)
+	if err := c.RefreshPeers(); err != nil {
+		t.Fatalf("RefreshPeers: %v", err)
+	}
+	waitForCondition(t, 2*time.Second, func() bool {
+		var st State
+		if err := json.Unmarshal([]byte(c.GetStateJSON()), &st); err != nil {
+			return false
+		}
+		for _, p := range st.Peers {
+			if p.IP == "100.64.0.20" && p.BasePort == 0 {
+				return true
+			}
+		}
+		return false
+	}, "stale peer BasePort cleared to 0 after active refusal on forced RefreshPeers")
 }

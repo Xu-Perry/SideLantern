@@ -1250,6 +1250,14 @@ test('host port settings supports coexistence presets, live range preview, activ
   assert.equal(renderer.element('host-port-save').disabled, true);
   assert.match(renderer.element('host-port-range').textContent, /1029.*65514/);
 
+  // Reserved discovery-colliding ports (47959, 47980, 47985) are rejected with clear notice
+  for (const reserved of ['47959', '47980', '47985']) {
+    renderer.element('host-port').value = reserved;
+    renderer.element('host-port').handlers.get('input')();
+    assert.equal(renderer.element('host-port-save').disabled, true);
+    assert.match(renderer.element('host-port-range').textContent, /47980/);
+  }
+
   // One-click "Switch to 48989 & retry" recovers immediately
   renderer.element('host-port-conflict-switch').handlers.get('click')();
   await nextTurn();

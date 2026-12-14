@@ -21,6 +21,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 )
 
@@ -652,7 +653,7 @@ type PortProxy struct {
 	tcps      []*TCPForwarder
 	udps      []*UDPForwarder
 	discovery *http.Server
-	discWG    sync.WaitGroup
+	discDone  chan struct{}
 }
 
 type hostDiscoveryInfo struct {
@@ -716,9 +717,14 @@ func (p *PortProxy) Start(ctx context.Context, srv PacketListener, basePort int,
 
 	cleanup := func() {
 		if p.discovery != nil {
-			_ = p.discovery.Close()
-			p.discWG.Wait()
+			disc := p.discovery
+			done := p.discDone
 			p.discovery = nil
+			p.discDone = nil
+			_ = disc.Close()
+			if done != nil {
+				<-done
+			}
 		}
 		for _, f := range p.tcps {
 			_ = f.Close()
@@ -790,10 +796,11 @@ func (p *PortProxy) Start(ctx context.Context, srv PacketListener, basePort int,
 				WriteTimeout:      2 * time.Second,
 				IdleTimeout:       2 * time.Second,
 			}
+			done := make(chan struct{})
 			p.discovery = discSrv
-			p.discWG.Add(1)
+			p.discDone = done
 			go func() {
-				defer p.discWG.Done()
+				defer close(done)
 				_ = discSrv.Serve(discLn)
 			}()
 		} else {
@@ -818,9 +825,11 @@ func (p *PortProxy) Close() error {
 	tcps := p.tcps
 	udps := p.udps
 	disc := p.discovery
+	discDone := p.discDone
 	p.tcps = nil
 	p.udps = nil
 	p.discovery = nil
+	p.discDone = nil
 	p.boundKey = ""
 	p.mu.Unlock()
 
@@ -829,7 +838,9 @@ func (p *PortProxy) Close() error {
 		if err := disc.Close(); err != nil {
 			errs = append(errs, err)
 		}
-		p.discWG.Wait()
+		if discDone != nil {
+			<-discDone
+		}
 	}
 	for _, f := range tcps {
 		if err := f.Close(); err != nil {
@@ -1481,6 +1492,19 @@ func ProbeTCP(parent context.Context, dialer Dialer, targetIP string, basePort i
 	return nil
 }
 
+var errDiscoveryInvalidResponse = errors.New("invalid discovery response")
+
+func isActiveDiscoveryRefusal(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, errDiscoveryInvalidResponse) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "connection refused")
+}
+
 // QueryPeerBasePort queries a SideLantern Tailscale peer's discovery endpoint (DiscoveryPort)
 // to learn its configured GameStream basePort. Returns an error on older hosts or unreachable peers.
 func QueryPeerBasePort(parent context.Context, dialer Dialer, targetIP string, timeout time.Duration) (int, error) {
@@ -1524,10 +1548,10 @@ func QueryPeerBasePort(parent context.Context, dialer Dialer, targetIP string, t
 	}
 	var info hostDiscoveryInfo
 	if err := json.Unmarshal(bytes.TrimSpace(body), &info); err != nil {
-		return 0, fmt.Errorf("decode discovery response: %w", err)
+		return 0, fmt.Errorf("%w: %v", errDiscoveryInvalidResponse, err)
 	}
 	if _, err := AllowedPorts(info.BasePort); err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%w: %v", errDiscoveryInvalidResponse, err)
 	}
 	return info.BasePort, nil
 }

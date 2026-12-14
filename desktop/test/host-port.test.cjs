@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
-const { applyHostPortChange, suggestCoexistencePort } = require('../lib/host-port.cjs');
+const { applyHostPortChange, createSerializedRunner, suggestCoexistencePort } = require('../lib/host-port.cjs');
 
 function makeFakeHost({ phase = 'stopped', sessions = [] } = {}) {
   const calls = [];
@@ -155,4 +155,74 @@ test('applyHostPortChange persists without starting when host is stopped', async
   assert.deepEqual(host.calls, []);
   assert.equal(suggestCoexistencePort(47989), 48989);
   assert.equal(suggestCoexistencePort(48989), 49989);
+});
+
+test('applyHostPortChange rolls back persisted/config/tailscale state and restarts previous port on overlapping failure', async () => {
+  const events = [];
+  let activePort = 47989;
+  let startCount = 0;
+  let phase = 'running';
+  const host = {
+    getState: () => ({ phase, sessions: [] }),
+    async refresh() { return { phase, sessions: [] }; },
+    async stop() { events.push('stop'); phase = 'stopped'; },
+    async start() {
+      startCount += 1;
+      events.push(`start:${activePort}`);
+      if (startCount === 1) {
+        phase = 'error';
+        throw new Error('端口 47995/TCP 已被占用');
+      }
+      phase = 'running';
+    }
+  };
+
+  await assert.rejects(
+    () => applyHostPortChange({
+      rawPort: 47995, // overlapping (|47995 - 47989| < 32)
+      currentPort: activePort,
+      installed: true,
+      allowRemoteControl: true,
+      host,
+      ensurePortsAvailable: async () => { events.push('preflight'); },
+      persistPort: async p => { events.push(`persist:${p}`); },
+      syncConfigPort: async p => { events.push(`syncConf:${p}`); },
+      updateTailscaleHosting: async (enabled, p) => { events.push(`ts:${enabled}:${p}`); },
+      syncRemoteAccess: async () => { events.push('syncRemote'); },
+      refreshDisplay: async () => { events.push('refreshDisplay'); },
+      onApplied: p => { activePort = p; }
+    }),
+    /47995\/TCP/
+  );
+
+  assert.equal(activePort, 47989);
+  assert.equal(phase, 'running');
+  assert.deepEqual(events, [
+    'persist:47995',
+    'syncConf:47995',
+    'ts:true:47995',
+    'stop',
+    'start:47995',
+    'persist:47989',
+    'syncConf:47989',
+    'ts:true:47989',
+    'start:47989',
+    'syncRemote',
+    'refreshDisplay'
+  ]);
+});
+
+test('createSerializedRunner serializes concurrent port changes without interleaving', async () => {
+  const trace = [];
+  const run = createSerializedRunner(async (label, ms) => {
+    trace.push(`start:${label}`);
+    await new Promise(resolve => setTimeout(resolve, ms));
+    trace.push(`end:${label}`);
+    return label;
+  });
+
+  const [a, b] = await Promise.all([run('first', 20), run('second', 5)]);
+  assert.equal(a, 'first');
+  assert.equal(b, 'second');
+  assert.deepEqual(trace, ['start:first', 'end:first', 'start:second', 'end:second']);
 });

@@ -571,7 +571,10 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
     if (uuid.length == 0 || peer == nil || peer.ip.length == 0) {
         return;
     }
-    NSInteger resolvedPort = (peer.basePort >= 1029 && peer.basePort <= 65514) ? peer.basePort : TailscaleDefaultBasePort;
+    NSDictionary<NSString *, id> *existing = [self persistedBindingForHostUUID:uuid];
+    id existingPortVal = existing[@"basePort"];
+    NSInteger existingPort = [existingPortVal isKindOfClass:NSNumber.class] ? [(NSNumber *)existingPortVal integerValue] : 0;
+    NSInteger resolvedPort = [peer resolvedBasePortWithFallback:existingPort];
     [self bindHostUUID:uuid
          toTailscaleIP:peer.ip
                 peerID:peer.peerID

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"tailscale.com/client/local"
@@ -282,6 +283,8 @@ func (c *Client) Start() error {
 	c.backend = backend
 	c.proxy = proxy
 	c.recovering = false
+	c.peerBasePorts = nil
+	c.peerPortLastProbe = nil
 	c.warmupLastPing = nil
 	c.burstCancel = nil
 	c.burstTargets = nil
@@ -313,7 +316,7 @@ func (c *Client) Start() error {
 
 	go c.watchLoop(ctx, backend)
 	go c.pollLoop(ctx, backend)
-	_ = c.RefreshPeers()
+	_ = c.refreshPeersInternal(false)
 	return nil
 }
 
@@ -358,6 +361,8 @@ func (c *Client) Stop() error {
 	c.cancel = nil
 	c.burstCancel = nil
 	c.burstTargets = nil
+	c.peerBasePorts = nil
+	c.peerPortLastProbe = nil
 	c.warmupLastPing = nil
 	c.backend = nil
 	c.proxy = &LoopbackProxy{}
@@ -852,6 +857,8 @@ func (c *Client) stopRuntimeForResume(startGen uint64) {
 	c.cancel = nil
 	c.burstCancel = nil
 	c.burstTargets = nil
+	c.peerBasePorts = nil
+	c.peerPortLastProbe = nil
 	c.warmupLastPing = nil
 	c.backend = nil
 	c.proxy = &LoopbackProxy{}
@@ -1045,13 +1052,19 @@ func (c *Client) Logout() error {
 	c.state.Relay = ""
 	c.state.AuthURL = ""
 	c.state.Peers = []Peer{}
+	c.peerBasePorts = nil
+	c.peerPortLastProbe = nil
 	c.mu.Unlock()
-	_ = c.RefreshPeers()
+	_ = c.refreshPeersInternal(false)
 	return nil
 }
 
 // RefreshPeers queries the current Tailscale status and online peers, emitting updated state JSON.
 func (c *Client) RefreshPeers() error {
+	return c.refreshPeersInternal(true)
+}
+
+func (c *Client) refreshPeersInternal(forcePortDiscovery bool) error {
 	c.mu.Lock()
 	ctx := c.ctx
 	backend := c.backend
@@ -1071,7 +1084,7 @@ func (c *Client) RefreshPeers() error {
 		return err
 	}
 	if st != nil {
-		c.applyStatus(st, ValidateAuthURL(st.AuthURL))
+		c.applyStatusWithDiscovery(st, ValidateAuthURL(st.AuthURL), forcePortDiscovery)
 	}
 	return nil
 }
@@ -1179,7 +1192,7 @@ func (c *Client) WaitForDirect(targetIP string, timeoutMs int) string {
 	}
 	// Refresh once before trusting cached peer state so a recent downgrade to relay
 	// never bypasses pre-launch relay protection.
-	_ = c.RefreshPeers()
+	_ = c.refreshPeersInternal(false)
 	if curMode := c.peerMode(canonicalIP); curMode == "direct" || timeoutMs == 0 {
 		return curMode
 	}
@@ -1215,7 +1228,7 @@ func (c *Client) WaitForDirect(targetIP string, timeoutMs int) string {
 	defer ticker.Stop()
 
 	checkDirect := func() (string, bool) {
-		_ = c.RefreshPeers()
+		_ = c.refreshPeersInternal(false)
 		mode := c.peerMode(canonicalIP)
 		return mode, mode == "direct"
 	}
@@ -1232,7 +1245,7 @@ func (c *Client) WaitForDirect(targetIP string, timeoutMs int) string {
 			}
 		case <-waitCtx.Done():
 			if ctx.Err() == nil {
-				_ = c.RefreshPeers()
+				_ = c.refreshPeersInternal(false)
 			}
 			return c.peerMode(canonicalIP)
 		}
@@ -1314,7 +1327,7 @@ func (c *Client) warmupAddrs(addrs []netip.Addr, bypassThrottle bool) int {
 				cancel()
 				<-sem
 				if err == nil && ctx.Err() == nil {
-					_ = c.RefreshPeers()
+					_ = c.refreshPeersInternal(false)
 				}
 			}
 		}()
@@ -1389,7 +1402,7 @@ func (c *Client) triggerFastStatusBurst(targetIPs []string, onlyIfIdle bool) {
 			case <-burstCtx.Done():
 				return
 			case <-ticker.C:
-				_ = c.RefreshPeers()
+				_ = c.refreshPeersInternal(false)
 				if c.allBurstTargetsDirect() {
 					return
 				}
@@ -1498,7 +1511,7 @@ func (c *Client) watchLoop(ctx context.Context, backend tsnetBackend) {
 				}
 			}
 			if n.State != nil || n.LoginFinished != nil || n.BrowseToURL != nil {
-				_ = c.RefreshPeers()
+				_ = c.refreshPeersInternal(false)
 			}
 		}
 	}
@@ -1514,10 +1527,23 @@ func (c *Client) pollLoop(ctx context.Context, backend tsnetBackend) {
 			return
 		case <-ticker.C:
 			if backend != nil {
-				_ = c.RefreshPeers()
+				_ = c.refreshPeersInternal(false)
 			}
 		}
 	}
+}
+
+var errDiscoveryInvalidResponse = errors.New("invalid discovery response")
+
+func isActiveDiscoveryRefusal(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, errDiscoveryInvalidResponse) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "connection refused")
 }
 
 func queryPeerBasePort(ctx context.Context, dialer Dialer, targetIP string, timeout time.Duration) (int, error) {
@@ -1564,15 +1590,15 @@ func queryPeerBasePort(ctx context.Context, dialer Dialer, targetIP string, time
 		BasePort int `json:"basePort"`
 	}
 	if err := json.Unmarshal(bytes.TrimSpace(body), &payload); err != nil {
-		return 0, fmt.Errorf("decode discovery response: %w", err)
+		return 0, fmt.Errorf("%w: %v", errDiscoveryInvalidResponse, err)
 	}
 	if _, err := AllowedPorts(payload.BasePort); err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%w: %v", errDiscoveryInvalidResponse, err)
 	}
 	return payload.BasePort, nil
 }
 
-func (c *Client) schedulePeerPortDiscovery(peers []Peer) {
+func (c *Client) schedulePeerPortDiscovery(peers []Peer, force bool) {
 	cooldown := c.peerPortCooldown
 	if cooldown <= 0 {
 		cooldown = defaultPeerPortCooldown
@@ -1596,8 +1622,10 @@ func (c *Client) schedulePeerPortDiscovery(peers []Peer) {
 		if !peer.Online || !peer.IsSideLantern || peer.IP == "" {
 			continue
 		}
-		if last, ok := c.peerPortLastProbe[peer.IP]; ok && now.Sub(last) < cooldown {
-			continue
+		if !force {
+			if last, ok := c.peerPortLastProbe[peer.IP]; ok && now.Sub(last) < cooldown {
+				continue
+			}
 		}
 		c.peerPortLastProbe[peer.IP] = now
 		targets = append(targets, peer.IP)
@@ -1640,7 +1668,30 @@ func (c *Client) schedulePeerPortDiscovery(peers []Peer) {
 				}
 				port, err := queryPeerBasePort(ctx, backend, ip, timeout)
 				<-sem
-				if err != nil || ctx.Err() != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				if err != nil {
+					if !isActiveDiscoveryRefusal(err) {
+						continue
+					}
+					cleared := false
+					c.mu.Lock()
+					if c.ctx == ctx && c.backend == backend && c.peerBasePorts != nil {
+						if _, existed := c.peerBasePorts[ip]; existed {
+							delete(c.peerBasePorts, ip)
+							for i := range c.state.Peers {
+								if c.state.Peers[i].IP == ip {
+									c.state.Peers[i].BasePort = 0
+								}
+							}
+							cleared = true
+						}
+					}
+					c.mu.Unlock()
+					if cleared {
+						c.notifyIfChanged(false)
+					}
 					continue
 				}
 				updated := false
@@ -1669,6 +1720,10 @@ func (c *Client) schedulePeerPortDiscovery(peers []Peer) {
 }
 
 func (c *Client) applyStatus(st *ipnstate.Status, authURL string) {
+	c.applyStatusWithDiscovery(st, authURL, false)
+}
+
+func (c *Client) applyStatusWithDiscovery(st *ipnstate.Status, authURL string, forcePortDiscovery bool) {
 	next := statusToState(st, c.hostname)
 
 	c.mu.Lock()
@@ -1699,7 +1754,7 @@ func (c *Client) applyStatus(st *ipnstate.Status, authURL string) {
 
 	c.notifyIfChanged(false)
 	if next.Phase == "running" {
-		c.schedulePeerPortDiscovery(next.Peers)
+		c.schedulePeerPortDiscovery(next.Peers, forcePortDiscovery)
 	}
 }
 
