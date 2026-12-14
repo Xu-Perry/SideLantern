@@ -2252,7 +2252,7 @@ namespace display_device {
           }
         }
       }
-      if (!DD_DATA.virtual_resolution_file.empty()) {
+      if (!DD_DATA.virtual_resolution_file.empty() && !claim->restore_macos_virtual_display_mode.has_value()) {
         if (const auto current_mode = platf::macos::virtual_display::status().current_mode) {
           DD_DATA.virtual_resolution = virtual_resolution_observation_t {
             target.device_id,

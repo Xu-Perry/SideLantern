@@ -9,10 +9,15 @@
 
   // standard includes
   #include <algorithm>
+  #include <filesystem>
+  #include <fstream>
+  #include <sstream>
+  #include <string>
   #include <thread>
 
   // lib includes
   #include <CoreGraphics/CoreGraphics.h>
+  #include <display_device/settings_manager_interface.h>
 
   // local includes
   #include "src/display_device.h"
@@ -192,7 +197,21 @@ TEST(MacosVirtualDisplayTest, ExtendStreamDynamicallyMatchesClientModeAndRestore
     EXPECT_FALSE(platf::macos::virtual_display::active_display_id().has_value());
 
     // Case 2: Pre-existing manually enabled virtual display at 1920x1080@60 is resized to 2560x1600@60
-    // for the extend stream, and restored back to 1920x1080@60 (still enabled) when the stream ends.
+    // for the extend stream, and restored back to 1920x1080@60 (still enabled) when the stream ends,
+    // without overwriting any saved virtual_resolution_file preference.
+    const auto temp_res_file = std::filesystem::temp_directory_path() / "sidelantern_test_macos_virtual_res.json";
+    const std::string saved_pref = "{\n  \"macos-virtual-sidelantern\": [2560, 1440]\n}\n";
+    {
+      std::ofstream out {temp_res_file, std::ios::binary | std::ios::trunc};
+      out << saved_pref;
+    }
+    display_device::test_install_settings_manager(nullptr, nullptr, temp_res_file);
+    auto cleanup_pref = util::fail_guard([&] {
+      display_device::test_reset_display_device();
+      std::error_code ec;
+      std::filesystem::remove(temp_res_file, ec);
+    });
+
     const platf::macos::virtual_display::mode_t manual_mode {1920, 1080, 60};
     ASSERT_TRUE(platf::macos::virtual_display::enable(manual_mode));
     const auto manual_id = platf::macos::virtual_display::active_display_id();
@@ -212,6 +231,13 @@ TEST(MacosVirtualDisplayTest, ExtendStreamDynamicallyMatchesClientModeAndRestore
 
     EXPECT_EQ(platf::macos::virtual_display::active_display_id(), manual_id);
     expect_active_mode(*manual_id, manual_mode);
+
+    {
+      std::ifstream in {temp_res_file, std::ios::binary};
+      std::ostringstream buffer;
+      buffer << in.rdbuf();
+      EXPECT_EQ(buffer.str(), saved_pref);
+    }
   }};
   platf::run_background_event_loop(finished);
 }

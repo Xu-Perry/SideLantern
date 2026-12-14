@@ -119,7 +119,7 @@ namespace {
         CFDictionarySetValue(options, kVTEncodeFrameOptionKey_ForceKeyFrame, kCFBooleanTrue);
         frame_options = options;
       }
-      const auto encode_status = VTCompressionSessionEncodeFrame(session, encode_input, CMTimeMake(frame_index, framerate), kCMTimeInvalid, frame_options, nullptr, nullptr);
+      const auto encode_status = VTCompressionSessionEncodeFrame(session, encode_input, CMTimeMake(next_pts++, framerate), kCMTimeInvalid, frame_options, nullptr, nullptr);
       if (frame_options) {
         CFRelease(frame_options);
       }
@@ -213,6 +213,7 @@ namespace {
         return false;
       }
       low_latency_active = low_latency;
+      next_pts = 0;
       if (request_low_latency && !low_latency) {
         BOOST_LOG(info) << "VideoToolbox low-latency rate control is unavailable; using standard rate control"sv;
       }
@@ -514,6 +515,7 @@ namespace {
     int width = 0;
     int height = 0;
     int framerate = 60;
+    uint64_t next_pts = 0;  ///< Monotonic presentation timestamp counter per compression session.
     bool low_latency_active = false;  ///< Whether the current VTCompressionSession uses low-latency rate control.
     platf::vt::low_latency_drop_tracker_t drop_tracker;  ///< Sliding-window drop tracker for low-latency fallback.
     std::chrono::steady_clock::time_point last_drop_log_time {};  ///< Timestamp of the most recent drop warning log.

@@ -3420,7 +3420,7 @@ namespace video {
 
     int frame_nr = 1;
     std::shared_ptr<platf::img_t> last_image;
-    std::weak_ptr<platf::display_t> last_image_display;
+    const platf::display_t *last_display = nullptr;
     int last_image_dynamic_range = config.dynamicRange;
     int last_image_display_width = 0;
     int last_image_display_height = 0;
@@ -3434,6 +3434,8 @@ namespace video {
     while (!shutdown_event->peek() && images->running()) {
       // Wait for the main capture event when the display is being reinitialized
       if (ref->reinit_event.peek()) {
+        last_image.reset();
+        last_display = nullptr;
         std::this_thread::sleep_for(20ms);
         continue;
       }
@@ -3442,6 +3444,8 @@ namespace video {
       {
         auto display_lock = ref->display_wp.lock();
         if (ref->display_wp->expired()) {
+          last_image.reset();
+          last_display = nullptr;
           continue;
         }
 
@@ -3480,13 +3484,13 @@ namespace video {
       hdr_event->raise(std::move(hdr_info));
 
       if (
-        last_image_display.lock() != display ||
+        display.get() != last_display ||
         last_image_dynamic_range != config.dynamicRange ||
         last_image_display_width != display->width ||
         last_image_display_height != display->height
       ) {
         last_image.reset();
-        last_image_display = display;
+        last_display = display.get();
         last_image_dynamic_range = config.dynamicRange;
         last_image_display_width = display->width;
         last_image_display_height = display->height;
