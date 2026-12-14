@@ -1247,6 +1247,121 @@ TEST(VirtualDisplayControl, EvaluateVirtualDisplayStatusHandlesDriverAndTopology
   EXPECT_EQ(disambiguated.output_id, "{vdd-2}");
 }
 
+TEST(VirtualDisplayControl, CheckVirtualDisplayMutationGuardBlocksStreamAndPendingRevertRaces) {
+  display_device::virtual_display_status_t active_status;
+  active_status.available = true;
+  active_status.controllable = true;
+  active_status.detected = true;
+  active_status.enabled = true;
+  active_status.state = display_device::virtual_display_state_e::active;
+  active_status.output_id = "{5eb52002-659f-5729-bdd8-9cdc4efd1bf5}";
+  active_status.display_name = R"(\\.\DISPLAY2)";
+
+  display_device::virtual_display_status_t ready_status = active_status;
+  ready_status.enabled = false;
+  ready_status.state = display_device::virtual_display_state_e::ready;
+  ready_status.display_name.clear();
+
+  const auto claimed = display_device::check_virtual_display_mutation_guard(
+    {.enabled = true},
+    ready_status,
+    {},
+    false,
+    {},
+    true,
+    false
+  );
+  ASSERT_TRUE(claimed.has_value());
+  EXPECT_EQ(claimed->http_status, 409);
+  EXPECT_EQ(claimed->error, "stream_active");
+
+  // Plain Moonlight stream with active display-device persistence must block topology changes.
+  const auto mid_stream_enable = display_device::check_virtual_display_mutation_guard(
+    {.enabled = true},
+    ready_status,
+    {},
+    true,
+    R"(\\.\DISPLAY1)",
+    false,
+    true
+  );
+  ASSERT_TRUE(mid_stream_enable.has_value());
+  EXPECT_EQ(mid_stream_enable->http_status, 409);
+  EXPECT_EQ(mid_stream_enable->error, "stream_active");
+
+  const auto mid_stream_disable = display_device::check_virtual_display_mutation_guard(
+    {.enabled = false},
+    active_status,
+    {},
+    true,
+    R"(\\.\DISPLAY1)",
+    false,
+    true
+  );
+  ASSERT_TRUE(mid_stream_disable.has_value());
+  EXPECT_EQ(mid_stream_disable->http_status, 409);
+  EXPECT_EQ(mid_stream_disable->error, "stream_active");
+
+  // Disabling while streaming on the virtual display is blocked whether matched by capture output, output_id, or display_name.
+  const auto matched_capture = display_device::check_virtual_display_mutation_guard(
+    {.enabled = false},
+    active_status,
+    {},
+    true,
+    R"(\\.\display2)",
+    false,
+    false
+  );
+  ASSERT_TRUE(matched_capture.has_value());
+  EXPECT_EQ(matched_capture->http_status, 409);
+  EXPECT_EQ(matched_capture->error, "stream_active");
+
+  const auto matched_output_id = display_device::check_virtual_display_mutation_guard(
+    {.enabled = false},
+    active_status,
+    "{5EB52002-659F-5729-BDD8-9CDC4EFD1BF5}",
+    true,
+    {},
+    false,
+    false
+  );
+  ASSERT_TRUE(matched_output_id.has_value());
+  EXPECT_EQ(matched_output_id->http_status, 409);
+  EXPECT_EQ(matched_output_id->error, "stream_active");
+
+  const auto matched_configured_display_name = display_device::check_virtual_display_mutation_guard(
+    {.enabled = false},
+    active_status,
+    R"(\\.\display2)",
+    true,
+    {},
+    false,
+    false
+  );
+  ASSERT_TRUE(matched_configured_display_name.has_value());
+  EXPECT_EQ(matched_configured_display_name->http_status, 409);
+  EXPECT_EQ(matched_configured_display_name->error, "stream_active");
+
+  // Streaming a different display with no pending restores does not block disabling the unused virtual display.
+  EXPECT_FALSE(display_device::check_virtual_display_mutation_guard({.enabled = false}, active_status, {}, true, R"(\\.\DISPLAY1)", false, false).has_value());
+
+  // Idle host with an unresolved pending revert must abort rather than race with the scheduled revert.
+  const auto pending_revert = display_device::check_virtual_display_mutation_guard(
+    {.enabled = true},
+    ready_status,
+    {},
+    false,
+    {},
+    false,
+    true
+  );
+  ASSERT_TRUE(pending_revert.has_value());
+  EXPECT_EQ(pending_revert->http_status, 400);
+  EXPECT_EQ(pending_revert->error, "display_revert_pending");
+
+  EXPECT_FALSE(display_device::check_virtual_display_mutation_guard({.enabled = true}, ready_status, {}, false, {}, false, false).has_value());
+}
+
 TEST(VirtualDisplayControl, WindowsRuntimeApiRespectsPlatformAndStreamClaim) {
 #ifdef _WIN32
   const auto invalid = display_device::set_windows_virtual_display({.enabled = true, .width = 1920});

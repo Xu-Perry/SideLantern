@@ -218,8 +218,8 @@ test('managed Windows virtual display reports non-controllable edge states accur
         enabled: true,
         state,
         outputId: state === 'multiple_targets' ? '' : displayId,
-        displayName: String.raw`\\.\DISPLAY2`,
-        mode: firstMode,
+        displayName: state === 'multiple_targets' ? '' : String.raw`\\.\DISPLAY2`,
+        mode: state === 'multiple_targets' ? null : firstMode,
         modes: [],
       }),
     });
@@ -228,6 +228,13 @@ test('managed Windows virtual display reports non-controllable edge states accur
     assert.equal(status.controllable, false);
     assert.equal(status.detected, true);
     assert.match(status.reason, pattern);
+    if (state === 'multiple_targets') {
+      assert.deepEqual(status.outputs, []);
+      assert.equal(status.outputId, undefined);
+    } else {
+      assert.equal(status.outputs.length, 1);
+      assert.equal(status.outputs[0].windowsName, String.raw`\\.\DISPLAY2`);
+    }
   }
 
   const driverOnly = createVirtualDisplay({

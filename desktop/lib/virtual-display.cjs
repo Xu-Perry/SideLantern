@@ -152,23 +152,26 @@ function createVirtualDisplay({
     const mode = validMode(managed.mode) ? managed.mode : undefined;
     const enabled = managed.enabled === true;
     const controllable = managed.controllable === true;
+    const displayNameText = typeof managed.displayName === 'string' ? managed.displayName : '';
     const outputId = typeof managed.outputId === 'string' && deviceId.test(managed.outputId)
       ? managed.outputId.toLowerCase()
       : '';
+    const hasIdentifiedOutput = enabled && managed.state !== 'multiple_targets' &&
+      Boolean(displayNameText || outputId || mode);
     return {
       available: true,
       controllable,
       detected: true,
       enabled,
       modes,
-      outputs: enabled ? [{
-        windowsName: managed.displayName ?? '',
-        displayName: managed.displayName ?? '',
+      outputs: hasIdentifiedOutput ? [{
+        windowsName: displayNameText,
+        displayName: displayNameText,
         modes,
         ...(mode ? {mode} : {}),
         ...(outputId ? {outputId} : {})
       }] : [],
-      ...(enabled && outputId ? {outputId} : {}),
+      ...(hasIdentifiedOutput && outputId ? {outputId} : {}),
       reason: windowsManagedReason(managed, enabled, controllable)
     };
   }

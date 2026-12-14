@@ -2,6 +2,9 @@ using System;
 using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using Microsoft.Win32;
 
@@ -18,6 +21,10 @@ internal static class InstallVirtualDisplay
     private const uint RegisterDevice = 0x19;
     private const uint RemoveDevice = 5;
     private static readonly IntPtr InvalidHandle = new IntPtr(-1);
+    private static readonly SecurityIdentifier Administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
+    private static readonly SecurityIdentifier SystemAccount = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+    private static readonly SecurityIdentifier LocalServiceAccount = new SecurityIdentifier(WellKnownSidType.LocalServiceSid, null);
+    private static readonly SecurityIdentifier UsersAccount = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
 
     [StructLayout(LayoutKind.Sequential)]
     private struct DeviceInfo
@@ -109,6 +116,53 @@ internal static class InstallVirtualDisplay
         }
     }
 
+    private static string NormalizeDirectoryPath(string path)
+    {
+        if (String.IsNullOrWhiteSpace(path)) return null;
+        try
+        {
+            string trimmed = path.Trim();
+            while (trimmed.Length > 3 && trimmed.EndsWith("\\", StringComparison.Ordinal))
+                trimmed = trimmed.Substring(0, trimmed.Length - 1);
+            return Path.GetFullPath(trimmed);
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+        catch (NotSupportedException)
+        {
+            return null;
+        }
+        catch (PathTooLongException)
+        {
+            return null;
+        }
+        catch (SecurityException)
+        {
+            return null;
+        }
+    }
+
+    private static void CreateProtectedConfigDirectory(string path)
+    {
+        string full = ProtectedInstallPath.ValidateNew(path);
+        var security = new DirectorySecurity();
+        security.SetAccessRuleProtection(true, false);
+        security.SetOwner(Administrators);
+        security.AddAccessRule(new FileSystemAccessRule(Administrators, FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(SystemAccount, FileSystemRights.FullControl,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        // UMDF driver hosts (WUDFHost.exe) run under LOCAL SERVICE and need read access to vdd_settings.xml.
+        security.AddAccessRule(new FileSystemAccessRule(LocalServiceAccount, FileSystemRights.ReadAndExecute,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(UsersAccount, FileSystemRights.ReadAndExecute,
+            InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+        Directory.CreateDirectory(full, security);
+        ProtectedInstallPath.Verify(full);
+    }
+
     private static void ProvisionDefaultConfig(string presetConfigPath)
     {
         if (String.IsNullOrWhiteSpace(presetConfigPath) || !File.Exists(presetConfigPath))
@@ -120,21 +174,44 @@ internal static class InstallVirtualDisplay
         if (HasExistingConfig(configuredDir) || HasExistingConfig(DefaultConfigDirectory))
             return;
 
-        if (PathExists(DefaultConfigDirectory))
+        string targetDir;
+        if (!String.IsNullOrWhiteSpace(configuredDir))
         {
-            var existingAttributes = File.GetAttributes(DefaultConfigDirectory);
-            if ((existingAttributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
-                throw new InvalidOperationException("Cannot provision virtual display configuration into a redirected or non-directory path.");
+            targetDir = NormalizeDirectoryPath(configuredDir);
+            if (String.IsNullOrWhiteSpace(targetDir))
+            {
+                Console.Error.WriteLine("Skipping default virtual display configuration because VDDPATH is invalid.");
+                return;
+            }
         }
         else
         {
-            Directory.CreateDirectory(DefaultConfigDirectory);
-            var createdAttributes = File.GetAttributes(DefaultConfigDirectory);
-            if ((createdAttributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
-                throw new InvalidOperationException("Virtual display configuration directory could not be verified.");
+            targetDir = DefaultConfigDirectory;
         }
 
-        string targetPath = Path.Combine(DefaultConfigDirectory, SettingsFileName);
+        try
+        {
+            if (PathExists(targetDir))
+            {
+                ProtectedInstallPath.Verify(targetDir);
+            }
+            else
+            {
+                CreateProtectedConfigDirectory(targetDir);
+            }
+        }
+        catch (IOException error)
+        {
+            Console.Error.WriteLine("Skipping default virtual display configuration because the target folder could not be verified: " + error.Message);
+            return;
+        }
+        catch (UnauthorizedAccessException error)
+        {
+            Console.Error.WriteLine("Skipping default virtual display configuration because the target folder could not be verified: " + error.Message);
+            return;
+        }
+
+        string targetPath = Path.Combine(targetDir, SettingsFileName);
         if (PathExists(targetPath))
             return;
 

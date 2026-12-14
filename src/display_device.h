@@ -299,6 +299,26 @@ namespace display_device {
    */
   [[nodiscard]] virtual_display_status_t windows_virtual_display_status(std::string_view configured_output = {});
 
+  /** @brief Evaluate whether a virtual display mutation must be blocked by active streams or pending layout reverts.
+   * @param request Requested virtual display state and optional display mode.
+   * @param status Current virtual display status snapshot.
+   * @param configured_output Configured `output_name` from Sunshine settings.
+   * @param stream_active True when at least one streaming session is currently active.
+   * @param active_capture_output Platform display name currently being captured by an active stream.
+   * @param display_claimed True when an explicit SideLantern stream display mode holds the capture claim.
+   * @param has_pending_restores True when display-device persistence still has unrestored layout state.
+   * @return Error result when the mutation must be rejected, or `std::nullopt` when safe to proceed.
+   */
+  [[nodiscard]] std::optional<virtual_display_apply_result_t> check_virtual_display_mutation_guard(
+    const virtual_display_request_t &request,
+    const virtual_display_status_t &status,
+    std::string_view configured_output,
+    bool stream_active,
+    std::string_view active_capture_output,
+    bool display_claimed,
+    bool has_pending_restores
+  );
+
   /** @brief Enable, disable, or change the mode of the Windows MttVDD virtual display.
    * @param request Requested state and optional display mode.
    * @param configured_output Configured `output_name` used to disambiguate multiple targets and check stream usage.

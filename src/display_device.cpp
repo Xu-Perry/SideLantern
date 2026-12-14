@@ -1958,6 +1958,42 @@ namespace display_device {
 #endif
   }
 
+  std::optional<virtual_display_apply_result_t> check_virtual_display_mutation_guard(
+    const virtual_display_request_t &request,
+    const virtual_display_status_t &status,
+    std::string_view configured_output,
+    const bool stream_active,
+    std::string_view active_capture_output,
+    const bool display_claimed,
+    const bool has_pending_restores
+  ) {
+    if (display_claimed) {
+      return virtual_display_apply_result_t {.ok = false, .http_status = 409, .error = "stream_active"};
+    }
+
+    if (stream_active) {
+      if (has_pending_restores && (!status.enabled || !request.enabled)) {
+        return virtual_display_apply_result_t {.ok = false, .http_status = 409, .error = "stream_active"};
+      }
+      if (!request.enabled) {
+        const bool using_virtual = (!status.display_name.empty() &&
+                                    (boost::iequals(active_capture_output, status.display_name) ||
+                                     boost::iequals(configured_output, status.display_name))) ||
+                                   (!status.output_id.empty() && boost::iequals(configured_output, status.output_id));
+        if (using_virtual) {
+          return virtual_display_apply_result_t {.ok = false, .http_status = 409, .error = "stream_active"};
+        }
+      }
+      return std::nullopt;
+    }
+
+    if (has_pending_restores) {
+      return virtual_display_apply_result_t {.ok = false, .http_status = 400, .error = "display_revert_pending"};
+    }
+
+    return std::nullopt;
+  }
+
   virtual_display_apply_result_t set_windows_virtual_display(
     [[maybe_unused]] const virtual_display_request_t &request,
     [[maybe_unused]] std::string_view configured_output,
@@ -1992,16 +2028,17 @@ namespace display_device {
       });
     }
 
+    const bool pending_restores = DD_DATA.persistence_watch && DD_DATA.persistence_watch->has_pending_restores();
+    if (!stream_active && pending_restores) {
+      return {.ok = false, .http_status = 400, .error = "display_revert_pending"};
+    }
+
     const auto api = std::make_shared<WinApiLayer>();
     WinDisplayDevice win_dd {api, true};
     auto status = query_windows_virtual_display_status(win_dd, configured_output);
 
-    if (!request.enabled && stream_active) {
-      const bool using_virtual = (!status.display_name.empty() && boost::iequals(active_capture_output, status.display_name)) ||
-                                 (!status.output_id.empty() && boost::iequals(configured_output, status.output_id));
-      if (using_virtual) {
-        return {.ok = false, .http_status = 409, .error = "stream_active"};
-      }
+    if (const auto blocked = check_virtual_display_mutation_guard(request, status, configured_output, stream_active, active_capture_output, stream_display_claimed(), pending_restores)) {
+      return *blocked;
     }
 
     if (!status.available) {
@@ -2051,13 +2088,16 @@ namespace display_device {
         newly_enabled = true;
       }
       status = query_windows_virtual_display_status(win_dd, configured_output);
-      if (!status.enabled || status.display_name.empty()) {
+      if (!status.enabled || !status.controllable || status.display_name.empty()) {
+        if (newly_enabled) {
+          static_cast<void>(detach_windows_virtual_display(*api, win_dd, target_id));
+        }
         return {.ok = false, .http_status = 400, .error = "enable_failed"};
       }
     }
 
-    std::optional<virtual_display_mode_t> current_mode;
-    const auto supported_modes = enumerate_windows_display_modes(status.display_name, current_mode);
+    const auto &supported_modes = status.modes;
+    const auto &current_mode = status.current_mode;
 
     if (mode_requested) {
       const auto chosen = select_virtual_display_mode(supported_modes, *request.width, *request.height, request.refresh_rate);

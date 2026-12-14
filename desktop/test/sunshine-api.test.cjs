@@ -331,7 +331,8 @@ test('accepts macOS virtual display ID and manages virtual display endpoint', as
   assert.equal(enabled.displayName, '2');
 
   conflict = true;
-  await assert.rejects(client.setVirtualDisplay({enabled: false}), /请先结束使用虚拟副屏的串流/);
+  await assert.rejects(client.setVirtualDisplay({enabled: false}), /请先结束使用虚拟副屏的串流，再关闭虚拟显示器/);
+  await assert.rejects(client.setVirtualDisplay({enabled: true, ...mode}), /请先结束使用虚拟副屏的串流，再更改虚拟显示器设置/);
   await assert.rejects(client.setVirtualDisplay({enabled: true, width: -1, height: 1080}), /模式参数无效/);
 
   const legacy = await fixture(t, () => [404, {}]);
