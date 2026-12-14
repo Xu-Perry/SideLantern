@@ -956,9 +956,11 @@ public final class TailscaleManager {
         }
 
         TailscaleState.PeerBinding existingBinding = getPeerBinding(computer.uuid);
-        int basePort = (existingBinding != null && existingBinding.basePort > 0)
-                ? existingBinding.basePort
-                : TailscaleState.DEFAULT_BASE_PORT;
+        int basePort = (peer.basePort >= 1029 && peer.basePort <= 65514 && peer.basePort != TailscaleState.DEFAULT_BASE_PORT)
+                ? peer.basePort
+                : (existingBinding != null && existingBinding.basePort > 0
+                        ? existingBinding.basePort
+                        : peer.basePort);
 
         setTargetBlocking(peer.ip, basePort);
         if (computer.uuid != null && !computer.uuid.isEmpty()) {
@@ -975,7 +977,9 @@ public final class TailscaleManager {
             return;
         }
         TailscaleState.PeerBinding existing = peerBindings.get(uuid);
-        int basePort = existing != null ? existing.basePort : TailscaleState.DEFAULT_BASE_PORT;
+        int basePort = (peer.basePort >= 1029 && peer.basePort <= 65514 && peer.basePort != TailscaleState.DEFAULT_BASE_PORT)
+                ? peer.basePort
+                : (existing != null && existing.basePort > 0 ? existing.basePort : peer.basePort);
         bindHostUuid(uuid, peer.ip, peer.id, peer.hostname, basePort);
     }
 

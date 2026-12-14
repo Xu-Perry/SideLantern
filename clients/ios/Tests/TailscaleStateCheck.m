@@ -134,6 +134,19 @@ int main(void) {
         assert(needsLogin.authUrl == nil);
         assert([needsLogin.errorMessage isEqualToString:@"sign in"]);
 
+        // Peer basePort parsing (custom valid port, omitted default, out-of-range fallback)
+        NSString *customPortJson = @"{\"phase\":\"running\",\"peers\":["
+            @"{\"id\":\"p1\",\"hostname\":\"custom-sl-server\",\"ip\":\"100.64.2.1\",\"online\":true,\"isSideLantern\":true,\"basePort\":48989},"
+            @"{\"id\":\"p2\",\"hostname\":\"legacy-sl-server\",\"ip\":\"100.64.2.2\",\"online\":true,\"isSideLantern\":true},"
+            @"{\"id\":\"p3\",\"hostname\":\"badport-sl-server\",\"ip\":\"100.64.2.3\",\"online\":true,\"isSideLantern\":true,\"basePort\":80}"
+            @"]}";
+        TailscaleState *customPortState = [TailscaleState stateFromJSONString:customPortJson];
+        assert(customPortState.peers.count == 3);
+        for (TailscalePeer *p in customPortState.peers) {
+            if ([p.peerID isEqualToString:@"p1"]) assert(p.basePort == 48989);
+            else assert(p.basePort == 47989);
+        }
+
         puts("Tailscale state protocol checks passed");
     }
     return 0;

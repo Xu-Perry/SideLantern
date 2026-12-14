@@ -236,6 +236,7 @@ public final class TailscaleState {
         public final String os;
         public final boolean online;
         public final boolean isSideLantern;
+        public final int basePort;
         public final String connectionMode;
         public final String relay;
 
@@ -246,7 +247,7 @@ public final class TailscaleState {
                     String os,
                     boolean online,
                     boolean isSideLantern) {
-            this(id, hostname, dnsName, ip, os, online, isSideLantern, MODE_IDLE, "");
+            this(id, hostname, dnsName, ip, os, online, isSideLantern, MODE_IDLE, "", DEFAULT_BASE_PORT);
         }
 
         public Peer(String id,
@@ -258,6 +259,19 @@ public final class TailscaleState {
                     boolean isSideLantern,
                     String connectionMode,
                     String relay) {
+            this(id, hostname, dnsName, ip, os, online, isSideLantern, connectionMode, relay, DEFAULT_BASE_PORT);
+        }
+
+        public Peer(String id,
+                    String hostname,
+                    String dnsName,
+                    String ip,
+                    String os,
+                    boolean online,
+                    boolean isSideLantern,
+                    String connectionMode,
+                    String relay,
+                    int basePort) {
             this.id = id != null ? id : "";
             this.hostname = hostname != null ? hostname : "";
             this.dnsName = dnsName != null ? dnsName : "";
@@ -265,6 +279,7 @@ public final class TailscaleState {
             this.os = os != null ? os : "";
             this.online = online;
             this.isSideLantern = isSideLantern;
+            this.basePort = (basePort >= 1029 && basePort <= 65514) ? basePort : DEFAULT_BASE_PORT;
             this.connectionMode = (connectionMode != null && !connectionMode.isEmpty())
                     ? connectionMode : MODE_IDLE;
             this.relay = relay != null ? relay : "";
@@ -413,6 +428,10 @@ public final class TailscaleState {
                     boolean isSl = p.has("isSideLantern")
                             ? p.optBoolean("isSideLantern", false)
                             : pHostname.toLowerCase(Locale.ROOT).endsWith("-sl-server");
+                    int pBasePort = p.optInt("basePort", DEFAULT_BASE_PORT);
+                    if (pBasePort < 1029 || pBasePort > 65514) {
+                        pBasePort = DEFAULT_BASE_PORT;
+                    }
                     parsedPeers.add(new Peer(
                             p.optString("id", ""),
                             pHostname,
@@ -422,7 +441,8 @@ public final class TailscaleState {
                             p.optBoolean("online", false),
                             isSl,
                             p.optString("connectionMode", MODE_IDLE),
-                            p.optString("relay", "")
+                            p.optString("relay", ""),
+                            pBasePort
                     ));
                 }
             }

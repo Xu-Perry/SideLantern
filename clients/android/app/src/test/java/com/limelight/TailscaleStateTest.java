@@ -510,4 +510,20 @@ public class TailscaleStateTest {
             }
         };
     }
+
+    @Test
+    public void parsesPeerCustomBasePortAndFallsBackToDefault() {
+        TailscaleState state = TailscaleState.parse("{"
+                + "\"phase\":\"running\","
+                + "\"peers\":["
+                + "{\"id\":\"p1\",\"hostname\":\"custom-sl-server\",\"ip\":\"100.64.2.1\",\"online\":true,\"isSideLantern\":true,\"basePort\":48989},"
+                + "{\"id\":\"p2\",\"hostname\":\"legacy-sl-server\",\"ip\":\"100.64.2.2\",\"online\":true,\"isSideLantern\":true},"
+                + "{\"id\":\"p3\",\"hostname\":\"bad-sl-server\",\"ip\":\"100.64.2.3\",\"online\":true,\"isSideLantern\":true,\"basePort\":80}"
+                + "]"
+                + "}");
+        assertEquals(3, state.peers.size());
+        assertEquals(48989, state.peers.get(0).basePort);
+        assertEquals(TailscaleState.DEFAULT_BASE_PORT, state.peers.get(1).basePort);
+        assertEquals(TailscaleState.DEFAULT_BASE_PORT, state.peers.get(2).basePort);
+    }
 }

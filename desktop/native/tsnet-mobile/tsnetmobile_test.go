@@ -2046,3 +2046,77 @@ func TestClientFastStatusBurstMergesOverlappingTargets(t *testing.T) {
 		return c.burstCancel == nil
 	}, "merged burst stopping early once both A and B are direct")
 }
+
+func TestClientDiscoversPeerCustomBasePort(t *testing.T) {
+	if _, err := AllowedPorts(1028); err == nil {
+		t.Fatalf("expected error for port 1028")
+	}
+	if _, err := AllowedPorts(1029); err != nil {
+		t.Fatalf("expected port 1029 valid: %v", err)
+	}
+	if _, err := AllowedPorts(65514); err != nil {
+		t.Fatalf("expected port 65514 valid: %v", err)
+	}
+	if _, err := AllowedPorts(65515); err == nil {
+		t.Fatalf("expected error for port 65515")
+	}
+
+	discLn, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen discovery stub: %v", err)
+	}
+	defer discLn.Close()
+	go func() {
+		for {
+			conn, err := discLn.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				buf := make([]byte, 256)
+				_, _ = c.Read(buf)
+				_, _ = c.Write([]byte("HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n{\"basePort\":48989,\"version\":1}\n"))
+			}(conn)
+		}
+	}()
+
+	c, err := NewClient(t.TempDir(), "iphone-client", nil)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	defer c.Stop()
+
+	c.backendFactory = func(stateDir, hostname string) tsnetBackend {
+		return &fakeBackend{
+			statusFn: func(ctx context.Context) (*ipnstate.Status, error) {
+				return statusWithPeerMode("100.64.0.20", "203.0.113.10:41642", "hkg"), nil
+			},
+			dialFn: func(ctx context.Context, network, address string) (net.Conn, error) {
+				if address == fmt.Sprintf("100.64.0.20:%d", DiscoveryPort) {
+					return net.DialTimeout("tcp4", discLn.Addr().String(), time.Second)
+				}
+				return nil, fmt.Errorf("refused %s", address)
+			},
+		}
+	}
+	c.peerPortCooldown = 10 * time.Millisecond
+	c.peerPortTimeout = 500 * time.Millisecond
+
+	if err := c.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	waitForCondition(t, 2*time.Second, func() bool {
+		var st State
+		if err := json.Unmarshal([]byte(c.GetStateJSON()), &st); err != nil {
+			return false
+		}
+		for _, p := range st.Peers {
+			if p.IP == "100.64.0.20" && p.BasePort == 48989 {
+				return true
+			}
+		}
+		return false
+	}, "peer BasePort updated to 48989 via discovery endpoint")
+}

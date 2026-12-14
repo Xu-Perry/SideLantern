@@ -348,6 +348,28 @@ TailscaleRelayBitratePlan TailscaleResolveRelayBitratePlan(NSInteger userRemoteB
                  isSideLantern:(BOOL)isSideLantern
                 connectionMode:(NSString *)connectionMode
                          relay:(NSString *)relay {
+    return [self initWithPeerID:peerID
+                       hostname:hostname
+                        dnsName:dnsName
+                             ip:ip
+                             os:os
+                         online:online
+                  isSideLantern:isSideLantern
+                 connectionMode:connectionMode
+                          relay:relay
+                       basePort:47989];
+}
+
+- (instancetype)initWithPeerID:(NSString *)peerID
+                      hostname:(NSString *)hostname
+                       dnsName:(NSString *)dnsName
+                            ip:(NSString *)ip
+                            os:(NSString *)os
+                        online:(BOOL)online
+                 isSideLantern:(BOOL)isSideLantern
+                connectionMode:(NSString *)connectionMode
+                         relay:(NSString *)relay
+                      basePort:(NSInteger)basePort {
     if ((self = [super init])) {
         _peerID = [peerID copy];
         _hostname = [hostname copy];
@@ -356,6 +378,7 @@ TailscaleRelayBitratePlan TailscaleResolveRelayBitratePlan(NSInteger userRemoteB
         _os = [os copy];
         _online = online;
         _isSideLantern = isSideLantern;
+        _basePort = (basePort >= 1029 && basePort <= 65514) ? basePort : 47989;
         _connectionMode = connectionMode.length > 0 ? [connectionMode copy] : @"idle";
         _relay = [relay copy] ?: @"";
     }
@@ -471,6 +494,10 @@ TailscaleRelayBitratePlan TailscaleResolveRelayBitratePlan(NSInteger userRemoteB
                 peerConnectionMode = @"idle";
             }
             NSString *peerRelay = TailscaleStringField(peerDict, @"relay");
+            NSInteger peerBasePort = TailscaleIntField(peerDict, @"basePort", 47989);
+            if (peerBasePort < 1029 || peerBasePort > 65514) {
+                peerBasePort = 47989;
+            }
             TailscalePeer *peer = [[TailscalePeer alloc] initWithPeerID:TailscaleStringField(peerDict, @"id")
                                                                hostname:peerHost
                                                                 dnsName:TailscaleStringField(peerDict, @"dnsName")
@@ -479,7 +506,8 @@ TailscaleRelayBitratePlan TailscaleResolveRelayBitratePlan(NSInteger userRemoteB
                                                                  online:TailscaleBoolField(peerDict, @"online")
                                                           isSideLantern:isSideLantern
                                                          connectionMode:peerConnectionMode
-                                                                  relay:peerRelay];
+                                                                  relay:peerRelay
+                                                               basePort:peerBasePort];
             [peers addObject:peer];
         }
     }

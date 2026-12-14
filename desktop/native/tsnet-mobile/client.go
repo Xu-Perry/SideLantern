@@ -1,9 +1,12 @@
 package tsnetmobile
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -33,8 +36,11 @@ const (
 	defaultFastBurstDuration   = 3 * time.Second
 	defaultFastBurstInterval   = 400 * time.Millisecond
 	defaultWaitDirectInterval  = 150 * time.Millisecond
+	defaultPeerPortCooldown    = 15 * time.Second
+	defaultPeerPortTimeout     = 1500 * time.Millisecond
 	maxWaitDirectTimeoutMs     = 3000
 	maxConcurrentWarmupPings   = 4
+	maxConcurrentPeerPortProbe = 4
 )
 
 type ipnBusWatcher interface {
@@ -206,18 +212,23 @@ type Client struct {
 	fastBurstDuration       time.Duration
 	fastBurstInterval       time.Duration
 	waitDirectInterval      time.Duration
+	peerPortCooldown        time.Duration
+	peerPortTimeout         time.Duration
 
-	mu             sync.Mutex
-	ctx            context.Context
-	cancel         context.CancelFunc
-	backend        tsnetBackend
-	proxy          *LoopbackProxy
-	state          State
-	lastJSON       string
-	lifecycleGen   uint64
-	recovering     bool
-	resumeFlight   *resumeFlight
-	warmupLastPing map[string]time.Time
+	mu                sync.Mutex
+	ctx               context.Context
+	cancel            context.CancelFunc
+	backend           tsnetBackend
+	proxy             *LoopbackProxy
+	state             State
+	lastJSON          string
+	lifecycleGen      uint64
+	recovering        bool
+	resumeFlight      *resumeFlight
+	peerBasePorts     map[string]int
+	peerPortLastProbe map[string]time.Time
+	peerPortSem       chan struct{}
+	warmupLastPing    map[string]time.Time
 	warmupSem      chan struct{}
 	burstCancel    context.CancelFunc
 	burstTargets   map[string]struct{}
@@ -1509,6 +1520,154 @@ func (c *Client) pollLoop(ctx context.Context, backend tsnetBackend) {
 	}
 }
 
+func queryPeerBasePort(ctx context.Context, dialer Dialer, targetIP string, timeout time.Duration) (int, error) {
+	parsed, err := netip.ParseAddr(strings.TrimSpace(targetIP))
+	if err != nil || !parsed.IsValid() || parsed.IsUnspecified() {
+		return 0, fmt.Errorf("invalid target IP %q", targetIP)
+	}
+	if dialer == nil {
+		return 0, errors.New("tailscale dialer is not ready")
+	}
+	if timeout <= 0 {
+		timeout = defaultPeerPortTimeout
+	}
+	addr := parsed.Unmap()
+	network := "tcp4"
+	if addr.Is6() {
+		network = "tcp6"
+	}
+	queryCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	conn, err := dialer.Dial(queryCtx, network, net.JoinHostPort(addr.String(), strconv.Itoa(DiscoveryPort)))
+	if err != nil {
+		return 0, err
+	}
+	defer conn.Close()
+	if deadline, ok := queryCtx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	}
+	if _, err := io.WriteString(conn, "GET /info HTTP/1.0\r\nHost: sidelantern\r\nConnection: close\r\n\r\n"); err != nil {
+		return 0, err
+	}
+	raw, err := io.ReadAll(io.LimitReader(conn, 4096))
+	if err != nil {
+		return 0, err
+	}
+	idx := bytes.Index(raw, []byte("\r\n\r\n"))
+	body := raw
+	if idx >= 0 {
+		body = raw[idx+4:]
+	} else if nlIdx := bytes.Index(raw, []byte("\n\n")); nlIdx >= 0 {
+		body = raw[nlIdx+2:]
+	}
+	var payload struct {
+		BasePort int `json:"basePort"`
+	}
+	if err := json.Unmarshal(bytes.TrimSpace(body), &payload); err != nil {
+		return 0, fmt.Errorf("decode discovery response: %w", err)
+	}
+	if _, err := AllowedPorts(payload.BasePort); err != nil {
+		return 0, err
+	}
+	return payload.BasePort, nil
+}
+
+func (c *Client) schedulePeerPortDiscovery(peers []Peer) {
+	cooldown := c.peerPortCooldown
+	if cooldown <= 0 {
+		cooldown = defaultPeerPortCooldown
+	}
+	timeout := c.peerPortTimeout
+	if timeout <= 0 {
+		timeout = defaultPeerPortTimeout
+	}
+	now := time.Now()
+
+	c.mu.Lock()
+	if c.ctx == nil || c.backend == nil {
+		c.mu.Unlock()
+		return
+	}
+	if c.peerPortLastProbe == nil {
+		c.peerPortLastProbe = make(map[string]time.Time)
+	}
+	var targets []string
+	for _, peer := range peers {
+		if !peer.Online || !peer.IsSideLantern || peer.IP == "" {
+			continue
+		}
+		if last, ok := c.peerPortLastProbe[peer.IP]; ok && now.Sub(last) < cooldown {
+			continue
+		}
+		c.peerPortLastProbe[peer.IP] = now
+		targets = append(targets, peer.IP)
+	}
+	if len(targets) == 0 {
+		c.mu.Unlock()
+		return
+	}
+	if c.peerPortSem == nil {
+		c.peerPortSem = make(chan struct{}, maxConcurrentPeerPortProbe)
+	}
+	ctx := c.ctx
+	backend := c.backend
+	sem := c.peerPortSem
+	workers := len(targets)
+	if workers > maxConcurrentPeerPortProbe {
+		workers = maxConcurrentPeerPortProbe
+	}
+	c.watchWG.Add(workers)
+	c.mu.Unlock()
+
+	jobs := make(chan string, len(targets))
+	for _, ip := range targets {
+		jobs <- ip
+	}
+	close(jobs)
+
+	for i := 0; i < workers; i++ {
+		go func() {
+			defer c.watchWG.Done()
+			for ip := range jobs {
+				select {
+				case <-ctx.Done():
+					return
+				case sem <- struct{}{}:
+				}
+				if ctx.Err() != nil {
+					<-sem
+					return
+				}
+				port, err := queryPeerBasePort(ctx, backend, ip, timeout)
+				<-sem
+				if err != nil || ctx.Err() != nil {
+					continue
+				}
+				updated := false
+				c.mu.Lock()
+				if c.ctx == ctx && c.backend == backend {
+					if c.peerBasePorts == nil {
+						c.peerBasePorts = make(map[string]int)
+					}
+					if c.peerBasePorts[ip] != port {
+						c.peerBasePorts[ip] = port
+						for i := range c.state.Peers {
+							if c.state.Peers[i].IP == ip {
+								c.state.Peers[i].BasePort = port
+							}
+						}
+						updated = true
+					}
+				}
+				c.mu.Unlock()
+				if updated {
+					c.notifyIfChanged(false)
+				}
+			}
+		}()
+	}
+}
+
 func (c *Client) applyStatus(st *ipnstate.Status, authURL string) {
 	next := statusToState(st, c.hostname)
 
@@ -1516,6 +1675,13 @@ func (c *Client) applyStatus(st *ipnstate.Status, authURL string) {
 	if c.recovering {
 		next.Phase = "recovering"
 		next.Error = ""
+	}
+	if len(c.peerBasePorts) > 0 {
+		for i := range next.Peers {
+			if port, ok := c.peerBasePorts[next.Peers[i].IP]; ok && port > 0 {
+				next.Peers[i].BasePort = port
+			}
+		}
 	}
 	next.TargetIP = c.state.TargetIP
 	next.TargetBasePort = c.state.TargetBasePort
@@ -1532,6 +1698,9 @@ func (c *Client) applyStatus(st *ipnstate.Status, authURL string) {
 	c.mu.Unlock()
 
 	c.notifyIfChanged(false)
+	if next.Phase == "running" {
+		c.schedulePeerPortDiscovery(next.Peers)
+	}
 }
 
 func peerConnectionMode(curAddr, relay string) (string, string) {
