@@ -178,6 +178,7 @@ function normalizeVirtualDisplay(result) {
     controllable: result.controllable === true,
     detected: result.detected === true,
     enabled: result.enabled === true,
+    state: typeof result.state === 'string' ? result.state : '',
     outputId: typeof result.output_id === 'string' ? result.output_id : '',
     displayName: typeof result.display_name === 'string' ? result.display_name : '',
     mode,

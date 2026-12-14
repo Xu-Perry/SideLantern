@@ -3,10 +3,15 @@ using System.ComponentModel;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using Microsoft.Win32;
 
 internal static class InstallVirtualDisplay
 {
     private const string HardwareId = @"Root\MttVDD";
+    private const string VddRegistryKey = @"SOFTWARE\MikeTheTech\VirtualDisplayDriver";
+    private const string DefaultConfigDirectory = @"C:\VirtualDisplayDriver";
+    private const string SettingsFileName = "vdd_settings.xml";
+    private const string LegacyOptionsFileName = "option.txt";
     private const uint DigcfPresent = 2;
     private const uint GenerateInstanceId = 1;
     private const uint HardwareIdsProperty = 1;
@@ -48,6 +53,108 @@ internal static class InstallVirtualDisplay
     private static extern bool UpdateDriverForPlugAndPlayDevices(IntPtr parent, string hardwareId, string infPath, uint flags,
         [MarshalAs(UnmanagedType.Bool)] out bool reboot);
 
+    private static string ConfiguredConfigDirectory()
+    {
+        using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+        using (var key = baseKey.OpenSubKey(VddRegistryKey))
+        {
+            if (key == null) return null;
+            var value = key.GetValue("VDDPATH") as string;
+            if (String.IsNullOrWhiteSpace(value)) return null;
+            return value.Trim();
+        }
+    }
+
+    private static bool PathExists(string path)
+    {
+        if (String.IsNullOrWhiteSpace(path)) return false;
+        try
+        {
+            File.GetAttributes(path);
+            return true;
+        }
+        catch (FileNotFoundException)
+        {
+            return false;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return false;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+        catch (NotSupportedException)
+        {
+            return false;
+        }
+        catch (PathTooLongException)
+        {
+            return false;
+        }
+    }
+
+    private static bool HasExistingConfig(string directory)
+    {
+        if (String.IsNullOrWhiteSpace(directory)) return false;
+        try
+        {
+            return PathExists(Path.Combine(directory, SettingsFileName)) ||
+                PathExists(Path.Combine(directory, LegacyOptionsFileName));
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static void ProvisionDefaultConfig(string presetConfigPath)
+    {
+        if (String.IsNullOrWhiteSpace(presetConfigPath) || !File.Exists(presetConfigPath))
+            throw new FileNotFoundException("Virtual display preset configuration is missing.", presetConfigPath);
+        if ((File.GetAttributes(presetConfigPath) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException("Virtual display preset configuration cannot be a redirected path.");
+
+        string configuredDir = ConfiguredConfigDirectory();
+        if (HasExistingConfig(configuredDir) || HasExistingConfig(DefaultConfigDirectory))
+            return;
+
+        if (PathExists(DefaultConfigDirectory))
+        {
+            var existingAttributes = File.GetAttributes(DefaultConfigDirectory);
+            if ((existingAttributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                throw new InvalidOperationException("Cannot provision virtual display configuration into a redirected or non-directory path.");
+        }
+        else
+        {
+            Directory.CreateDirectory(DefaultConfigDirectory);
+            var createdAttributes = File.GetAttributes(DefaultConfigDirectory);
+            if ((createdAttributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                throw new InvalidOperationException("Virtual display configuration directory could not be verified.");
+        }
+
+        string targetPath = Path.Combine(DefaultConfigDirectory, SettingsFileName);
+        if (PathExists(targetPath))
+            return;
+
+        byte[] content = File.ReadAllBytes(presetConfigPath);
+        try
+        {
+            using (var output = new FileStream(targetPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                output.Write(content, 0, content.Length);
+                output.Flush(true);
+            }
+        }
+        catch (IOException)
+        {
+            if (PathExists(targetPath))
+                return;
+            throw;
+        }
+    }
+
     internal static int Status()
     {
         if (ProbeVirtualDisplay.DriverIsPresent(DigcfPresent)) return 0;
@@ -59,6 +166,8 @@ internal static class InstallVirtualDisplay
     {
         int status = Status();
         if (status != 10) return status;
+
+        ProvisionDefaultConfig(Path.Combine(package, SettingsFileName));
 
         var displayClass = new Guid("4d36e968-e325-11ce-bfc1-08002be10318");
         IntPtr devices = SetupDiCreateDeviceInfoList(ref displayClass, IntPtr.Zero);
