@@ -29,6 +29,7 @@ test('createVirtualMicManager detects bundle, installs via osascript, and uninst
     platform: 'darwin',
     installPath: '/Library/Audio/Plug-Ins/HAL/SideLanternMic.driver',
     resourcesPath: '/Applications/SideLantern.app/Contents/Resources',
+    repoRoot: '/tmp/sidelantern-repo',
     existsSync: (target) => existing.has(target),
     runExec: async (cmd, args) => {
       calls.push({ cmd, args });
@@ -65,9 +66,10 @@ test('createVirtualMicManager rejects incomplete driver bundle', async () => {
   const manager = createVirtualMicManager({
     platform: 'darwin',
     resourcesPath: '/Applications/SideLantern.app/Contents/Resources',
+    repoRoot: '/tmp/sidelantern-repo',
     existsSync: (target) =>
       target.endsWith('SideLanternMic.driver') ||
-      target.endsWith(path.join('Contents', 'MacOS', 'SideLanternMic'))
+      target.endsWith(path.posix.join('Contents', 'MacOS', 'SideLanternMic'))
   });
   const status = manager.getStatus();
   assert.equal(status.bundled, false);
@@ -78,10 +80,11 @@ test('createVirtualMicManager surfaces user cancel clearly', async () => {
   const manager = createVirtualMicManager({
     platform: 'darwin',
     resourcesPath: '/Applications/SideLantern.app/Contents/Resources',
+    repoRoot: '/tmp/sidelantern-repo',
     existsSync: (target) =>
       target.endsWith('SideLanternMic.driver') ||
-      target.endsWith(path.join('Contents', 'MacOS', 'SideLanternMic')) ||
-      target.endsWith(path.join('Contents', 'Info.plist')),
+      target.endsWith(path.posix.join('Contents', 'MacOS', 'SideLanternMic')) ||
+      target.endsWith(path.posix.join('Contents', 'Info.plist')),
     runExec: async () => {
       const err = new Error('User canceled.');
       err.stderr = 'execution error: User canceled. (-128)';

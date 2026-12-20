@@ -7,7 +7,11 @@ const execFileAsync = promisify(defaultExecFile);
 
 const HAL_PLUGIN_DIR = '/Library/Audio/Plug-Ins/HAL';
 const DRIVER_NAME = 'SideLanternMic.driver';
-const DEFAULT_INSTALL_PATH = path.join(HAL_PLUGIN_DIR, DRIVER_NAME);
+const DEFAULT_INSTALL_PATH = path.posix.join(HAL_PLUGIN_DIR, DRIVER_NAME);
+
+function pathImplFor(targetPath) {
+  return String(targetPath || '').startsWith('/') ? path.posix : path;
+}
 
 function escapeAppleScriptString(value) {
   return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
@@ -24,17 +28,19 @@ function resolveBundledDriverPath({
 } = {}) {
   const candidates = [];
   if (resourcesPath) {
-    candidates.push(path.join(resourcesPath, 'drivers', DRIVER_NAME));
+    candidates.push(pathImplFor(resourcesPath).join(resourcesPath, 'drivers', DRIVER_NAME));
   }
+  const repoPathImpl = pathImplFor(repoRoot);
   candidates.push(
-    path.join(repoRoot, 'cmake-build-sidelantern', 'Sunshine.app', 'Contents', 'Resources', 'drivers', DRIVER_NAME),
-    path.join(repoRoot, 'cmake-build-sidelantern', DRIVER_NAME)
+    repoPathImpl.join(repoRoot, 'cmake-build-sidelantern', 'Sunshine.app', 'Contents', 'Resources', 'drivers', DRIVER_NAME),
+    repoPathImpl.join(repoRoot, 'cmake-build-sidelantern', DRIVER_NAME)
   );
   for (const candidate of candidates) {
+    const candidatePathImpl = pathImplFor(candidate);
     if (
       existsSync(candidate) &&
-      existsSync(path.join(candidate, 'Contents', 'MacOS', 'SideLanternMic')) &&
-      existsSync(path.join(candidate, 'Contents', 'Info.plist'))
+      existsSync(candidatePathImpl.join(candidate, 'Contents', 'MacOS', 'SideLanternMic')) &&
+      existsSync(candidatePathImpl.join(candidate, 'Contents', 'Info.plist'))
     ) {
       return candidate;
     }
@@ -62,7 +68,7 @@ function createVirtualMicManager({
       };
     }
     const bundledPath = resolveBundledDriverPath({ resourcesPath, repoRoot, existsSync });
-    const installed = existsSync(path.join(installPath, 'Contents', 'MacOS', 'SideLanternMic'));
+    const installed = existsSync(pathImplFor(installPath).join(installPath, 'Contents', 'MacOS', 'SideLanternMic'));
     return {
       platform,
       supported: true,
@@ -95,7 +101,7 @@ function createVirtualMicManager({
       throw new Error('未找到内置的 SideLanternMic.driver 驱动包，请重新安装或构建 SideLantern。');
     }
     const cmd = [
-      `mkdir -p ${shellQuote(path.dirname(installPath))}`,
+      `mkdir -p ${shellQuote(pathImplFor(installPath).dirname(installPath))}`,
       `rm -rf ${shellQuote(installPath)}`,
       `ditto ${shellQuote(bundledPath)} ${shellQuote(installPath)}`,
       `chown -R root:wheel ${shellQuote(installPath)}`,
