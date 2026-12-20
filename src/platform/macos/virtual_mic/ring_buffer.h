@@ -52,9 +52,7 @@ namespace platf::macos::virtual_mic_proto {
 
       const std::uint64_t w = write_pos_.load(std::memory_order_relaxed);
       const std::uint64_t r = read_pos_.load(std::memory_order_acquire);
-      const std::uint64_t flush = flush_target_pos_.load(std::memory_order_relaxed);
-      const std::uint64_t effective_r = std::max(r, flush);
-      const std::uint64_t used = w >= effective_r ? (w - effective_r) : 0;
+      const std::uint64_t used = w >= r ? (w - r) : 0;
       const std::size_t free_frames = used < Capacity ? static_cast<std::size_t>(Capacity - used) : 0;
 
       const std::size_t to_write = std::min(count, free_frames);

@@ -7,6 +7,7 @@
 // standard includes
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -14,6 +15,7 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 // lib includes
@@ -33,6 +35,8 @@ namespace mic_relay {
   inline constexpr std::size_t AUDIO_HEADER_BYTES = 8;  ///< Compact binary frame header size in bytes.
   inline constexpr std::size_t MAX_OPUS_PACKET_BYTES = 1500;  ///< Maximum accepted raw Opus packet payload size.
   inline constexpr std::size_t MAX_WS_FRAME_BYTES = 65536;  ///< Maximum accepted WebSocket message size.
+  inline constexpr std::size_t MAX_WS_WRITE_QUEUE = 64;  ///< Maximum pending outbound WebSocket frames per session.
+  inline constexpr std::chrono::milliseconds CLOSE_TIMEOUT {500};  ///< Graceful WebSocket close deadline before force-closing.
   inline constexpr std::int64_t STALE_FRAME_THRESHOLD_MS = 200;  ///< Maximum tolerated frame lateness before dropping.
   inline constexpr int FADE_IN_SAMPLES = 240;  ///< 5 ms fade-in length at 48 kHz to avoid DC clicks.
   inline constexpr std::chrono::milliseconds DEFAULT_DEMAND_DEBOUNCE {400};  ///< Debounce delay on capture demand stop.
@@ -402,9 +406,9 @@ namespace mic_relay {
     struct decoder_state_t;
 
     void handle_sink_demand(bool active);
-    void schedule_demand_stop_locked();
-    void publish_demand_locked(bool active);
+    void demand_timer_loop();
     void send_text_to_active_session(std::string json_text);
+    [[nodiscard]] bool is_active_session(const session_impl *candidate) const;
 
     std::shared_ptr<virtual_mic_sink> sink_;  ///< Host virtual microphone backend.
     std::atomic<bool> enabled_ {true};  ///< Live host mic forwarding toggle.
@@ -417,6 +421,12 @@ namespace mic_relay {
     bool raw_demand_ {false};  ///< Latest instantaneous demand reported by the sink.
     bool published_demand_ {false};  ///< Debounced demand state published to the active WSS client.
     std::uint64_t demand_generation_ {0};  ///< Generation counter cancelling superseded stop-debounce callbacks.
+    std::condition_variable demand_timer_cv_;  ///< Wakes the service-owned demand debounce thread.
+    bool demand_timer_stop_ {false};  ///< Signals the demand debounce thread to exit during destruction.
+    bool demand_timer_armed_ {false};  ///< True when a stop-debounce deadline is pending.
+    clock_t::time_point demand_timer_deadline_ {};  ///< Deadline for the pending stop-debounce transition.
+    std::uint64_t demand_timer_gen_ {0};  ///< Generation token matching the armed debounce deadline.
+    std::thread demand_timer_thread_;  ///< Service-owned cancellation-safe demand debounce worker.
 
     std::mutex decoder_mutex_;  ///< Serializes Opus decoder state and frame sequencing.
     std::unique_ptr<decoder_state_t> decoder_;  ///< Opus decoder and jitter/fade-in state.

@@ -610,7 +610,6 @@ namespace sidelantern::player {
   }
 
   void PlayerApp::stop_connection_worker() {
-    mic_forwarder_.stop();
     if (connecting_.load(std::memory_order_acquire)) {
       LiInterruptConnection();
     }
@@ -620,6 +619,7 @@ namespace sidelantern::player {
     if (connection_started_.exchange(false, std::memory_order_acq_rel)) {
       LiStopConnection();
     }
+    mic_forwarder_.stop();
     streaming_.store(false, std::memory_order_release);
     g_active_player.store(nullptr, std::memory_order_release);
   }
@@ -1506,7 +1506,7 @@ namespace sidelantern::player {
 
   void PlayerApp::cb_connection_started() {
     auto *self = g_active_player.load(std::memory_order_acquire);
-    if (self == nullptr) {
+    if (self == nullptr || self->shared_->stop_requested.load(std::memory_order_acquire)) {
       return;
     }
     std::fprintf(stderr, "[player] connection started\n");

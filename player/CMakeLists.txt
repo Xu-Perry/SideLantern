@@ -219,6 +219,10 @@ if(APPLE)
         "-framework CoreServices"
     )
 elseif(WIN32)
+    target_compile_definitions(sidelantern_player_core PUBLIC
+        WIN32_LEAN_AND_MEAN
+        NOMINMAX
+    )
     target_link_libraries(sidelantern_player_core PUBLIC
         ws2_32
         winmm

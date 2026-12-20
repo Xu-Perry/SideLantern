@@ -24,6 +24,12 @@
 #include <SDL3/SDL.h>
 
 #ifdef _WIN32
+  #ifndef WIN32_LEAN_AND_MEAN
+    #define WIN32_LEAN_AND_MEAN
+  #endif
+  #ifndef NOMINMAX
+    #define NOMINMAX
+  #endif
   #include <winsock2.h>
   #include <ws2tcpip.h>
 #else
@@ -185,6 +191,11 @@ namespace sidelantern::player {
       int timeout_ms = 4000
     ) {
       conn.close_conn();
+      if (cfg.host_address.empty() || cfg.client_cert_pem.empty() || cfg.client_key_pem.empty() || cfg.server_cert_pem.empty()) {
+        std::fprintf(stderr, "[mic] refusing mTLS connection without pinned server certificate and client credentials\n");
+        std::fflush(stderr);
+        return false;
+      }
       conn.ctx = SSL_CTX_new(TLS_client_method());
       if (conn.ctx == nullptr) {
         return false;
@@ -231,7 +242,7 @@ namespace sidelantern::player {
         EVP_PKEY_free(pkey);
       }
 
-      if (!cfg.server_cert_pem.empty()) {
+      {
         BIO *srv_bio = BIO_new_mem_buf(cfg.server_cert_pem.data(), static_cast<int>(cfg.server_cert_pem.size()));
         if (srv_bio == nullptr) {
           return false;
@@ -340,7 +351,10 @@ namespace sidelantern::player {
         return false;
       }
 
-      if (!conn.expected_server_der.empty()) {
+      if (conn.expected_server_der.empty()) {
+        return false;
+      }
+      {
         X509 *peer = SSL_get1_peer_certificate(conn.ssl);
         const auto peer_der = x509_to_der(peer);
         if (peer != nullptr) {
@@ -415,6 +429,45 @@ namespace sidelantern::player {
         poll_socket(conn.fd, err == SSL_ERROR_WANT_READ, err == SSL_ERROR_WANT_WRITE, static_cast<int>(std::min<long long>(rem, 50)));
       }
       return false;
+    }
+
+    std::string parse_http_header_value(std::string_view head, std::string_view header_name) {
+      const std::string target_lower = to_lower_ascii(header_name);
+      const size_t first_eol = head.find("\r\n");
+      if (first_eol == std::string_view::npos) {
+        return {};
+      }
+      size_t pos = first_eol + 2;
+      while (pos < head.size()) {
+        const size_t eol = head.find("\r\n", pos);
+        const size_t line_end = (eol == std::string_view::npos) ? head.size() : eol;
+        const std::string_view line = head.substr(pos, line_end - pos);
+        if (line.empty()) {
+          break;
+        }
+        const size_t colon = line.find(':');
+        if (colon != std::string_view::npos) {
+          std::string_view name = line.substr(0, colon);
+          while (!name.empty() && (name.back() == ' ' || name.back() == '\t')) {
+            name.remove_suffix(1);
+          }
+          if (to_lower_ascii(name) == target_lower) {
+            std::string_view val = line.substr(colon + 1);
+            while (!val.empty() && (val.front() == ' ' || val.front() == '\t')) {
+              val.remove_prefix(1);
+            }
+            while (!val.empty() && (val.back() == ' ' || val.back() == '\t')) {
+              val.remove_suffix(1);
+            }
+            return std::string(val);
+          }
+        }
+        if (eol == std::string_view::npos) {
+          break;
+        }
+        pos = eol + 2;
+      }
+      return {};
     }
 
     int parse_http_status_code(std::string_view head) {
@@ -668,6 +721,9 @@ namespace sidelantern::player {
       }
       const bool fin = (b0 & 0x80U) != 0;
       const uint8_t opcode = static_cast<uint8_t>(b0 & 0x0FU);
+      if (opcode != 0x0 && opcode != 0x1 && opcode != 0x2 && opcode != 0x8 && opcode != 0x9 && opcode != 0xA) {
+        return false;
+      }
       size_t hdr_len = 2;
       uint64_t payload_len = b1 & 0x7FU;
       if (payload_len == 126) {
@@ -690,6 +746,9 @@ namespace sidelantern::player {
       if (payload_len > 65536) {
         return false;
       }
+      if ((opcode == 0x8 || opcode == 0x9 || opcode == 0xA) && (!fin || payload_len > 125)) {
+        return false;
+      }
       const size_t total = hdr_len + static_cast<size_t>(payload_len);
       if (buffer_.size() < total) {
         break;
@@ -703,6 +762,9 @@ namespace sidelantern::player {
       }
       if (opcode == 0x0) {
         if (!fragmented_) {
+          return false;
+        }
+        if (fragmented_payload_.size() + payload.size() > 65536) {
           return false;
         }
         fragmented_payload_.append(payload);
@@ -743,6 +805,7 @@ namespace sidelantern::player {
     if (!connected) {
       host_demanded_ = false;
       hold_active_ = false;
+      capture_error_ = false;
     }
   }
 
@@ -780,6 +843,10 @@ namespace sidelantern::player {
 
   void MicStateMachine::set_muted(bool muted) {
     muted_ = muted;
+  }
+
+  void MicStateMachine::set_capture_error(bool failed) {
+    capture_error_ = failed;
   }
 
   void MicStateMachine::on_host_demand(bool active, uint32_t hold_hint_ms, clock_t::time_point now) {
@@ -821,7 +888,11 @@ namespace sidelantern::player {
   }
 
   MicStatusSnapshot MicStateMachine::snapshot(clock_t::time_point now, float input_level) {
-    const bool capturing = evaluate_capture(now);
+    const bool want_capture = evaluate_capture(now);
+    if (!want_capture) {
+      capture_error_ = false;
+    }
+    const bool capturing = want_capture && !capture_error_;
     MicStatusSnapshot snap;
     snap.supported = supported_;
     snap.host_enabled = host_enabled_;
@@ -842,6 +913,8 @@ namespace sidelantern::player {
       snap.ui_state = MicUiState::Disabled;
     } else if (muted_ && (host_demanded_ || hold_active_ || mode_ == MicMode::Manual)) {
       snap.ui_state = MicUiState::Muted;
+    } else if (want_capture && capture_error_) {
+      snap.ui_state = MicUiState::Error;
     } else if (capturing) {
       snap.ui_state = mode_ == MicMode::Manual ? MicUiState::ManualActive : MicUiState::DemandedActive;
     } else {
@@ -926,7 +999,9 @@ namespace sidelantern::player {
   }
 
   void MicForwarder::worker_loop(MicForwarderConfig config) {
-    if (config.host_address.empty() || config.client_cert_pem.empty() || config.client_key_pem.empty()) {
+    if (config.host_address.empty() || config.client_cert_pem.empty() || config.client_key_pem.empty() || config.server_cert_pem.empty()) {
+      std::fprintf(stderr, "[mic] cannot start MicForwarder without pinned server certificate and client credentials\n");
+      std::fflush(stderr);
       return;
     }
 
@@ -956,7 +1031,19 @@ namespace sidelantern::player {
     };
 
     StreamModesMicCaps caps {};
-    if (!probe_stream_modes(config, stop_requested_, caps)) {
+    bool probed = false;
+    for (int attempt = 0; attempt < 5 && !stop_requested_.load(std::memory_order_acquire); ++attempt) {
+      if (probe_stream_modes(config, stop_requested_, caps)) {
+        probed = true;
+        break;
+      }
+      if (attempt < 4) {
+        for (int i = 0; i < 10 && !stop_requested_.load(std::memory_order_acquire); ++i) {
+          SDL_Delay(100);
+        }
+      }
+    }
+    if (!probed) {
       return;
     }
     {
@@ -994,8 +1081,10 @@ namespace sidelantern::player {
           break;
         }
         if (probe_stream_modes(config, stop_requested_, caps)) {
-          std::lock_guard<std::mutex> lock(mutex_);
-          state_machine_.set_host_caps(caps.supported, caps.enabled, caps.driver_ready, caps.auto_trigger);
+          {
+            std::lock_guard<std::mutex> lock(mutex_);
+            state_machine_.set_host_caps(caps.supported, caps.enabled, caps.driver_ready, caps.auto_trigger);
+          }
           notify_status();
         }
         continue;
@@ -1047,7 +1136,8 @@ namespace sidelantern::player {
         notify_status();
         continue;
       }
-      if (status_code != 101 || to_lower_ascii(resp_head).find(to_lower_ascii(expected_accept)) == std::string::npos) {
+      const std::string server_accept = parse_http_header_value(resp_head, "Sec-WebSocket-Accept");
+      if (status_code != 101 || server_accept != expected_accept) {
         for (int i = 0; i < 5 && !stop_requested_.load(std::memory_order_acquire); ++i) {
           SDL_Delay(100);
         }
@@ -1068,6 +1158,7 @@ namespace sidelantern::player {
 
       SDL_AudioStream *rec_stream = nullptr;
       bool was_capturing = false;
+      MicStateMachine::clock_t::time_point capture_retry_at {};
       MicMode last_sent_mode = MicMode::Auto;
       bool sent_initial_state = false;
       auto last_ping = MicStateMachine::clock_t::now();
@@ -1153,35 +1244,51 @@ namespace sidelantern::player {
         }
 
         if (should_capture && !was_capturing) {
-          SDL_AudioSpec spec {SDL_AUDIO_F32, kMicChannels, kMicSampleRate};
-          rec_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &spec, nullptr, nullptr);
-          if (rec_stream != nullptr) {
-            SDL_ResumeAudioStreamDevice(rec_stream);
-            opus_encoder_ctl(encoder, OPUS_RESET_STATE);
-            was_capturing = true;
-            notify_duck(true);
+          if (now >= capture_retry_at) {
+            SDL_AudioSpec spec {SDL_AUDIO_F32, kMicChannels, kMicSampleRate};
+            rec_stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &spec, nullptr, nullptr);
+            if (rec_stream != nullptr) {
+              SDL_ResumeAudioStreamDevice(rec_stream);
+              opus_encoder_ctl(encoder, OPUS_RESET_STATE);
+              was_capturing = true;
+              capture_retry_at = {};
+              {
+                std::lock_guard<std::mutex> lock(mutex_);
+                state_machine_.set_capture_error(false);
+              }
+              notify_duck(true);
+              status_dirty = true;
+            } else {
+              capture_retry_at = now + std::chrono::milliseconds(2500);
+              {
+                std::lock_guard<std::mutex> lock(mutex_);
+                state_machine_.set_capture_error(true);
+              }
+              status_dirty = true;
+              std::fprintf(stderr, "[mic] SDL_OpenAudioDeviceStream(recording) failed: %s\n", SDL_GetError());
+              std::fflush(stderr);
+            }
+          }
+        } else if (!should_capture) {
+          capture_retry_at = {};
+          if (was_capturing) {
+            if (rec_stream != nullptr) {
+              SDL_DestroyAudioStream(rec_stream);
+              rec_stream = nullptr;
+            }
+            was_capturing = false;
+            notify_duck(false);
+            input_level_.store(0.0f, std::memory_order_relaxed);
+            const uint32_t ts_ms = static_cast<uint32_t>(
+              std::chrono::duration_cast<std::chrono::milliseconds>(now - stream_epoch).count()
+            );
+            const auto eou_payload = build_mic_audio_frame(kMicFlagDtxSilence | kMicFlagEndOfUtterance, seq++, ts_ms, {});
+            const auto eou_ws = encode_client_ws_frame(0x2, eou_payload, random_mask_key());
+            if (!tls_write_all(conn, eou_ws, stop_requested_)) {
+              session_alive = false;
+            }
             status_dirty = true;
-          } else {
-            std::fprintf(stderr, "[mic] SDL_OpenAudioDeviceStream(recording) failed: %s\n", SDL_GetError());
-            std::fflush(stderr);
           }
-        } else if (!should_capture && was_capturing) {
-          if (rec_stream != nullptr) {
-            SDL_DestroyAudioStream(rec_stream);
-            rec_stream = nullptr;
-          }
-          was_capturing = false;
-          notify_duck(false);
-          input_level_.store(0.0f, std::memory_order_relaxed);
-          const uint32_t ts_ms = static_cast<uint32_t>(
-            std::chrono::duration_cast<std::chrono::milliseconds>(now - stream_epoch).count()
-          );
-          const auto eou_payload = build_mic_audio_frame(kMicFlagDtxSilence | kMicFlagEndOfUtterance, seq++, ts_ms, {});
-          const auto eou_ws = encode_client_ws_frame(0x2, eou_payload, random_mask_key());
-          if (!tls_write_all(conn, eou_ws, stop_requested_)) {
-            session_alive = false;
-          }
-          status_dirty = true;
         }
 
         if (session_alive && (!sent_initial_state || status_dirty || current_mode != last_sent_mode)) {

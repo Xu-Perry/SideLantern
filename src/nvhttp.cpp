@@ -2860,6 +2860,10 @@ namespace nvhttp {
           mic_relay::write_http_error_and_close(std::move(socket), 404, "Not Found", R"({"error":"not_found"})");
           return;
         }
+        if (req->method != "GET") {
+          mic_relay::write_http_error_and_close(std::move(socket), 405, "Method Not Allowed", R"({"error":"method_not_allowed"})");
+          return;
+        }
         const auto client = authenticated_request_client(server, *req);
         if (!client) {
           mic_relay::write_http_error_and_close(std::move(socket), 401, "Unauthorized", R"({"error":"device_not_paired"})");

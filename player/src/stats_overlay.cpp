@@ -372,6 +372,20 @@ namespace sidelantern::player {
         fg_g = 214;
         fg_b = 120;
         break;
+      case MicUiState::Error:
+        label = "MIC ERR";
+        bg_r = 68;
+        bg_g = 18;
+        bg_b = 18;
+        bg_a = 216;
+        border_r = 248;
+        border_g = 96;
+        border_b = 96;
+        border_a = 195;
+        fg_r = 255;
+        fg_g = 186;
+        fg_b = 186;
+        break;
       case MicUiState::DemandedActive:
         label = status.first_auto_banner ? "MIC LIVE (CTRL+ALT+SHIFT+M)" : "MIC LIVE";
         bg_r = 14;
@@ -415,10 +429,12 @@ namespace sidelantern::player {
     const int margin = 12 * scale;
     const int pad_x = 8 * scale;
     const int pad_y = 5 * scale;
+    const int dot_size = 4 * scale;
+    const int dot_w = status.capturing ? (dot_size + 4 * scale) : 0;
     const int meter_bars = status.capturing ? 5 : 0;
     const int meter_w = meter_bars > 0 ? (meter_bars * 3 + (meter_bars - 1) * 2 + 6) * scale : 0;
     const int text_w = static_cast<int>(label.size()) * GLYPH_ADV * scale;
-    const int pill_w = std::min(text_w + meter_w + pad_x * 2, std::max(0, output_w - margin * 2));
+    const int pill_w = std::min(dot_w + text_w + meter_w + pad_x * 2, std::max(0, output_w - margin * 2));
     const int pill_h = GLYPH_H * scale + pad_y * 2;
     if (pill_w <= 0 || pill_h <= 0) {
       return SDL_FRect {0.0f, 0.0f, 0.0f, 0.0f};
@@ -440,7 +456,6 @@ namespace sidelantern::player {
     SDL_SetRenderDrawColor(renderer, border_r, border_g, border_b, border_a);
     SDL_RenderRect(renderer, &pill);
 
-    const int dot_size = 4 * scale;
     const int dot_y = margin + (pill_h - dot_size) / 2;
     if (status.capturing) {
       SDL_SetRenderDrawColor(renderer, 74, 232, 138, 245);
@@ -448,9 +463,9 @@ namespace sidelantern::player {
       SDL_RenderFillRect(renderer, &dot);
     }
 
-    const int text_x = static_cast<int>(pill.x) + pad_x + (status.capturing ? 0 : 0);
+    const int text_x = static_cast<int>(pill.x) + pad_x + dot_w;
     SDL_SetRenderDrawColor(renderer, fg_r, fg_g, fg_b, fg_a);
-    draw_text(renderer, text_x + (status.capturing ? 0 : 0), margin + pad_y, scale, label);
+    draw_text(renderer, text_x, margin + pad_y, scale, label);
 
     if (meter_bars > 0) {
       const int meter_x = text_x + text_w + 6 * scale;

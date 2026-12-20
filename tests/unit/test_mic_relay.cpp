@@ -225,6 +225,10 @@ namespace {
       boost::asio::write(stream_, boost::asio::buffer(wire));
     }
 
+    void send_raw(std::string_view raw_bytes) {
+      boost::asio::write(stream_, boost::asio::buffer(raw_bytes));
+    }
+
     mic_relay::ws_message_t read_next_ws_message() {
       while (pending_.empty()) {
         std::array<char, 4096> buf {};
@@ -286,9 +290,14 @@ TEST(VirtualMicRingBufferTest, PushPopWraparoundFlushAndUnderrun) {
   EXPECT_EQ(ring.push(in2.data(), in2.size()), 12U);
   EXPECT_EQ(ring.stats().overrun_count, 2U);
 
-  // Flush discards previously pushed frames, keeping subsequent writes intact.
+  // Flush discards previously pushed frames; consumer's next cycle observes the flush
+  // and releases capacity before subsequent writes proceed.
   ring.flush();
   EXPECT_EQ(ring.stats().buffered_frames, 0U);
+  std::array<float, 1> flush_cycle {};
+  EXPECT_EQ(ring.pop(flush_cycle.data(), flush_cycle.size()), 0U);
+  EXPECT_FLOAT_EQ(flush_cycle[0], 0.0f);
+
   std::array<float, 3> in3 {42.0f, 43.0f, 44.0f};
   EXPECT_EQ(ring.push(in3.data(), in3.size()), 3U);
 
@@ -298,7 +307,31 @@ TEST(VirtualMicRingBufferTest, PushPopWraparoundFlushAndUnderrun) {
   EXPECT_FLOAT_EQ(out2[2], 44.0f);
   EXPECT_FLOAT_EQ(out2[3], 0.0f);
   EXPECT_FLOAT_EQ(out2[4], 0.0f);
-  EXPECT_EQ(ring.stats().underrun_count, 1U);
+  EXPECT_EQ(ring.stats().underrun_count, 2U);
+}
+
+TEST(VirtualMicRingBufferTest, FlushPreservesUnpoppedConsumerCapacity) {
+  platf::macos::virtual_mic_proto::spsc_audio_ring_t<16> ring;
+
+  std::array<float, 12> batch1 {};
+  batch1.fill(1.0f);
+  EXPECT_EQ(ring.push(batch1.data(), batch1.size()), 12U);
+
+  // Flush advances only flush_target_pos_; read_pos_ remains 0 until consumer pop() observes it.
+  // Pushing 6 more frames must therefore accept only the 4 genuinely free slots (12..15)
+  // rather than wrapping over slots 0..11 while pop() may still be active.
+  ring.flush();
+  std::array<float, 6> batch2 {10.0f, 11.0f, 12.0f, 13.0f, 14.0f, 15.0f};
+  EXPECT_EQ(ring.push(batch2.data(), batch2.size()), 4U);
+  EXPECT_EQ(ring.stats().overrun_count, 2U);
+
+  std::array<float, 2> out {};
+  EXPECT_EQ(ring.pop(out.data(), out.size()), 2U);
+  EXPECT_FLOAT_EQ(out[0], 10.0f);
+  EXPECT_FLOAT_EQ(out[1], 11.0f);
+
+  std::array<float, 6> batch3 {20.0f, 21.0f, 22.0f, 23.0f, 24.0f, 25.0f};
+  EXPECT_EQ(ring.push(batch3.data(), batch3.size()), 6U);
 }
 
 TEST(MicRelayProtocolTest, WebSocketAcceptAndHeaderValidation) {
@@ -686,4 +719,135 @@ TEST_F(MicRelayHttpsTest, EnforcesAuthOrderAndStreamsOpusOverWssUpgrade) {
 
   mic_svc->on_stream_stopped();
   wss.close();
+}
+
+TEST_F(MicRelayHttpsTest, RejectsNonGetAndIsolatesReplacedAndFloodedSessions) {
+  const auto server_creds = crypto::gen_creds("SideLantern Hardening Host", 2048);
+  const auto paired_creds = test_utils::certificates::generate_ca_credentials("Paired Hardening Client");
+  const auto paired_id = nvhttp::test_support::add_client("paired-hardening", paired_creds.x509, true);
+  ASSERT_FALSE(paired_id.empty());
+
+  const auto dir = fs::path {SUNSHINE_TEST_BIN_DIR} / "mic_relay_hardening_certs";
+  ASSERT_TRUE(fs::create_directories(dir) || fs::is_directory(dir));
+  auto cleanup_dir = util::fail_guard([&] {
+    std::error_code ec;
+    fs::remove_all(dir, ec);
+  });
+  std::ofstream {dir / "host.cert"} << server_creds.x509;
+  std::ofstream {dir / "host.key"} << server_creds.pkey;
+  std::ofstream {dir / "paired.cert"} << paired_creds.x509;
+  std::ofstream {dir / "paired.key"} << paired_creds.pkey;
+
+  auto sink = std::make_shared<fake_virtual_mic_sink>();
+  auto mic_svc = std::make_shared<mic_relay::service>(sink, true, 30ms);
+
+  std::shared_ptr<SimpleWeb::ScopeRunner> scope;
+  auto server = nvhttp::test_support::make_https_server(
+    (dir / "host.cert").string(),
+    (dir / "host.key").string(),
+    scope,
+    true,
+    {},
+    {},
+    mic_svc
+  );
+  server->io_service = std::make_shared<boost::asio::io_context>();
+  server->config.address = "127.0.0.1";
+  server->config.port = 0;
+  unsigned short port = 0;
+  server->start([&](const unsigned short assigned) {
+    port = assigned;
+  });
+  ASSERT_EQ(server->io_service->poll_one(), 1);
+  ASSERT_NE(port, 0);
+  std::jthread worker {[&] {
+    server->io_service->run();
+  }};
+  auto stop_server = util::fail_guard([&] {
+    mic_svc->close_active_session();
+    server->stop();
+  });
+
+  const auto session = rtsp_stream::test_support::insert_session(paired_id, "paired-hardening", true);
+  auto remove_session = util::fail_guard([&] {
+    rtsp_stream::test_support::remove_session(session);
+  });
+  mic_svc->on_stream_started();
+
+  const SimpleWeb::CaseInsensitiveMultimap ws_headers {
+    {"Upgrade", "websocket"},
+    {"Connection", "Upgrade"},
+    {"Sec-WebSocket-Version", "13"},
+    {"Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ=="},
+  };
+
+  // 1. Non-GET WebSocket upgrade receives 405 Method Not Allowed.
+  {
+    boost::asio::io_context ioc;
+    boost::asio::ssl::context ssl_ctx {boost::asio::ssl::context::tls_client};
+    ssl_ctx.set_verify_mode(boost::asio::ssl::verify_none);
+    ssl_ctx.use_certificate_chain_file((dir / "paired.cert").string());
+    ssl_ctx.use_private_key_file((dir / "paired.key").string(), boost::asio::ssl::context::pem);
+    boost::asio::ssl::stream<boost::asio::ip::tcp::socket> raw {ioc, ssl_ctx};
+    boost::asio::ip::tcp::resolver resolver {ioc};
+    boost::asio::connect(raw.lowest_layer(), resolver.resolve("127.0.0.1", std::to_string(port)));
+    raw.handshake(boost::asio::ssl::stream_base::client);
+    const std::string post_req =
+      "POST /sidelantern/v1/mic HTTP/1.1\r\n"
+      "Host: 127.0.0.1\r\n"
+      "Upgrade: websocket\r\n"
+      "Connection: Upgrade\r\n"
+      "Sec-WebSocket-Version: 13\r\n"
+      "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
+    boost::asio::write(raw, boost::asio::buffer(post_req));
+    std::array<char, 1024> buf {};
+    boost::system::error_code ec;
+    const std::size_t n = raw.read_some(boost::asio::buffer(buf), ec);
+    const std::string resp_hdr {buf.data(), n};
+    EXPECT_NE(resp_hdr.find("405 Method Not Allowed"), std::string::npos) << resp_hdr;
+  }
+
+  // 2. Replaced session A cannot inject Opus frames into replaced service after session B takes over.
+  test_wss_client wss_a {port, (dir / "paired.cert").string(), (dir / "paired.key").string()};
+  const auto hdr_a = wss_a.send_upgrade_and_read_response_headers("/sidelantern/v1/mic", ws_headers);
+  ASSERT_NE(hdr_a.find("101 Switching Protocols"), std::string::npos);
+  EXPECT_EQ(nlohmann::json::parse(wss_a.read_next_ws_message().payload).at("type"), "hello");
+  EXPECT_EQ(nlohmann::json::parse(wss_a.read_next_ws_message().payload).at("type"), "status");
+
+  test_wss_client wss_b {port, (dir / "paired.cert").string(), (dir / "paired.key").string()};
+  const auto hdr_b = wss_b.send_upgrade_and_read_response_headers("/sidelantern/v1/mic", ws_headers);
+  ASSERT_NE(hdr_b.find("101 Switching Protocols"), std::string::npos);
+  EXPECT_EQ(nlohmann::json::parse(wss_b.read_next_ws_message().payload).at("type"), "hello");
+  EXPECT_EQ(nlohmann::json::parse(wss_b.read_next_ws_message().payload).at("type"), "status");
+
+  int err = OPUS_OK;
+  OpusEncoder *enc = opus_encoder_create(mic_relay::SAMPLE_RATE_HZ, mic_relay::CHANNELS, OPUS_APPLICATION_VOIP, &err);
+  ASSERT_EQ(err, OPUS_OK);
+  auto cleanup_enc = util::fail_guard([&] {
+    opus_encoder_destroy(enc);
+  });
+  const auto pcm = make_sine_frame(500.0, 0, 0.5f);
+  const auto stale_frame = mic_relay::build_audio_frame(
+    {mic_relay::PROTOCOL_VERSION, mic_relay::FLAG_VAD_SPEECH, 0, 0},
+    encode_opus_packet(enc, pcm)
+  );
+  wss_a.send_ws_frame(mic_relay::ws_opcode_e::binary, stale_frame);
+  const auto a_close = wss_a.read_next_ws_message();
+  EXPECT_EQ(a_close.opcode, mic_relay::ws_opcode_e::close);
+  EXPECT_EQ(mic_svc->decoded_frames(), 0U);
+  wss_a.close();
+
+  // 3. Bursting > MAX_WS_WRITE_QUEUE pings triggers bounded write-queue cap teardown without unbounded queuing.
+  ASSERT_TRUE(mic_svc->has_active_ws_session());
+  std::string ping_burst;
+  const std::string one_ping = mic_relay::encode_ws_frame(mic_relay::ws_opcode_e::ping, "x", true, 0x11223344U);
+  for (std::size_t i = 0; i < mic_relay::MAX_WS_WRITE_QUEUE + 16; ++i) {
+    ping_burst.append(one_ping);
+  }
+  wss_b.send_raw(ping_burst);
+  for (int i = 0; i < 60 && mic_svc->has_active_ws_session(); ++i) {
+    std::this_thread::sleep_for(20ms);
+  }
+  EXPECT_FALSE(mic_svc->has_active_ws_session());
+  wss_b.close();
 }

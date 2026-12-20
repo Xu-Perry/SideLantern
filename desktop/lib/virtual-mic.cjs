@@ -31,7 +31,11 @@ function resolveBundledDriverPath({
     path.join(repoRoot, 'cmake-build-sidelantern', DRIVER_NAME)
   );
   for (const candidate of candidates) {
-    if (existsSync(candidate)) {
+    if (
+      existsSync(candidate) &&
+      existsSync(path.join(candidate, 'Contents', 'MacOS', 'SideLanternMic')) &&
+      existsSync(path.join(candidate, 'Contents', 'Info.plist'))
+    ) {
       return candidate;
     }
   }
@@ -95,7 +99,7 @@ function createVirtualMicManager({
       `rm -rf ${shellQuote(installPath)}`,
       `ditto ${shellQuote(bundledPath)} ${shellQuote(installPath)}`,
       `chown -R root:wheel ${shellQuote(installPath)}`,
-      `chmod -R 755 ${shellQuote(installPath)}`,
+      `chmod -R a+rX,go-w ${shellQuote(installPath)}`,
       'launchctl kickstart -kp system/com.apple.audio.coreaudiod'
     ].join(' && ');
     await runPrivilegedShell(cmd);

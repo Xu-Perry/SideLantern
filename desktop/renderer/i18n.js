@@ -361,7 +361,7 @@
     virtualMicInstalled: ['Installed', '已安装'],
     virtualMicNotInstalled: ['Not Installed', '未安装'],
     virtualMicBundleMissing: ['Driver bundle missing', '缺少驱动包'],
-    virtualMicHelp: ['macOS input-only virtual microphone driver for forwarding client voice to host apps (e.g. Orca). Host apps still need macOS System Settings → Privacy & Security → Microphone permission on first use.', 'macOS 纯输入虚拟麦克风驱动，用于将客户端人声注入本机应用（如 Orca）。宿主应用首次录音时仍需在“系统设置 → 隐私与安全性 → 麦克风”中授权。'],
+    virtualMicHelp: ['macOS input-only virtual microphone driver for forwarding client voice to host apps (e.g. Orca). Host apps still need macOS System Settings → Privacy & Security → Microphone permission on first use.', 'macOS 纯输入虚拟麦克风驱动，用于将客户端人声注入本机应用（如 Orca）。本机应用首次录音时仍需在“系统设置 → 隐私与安全性 → 麦克风”中授权。'],
     virtualMicInstall: ['Install Virtual Mic', '安装虚拟麦克风'],
     virtualMicUninstall: ['Uninstall Virtual Mic', '卸载虚拟麦克风'],
     virtualMicInstalling: ['Installing…', '正在安装…'],

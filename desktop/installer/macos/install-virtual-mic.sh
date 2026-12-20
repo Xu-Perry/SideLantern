@@ -16,14 +16,17 @@ else
   exit 1
 fi
 
-[[ -d "$DRIVER_SRC" ]] || { echo "Driver bundle not found: $DRIVER_SRC" >&2; exit 1; }
+[[ -d "$DRIVER_SRC" && -f "$DRIVER_SRC/Contents/MacOS/SideLanternMic" && -f "$DRIVER_SRC/Contents/Info.plist" ]] || {
+  echo "Driver bundle incomplete or not found: $DRIVER_SRC" >&2
+  exit 1
+}
 
 DEST="$HAL_DIR/$DRIVER_NAME"
 sudo mkdir -p "$HAL_DIR"
 sudo rm -rf "$DEST"
 sudo ditto "$DRIVER_SRC" "$DEST"
 sudo chown -R root:wheel "$DEST"
-sudo chmod -R 755 "$DEST"
+sudo chmod -R a+rX,go-w "$DEST"
 sudo launchctl kickstart -kp system/com.apple.audio.coreaudiod
 
 echo "Installed $DRIVER_NAME to $DEST and restarted coreaudiod."

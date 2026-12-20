@@ -36,6 +36,7 @@ namespace {
     AudioServerPlugInHostRef host {nullptr};
     std::atomic<ULONG> ref_count {1};
     std::mutex io_mutex;
+    std::mutex producer_mutex;  ///< Serializes CoreAudio property producers without touching real-time DoIOOperation.
     std::uint32_t io_client_count {0};
     std::atomic<bool> is_running {false};
     std::atomic<std::uint64_t> anchor_host_time {0};
@@ -254,9 +255,10 @@ namespace {
         case kAudioDevicePropertyDeviceCanBeDefaultSystemDevice:
         case kAudioDevicePropertyLatency:
         case kAudioDevicePropertySafetyOffset:
+          return true;
         case kAudioDevicePropertyPreferredChannelsForStereo:
         case kAudioDevicePropertyPreferredChannelLayout:
-          return true;
+          return inAddress->mScope == kAudioObjectPropertyScopeInput;
         case proto::PROP_PUSH_FRAMES:
         case proto::PROP_RESET_BUFFER:
         case proto::PROP_STATS:
@@ -877,12 +879,14 @@ namespace {
       }
       if (frame_count > 0) {
         const auto *samples = reinterpret_cast<const float *>(CFDataGetBytePtr(cf_data));
+        std::lock_guard lock {state().producer_mutex};
         state().ring.push(samples, frame_count);
       }
       return kAudioHardwareNoError;
     }
 
     if (inAddress->mSelector == proto::PROP_RESET_BUFFER) {
+      std::lock_guard lock {state().producer_mutex};
       state().ring.flush();
       return kAudioHardwareNoError;
     }
@@ -896,26 +900,16 @@ namespace {
     }
 
     auto &st = state();
-    bool notify_running = false;
     {
       std::lock_guard lock {st.io_mutex};
       if (st.io_client_count == 0) {
         st.anchor_host_time.store(mach_absolute_time(), std::memory_order_release);
         st.clock_seed.fetch_add(1, std::memory_order_relaxed);
         st.is_running.store(true, std::memory_order_release);
-        notify_running = true;
       }
       ++st.io_client_count;
     }
 
-    if (notify_running && st.host) {
-      const AudioObjectPropertyAddress addr {
-        kAudioDevicePropertyDeviceIsRunning,
-        kAudioObjectPropertyScopeGlobal,
-        kAudioObjectPropertyElementMain
-      };
-      st.host->PropertiesChanged(st.host, kObjectID_Device, 1, &addr);
-    }
     return kAudioHardwareNoError;
   }
 
@@ -925,26 +919,16 @@ namespace {
     }
 
     auto &st = state();
-    bool notify_stopped = false;
     {
       std::lock_guard lock {st.io_mutex};
       if (st.io_client_count > 0) {
         --st.io_client_count;
         if (st.io_client_count == 0) {
           st.is_running.store(false, std::memory_order_release);
-          notify_stopped = true;
         }
       }
     }
 
-    if (notify_stopped && st.host) {
-      const AudioObjectPropertyAddress addr {
-        kAudioDevicePropertyDeviceIsRunning,
-        kAudioObjectPropertyScopeGlobal,
-        kAudioObjectPropertyElementMain
-      };
-      st.host->PropertiesChanged(st.host, kObjectID_Device, 1, &addr);
-    }
     return kAudioHardwareNoError;
   }
 

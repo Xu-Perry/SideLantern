@@ -25,6 +25,7 @@
 #include <boost/asio/buffer.hpp>
 #include <boost/asio/ip/tcp.hpp>
 #include <boost/asio/post.hpp>
+#include <boost/asio/steady_timer.hpp>
 #include <boost/asio/strand.hpp>
 #include <boost/asio/write.hpp>
 #include <nlohmann/json.hpp>
@@ -559,6 +560,7 @@ namespace mic_relay {
         owner_(std::move(owner)),
         socket_(std::move(socket)),
         strand_(boost::asio::make_strand(socket_->get_executor())),
+        close_timer_(socket_->get_executor()),
         client_uuid_(std::move(client_uuid)) {
     }
 
@@ -589,12 +591,12 @@ namespace mic_relay {
           "\r\n"
           "Cache-Control: no-store\r\n\r\n";
 
-        self->write_queue_.push_back(std::move(handshake_resp));
-        self->write_queue_.push_back(encode_ws_frame(ws_opcode_e::text, hello_json));
+        self->enqueue_frame_locked(std::move(handshake_resp));
+        self->enqueue_frame_locked(encode_ws_frame(ws_opcode_e::text, hello_json));
         if (initial_demand_json) {
-          self->write_queue_.push_back(encode_ws_frame(ws_opcode_e::text, *initial_demand_json));
+          self->enqueue_frame_locked(encode_ws_frame(ws_opcode_e::text, *initial_demand_json));
         }
-        self->write_queue_.push_back(encode_ws_frame(ws_opcode_e::text, initial_status_json));
+        self->enqueue_frame_locked(encode_ws_frame(ws_opcode_e::text, initial_status_json));
         self->flush_write_locked();
         self->do_read_locked();
       });
@@ -606,8 +608,9 @@ namespace mic_relay {
         if (self->closed_ || self->close_requested_ || !self->socket_) {
           return;
         }
-        self->write_queue_.push_back(std::move(frame));
-        self->flush_write_locked();
+        if (self->enqueue_frame_locked(std::move(frame))) {
+          self->flush_write_locked();
+        }
       });
     }
 
@@ -615,19 +618,14 @@ namespace mic_relay {
       auto self = shared_from_this();
       auto close_frame = encode_ws_frame(ws_opcode_e::close, build_close_payload(code, reason));
       boost::asio::post(strand_, [self, close_frame = std::move(close_frame)]() mutable {
-        if (self->closed_ || !self->socket_) {
-          return;
-        }
-        self->close_requested_ = true;
-        self->write_queue_.push_back(std::move(close_frame));
-        self->flush_write_locked();
+        self->initiate_close_locked(std::move(close_frame));
       });
     }
 
     void force_close() {
       auto self = shared_from_this();
       boost::asio::post(strand_, [self]() {
-        self->close_socket_immediately();
+        self->finish_session_locked();
       });
     }
 
@@ -646,7 +644,12 @@ namespace mic_relay {
     }
 
     void on_read_locked(const boost::system::error_code &ec, std::size_t bytes) {
-      if (closed_) {
+      if (closed_ || close_requested_) {
+        return;
+      }
+      const auto owner = owner_.lock();
+      if (!owner || !owner->is_active_session(this)) {
+        finish_session_locked();
         return;
       }
       if (ec) {
@@ -657,21 +660,22 @@ namespace mic_relay {
       std::vector<ws_message_t> messages;
       std::uint16_t protocol_error = 1000;
       if (!parser_.feed(std::string_view {read_buf_.data(), bytes}, messages, protocol_error)) {
-        close_requested_ = true;
-        write_queue_.push_back(encode_ws_frame(ws_opcode_e::close, build_close_payload(protocol_error, "protocol_error")));
-        flush_write_locked();
+        initiate_close_locked(encode_ws_frame(ws_opcode_e::close, build_close_payload(protocol_error, "protocol_error")));
         return;
       }
 
       for (const auto &msg : messages) {
+        if (closed_ || close_requested_ || !owner->is_active_session(this)) {
+          return;
+        }
         if (msg.opcode == ws_opcode_e::close) {
-          close_requested_ = true;
-          write_queue_.push_back(encode_ws_frame(ws_opcode_e::close, build_close_payload(1000, "closed")));
-          flush_write_locked();
+          initiate_close_locked(encode_ws_frame(ws_opcode_e::close, build_close_payload(1000, "closed")));
           return;
         }
         if (msg.opcode == ws_opcode_e::ping) {
-          write_queue_.push_back(encode_ws_frame(ws_opcode_e::pong, msg.payload));
+          if (!enqueue_frame_locked(encode_ws_frame(ws_opcode_e::pong, msg.payload))) {
+            return;
+          }
           flush_write_locked();
           continue;
         }
@@ -679,20 +683,18 @@ namespace mic_relay {
           continue;
         }
         if (msg.opcode == ws_opcode_e::text) {
-          handle_text_message_locked(msg.payload);
+          handle_text_message_locked(*owner, msg.payload);
           continue;
         }
         if (msg.opcode == ws_opcode_e::binary) {
-          if (const auto owner = owner_.lock()) {
-            owner->process_binary_audio_frame(msg.payload);
-          }
+          owner->process_binary_audio_frame(msg.payload);
         }
       }
 
       do_read_locked();
     }
 
-    void handle_text_message_locked(std::string_view text) {
+    void handle_text_message_locked(service &owner, std::string_view text) {
       try {
         const auto json = nlohmann::json::parse(text);
         if (!json.is_object()) {
@@ -704,14 +706,13 @@ namespace mic_relay {
             {"type", "pong"},
             {"ts", json.value("ts", std::int64_t {0})}
           };
-          write_queue_.push_back(encode_ws_frame(ws_opcode_e::text, pong.dump()));
-          flush_write_locked();
+          if (enqueue_frame_locked(encode_ws_frame(ws_opcode_e::text, pong.dump()))) {
+            flush_write_locked();
+          }
         } else if (type == "mic_state") {
           const bool capturing = json.value("capturing", false);
-          if (!capturing) {
-            if (const auto owner = owner_.lock()) {
-              owner->reset_decoder_state();
-            }
+          if (!capturing && owner.is_active_session(this)) {
+            owner.reset_decoder_state();
           }
           BOOST_LOG(debug) << "mic_relay: client " << client_uuid_ << " mic_state capturing=" << capturing;
         }
@@ -720,16 +721,57 @@ namespace mic_relay {
       }
     }
 
+    bool enqueue_frame_locked(std::string frame) {
+      if (closed_ || !socket_) {
+        return false;
+      }
+      if (write_queue_.size() >= MAX_WS_WRITE_QUEUE) {
+        BOOST_LOG(warning) << "mic_relay: write queue exceeded " << MAX_WS_WRITE_QUEUE
+                           << " frames for client " << client_uuid_ << ", closing session";
+        finish_session_locked();
+        return false;
+      }
+      write_queue_.push_back(std::make_shared<const std::string>(std::move(frame)));
+      return true;
+    }
+
+    void initiate_close_locked(std::string close_frame) {
+      if (closed_ || !socket_) {
+        return;
+      }
+      if (!close_requested_) {
+        close_requested_ = true;
+        arm_close_timer_locked();
+      }
+      if (enqueue_frame_locked(std::move(close_frame))) {
+        flush_write_locked();
+      }
+    }
+
+    void arm_close_timer_locked() {
+      auto self = shared_from_this();
+      close_timer_.expires_after(CLOSE_TIMEOUT);
+      close_timer_.async_wait(
+        boost::asio::bind_executor(strand_, [self](const boost::system::error_code &ec) {
+          if (!ec && !self->closed_) {
+            self->finish_session_locked();
+          }
+        })
+      );
+    }
+
     void flush_write_locked() {
       if (write_in_progress_ || write_queue_.empty() || closed_ || !socket_) {
         return;
       }
+      auto payload = std::move(write_queue_.front());
+      write_queue_.pop_front();
       write_in_progress_ = true;
       auto self = shared_from_this();
       boost::asio::async_write(
         *socket_,
-        boost::asio::buffer(write_queue_.front()),
-        boost::asio::bind_executor(strand_, [self](const boost::system::error_code &ec, std::size_t) {
+        boost::asio::buffer(*payload),
+        boost::asio::bind_executor(strand_, [self, payload](const boost::system::error_code &ec, std::size_t) {
           self->on_write_locked(ec);
         })
       );
@@ -745,9 +787,6 @@ namespace mic_relay {
         return;
       }
       if (!write_queue_.empty()) {
-        write_queue_.pop_front();
-      }
-      if (!write_queue_.empty()) {
         flush_write_locked();
         return;
       }
@@ -759,8 +798,9 @@ namespace mic_relay {
     void close_socket_immediately() {
       closed_ = true;
       write_queue_.clear();
+      close_timer_.cancel();
+      boost::system::error_code ec;
       if (socket_) {
-        boost::system::error_code ec;
         socket_->lowest_layer().cancel(ec);
         socket_->lowest_layer().close(ec);
       }
@@ -782,10 +822,11 @@ namespace mic_relay {
     std::weak_ptr<service> owner_;
     std::unique_ptr<nvhttp::SunshineHTTPS> socket_;
     boost::asio::strand<boost::asio::any_io_executor> strand_;
+    boost::asio::steady_timer close_timer_;
     std::string client_uuid_;
     ws_frame_parser parser_ {true};
     std::array<char, 8192> read_buf_ {};
-    std::deque<std::string> write_queue_;
+    std::deque<std::shared_ptr<const std::string>> write_queue_;
     bool write_in_progress_ {false};
     bool close_requested_ {false};
     bool closed_ {false};
@@ -800,9 +841,24 @@ namespace mic_relay {
       enabled_(initial_enabled),
       demand_debounce_(demand_debounce),
       decoder_(std::make_unique<decoder_state_t>()) {
+    if (demand_debounce_.count() > 0) {
+      demand_timer_thread_ = std::thread([this]() {
+        demand_timer_loop();
+      });
+    }
   }
 
   service::~service() {
+    {
+      std::lock_guard lock {state_mutex_};
+      demand_timer_stop_ = true;
+      demand_timer_armed_ = false;
+      ++demand_generation_;
+    }
+    demand_timer_cv_.notify_all();
+    if (demand_timer_thread_.joinable()) {
+      demand_timer_thread_.join();
+    }
     sink_->set_demand_callback({});
     close_active_session(1001, "host_shutdown");
     if (routing_active_.exchange(false)) {
@@ -826,8 +882,10 @@ namespace mic_relay {
         std::lock_guard lock {state_mutex_};
         raw_demand_ = false;
         published_demand_ = false;
+        demand_timer_armed_ = false;
         ++demand_generation_;
       }
+      demand_timer_cv_.notify_one();
       reset_decoder_state();
     } else if (stream_active_.load(std::memory_order_acquire) && !routing_active_.exchange(true)) {
       std::weak_ptr<service> weak_self = shared_from_this();
@@ -881,8 +939,10 @@ namespace mic_relay {
       std::lock_guard lock {state_mutex_};
       raw_demand_ = false;
       published_demand_ = false;
+      demand_timer_armed_ = false;
       ++demand_generation_;
     }
+    demand_timer_cv_.notify_one();
     reset_decoder_state();
   }
 
@@ -977,59 +1037,87 @@ namespace mic_relay {
     }
 
     std::shared_ptr<session_impl> session_to_notify;
-    std::uint64_t timer_generation = 0;
-    std::chrono::milliseconds debounce {0};
+    bool arm_debounce = false;
     {
       std::lock_guard lock {state_mutex_};
       raw_demand_ = active;
       ++demand_generation_;
-      timer_generation = demand_generation_;
 
       if (active) {
+        demand_timer_armed_ = false;
         if (!published_demand_) {
           published_demand_ = true;
           session_to_notify = active_session_;
         }
       } else {
         if (!published_demand_) {
+          demand_timer_armed_ = false;
           return;
         }
         if (demand_debounce_.count() <= 0) {
+          demand_timer_armed_ = false;
           published_demand_ = false;
           session_to_notify = active_session_;
         } else {
-          debounce = demand_debounce_;
+          demand_timer_armed_ = true;
+          demand_timer_deadline_ = clock_t::now() + demand_debounce_;
+          demand_timer_gen_ = demand_generation_;
+          arm_debounce = true;
         }
       }
     }
 
-    if (session_to_notify) {
-      session_to_notify->send_text(make_demand_json(active));
+    if (arm_debounce) {
+      demand_timer_cv_.notify_one();
       return;
     }
-
-    if (!active && debounce.count() > 0) {
-      std::weak_ptr<service> weak_self = shared_from_this();
-      std::thread([weak_self, timer_generation, debounce]() {
-        std::this_thread::sleep_for(debounce);
-        const auto self = weak_self.lock();
-        if (!self) {
-          return;
-        }
-        std::shared_ptr<session_impl> notify;
-        {
-          std::lock_guard lock {self->state_mutex_};
-          if (self->demand_generation_ != timer_generation || self->raw_demand_ || !self->published_demand_) {
-            return;
-          }
-          self->published_demand_ = false;
-          notify = self->active_session_;
-        }
-        if (notify) {
-          notify->send_text(make_demand_json(false));
-        }
-      }).detach();
+    if (session_to_notify) {
+      session_to_notify->send_text(make_demand_json(active));
     }
+  }
+
+  void service::demand_timer_loop() {
+    std::unique_lock lock {state_mutex_};
+    while (!demand_timer_stop_) {
+      if (!demand_timer_armed_) {
+        demand_timer_cv_.wait(lock, [this]() {
+          return demand_timer_stop_ || demand_timer_armed_;
+        });
+        continue;
+      }
+
+      const auto deadline = demand_timer_deadline_;
+      const auto gen = demand_timer_gen_;
+      demand_timer_cv_.wait_until(lock, deadline, [this, gen]() {
+        return demand_timer_stop_ || !demand_timer_armed_ || demand_timer_gen_ != gen;
+      });
+      if (demand_timer_stop_) {
+        break;
+      }
+      if (!demand_timer_armed_ || demand_timer_gen_ != gen) {
+        continue;
+      }
+      if (clock_t::now() < deadline) {
+        continue;
+      }
+
+      demand_timer_armed_ = false;
+      std::shared_ptr<session_impl> notify;
+      if (demand_generation_ == gen && !raw_demand_ && published_demand_) {
+        published_demand_ = false;
+        notify = active_session_;
+      }
+      if (notify) {
+        lock.unlock();
+        notify->send_text(make_demand_json(false));
+        lock.lock();
+      }
+    }
+  }
+
+  bool service::is_active_session(const session_impl *candidate) const {
+    std::lock_guard lock {state_mutex_};
+    return active_session_.get() == candidate;
   }
 
   void service::send_text_to_active_session(std::string json_text) {

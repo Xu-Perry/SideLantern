@@ -47,7 +47,8 @@ namespace sidelantern::player {
     Idle,  ///< Connected and ready; waiting for host demand or manual trigger.
     DemandedActive,  ///< Actively capturing due to host application `mic_demand`.
     ManualActive,  ///< Actively capturing due to manual user toggle.
-    Muted  ///< User muted local microphone despite active demand or manual toggle.
+    Muted,  ///< User muted local microphone despite active demand or manual toggle.
+    Error  ///< Local microphone capture device failed to open.
   };
 
   /**
@@ -138,6 +139,16 @@ namespace sidelantern::player {
     void set_muted(bool muted);
 
     /**
+     * @brief Record whether opening the local microphone capture device failed.
+     *
+     * Prevents false-positive `DemandedActive` / `ManualActive` HUD states and ducking when
+     * `SDL_OpenAudioDeviceStream` fails.
+     *
+     * @param failed True when local capture initialization failed; false once capture runs or stops.
+     */
+    void set_capture_error(bool failed);
+
+    /**
      * @brief Apply a host `mic_demand` update at timestamp `now`.
      *
      * @param active True when a host app started capturing; false when capture stopped.
@@ -168,6 +179,7 @@ namespace sidelantern::player {
     MicMode mode_ = MicMode::Auto;
     bool muted_ = false;
     bool manual_active_ = false;
+    bool capture_error_ = false;
     bool host_demanded_ = false;
     bool hold_active_ = false;
     clock_t::time_point hold_until_ {};

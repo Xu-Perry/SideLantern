@@ -20,7 +20,9 @@ test('createVirtualMicManager reports non-macOS platforms as unsupported', async
 
 test('createVirtualMicManager detects bundle, installs via osascript, and uninstalls cleanly', async () => {
   const existing = new Set([
-    '/Applications/SideLantern.app/Contents/Resources/drivers/SideLanternMic.driver'
+    '/Applications/SideLantern.app/Contents/Resources/drivers/SideLanternMic.driver',
+    '/Applications/SideLantern.app/Contents/Resources/drivers/SideLanternMic.driver/Contents/MacOS/SideLanternMic',
+    '/Applications/SideLantern.app/Contents/Resources/drivers/SideLanternMic.driver/Contents/Info.plist'
   ]);
   const calls = [];
   const manager = createVirtualMicManager({
@@ -49,6 +51,7 @@ test('createVirtualMicManager detects bundle, installs via osascript, and uninst
   assert.equal(calls.length, 1);
   assert.equal(calls[0].cmd, '/usr/bin/osascript');
   assert.match(calls[0].args[1], /ditto .*SideLanternMic\.driver/);
+  assert.match(calls[0].args[1], /chmod -R a\+rX,go-w /);
   assert.match(calls[0].args[1], /launchctl kickstart -kp system\/com\.apple\.audio\.coreaudiod/);
   assert.match(calls[0].args[1], /with administrator privileges/);
 
@@ -58,11 +61,27 @@ test('createVirtualMicManager detects bundle, installs via osascript, and uninst
   assert.match(calls[1].args[1], /rm -rf .*SideLanternMic\.driver/);
 });
 
+test('createVirtualMicManager rejects incomplete driver bundle', async () => {
+  const manager = createVirtualMicManager({
+    platform: 'darwin',
+    resourcesPath: '/Applications/SideLantern.app/Contents/Resources',
+    existsSync: (target) =>
+      target.endsWith('SideLanternMic.driver') ||
+      target.endsWith(path.join('Contents', 'MacOS', 'SideLanternMic'))
+  });
+  const status = manager.getStatus();
+  assert.equal(status.bundled, false);
+  await assert.rejects(manager.install(), /未找到内置的 SideLanternMic\.driver/);
+});
+
 test('createVirtualMicManager surfaces user cancel clearly', async () => {
   const manager = createVirtualMicManager({
     platform: 'darwin',
     resourcesPath: '/Applications/SideLantern.app/Contents/Resources',
-    existsSync: (target) => target.endsWith('SideLanternMic.driver'),
+    existsSync: (target) =>
+      target.endsWith('SideLanternMic.driver') ||
+      target.endsWith(path.join('Contents', 'MacOS', 'SideLanternMic')) ||
+      target.endsWith(path.join('Contents', 'Info.plist')),
     runExec: async () => {
       const err = new Error('User canceled.');
       err.stderr = 'execution error: User canceled. (-128)';
