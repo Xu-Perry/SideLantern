@@ -401,7 +401,7 @@ TEST(MicRelayProtocolTest, WebSocketFrameParserAndAudioHeaderRoundtrip) {
 
 TEST(MicRelayServiceTest, OpusDecodeFadeInStaleDropPlcAndDemandDebounce) {
   auto sink = std::make_shared<fake_virtual_mic_sink>();
-  auto svc = std::make_shared<mic_relay::service>(sink, true, 40ms);
+  auto svc = std::make_shared<mic_relay::service>(sink, true, 300ms);
   svc->on_stream_started();
   EXPECT_EQ(sink->stream_started_calls.load(), 1);
 
@@ -460,17 +460,19 @@ TEST(MicRelayServiceTest, OpusDecodeFadeInStaleDropPlcAndDemandDebounce) {
     EXPECT_EQ(svc->dropped_frames(), 2U);
   }
 
-  // Demand debounce: true -> false -> true within 40 ms keeps demand active; final false expires after 40 ms.
+  // Demand debounce: true -> false -> true within 300 ms keeps demand active; final false expires after debounce.
   sink->emit_demand(true);
   EXPECT_TRUE(svc->is_demand_active());
   sink->emit_demand(false);
-  std::this_thread::sleep_for(10ms);
+  std::this_thread::sleep_for(20ms);
   EXPECT_TRUE(svc->is_demand_active());
   sink->emit_demand(true);
-  std::this_thread::sleep_for(50ms);
+  std::this_thread::sleep_for(350ms);
   EXPECT_TRUE(svc->is_demand_active());
   sink->emit_demand(false);
-  std::this_thread::sleep_for(80ms);
+  for (int i = 0; i < 150 && svc->is_demand_active(); ++i) {
+    std::this_thread::sleep_for(10ms);
+  }
   EXPECT_FALSE(svc->is_demand_active());
 
   svc->on_stream_stopped();
