@@ -1158,11 +1158,17 @@ test('host settings renders and saves encodingQualityPreset and adaptiveStreamin
     },
     async installVirtualMic() {
       installCalls += 1;
-      return { ...base, virtualMic: { supported: true, installed: true, bundled: true } };
+      return {
+        ...base,
+        virtualMic: { supported: true, installed: true, bundled: true, needsReboot: installCalls === 2 }
+      };
     },
     async uninstallVirtualMic() {
       uninstallCalls += 1;
-      return { ...base, virtualMic: { supported: true, installed: false, bundled: true } };
+      return {
+        ...base,
+        virtualMic: { supported: true, installed: false, bundled: true, needsReboot: uninstallCalls === 2 }
+      };
     }
   });
   await nextTurn();
@@ -1180,10 +1186,21 @@ test('host settings renders and saves encodingQualityPreset and adaptiveStreamin
   assert.equal(installCalls, 1);
   assert.match(renderer.element('virtual-mic-badge').textContent, /已安装/);
   assert.match(renderer.element('virtual-mic-action').textContent, /卸载虚拟麦克风/);
+  assert.match(renderer.element('virtual-mic-feedback').textContent, /已安装.*CoreAudio/);
 
   await renderer.element('virtual-mic-action').handlers.get('click')();
   assert.equal(uninstallCalls, 1);
   assert.match(renderer.element('virtual-mic-badge').textContent, /未安装/);
+  assert.match(renderer.element('virtual-mic-feedback').textContent, /已卸载 SideLantern 虚拟麦克风/);
+
+  // Second install/uninstall simulates coreaudiod restart fallback requiring logout/reboot
+  await renderer.element('virtual-mic-action').handlers.get('click')();
+  assert.equal(installCalls, 2);
+  assert.match(renderer.element('virtual-mic-feedback').textContent, /注销或重启 Mac/);
+
+  await renderer.element('virtual-mic-action').handlers.get('click')();
+  assert.equal(uninstallCalls, 2);
+  assert.match(renderer.element('virtual-mic-feedback').textContent, /注销或重启 Mac/);
   assert.match(renderer.element('encoding-quality-preset-note').textContent, /兼顾低延迟/);
   assert.match(renderer.element('source-note').textContent, /串流结束后|下次连接/);
 

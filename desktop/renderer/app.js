@@ -2506,7 +2506,11 @@ byId('virtual-mic-action')?.addEventListener('click', async () => {
     (msg) => setStatusMessage('virtual-mic-feedback', msg, true)
   );
   if (ok) {
-    setStatusMessage('virtual-mic-feedback', t(installed ? 'virtualMicUninstalledFeedback' : 'virtualMicInstalledFeedback'));
+    const needsReboot = Boolean(state?.virtualMic?.needsReboot);
+    const feedbackKey = installed
+      ? (needsReboot ? 'virtualMicUninstalledNeedsRebootFeedback' : 'virtualMicUninstalledFeedback')
+      : (needsReboot ? 'virtualMicInstalledNeedsRebootFeedback' : 'virtualMicInstalledFeedback');
+    setStatusMessage('virtual-mic-feedback', t(feedbackKey));
   }
 });
 async function updatePreferences() {

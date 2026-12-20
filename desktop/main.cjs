@@ -1424,12 +1424,18 @@ function registerIpc() {
     saveApplication: host.saveApplication,
     deleteApplication: host.deleteApplication,
     installVirtualMic: async () => {
-      await virtualMic.install();
+      const result = await virtualMic.install();
+      if (result.needsReboot) {
+        logDesktop(`virtual mic install completed with needsReboot=true (coreAudioRestarted=${result.coreAudioRestarted}, deviceReady=${result.deviceReady})`);
+      }
       publish();
       return state();
     },
     uninstallVirtualMic: async () => {
-      await virtualMic.uninstall();
+      const result = await virtualMic.uninstall();
+      if (result.needsReboot) {
+        logDesktop(`virtual mic uninstall completed with needsReboot=true (coreAudioRestarted=${result.coreAudioRestarted}, deviceReady=${result.deviceReady})`);
+      }
       publish();
       return state();
     },
