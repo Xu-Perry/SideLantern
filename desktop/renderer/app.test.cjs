@@ -31,7 +31,7 @@ function mount(initialState, approvePairing, setPreferences, applicationBridge, 
     return elements.get(id);
   };
   element('stream-form').elements = Object.fromEntries(
-    ['encoder', 'encodingQualityPreset', 'maxBitrateMbps', 'hevc', 'av1', 'audio', 'adaptiveStreaming', 'clipboardSync']
+    ['encoder', 'encodingQualityPreset', 'maxBitrateMbps', 'hevc', 'av1', 'audio', 'adaptiveStreaming', 'clipboardSync', 'micForwarding']
       .map((name) => [name, createElement()])
   );
   element('client-settings-form').elements = {
@@ -46,6 +46,7 @@ function mount(initialState, approvePairing, setPreferences, applicationBridge, 
     displayMode: element('client-display-mode'),
     captureSystemKeys: element('client-capture-keys'),
     clipboardSync: element('client-clipboard-sync'),
+    micMode: element('client-mic-mode'),
     showStatsOverlay: element('client-stats-overlay'),
     mouseMode: element('client-mouse-mode'),
     windowMode: element('client-window-mode'),
@@ -140,6 +141,7 @@ const getState = (overrides = {}) => ({
     displayMode: 'primary',
     captureSystemKeys: false,
     clipboardSync: true,
+    micMode: 'auto',
     mouseMode: 'relative',
     windowMode: 'windowed',
     hostAudio: false
@@ -152,7 +154,8 @@ const getState = (overrides = {}) => ({
     av1: 'auto',
     audio: true,
     adaptiveStreaming: true,
-    clipboardSync: true
+    clipboardSync: true,
+    micForwarding: true
   },
   preferences: { theme: 'system', launchAtLogin: false, language: 'zh-CN' },
   display: { available: false },
@@ -802,6 +805,7 @@ test('dual-role remote devices dashboard supports filtering, adding custom-port 
   cf.displayMode.value = 'extend';
   cf.captureSystemKeys.checked = true;
   cf.clipboardSync.checked = false;
+  cf.micMode.value = 'manual';
   cf.showStatsOverlay.checked = true;
   cf.mouseMode.value = 'absolute';
   cf.windowMode.value = 'fullscreen';
@@ -814,6 +818,7 @@ test('dual-role remote devices dashboard supports filtering, adding custom-port 
   assert.equal(lastCall[1].hdr, true);
   assert.equal(lastCall[1].captureSystemKeys, true);
   assert.equal(lastCall[1].clipboardSync, false);
+  assert.equal(lastCall[1].micMode, 'manual');
   assert.equal(lastCall[1].showStatsOverlay, true);
 });
 
@@ -1138,13 +1143,26 @@ test('host settings renders and saves encodingQualityPreset and adaptiveStreamin
       av1: 'auto',
       audio: true,
       adaptiveStreaming: false,
-      clipboardSync: false
-    }
+      clipboardSync: false,
+      micForwarding: false
+    },
+    platform: 'darwin',
+    virtualMic: { supported: true, installed: false, bundled: true }
   });
+  let installCalls = 0;
+  let uninstallCalls = 0;
   const renderer = mount(base, undefined, undefined, {
     async saveSettings(payload) {
       saved.push({ ...payload });
       return { ...base, settings: { ...base.settings, ...payload } };
+    },
+    async installVirtualMic() {
+      installCalls += 1;
+      return { ...base, virtualMic: { supported: true, installed: true, bundled: true } };
+    },
+    async uninstallVirtualMic() {
+      uninstallCalls += 1;
+      return { ...base, virtualMic: { supported: true, installed: false, bundled: true } };
     }
   });
   await nextTurn();
@@ -1153,6 +1171,19 @@ test('host settings renders and saves encodingQualityPreset and adaptiveStreamin
   assert.equal(fields.encodingQualityPreset.value, 'balanced');
   assert.equal(fields.adaptiveStreaming.checked, false);
   assert.equal(fields.clipboardSync.checked, false);
+  assert.equal(fields.micForwarding.checked, false);
+  assert.equal(renderer.element('virtual-mic-row').hidden, false);
+  assert.match(renderer.element('virtual-mic-badge').textContent, /未安装/);
+  assert.match(renderer.element('virtual-mic-action').textContent, /安装虚拟麦克风/);
+
+  await renderer.element('virtual-mic-action').handlers.get('click')();
+  assert.equal(installCalls, 1);
+  assert.match(renderer.element('virtual-mic-badge').textContent, /已安装/);
+  assert.match(renderer.element('virtual-mic-action').textContent, /卸载虚拟麦克风/);
+
+  await renderer.element('virtual-mic-action').handlers.get('click')();
+  assert.equal(uninstallCalls, 1);
+  assert.match(renderer.element('virtual-mic-badge').textContent, /未安装/);
   assert.match(renderer.element('encoding-quality-preset-note').textContent, /兼顾低延迟/);
   assert.match(renderer.element('source-note').textContent, /串流结束后|下次连接/);
 
@@ -1160,6 +1191,7 @@ test('host settings renders and saves encodingQualityPreset and adaptiveStreamin
   fields.encodingQualityPreset.value = 'high_quality';
   fields.adaptiveStreaming.checked = true;
   fields.clipboardSync.checked = true;
+  fields.micForwarding.checked = true;
   renderer.element('stream-form').handlers.get('change')();
   assert.match(renderer.element('encoding-quality-preset-note').textContent, /低码率公网/);
 
@@ -1169,6 +1201,7 @@ test('host settings renders and saves encodingQualityPreset and adaptiveStreamin
   assert.equal(saved[0].encodingQualityPreset, 'high_quality');
   assert.equal(saved[0].adaptiveStreaming, true);
   assert.equal(saved[0].clipboardSync, true);
+  assert.equal(saved[0].micForwarding, true);
 
   // Switching locale translates preset description to English
   renderer.publish(getState({
@@ -1503,7 +1536,7 @@ test('host pairing UX shows nav badge, Tailscale source, reject action, prompt a
   assert.match(hostSettingsMarkup, /id="host-port-card"[\s\S]*?data-i18n="hostPortTitle"/);
   assert.match(hostSettingsMarkup, /id="host-encoding-card"[\s\S]*?id="stream-form"/);
   assert.doesNotMatch(hostSettingsMarkup, /settings-section-header|hostPortSectionTitle|hostPortSectionIntro|streamingSettingsIntro/);
-  for (const tipKey of ['hostPortTip', 'hostSourceTip', 'encoderTip', 'encodingQualityPresetTip', 'bitrateTip', 'videoFormatTip', 'adaptiveStreamingTip', 'clipboardSyncTip']) {
+  for (const tipKey of ['hostPortTip', 'hostSourceTip', 'encoderTip', 'encodingQualityPresetTip', 'bitrateTip', 'videoFormatTip', 'adaptiveStreamingTip', 'clipboardSyncTip', 'micForwardingTip']) {
     assert.match(hostSettingsMarkup, new RegExp(`data-i18n-tip="${tipKey}"`));
   }
 

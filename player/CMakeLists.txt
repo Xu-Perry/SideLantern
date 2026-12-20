@@ -181,6 +181,7 @@ add_library(sidelantern_player_core STATIC
     src/stats_overlay.cpp
     src/video_decoder.cpp
     src/audio_player.cpp
+    src/mic_forwarder.cpp
     src/player_app.cpp
 )
 
@@ -203,6 +204,7 @@ target_link_libraries(sidelantern_player_core
         ${PLAYER_OPUS_TARGET}
         ${PLAYER_SDL3_TARGET}
         ${PLAYER_JSON_TARGET}
+        OpenSSL::SSL
         OpenSSL::Crypto
         Threads::Threads
 )

@@ -13,6 +13,7 @@ const { prepareProfile, syncProfilePort } = require('./lib/profile.cjs');
 const { ensurePortsAvailable, launchEngine, waitForEngine } = require('./lib/engine.cjs');
 const { createSunshineClient } = require('./lib/sunshine-api.cjs');
 const { createVirtualDisplay } = require('./lib/virtual-display.cjs');
+const { createVirtualMicManager } = require('./lib/virtual-mic.cjs');
 const { createNetworkRouter } = require('./lib/network-router.cjs');
 const { createTailscaleProvider, formatTailscaleHostname } = require('./lib/providers/tailscale-provider.cjs');
 const { createEasyTierProvider, formatEasyTierHostname } = require('./lib/providers/easytier-provider.cjs');
@@ -104,6 +105,10 @@ const dataDir = app.getPath('userData');
 const privateHost = path.join(dataDir, 'host');
 const preferencesFile = path.join(dataDir, 'preferences.json');
 const diagnosticsLog = createDiagnosticsLog({dataDirectory: dataDir});
+const virtualMic = createVirtualMicManager({
+  resourcesPath: installed ? process.resourcesPath : '',
+  repoRoot: path.join(__dirname, '..')
+});
 
 function logDesktop(message) {
   void diagnosticsLog.append('desktop', message);
@@ -511,6 +516,7 @@ function state() {
     macAppPath: getMacAppBundlePath(),
     preferences: {...preferences, pairingPopupEnabled: resolvePairingPopupEnabled(preferences)},
     display,
+    virtualMic: virtualMic.getStatus(),
     remoteAccess: {...ts, displayAddress, providers: networkRouter.getState().providers},
     easytier: {...et, displayAddress: easytierDisplayAddress},
     allowRemoteControl: cs.allowRemoteControl,
@@ -1312,7 +1318,12 @@ function registerIpc() {
           showStatsOverlay: clientSettings.showStatsOverlay,
           mouseMode: clientSettings.mouseMode,
           fullscreen: clientSettings.windowMode === 'fullscreen',
-          title: appTitle ? `${device.name} · ${appTitle}` : device.name
+          title: appTitle ? `${device.name} · ${appTitle}` : device.name,
+          hostHeader: activeEndpoint.hostHeader || '',
+          clientCertPem: identity.certPem,
+          clientKeyPem: identity.keyPem,
+          serverCertPem: activeEndpoint.serverCertPem || '',
+          micMode: clientSettings.micMode || 'auto'
         });
 
         return state();
@@ -1359,6 +1370,9 @@ function registerIpc() {
       }
       if (typeof patch?.clipboardSync === 'boolean') {
         syncClipboardLifecycle(patch.clipboardSync ? '' : 'client_toggle_off');
+      }
+      if (typeof patch?.micMode === 'string' && player.getState().phase !== 'idle') {
+        await player.setMicMode(patch.micMode).catch(() => {});
       }
       return state();
     },
@@ -1409,6 +1423,16 @@ function registerIpc() {
     getApplications: host.getApplications,
     saveApplication: host.saveApplication,
     deleteApplication: host.deleteApplication,
+    installVirtualMic: async () => {
+      await virtualMic.install();
+      publish();
+      return state();
+    },
+    uninstallVirtualMic: async () => {
+      await virtualMic.uninstall();
+      publish();
+      return state();
+    },
     openLogs,
     getLogs: async value => diagnosticsLog.readLogs({source: value?.source, maxLines: value?.maxLines}),
     exportLogs,

@@ -59,6 +59,7 @@
 #include "httpcommon.h"
 #include "input.h"
 #include "logging.h"
+#include "mic_relay.h"
 #include "network.h"
 #include "nvhttp.h"
 #include "platform/common.h"
@@ -2139,6 +2140,9 @@ namespace confighttp {
       const bool next_clipboard_sync = parse_bool_setting("clipboard_sync", true);
       config::stream.clipboard_sync.store(next_clipboard_sync, std::memory_order_release);
       clipboard_sync::global_service()->set_enabled(next_clipboard_sync);
+      const bool next_mic_forwarding = parse_bool_setting("mic_forwarding", true);
+      config::stream.mic_forwarding.store(next_mic_forwarding, std::memory_order_release);
+      mic_relay::global_service()->set_enabled(next_mic_forwarding);
       const bool next_vd_sync = parse_bool_setting("virtual_display_sync_resolution", true);
       config::video.virtual_display_sync_resolution.store(next_vd_sync, std::memory_order_release);
 

@@ -33,6 +33,7 @@
 #include <src/crypto.h>
 #include <src/file_handler.h>
 #include <src/httpcommon.h>
+#include <src/mic_relay.h>
 #include <src/network.h>
 #include <src/nvhttp.h>
 #include <src/process.h>
@@ -2637,6 +2638,55 @@ TEST_F(ConfigHttpTest, ConfigEndpointLiveUpdatesClipboardSyncToggle) {
   ASSERT_EQ(enable_resp->status_code, "200 OK");
   EXPECT_TRUE(config::stream.clipboard_sync.load());
   EXPECT_TRUE(clipboard_sync::global_service()->is_enabled());
+}
+
+/**
+ * @brief Verify `/api/config` persists `mic_forwarding` and updates `config::stream.mic_forwarding` and the global mic relay immediately.
+ */
+TEST_F(ConfigHttpTest, ConfigEndpointLiveUpdatesMicForwardingToggle) {
+  const auto original_config_file = config::sunshine.config_file;
+  const bool original_mic_forwarding = config::stream.mic_forwarding.load();
+  const auto temp_config_file = std::filesystem::temp_directory_path() / "sunshine_test_mic_config.conf";
+  auto cleanup = util::fail_guard([&] {
+    config::sunshine.config_file = original_config_file;
+    config::stream.mic_forwarding.store(original_mic_forwarding);
+    mic_relay::global_service()->set_enabled(original_mic_forwarding);
+    std::error_code ec;
+    std::filesystem::remove(temp_config_file, ec);
+  });
+
+  {
+    std::ofstream out(temp_config_file);
+    ASSERT_TRUE(out.good());
+  }
+  config::sunshine.config_file = temp_config_file.string();
+  config::stream.mic_forwarding.store(true);
+  mic_relay::global_service()->set_enabled(true);
+
+  const auto headers = authenticated_json_headers();
+  const auto disable_resp = client->request(
+    "POST",
+    "/api/config",
+    nlohmann::json {{"mic_forwarding", "disabled"}}.dump(),
+    headers
+  );
+  ASSERT_EQ(disable_resp->status_code, "200 OK");
+  EXPECT_FALSE(config::stream.mic_forwarding.load());
+  EXPECT_FALSE(mic_relay::global_service()->is_enabled());
+
+  const auto get_disabled = client->request("GET", "/api/config", "", headers);
+  ASSERT_EQ(get_disabled->status_code, "200 OK");
+  EXPECT_EQ(nlohmann::json::parse(get_disabled->content.string()).at("mic_forwarding"), "disabled");
+
+  const auto enable_resp = client->request(
+    "POST",
+    "/api/config",
+    nlohmann::json {{"encoder", "auto"}}.dump(),
+    headers
+  );
+  ASSERT_EQ(enable_resp->status_code, "200 OK");
+  EXPECT_TRUE(config::stream.mic_forwarding.load());
+  EXPECT_TRUE(mic_relay::global_service()->is_enabled());
 }
 
 TEST(ConfigHttpBindAddressTest, BindsLoopbackForPcOriginWhenNoBindAddressConfigured) {

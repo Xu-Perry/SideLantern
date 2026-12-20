@@ -6,7 +6,8 @@ const defaultSettings = {
   av1: 'auto',
   audio: true,
   adaptiveStreaming: true,
-  clipboardSync: true
+  clipboardSync: true,
+  micForwarding: true
 };
 
 const DEFAULT_RECOVERY_DELAYS_MS = [3000, 10000, 30000, 30000, 30000];

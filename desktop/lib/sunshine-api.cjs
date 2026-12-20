@@ -118,6 +118,7 @@ function readSettings(config) {
     audio: !BOOLEAN_DISABLED.has(String(config.stream_audio).toLowerCase()),
     adaptiveStreaming: !BOOLEAN_DISABLED.has(String(config.adaptive_streaming).toLowerCase()),
     clipboardSync: !BOOLEAN_DISABLED.has(String(config.clipboard_sync).toLowerCase()),
+    micForwarding: !BOOLEAN_DISABLED.has(String(config.mic_forwarding).toLowerCase()),
   };
 }
 
@@ -125,10 +126,11 @@ function mergeSettings(config, settings) {
   const encodingQualityPreset = settings?.encodingQualityPreset ?? 'auto';
   const adaptiveStreaming = settings?.adaptiveStreaming ?? true;
   const clipboardSync = settings?.clipboardSync ?? true;
+  const micForwarding = settings?.micForwarding ?? true;
   if (!settings || !ENCODERS.has(settings.encoder) || !QUALITY_PRESETS.has(encodingQualityPreset)
       || !FORMAT_MODES.has(settings.hevc) || !FORMAT_MODES.has(settings.av1)
       || typeof settings.audio !== 'boolean' || typeof adaptiveStreaming !== 'boolean'
-      || typeof clipboardSync !== 'boolean') {
+      || typeof clipboardSync !== 'boolean' || typeof micForwarding !== 'boolean') {
     throw new TypeError('串流设置无效。');
   }
   const mbps = settings.maxBitrateMbps;
@@ -150,6 +152,9 @@ function mergeSettings(config, settings) {
       : 'disabled',
     clipboard_sync: clipboardSync
       ? (Object.hasOwn(config, 'clipboard_sync') ? 'enabled' : undefined)
+      : 'disabled',
+    mic_forwarding: micForwarding
+      ? (Object.hasOwn(config, 'mic_forwarding') ? 'enabled' : undefined)
       : 'disabled',
   };
   const merged = Object.fromEntries(Object.entries(config).filter(([key]) => !CONFIG_METADATA.has(key)));
