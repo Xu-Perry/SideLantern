@@ -1803,11 +1803,9 @@ namespace confighttp {
         bad_request(response, "JSON object is required");
         return;
       }
-      if (input.contains("action")) {
-        if (!input["action"].is_string() || input["action"].get<std::string_view>() != "install") {
-          bad_request(response, "Unsupported virtual mic action");
-          return;
-        }
+      if (!input.contains("action") || !input["action"].is_string() || input["action"].get<std::string_view>() != "install") {
+        bad_request(response, "action must be \"install\"");
+        return;
       }
 
 #ifdef SUNSHINE_TESTS

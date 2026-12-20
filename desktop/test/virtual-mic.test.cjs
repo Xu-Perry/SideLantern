@@ -146,7 +146,7 @@ test('win32 virtual mic installs via host API when Steam is present and endpoint
 });
 
 test('win32 virtual mic falls back to elevated pnputil when host API requires elevation or engine is stopped', async () => {
-  const infPath = 'D:\\Steam\\drivers\\Windows10\\x64\\SteamStreamingMicrophone.inf';
+  const infPath = 'C:\\Program Files (x86)\\Common Files\\Steam\\drivers\\Windows10\\x64\\SteamStreamingMicrophone.inf';
   let endpointCount = 0;
   let clock = 0;
   const execCalls = [];
@@ -155,7 +155,7 @@ test('win32 virtual mic falls back to elevated pnputil when host API requires el
     platform: 'win32',
     arch: 'x64',
     env: { SystemRoot: 'C:\\Windows', 'CommonProgramFiles(x86)': 'C:\\Program Files (x86)\\Common Files' },
-    existsSync: (target) => target === 'D:\\Steam' || target === infPath,
+    existsSync: (target) => target === 'C:\\Program Files (x86)\\Common Files\\Steam' || target === infPath,
     now: () => clock,
     sleep: async (ms) => {
       clock += ms;
@@ -191,7 +191,47 @@ test('win32 virtual mic falls back to elevated pnputil when host API requires el
   assert.equal(result.deviceReady, true);
   assert.equal(result.needsReboot, false);
   assert.equal(execCalls.length, 1);
-  assert.match(execCalls[0].args.join(' '), /pnputil\.exe.*SteamStreamingMicrophone\.inf.*\/install/);
+  assert.match(execCalls[0].args.join(' '), /\/add-driver "\' \+ \'C:\\Program Files \(x86\)\\Common Files\\Steam\\drivers\\Windows10\\x64\\SteamStreamingMicrophone\.inf\' \+ \'" \/install/);
+});
+
+test('win32 virtual mic rejects missing PNPUTIL_EXIT marker and unsafe INF paths', async () => {
+  const infPath = 'C:\\Program Files (x86)\\Common Files\\Steam\\drivers\\Windows10\\x64\\SteamStreamingMicrophone.inf';
+
+  const missingMarker = createVirtualMicManager({
+    platform: 'win32',
+    arch: 'x64',
+    env: { SystemRoot: 'C:\\Windows', 'CommonProgramFiles(x86)': 'C:\\Program Files (x86)\\Common Files' },
+    existsSync: (target) => target === infPath,
+    getManagedVirtualMic: async () => ({
+      platform: 'win32',
+      supported: true,
+      steamInstalled: true,
+      driverInfFound: true,
+      endpointsReady: false,
+      installed: false,
+      driverInfPath: infPath
+    }),
+    runExec: async () => ({ stdout: '', stderr: '' })
+  });
+  await assert.rejects(missingMarker.install(), /未能获取驱动安装退出状态/);
+
+  const badQuotePath = createVirtualMicManager({
+    platform: 'win32',
+    arch: 'x64',
+    env: { SystemRoot: 'C:\\Windows', 'CommonProgramFiles(x86)': 'C:\\Program Files (x86)\\Common Files' },
+    existsSync: () => false,
+    getManagedVirtualMic: async () => ({
+      platform: 'win32',
+      supported: true,
+      steamInstalled: true,
+      driverInfFound: true,
+      endpointsReady: false,
+      installed: false,
+      driverInfPath: 'C:\\Bad"Path\\SteamStreamingMicrophone.inf'
+    }),
+    runExec: async () => ({ stdout: 'PNPUTIL_EXIT=0\r\n', stderr: '' })
+  });
+  await assert.rejects(badQuotePath.install(), /无效的 Steam 虚拟麦克风驱动路径/);
 });
 
 test('win32 virtual mic handles no-Steam state locally and rejects driver installation cleanly', async () => {

@@ -298,10 +298,19 @@ function createVirtualMicManager({
   }
 
   async function runWindowsElevatedInfInstall(infPath) {
+    const normalizedInf = normalizeWinPath(infPath);
+    if (
+      !normalizedInf ||
+      /["\r\n]/.test(normalizedInf) ||
+      !normalizedInf.toLowerCase().endsWith(`\\${WIN_STEAM_MIC_INF_NAME.toLowerCase()}`)
+    ) {
+      throw new Error('无效的 Steam 虚拟麦克风驱动路径。');
+    }
     const psExe = path.win32.join(env?.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    const escapedInf = escapePowerShellSingleQuoted(infPath);
+    const escapedInf = escapePowerShellSingleQuoted(normalizedInf);
     const script =
-      `$p = Start-Process -FilePath 'pnputil.exe' -ArgumentList @('/add-driver', '${escapedInf}', '/install') -Verb RunAs -Wait -WindowStyle Hidden -PassThru; ` +
+      `$p = Start-Process -FilePath 'pnputil.exe' -ArgumentList ('/add-driver "' + '${escapedInf}' + '" /install') -Verb RunAs -Wait -WindowStyle Hidden -PassThru; ` +
+      `if (-not $p) { throw 'Failed to start pnputil.exe'; } ` +
       `Write-Output ("PNPUTIL_EXIT=" + $p.ExitCode)`;
     let stdout = '';
     try {
@@ -318,7 +327,10 @@ function createVirtualMicManager({
       throw new Error(`安装 Steam 虚拟麦克风驱动失败：${msg.trim() || '管理员授权执行失败。'}`);
     }
     const match = /PNPUTIL_EXIT=(-?\d+)/.exec(stdout);
-    const exitCode = match ? Number.parseInt(match[1], 10) : 0;
+    if (!match) {
+      throw new Error('未能获取驱动安装退出状态，请确认管理员授权后重试。');
+    }
+    const exitCode = Number.parseInt(match[1], 10);
     if (exitCode === 0) {
       return { exitCode, rebootRequired: false };
     }

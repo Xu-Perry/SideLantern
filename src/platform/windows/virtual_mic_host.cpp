@@ -33,13 +33,11 @@
 #include <windows.h>
 #include <audioclient.h>
 #include <audiopolicy.h>
-#include <avrt.h>
 #include <mmdeviceapi.h>
 #include <mmreg.h>
 #include <newdev.h>
 #include <propsys.h>
 #include <winreg.h>
-#include "PolicyConfig.h"
 // clang-format on
 
 // local includes
@@ -49,6 +47,11 @@
 #include "src/platform/windows/virtual_mic_helpers.h"
 #include "src/platform/windows/virtual_mic_host.h"
 #include "src/utility.h"
+
+// Must be the last included file
+// clang-format off
+#include "PolicyConfig.h"
+// clang-format on
 
 namespace platf::windows::virtual_mic {
   using namespace std::literals;
@@ -103,6 +106,24 @@ namespace platf::windows::virtual_mic {
 
     using co_wave_format_t = util::safe_ptr<WAVEFORMATEX, &free_co_task_mem<WAVEFORMATEX>>;
     using co_wstring_t = util::safe_ptr<WCHAR, &free_co_task_mem<WCHAR>>;
+
+    template<class T>
+    com_ptr_t<T> clone_com_ptr(com_ptr_t<T> &src) {
+      if (!src) {
+        return nullptr;
+      }
+      src->AddRef();
+      return com_ptr_t<T> {src.get()};
+    }
+
+    template<class T>
+    com_ptr_t<T> retain_com_ptr(T *raw) {
+      if (!raw) {
+        return nullptr;
+      }
+      raw->AddRef();
+      return com_ptr_t<T> {raw};
+    }
 
     /**
      * @brief Apartment-safe COM initialization guard for worker threads and probe calls.
@@ -349,15 +370,16 @@ namespace platf::windows::virtual_mic {
       if (!policy || device_id.empty()) {
         return false;
       }
-      bool all_ok = true;
+      bool any_ok = false;
       for (int role = 0; role < static_cast<int>(ERole_enum_count); ++role) {
         const HRESULT hr = policy->SetDefaultEndpoint(device_id.c_str(), static_cast<ERole>(role));
-        if (FAILED(hr)) {
-          all_ok = false;
+        if (SUCCEEDED(hr)) {
+          any_ok = true;
+        } else {
           BOOST_LOG(warning) << "win_virtual_mic: SetDefaultEndpoint failed for role "sv << role << ": 0x"sv << util::hex(hr).to_string_view();
         }
       }
-      return all_ok;
+      return any_ok;
     }
 
     std::optional<helpers::mix_format_spec_t> parse_mix_format(const WAVEFORMATEX *wfx) {
@@ -368,48 +390,44 @@ namespace platf::windows::virtual_mic {
       spec.channels = wfx->nChannels;
       spec.sample_rate_hz = wfx->nSamplesPerSec;
 
+      bool matched = false;
       if (wfx->wFormatTag == WAVE_FORMAT_IEEE_FLOAT && wfx->wBitsPerSample == 32) {
         spec.sample_format = helpers::mix_sample_format_e::f32;
-        return spec;
-      }
-      if (wfx->wFormatTag == WAVE_FORMAT_PCM) {
+        matched = true;
+      } else if (wfx->wFormatTag == WAVE_FORMAT_PCM) {
         if (wfx->wBitsPerSample == 16) {
           spec.sample_format = helpers::mix_sample_format_e::s16;
-          return spec;
-        }
-        if (wfx->wBitsPerSample == 24) {
+          matched = true;
+        } else if (wfx->wBitsPerSample == 24) {
           spec.sample_format = helpers::mix_sample_format_e::s24_packed;
-          return spec;
-        }
-        if (wfx->wBitsPerSample == 32) {
+          matched = true;
+        } else if (wfx->wBitsPerSample == 32) {
           spec.sample_format = helpers::mix_sample_format_e::s32;
-          return spec;
+          matched = true;
         }
-        return std::nullopt;
-      }
-      if (wfx->wFormatTag == WAVE_FORMAT_EXTENSIBLE && wfx->cbSize >= 22) {
+      } else if (wfx->wFormatTag == WAVE_FORMAT_EXTENSIBLE && wfx->cbSize >= 22) {
         const auto *ext = reinterpret_cast<const WAVEFORMATEXTENSIBLE *>(wfx);
         if (IsEqualGUID(ext->SubFormat, kSubFormatIeeeFloat) && wfx->wBitsPerSample == 32) {
           spec.sample_format = helpers::mix_sample_format_e::f32;
-          return spec;
-        }
-        if (IsEqualGUID(ext->SubFormat, kSubFormatPcm)) {
+          matched = true;
+        } else if (IsEqualGUID(ext->SubFormat, kSubFormatPcm)) {
           const WORD valid_bits = ext->Samples.wValidBitsPerSample ? ext->Samples.wValidBitsPerSample : wfx->wBitsPerSample;
           if (wfx->wBitsPerSample == 16) {
             spec.sample_format = helpers::mix_sample_format_e::s16;
-            return spec;
-          }
-          if (wfx->wBitsPerSample == 24) {
+            matched = true;
+          } else if (wfx->wBitsPerSample == 24) {
             spec.sample_format = helpers::mix_sample_format_e::s24_packed;
-            return spec;
-          }
-          if (wfx->wBitsPerSample == 32) {
+            matched = true;
+          } else if (wfx->wBitsPerSample == 32) {
             spec.sample_format = valid_bits <= 24 ? helpers::mix_sample_format_e::s24_in_32 : helpers::mix_sample_format_e::s32;
-            return spec;
+            matched = true;
           }
         }
       }
-      return std::nullopt;
+      if (!matched || wfx->nBlockAlign != spec.frame_bytes()) {
+        return std::nullopt;
+      }
+      return spec;
     }
 
     status_t query_status_with_com() {
@@ -421,7 +439,7 @@ namespace platf::windows::virtual_mic {
         out.driver_inf_path = utf_utils::to_utf8(steam.driver_inf_path);
       }
 
-      const auto enumerator = create_device_enumerator();
+      auto enumerator = create_device_enumerator();
       if (!enumerator) {
         return out;
       }
@@ -439,6 +457,7 @@ namespace platf::windows::virtual_mic {
      */
     struct monitor_state_t {
       struct attached_session_t {
+        std::uintptr_t key {0};
         com_ptr_t<IAudioSessionControl> control;
         com_ptr_t<IAudioSessionEvents> events;
       };
@@ -450,6 +469,23 @@ namespace platf::windows::virtual_mic {
       com_ptr_t<IAudioSessionManager2> session_manager;
       com_ptr_t<IAudioSessionNotification> session_notification;
       std::vector<attached_session_t> attached_sessions;
+
+      [[nodiscard]] bool has_attached_session_locked(std::uintptr_t key) const {
+        return std::any_of(attached_sessions.begin(), attached_sessions.end(), [key](const attached_session_t &entry) {
+          return entry.key == key;
+        });
+      }
+
+      std::optional<attached_session_t> extract_attached_session_locked(std::uintptr_t key) {
+        for (auto it = attached_sessions.begin(); it != attached_sessions.end(); ++it) {
+          if (it->key == key) {
+            auto extracted = std::move(*it);
+            attached_sessions.erase(it);
+            return extracted;
+          }
+        }
+        return std::nullopt;
+      }
     };
 
     /**
@@ -514,15 +550,24 @@ namespace platf::windows::virtual_mic {
         }
         std::optional<bool> edge;
         mic_relay::virtual_mic_sink::demand_callback_t cb;
+        std::optional<monitor_state_t::attached_session_t> retired;
         {
           std::lock_guard lock {st->mutex};
           if (st->stopped) {
             return S_OK;
           }
-          edge = st->tracker.set_session_active(key_, new_state == AudioSessionStateActive);
+          if (new_state == AudioSessionStateExpired) {
+            edge = st->tracker.remove_session(key_);
+            retired = st->extract_attached_session_locked(key_);
+          } else {
+            edge = st->tracker.set_session_active(key_, new_state == AudioSessionStateActive);
+          }
           if (edge.has_value()) {
             cb = st->demand_callback;
           }
+        }
+        if (retired && retired->control && retired->events) {
+          retired->control->UnregisterAudioSessionNotification(retired->events.get());
         }
         if (edge.has_value() && cb) {
           cb(*edge);
@@ -537,15 +582,20 @@ namespace platf::windows::virtual_mic {
         }
         std::optional<bool> edge;
         mic_relay::virtual_mic_sink::demand_callback_t cb;
+        std::optional<monitor_state_t::attached_session_t> retired;
         {
           std::lock_guard lock {st->mutex};
           if (st->stopped) {
             return S_OK;
           }
           edge = st->tracker.remove_session(key_);
+          retired = st->extract_attached_session_locked(key_);
           if (edge.has_value()) {
             cb = st->demand_callback;
           }
+        }
+        if (retired && retired->control && retired->events) {
+          retired->control->UnregisterAudioSessionNotification(retired->events.get());
         }
         if (edge.has_value() && cb) {
           cb(*edge);
@@ -563,16 +613,19 @@ namespace platf::windows::virtual_mic {
       if (!st || !session_ctrl) {
         return;
       }
-      {
-        std::lock_guard lock {st->mutex};
-        if (st->stopped) {
-          return;
-        }
+
+      com_ptr_t<IUnknown> identity;
+      if (FAILED(session_ctrl->QueryInterface(IID_IUnknown, reinterpret_cast<void **>(&identity))) || !identity) {
+        return;
       }
+      const auto key = reinterpret_cast<std::uintptr_t>(identity.get());
 
       DWORD pid = 0;
       com_ptr_t<IAudioSessionControl2> session_ctrl2;
       if (SUCCEEDED(session_ctrl->QueryInterface(kIID_IAudioSessionControl2, reinterpret_cast<void **>(&session_ctrl2))) && session_ctrl2) {
+        if (session_ctrl2->IsSystemSoundsSession() == S_OK) {
+          return;
+        }
         session_ctrl2->GetProcessId(&pid);
       }
 
@@ -580,35 +633,49 @@ namespace platf::windows::virtual_mic {
         return;
       }
 
-      AudioSessionState initial_state = AudioSessionStateInactive;
-      session_ctrl->GetState(&initial_state);
-
-      const auto key = reinterpret_cast<std::uintptr_t>(session_ctrl);
       com_ptr_t<IAudioSessionEvents> events {new session_events_t(st, key)};
+      {
+        std::lock_guard lock {st->mutex};
+        if (st->stopped || st->has_attached_session_locked(key)) {
+          return;
+        }
+        st->attached_sessions.push_back({key, retain_com_ptr(session_ctrl), clone_com_ptr(events)});
+        st->tracker.upsert_session(key, pid, false);
+      }
+
       if (FAILED(session_ctrl->RegisterAudioSessionNotification(events.get()))) {
+        std::optional<bool> edge;
+        mic_relay::virtual_mic_sink::demand_callback_t cb;
+        {
+          std::lock_guard lock {st->mutex};
+          st->extract_attached_session_locked(key);
+          edge = st->tracker.remove_session(key);
+          if (edge.has_value()) {
+            cb = st->demand_callback;
+          }
+        }
+        if (edge.has_value() && cb) {
+          cb(*edge);
+        }
+        return;
+      }
+
+      AudioSessionState current_state = AudioSessionStateInactive;
+      if (FAILED(session_ctrl->GetState(&current_state))) {
         return;
       }
 
       std::optional<bool> edge;
       mic_relay::virtual_mic_sink::demand_callback_t cb;
-      bool need_unregister = false;
       {
         std::lock_guard lock {st->mutex};
         if (st->stopped) {
-          need_unregister = true;
-        } else {
-          session_ctrl->AddRef();
-          st->attached_sessions.push_back({com_ptr_t<IAudioSessionControl> {session_ctrl}, std::move(events)});
-          edge = st->tracker.upsert_session(key, pid, initial_state == AudioSessionStateActive);
-          if (edge.has_value()) {
-            cb = st->demand_callback;
-          }
+          return;
         }
-      }
-
-      if (need_unregister) {
-        session_ctrl->UnregisterAudioSessionNotification(events.get());
-        return;
+        edge = st->tracker.set_initial_state_if_no_event(key, current_state == AudioSessionStateActive);
+        if (edge.has_value()) {
+          cb = st->demand_callback;
+        }
       }
 
       if (edge.has_value() && cb) {
@@ -664,14 +731,16 @@ namespace platf::windows::virtual_mic {
       std::weak_ptr<monitor_state_t> state_;
     };
 
+    bool is_device_or_service_error(HRESULT hr) {
+      return hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_SERVICE_NOT_RUNNING;
+    }
+
     /**
      * @brief Windows Steam virtual microphone sink implementing WASAPI render + capture session monitor.
      */
     class windows_virtual_mic_sink final: public mic_relay::virtual_mic_sink {
     public:
       windows_virtual_mic_sink() {
-        monitor_state_ = std::make_shared<monitor_state_t>();
-        monitor_state_->tracker.set_self_pid(GetCurrentProcessId());
         render_thread_ = std::thread(&windows_virtual_mic_sink::render_thread_loop, this);
       }
 
@@ -701,7 +770,7 @@ namespace platf::windows::virtual_mic {
         scoped_co_init_t co_init;
         recover_default_input_device();
 
-        const auto enumerator = create_device_enumerator();
+        auto enumerator = create_device_enumerator();
         if (!enumerator) {
           return false;
         }
@@ -718,7 +787,7 @@ namespace platf::windows::virtual_mic {
         if (current_default && !helpers::iequals_ascii_w(*current_default, capture_ep->id)) {
           const auto saved_utf8 = utf_utils::to_utf8(*current_default);
           if (helpers::write_restore_id_file(restore_file_path(), saved_utf8)) {
-            const auto policy = create_policy_config();
+            auto policy = create_policy_config();
             if (policy && set_default_capture_id(policy.get(), capture_ep->id)) {
               BOOST_LOG(info) << "win_virtual_mic: switched default capture device to Steam Streaming Microphone"sv;
             } else {
@@ -779,8 +848,21 @@ namespace platf::windows::virtual_mic {
       }
 
       void set_demand_callback(demand_callback_t callback) override {
-        std::lock_guard lock {monitor_state_->mutex};
-        monitor_state_->demand_callback = std::move(callback);
+        demand_callback_t cb_copy;
+        {
+          std::lock_guard cb_lock {callback_mutex_};
+          demand_callback_ = std::move(callback);
+          cb_copy = demand_callback_;
+        }
+        std::shared_ptr<monitor_state_t> active_monitor;
+        {
+          std::lock_guard ptr_lock {monitor_ptr_mutex_};
+          active_monitor = monitor_state_;
+        }
+        if (active_monitor) {
+          std::lock_guard st_lock {active_monitor->mutex};
+          active_monitor->demand_callback = std::move(cb_copy);
+        }
       }
 
     private:
@@ -801,15 +883,29 @@ namespace platf::windows::virtual_mic {
           return;
         }
 
+        auto next_state = std::make_shared<monitor_state_t>();
+        next_state->tracker.set_self_pid(GetCurrentProcessId());
         {
-          std::lock_guard lock {monitor_state_->mutex};
-          monitor_state_->stopped = false;
-          monitor_state_->tracker.reset();
-          monitor_state_->session_manager = manager;
-          monitor_state_->session_notification.reset(new session_notification_t(monitor_state_));
+          std::lock_guard cb_lock {callback_mutex_};
+          next_state->demand_callback = demand_callback_;
+        }
+        auto notif = com_ptr_t<IAudioSessionNotification> {new session_notification_t(next_state)};
+        {
+          std::lock_guard st_lock {next_state->mutex};
+          next_state->session_manager = clone_com_ptr(manager);
+          next_state->session_notification = clone_com_ptr(notif);
+        }
+        {
+          std::lock_guard ptr_lock {monitor_ptr_mutex_};
+          monitor_state_ = next_state;
         }
 
-        // MSDN requires calling GetSessionEnumerator() to initialize OnSessionCreated notifications.
+        // Register notification BEFORE enumerating so sessions created concurrently are never missed.
+        const HRESULT reg_hr = manager->RegisterSessionNotification(notif.get());
+        if (FAILED(reg_hr)) {
+          BOOST_LOG(warning) << "win_virtual_mic: RegisterSessionNotification failed: 0x"sv << util::hex(reg_hr).to_string_view();
+        }
+
         com_ptr_t<IAudioSessionEnumerator> session_enum;
         if (SUCCEEDED(manager->GetSessionEnumerator(&session_enum)) && session_enum) {
           int count = 0;
@@ -817,38 +913,34 @@ namespace platf::windows::virtual_mic {
             for (int i = 0; i < count; ++i) {
               com_ptr_t<IAudioSessionControl> ctrl;
               if (SUCCEEDED(session_enum->GetSession(i, &ctrl)) && ctrl) {
-                attach_capture_session(monitor_state_, ctrl.get());
+                attach_capture_session(next_state, ctrl.get());
               }
             }
-          }
-        }
-
-        com_ptr_t<IAudioSessionNotification> notif;
-        {
-          std::lock_guard lock {monitor_state_->mutex};
-          if (!monitor_state_->stopped) {
-            notif = monitor_state_->session_notification;
-          }
-        }
-        if (notif) {
-          const HRESULT hr = manager->RegisterSessionNotification(notif.get());
-          if (FAILED(hr)) {
-            BOOST_LOG(warning) << "win_virtual_mic: RegisterSessionNotification failed: 0x"sv << util::hex(hr).to_string_view();
           }
         }
       }
 
       void stop_capture_monitor() {
+        scoped_co_init_t co_init;
+        std::shared_ptr<monitor_state_t> st;
+        {
+          std::lock_guard ptr_lock {monitor_ptr_mutex_};
+          st = std::exchange(monitor_state_, nullptr);
+        }
+        if (!st) {
+          return;
+        }
+
         com_ptr_t<IAudioSessionManager2> manager;
         com_ptr_t<IAudioSessionNotification> notif;
         std::vector<monitor_state_t::attached_session_t> attached;
         {
-          std::lock_guard lock {monitor_state_->mutex};
-          monitor_state_->stopped = true;
-          monitor_state_->tracker.reset();
-          manager = std::move(monitor_state_->session_manager);
-          notif = std::move(monitor_state_->session_notification);
-          attached = std::move(monitor_state_->attached_sessions);
+          std::lock_guard lock {st->mutex};
+          st->stopped = true;
+          st->tracker.reset();
+          manager = std::move(st->session_manager);
+          notif = std::move(st->session_notification);
+          attached = std::move(st->attached_sessions);
         }
         for (auto &entry : attached) {
           if (entry.control && entry.events) {
@@ -872,6 +964,8 @@ namespace platf::windows::virtual_mic {
         bool client_started = false;
         std::vector<float> mono_scratch;
         std::vector<std::uint8_t> encoded_scratch;
+        std::vector<std::uint8_t> residual_bytes;
+        std::size_t residual_offset = 0;
         auto last_audio_time = std::chrono::steady_clock::now();
 
         auto teardown_client = [&]() {
@@ -883,9 +977,28 @@ namespace platf::windows::virtual_mic {
           audio_client.reset();
           open_device_id.clear();
           buffer_frames = 0;
+          residual_bytes.clear();
+          residual_offset = 0;
         };
 
-        auto ensure_client = [&](const std::wstring &target_id) -> bool {
+        auto refresh_render_endpoint_id = [&](std::wstring &target_id, bool recreate_enumerator) {
+          if (recreate_enumerator || !enumerator) {
+            enumerator = create_device_enumerator();
+          }
+          if (!enumerator) {
+            return;
+          }
+          const auto ep = helpers::find_steam_mic_endpoint(enumerate_endpoints(enumerator.get(), eRender));
+          if (ep) {
+            target_id = ep->id;
+            std::lock_guard lock {render_mutex_};
+            if (render_active_) {
+              render_device_id_ = ep->id;
+            }
+          }
+        };
+
+        auto ensure_client = [&](std::wstring &target_id) -> bool {
           if (audio_client && render_client && open_device_id == target_id) {
             return true;
           }
@@ -898,30 +1011,66 @@ namespace platf::windows::virtual_mic {
           }
           com_ptr_t<IMMDevice> dev;
           if (FAILED(enumerator->GetDevice(target_id.c_str(), &dev)) || !dev) {
-            return false;
+            refresh_render_endpoint_id(target_id, false);
+            if (!enumerator || target_id.empty() || FAILED(enumerator->GetDevice(target_id.c_str(), &dev)) || !dev) {
+              return false;
+            }
           }
           com_ptr_t<IAudioClient> client;
           if (FAILED(dev->Activate(kIID_IAudioClient, CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&client))) || !client) {
             return false;
           }
-          co_wave_format_t mix_fmt;
-          if (FAILED(client->GetMixFormat(&mix_fmt)) || !mix_fmt) {
-            return false;
-          }
-          const auto parsed_spec = parse_mix_format(mix_fmt.get());
-          if (!parsed_spec) {
-            BOOST_LOG(warning) << "win_virtual_mic: unsupported WASAPI mix format on Steam render endpoint"sv;
-            return false;
-          }
+
           constexpr REFERENCE_TIME buffer_duration_100ns = 60 * 10000;  // 60 ms shared buffer
-          const HRESULT init_hr = client->Initialize(
+          WAVEFORMATEX canonical_wfx {};
+          canonical_wfx.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
+          canonical_wfx.nChannels = helpers::CANONICAL_CHANNELS;
+          canonical_wfx.nSamplesPerSec = helpers::CANONICAL_SAMPLE_RATE_HZ;
+          canonical_wfx.wBitsPerSample = 32;
+          canonical_wfx.nBlockAlign = canonical_wfx.nChannels * (canonical_wfx.wBitsPerSample / 8);
+          canonical_wfx.nAvgBytesPerSec = canonical_wfx.nSamplesPerSec * canonical_wfx.nBlockAlign;
+          canonical_wfx.cbSize = 0;
+
+          helpers::mix_format_spec_t chosen_spec {
+            helpers::mix_sample_format_e::f32,
+            helpers::CANONICAL_CHANNELS,
+            helpers::CANONICAL_SAMPLE_RATE_HZ,
+          };
+
+          HRESULT init_hr = client->Initialize(
             AUDCLNT_SHAREMODE_SHARED,
-            0,
+            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
             buffer_duration_100ns,
             0,
-            mix_fmt.get(),
+            &canonical_wfx,
             nullptr
           );
+          if (FAILED(init_hr)) {
+            // Re-activate cleanly before falling back to native mix format.
+            client.reset();
+            if (FAILED(dev->Activate(kIID_IAudioClient, CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&client))) || !client) {
+              return false;
+            }
+            co_wave_format_t mix_fmt;
+            if (FAILED(client->GetMixFormat(&mix_fmt)) || !mix_fmt) {
+              return false;
+            }
+            const auto parsed_spec = parse_mix_format(mix_fmt.get());
+            if (!parsed_spec) {
+              BOOST_LOG(warning) << "win_virtual_mic: unsupported WASAPI mix format on Steam render endpoint"sv;
+              return false;
+            }
+            chosen_spec = *parsed_spec;
+            init_hr = client->Initialize(
+              AUDCLNT_SHAREMODE_SHARED,
+              0,
+              buffer_duration_100ns,
+              0,
+              mix_fmt.get(),
+              nullptr
+            );
+          }
+
           if (FAILED(init_hr)) {
             BOOST_LOG(warning) << "win_virtual_mic: IAudioClient::Initialize failed: 0x"sv << util::hex(init_hr).to_string_view();
             return false;
@@ -941,7 +1090,7 @@ namespace platf::windows::virtual_mic {
           render_client = std::move(rc);
           open_device_id = target_id;
           buffer_frames = frames;
-          mix_spec = *parsed_spec;
+          mix_spec = chosen_spec;
           client_started = true;
           last_audio_time = std::chrono::steady_clock::now();
           return true;
@@ -968,7 +1117,7 @@ namespace platf::windows::virtual_mic {
               continue;
             }
             target_device_id = render_device_id_;
-            has_samples = pcm_queue_.size() > 0;
+            has_samples = pcm_queue_.size() > 0 || residual_offset < residual_bytes.size();
           }
 
           if (reset_requested) {
@@ -990,56 +1139,138 @@ namespace platf::windows::virtual_mic {
           UINT32 padding = 0;
           const HRESULT pad_hr = audio_client->GetCurrentPadding(&padding);
           if (FAILED(pad_hr)) {
+            const bool need_recreate_enum = (pad_hr == AUDCLNT_E_SERVICE_NOT_RUNNING);
             teardown_client();
+            if (is_device_or_service_error(pad_hr)) {
+              refresh_render_endpoint_id(target_device_id, need_recreate_enum);
+            }
             continue;
           }
 
+          bool queue_was_drained = false;
           const UINT32 available_out = padding < buffer_frames ? buffer_frames - padding : 0;
-          if (available_out > 0) {
-            const double rate_ratio = static_cast<double>(helpers::CANONICAL_SAMPLE_RATE_HZ) /
-                                      static_cast<double>(mix_spec.sample_rate_hz);
-            const auto needed_in = mix_spec.sample_rate_hz == helpers::CANONICAL_SAMPLE_RATE_HZ ? static_cast<std::size_t>(available_out) : std::max<std::size_t>(1, static_cast<std::size_t>(std::floor(static_cast<double>(available_out) * rate_ratio)));
+          const std::size_t frame_stride = mix_spec.frame_bytes();
 
-            std::size_t popped = 0;
-            {
-              std::lock_guard lock {render_mutex_};
-              mono_scratch.resize(needed_in);
-              popped = pcm_queue_.pop(mono_scratch.data(), needed_in);
-            }
-
-            if (popped > 0) {
-              last_audio_time = std::chrono::steady_clock::now();
-              const std::size_t target_out = mix_spec.sample_rate_hz == helpers::CANONICAL_SAMPLE_RATE_HZ ? std::min<std::size_t>(available_out, popped) : std::min<std::size_t>(available_out, std::max<std::size_t>(1, static_cast<std::size_t>(std::llround(static_cast<double>(popped) / rate_ratio))));
-              const std::size_t written_frames = helpers::convert_mono_f32_to_mix(
-                mono_scratch.data(),
-                popped,
-                mix_spec,
-                encoded_scratch
-              );
-              const UINT32 submit_frames = static_cast<UINT32>(std::min<std::size_t>(target_out, written_frames));
+          if (available_out > 0 && frame_stride > 0) {
+            // Submit any residual converted frames first before popping more mono samples.
+            UINT32 frames_written_this_tick = 0;
+            if (residual_offset < residual_bytes.size()) {
+              const std::size_t residual_frames = (residual_bytes.size() - residual_offset) / frame_stride;
+              const UINT32 submit_frames = static_cast<UINT32>(std::min<std::size_t>(available_out, residual_frames));
               if (submit_frames > 0) {
                 BYTE *buffer_ptr = nullptr;
                 const HRESULT get_hr = render_client->GetBuffer(submit_frames, &buffer_ptr);
-                if (SUCCEEDED(get_hr) && buffer_ptr) {
-                  std::memcpy(buffer_ptr, encoded_scratch.data(), static_cast<std::size_t>(submit_frames) * mix_spec.frame_bytes());
-                  render_client->ReleaseBuffer(submit_frames, 0);
-                } else if (get_hr == AUDCLNT_E_DEVICE_INVALIDATED) {
+                if (FAILED(get_hr) || !buffer_ptr) {
+                  const bool need_recreate_enum = (get_hr == AUDCLNT_E_SERVICE_NOT_RUNNING);
+                  teardown_client();
+                  if (is_device_or_service_error(get_hr)) {
+                    refresh_render_endpoint_id(target_device_id, need_recreate_enum);
+                  }
+                  continue;
+                }
+                const std::size_t copy_bytes = static_cast<std::size_t>(submit_frames) * frame_stride;
+                std::memcpy(buffer_ptr, residual_bytes.data() + residual_offset, copy_bytes);
+                const HRESULT rel_hr = render_client->ReleaseBuffer(submit_frames, 0);
+                if (FAILED(rel_hr)) {
+                  const bool need_recreate_enum = (rel_hr == AUDCLNT_E_SERVICE_NOT_RUNNING);
+                  teardown_client();
+                  if (is_device_or_service_error(rel_hr)) {
+                    refresh_render_endpoint_id(target_device_id, need_recreate_enum);
+                  }
+                  continue;
+                }
+                residual_offset += copy_bytes;
+                if (residual_offset >= residual_bytes.size()) {
+                  residual_bytes.clear();
+                  residual_offset = 0;
+                }
+                frames_written_this_tick += submit_frames;
+                last_audio_time = std::chrono::steady_clock::now();
+              }
+            }
+
+            const UINT32 remaining_out = available_out - frames_written_this_tick;
+            if (remaining_out > 0 && residual_offset >= residual_bytes.size()) {
+              const double rate_ratio = static_cast<double>(helpers::CANONICAL_SAMPLE_RATE_HZ) /
+                                        static_cast<double>(mix_spec.sample_rate_hz);
+              const auto needed_in = mix_spec.sample_rate_hz == helpers::CANONICAL_SAMPLE_RATE_HZ ? static_cast<std::size_t>(remaining_out) : std::max<std::size_t>(1, static_cast<std::size_t>(std::floor(static_cast<double>(remaining_out) * rate_ratio)));
+
+              std::size_t popped = 0;
+              {
+                std::lock_guard lock {render_mutex_};
+                mono_scratch.resize(needed_in);
+                popped = pcm_queue_.pop(mono_scratch.data(), needed_in);
+                queue_was_drained = (pcm_queue_.size() == 0);
+              }
+
+              if (popped > 0) {
+                last_audio_time = std::chrono::steady_clock::now();
+                const std::size_t written_frames = helpers::convert_mono_f32_to_mix(
+                  mono_scratch.data(),
+                  popped,
+                  mix_spec,
+                  encoded_scratch
+                );
+                const UINT32 submit_frames = static_cast<UINT32>(std::min<std::size_t>(remaining_out, written_frames));
+                if (submit_frames > 0) {
+                  BYTE *buffer_ptr = nullptr;
+                  const HRESULT get_hr = render_client->GetBuffer(submit_frames, &buffer_ptr);
+                  if (FAILED(get_hr) || !buffer_ptr) {
+                    const bool need_recreate_enum = (get_hr == AUDCLNT_E_SERVICE_NOT_RUNNING);
+                    teardown_client();
+                    if (is_device_or_service_error(get_hr)) {
+                      refresh_render_endpoint_id(target_device_id, need_recreate_enum);
+                    }
+                    continue;
+                  }
+                  const std::size_t submit_bytes = static_cast<std::size_t>(submit_frames) * frame_stride;
+                  std::memcpy(buffer_ptr, encoded_scratch.data(), submit_bytes);
+                  const HRESULT rel_hr = render_client->ReleaseBuffer(submit_frames, 0);
+                  if (FAILED(rel_hr)) {
+                    const bool need_recreate_enum = (rel_hr == AUDCLNT_E_SERVICE_NOT_RUNNING);
+                    teardown_client();
+                    if (is_device_or_service_error(rel_hr)) {
+                      refresh_render_endpoint_id(target_device_id, need_recreate_enum);
+                    }
+                    continue;
+                  }
+                  if (written_frames > submit_frames) {
+                    residual_bytes.assign(encoded_scratch.begin() + static_cast<std::ptrdiff_t>(submit_bytes), encoded_scratch.end());
+                    residual_offset = 0;
+                    queue_was_drained = false;
+                  }
+                }
+              } else if (frames_written_this_tick == 0) {
+                const auto idle_elapsed = std::chrono::steady_clock::now() - last_audio_time;
+                if (idle_elapsed >= RENDER_IDLE_STOP_DELAY) {
                   teardown_client();
                   continue;
                 }
-              }
-            } else {
-              // Brief underrun silence avoids audio clicks during short jitter gaps before stopping idle stream.
-              const auto idle_elapsed = std::chrono::steady_clock::now() - last_audio_time;
-              if (idle_elapsed >= RENDER_IDLE_STOP_DELAY) {
-                teardown_client();
-                continue;
-              }
-              const UINT32 silence_frames = std::min<UINT32>(available_out, static_cast<UINT32>(mix_spec.sample_rate_hz / 100));
-              if (silence_frames > 0) {
-                BYTE *buffer_ptr = nullptr;
-                if (SUCCEEDED(render_client->GetBuffer(silence_frames, &buffer_ptr)) && buffer_ptr) {
-                  render_client->ReleaseBuffer(silence_frames, AUDCLNT_BUFFERFLAGS_SILENT);
+                // Only inject underrun silence when queued WASAPI audio drops below one 10 ms cushion.
+                const UINT32 min_cushion_frames = std::max<UINT32>(1, mix_spec.sample_rate_hz / 100);
+                if (padding < min_cushion_frames) {
+                  const UINT32 silence_frames = std::min<UINT32>(remaining_out, min_cushion_frames - padding);
+                  if (silence_frames > 0) {
+                    BYTE *buffer_ptr = nullptr;
+                    const HRESULT get_hr = render_client->GetBuffer(silence_frames, &buffer_ptr);
+                    if (FAILED(get_hr) || !buffer_ptr) {
+                      const bool need_recreate_enum = (get_hr == AUDCLNT_E_SERVICE_NOT_RUNNING);
+                      teardown_client();
+                      if (is_device_or_service_error(get_hr)) {
+                        refresh_render_endpoint_id(target_device_id, need_recreate_enum);
+                      }
+                      continue;
+                    }
+                    const HRESULT rel_hr = render_client->ReleaseBuffer(silence_frames, AUDCLNT_BUFFERFLAGS_SILENT);
+                    if (FAILED(rel_hr)) {
+                      const bool need_recreate_enum = (rel_hr == AUDCLNT_E_SERVICE_NOT_RUNNING);
+                      teardown_client();
+                      if (is_device_or_service_error(rel_hr)) {
+                        refresh_render_endpoint_id(target_device_id, need_recreate_enum);
+                      }
+                      continue;
+                    }
+                  }
                 }
               }
             }
@@ -1047,13 +1278,16 @@ namespace platf::windows::virtual_mic {
 
           std::unique_lock lock {render_mutex_};
           render_cv_.wait_for(lock, RENDER_TICK_PERIOD, [&]() {
-            return render_exit_ || render_reset_requested_ || !render_active_;
+            return render_exit_ || render_reset_requested_ || !render_active_ || (queue_was_drained && pcm_queue_.size() > 0);
           });
         }
 
         teardown_client();
       }
 
+      std::mutex callback_mutex_;
+      demand_callback_t demand_callback_;
+      std::mutex monitor_ptr_mutex_;
       std::shared_ptr<monitor_state_t> monitor_state_;
 
       std::mutex render_mutex_;
@@ -1074,6 +1308,9 @@ namespace platf::windows::virtual_mic {
   }
 
   install_result_t install_driver() {
+    static std::mutex install_mutex;
+    std::lock_guard install_lock {install_mutex};
+
     scoped_co_init_t co_init;
     install_result_t result;
     result.status = query_status_with_com();
@@ -1109,7 +1346,7 @@ namespace platf::windows::virtual_mic {
       return result;
     }
 
-    const auto enumerator = create_device_enumerator();
+    auto enumerator = create_device_enumerator();
     const auto prev_default_capture = enumerator ? get_default_capture_id(enumerator.get()) : std::nullopt;
     const std::wstring inf_path_w = utf_utils::from_utf8(result.status.driver_inf_path);
 
@@ -1139,7 +1376,7 @@ namespace platf::windows::virtual_mic {
 
     // Preserve the user's previous default capture device in case driver install changed it.
     if (prev_default_capture && enumerator) {
-      const auto policy = create_policy_config();
+      auto policy = create_policy_config();
       if (policy) {
         set_default_capture_id(policy.get(), *prev_default_capture);
       }
@@ -1163,21 +1400,23 @@ namespace platf::windows::virtual_mic {
     }
 
     scoped_co_init_t co_init;
-    const auto enumerator = create_device_enumerator();
-    if (enumerator) {
-      const auto current_default = get_default_capture_id(enumerator.get());
-      const auto steam_capture = helpers::find_steam_mic_endpoint(enumerate_endpoints(enumerator.get(), eCapture));
-      const std::string current_utf8 = current_default ? utf_utils::to_utf8(*current_default) : std::string {};
-      const std::string steam_utf8 = steam_capture ? utf_utils::to_utf8(steam_capture->id) : std::string {};
+    auto enumerator = create_device_enumerator();
+    if (!enumerator) {
+      return;
+    }
 
-      const auto decision = helpers::evaluate_capture_restore(*saved_id, current_utf8, steam_utf8);
-      if (decision.should_restore) {
-        const auto policy = create_policy_config();
-        if (policy && set_default_capture_id(policy.get(), utf_utils::from_utf8(decision.target_device_id))) {
-          BOOST_LOG(info) << "win_virtual_mic: restored default capture device"sv;
-        } else {
-          BOOST_LOG(warning) << "win_virtual_mic: could not restore saved default capture device"sv;
-        }
+    const auto current_default = get_default_capture_id(enumerator.get());
+    const auto steam_capture = helpers::find_steam_mic_endpoint(enumerate_endpoints(enumerator.get(), eCapture));
+    const std::string current_utf8 = current_default ? utf_utils::to_utf8(*current_default) : std::string {};
+    const std::string steam_utf8 = steam_capture ? utf_utils::to_utf8(steam_capture->id) : std::string {};
+
+    const auto decision = helpers::evaluate_capture_restore(*saved_id, current_utf8, steam_utf8);
+    if (decision.should_restore) {
+      auto policy = create_policy_config();
+      if (policy && set_default_capture_id(policy.get(), utf_utils::from_utf8(decision.target_device_id))) {
+        BOOST_LOG(info) << "win_virtual_mic: restored default capture device"sv;
+      } else {
+        BOOST_LOG(warning) << "win_virtual_mic: could not restore saved default capture device"sv;
       }
     }
 

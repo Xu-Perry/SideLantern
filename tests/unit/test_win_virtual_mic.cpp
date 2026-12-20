@@ -227,19 +227,37 @@ TEST(WinVirtualMicHelpersTest, CaptureSessionTrackerEmitsCleanDemandEdgesAndExcl
   const auto reset_edge = tracker.reset();
   ASSERT_TRUE(reset_edge.has_value());
   EXPECT_FALSE(*reset_edge);
+
+  // Initial-state query applies active state if no callback arrived, but does not overwrite delivered events.
+  EXPECT_FALSE(tracker.upsert_session(5, 1004, false).has_value());
+  const auto init_active = tracker.set_initial_state_if_no_event(5, true);
+  ASSERT_TRUE(init_active.has_value());
+  EXPECT_TRUE(*init_active);
+  const auto cleared = tracker.reset();
+  ASSERT_TRUE(cleared.has_value());
+  EXPECT_FALSE(*cleared);
+
+  EXPECT_FALSE(tracker.upsert_session(6, 1005, false).has_value());
+  EXPECT_TRUE(tracker.set_session_active(6, true).value_or(false));  // Simulated OnStateChanged(Active) race
+  EXPECT_FALSE(tracker.set_initial_state_if_no_event(6, false).has_value());  // Stale GetState(Inactive) ignored
+  EXPECT_TRUE(tracker.is_demand_active());
 }
 
 TEST(WinVirtualMicHelpersTest, DefaultCaptureRestoreRespectsUserOverrideAndPersistsFile) {
-  const auto restore = helpers::evaluate_capture_restore("realtek-id", "steam-mic-id", "steam-mic-id");
+  const auto restore = helpers::evaluate_capture_restore("realtek-id", "STEAM-MIC-ID", "steam-mic-id");
   EXPECT_TRUE(restore.should_restore);
   EXPECT_EQ(restore.target_device_id, "realtek-id");
   EXPECT_TRUE(restore.should_delete_file);
+
+  const auto already_restored = helpers::evaluate_capture_restore("STEAM-MIC-ID", "steam-mic-id", "steam-mic-id");
+  EXPECT_FALSE(already_restored.should_restore);
+  EXPECT_TRUE(already_restored.should_delete_file);
 
   const auto user_changed = helpers::evaluate_capture_restore("realtek-id", "usb-headset-id", "steam-mic-id");
   EXPECT_FALSE(user_changed.should_restore);
   EXPECT_TRUE(user_changed.should_delete_file);
 
-  const auto tmp_dir = std::filesystem::temp_directory_path() / "sunshine_test_win_vmic_restore";
+  const auto tmp_dir = std::filesystem::temp_directory_path() / L"sunshine_test_win_vmic_\u6d4b\u8bd5_\u00e9";
   std::filesystem::remove_all(tmp_dir);
   const auto restore_file = tmp_dir / "virtual_mic_restore.txt";
 

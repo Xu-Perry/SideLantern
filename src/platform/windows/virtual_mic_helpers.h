@@ -308,6 +308,29 @@ namespace platf::windows::virtual_mic_helpers {
   };
 
   /**
+   * @brief Case-insensitive ASCII equality comparison for narrow strings.
+   *
+   * @param a First string view.
+   * @param b Second string view.
+   * @return True when equal ignoring ASCII case.
+   */
+  [[nodiscard]] inline bool iequals_ascii(std::string_view a, std::string_view b) {
+    if (a.size() != b.size()) {
+      return false;
+    }
+    for (std::size_t i = 0; i < a.size(); ++i) {
+      const auto ca = static_cast<unsigned char>(a[i]);
+      const auto cb = static_cast<unsigned char>(b[i]);
+      const auto la = (ca >= 'A' && ca <= 'Z') ? static_cast<unsigned char>(ca - 'A' + 'a') : ca;
+      const auto lb = (cb >= 'A' && cb <= 'Z') ? static_cast<unsigned char>(cb - 'A' + 'a') : cb;
+      if (la != lb) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
    * @brief ASCII case-insensitive wide-character lowercase helper.
    *
    * @param ch Input wide character.
@@ -529,7 +552,7 @@ namespace platf::windows::virtual_mic_helpers {
         return std::nullopt;
       }
       const bool was_demand = active_count_ > 0;
-      auto [it, inserted] = sessions_.try_emplace(key, session_entry_t {pid, active});
+      auto [it, inserted] = sessions_.try_emplace(key, session_entry_t {pid, active, false});
       if (inserted) {
         if (active) {
           ++active_count_;
@@ -553,6 +576,38 @@ namespace platf::windows::virtual_mic_helpers {
     }
 
     /**
+     * @brief Apply the post-registration initial `GetState()` value only if no event callback has fired yet.
+     *
+     * Prevents a stale `GetState()` read from clobbering an `OnStateChanged` transition that raced
+     * during `RegisterAudioSessionNotification`.
+     *
+     * @param key Session identity token.
+     * @param active True if `GetState()` reported `AudioSessionStateActive`.
+     * @return New aggregate demand when crossing zero; otherwise `std::nullopt`.
+     */
+    std::optional<bool> set_initial_state_if_no_event(std::uintptr_t key, bool active) {
+      const auto it = sessions_.find(key);
+      if (it == sessions_.end() || it->second.has_state_event) {
+        return std::nullopt;
+      }
+      if (it->second.active == active) {
+        return std::nullopt;
+      }
+      const bool was_demand = active_count_ > 0;
+      it->second.active = active;
+      if (active) {
+        ++active_count_;
+      } else if (active_count_ > 0) {
+        --active_count_;
+      }
+      const bool now_demand = active_count_ > 0;
+      if (now_demand != was_demand) {
+        return now_demand;
+      }
+      return std::nullopt;
+    }
+
+    /**
      * @brief Update the active state of an already-tracked capture session.
      *
      * @param key Session identity token.
@@ -564,6 +619,7 @@ namespace platf::windows::virtual_mic_helpers {
       if (it == sessions_.end()) {
         return std::nullopt;
       }
+      it->second.has_state_event = true;
       if (it->second.active == active) {
         return std::nullopt;
       }
@@ -641,6 +697,7 @@ namespace platf::windows::virtual_mic_helpers {
     struct session_entry_t {
       std::uint32_t pid {0};  ///< Owning process ID.
       bool active {false};  ///< Whether session is currently in active capture state.
+      bool has_state_event {false};  ///< True once `OnStateChanged` delivered an authoritative state.
     };
 
     std::uint32_t self_pid_ {0};  ///< Excluded host process ID.
@@ -676,7 +733,7 @@ namespace platf::windows::virtual_mic_helpers {
     if (saved_device_id.empty()) {
       return {false, {}, true};
     }
-    if (!steam_capture_id.empty() && current_default_id == steam_capture_id && saved_device_id != steam_capture_id) {
+    if (!steam_capture_id.empty() && iequals_ascii(current_default_id, steam_capture_id) && !iequals_ascii(saved_device_id, steam_capture_id)) {
       return {true, std::string {saved_device_id}, true};
     }
     return {false, {}, true};
@@ -695,7 +752,8 @@ namespace platf::windows::virtual_mic_helpers {
     }
     std::error_code ec;
     std::filesystem::create_directories(path.parent_path(), ec);
-    const auto tmp = std::filesystem::path {path.string() + ".tmp"};
+    auto tmp = path;
+    tmp += ".tmp";
     {
       std::ofstream out(tmp, std::ios::trunc);
       if (!out.good()) {

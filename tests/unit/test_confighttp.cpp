@@ -2728,6 +2728,31 @@ TEST_F(ConfigHttpTest, VirtualMicEndpointsRequireAuthCsrfAndReturnStatus) {
   const auto unauth = client->request("GET", "/api/virtual-mic");
   ASSERT_EQ(unauth->status_code, "401 Unauthorized");
 
+  // Cross-origin POST without CSRF token is rejected
+  SimpleWeb::CaseInsensitiveMultimap no_csrf_headers;
+  no_csrf_headers.emplace("Authorization", create_auth_header("testuser", "testpass"));
+  no_csrf_headers.emplace("Content-Type", "application/json");
+  no_csrf_headers.emplace("Origin", "https://example.invalid");
+  const auto missing_csrf = client->request(
+    "POST",
+    "/api/virtual-mic",
+    nlohmann::json {{"action", "install"}}.dump(),
+    no_csrf_headers
+  );
+  ASSERT_EQ(missing_csrf->status_code, "400 Bad Request");
+  EXPECT_TRUE(missing_csrf->content.string().contains("Missing CSRF token"));
+
+  // Cross-origin POST with invalid CSRF token is rejected
+  no_csrf_headers.emplace("X-CSRF-Token", "invalid-token");
+  const auto bad_csrf = client->request(
+    "POST",
+    "/api/virtual-mic",
+    nlohmann::json {{"action", "install"}}.dump(),
+    no_csrf_headers
+  );
+  ASSERT_EQ(bad_csrf->status_code, "400 Bad Request");
+  EXPECT_TRUE(bad_csrf->content.string().contains("Invalid CSRF token"));
+
   const auto headers = authenticated_json_headers();
   const auto get_resp = client->request("GET", "/api/virtual-mic", "", headers);
   ASSERT_EQ(get_resp->status_code, "200 OK");
@@ -2736,7 +2761,10 @@ TEST_F(ConfigHttpTest, VirtualMicEndpointsRequireAuthCsrfAndReturnStatus) {
   EXPECT_TRUE(status_json.at("steam_installed").get<bool>());
   EXPECT_FALSE(status_json.at("endpoints_ready").get<bool>());
 
-  // Invalid action rejected
+  // Empty object or invalid action rejected
+  const auto empty_action = client->request("POST", "/api/virtual-mic", nlohmann::json::object().dump(), headers);
+  ASSERT_EQ(empty_action->status_code, "400 Bad Request");
+
   const auto bad_action = client->request(
     "POST",
     "/api/virtual-mic",
