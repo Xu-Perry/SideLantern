@@ -35,6 +35,10 @@ public class StreamModesResponse {
     private boolean manualVideoSupported;
     private boolean clipboardSupported;
     private boolean clipboardEnabled;
+    private int micVersion;
+    private boolean micEnabled;
+    private boolean micDriverReady;
+    private boolean micAutoTrigger;
     private final Map<String, ModeInfo> modes = new HashMap<>();
 
     private static final class ModeInfo {
@@ -60,6 +64,10 @@ public class StreamModesResponse {
         manualVideoSupported = false;
         clipboardSupported = false;
         clipboardEnabled = false;
+        micVersion = 0;
+        micEnabled = false;
+        micDriverReady = false;
+        micAutoTrigger = false;
         statusCode = 0;
         statusMessage = null;
 
@@ -100,6 +108,17 @@ public class StreamModesResponse {
                         manualVideoSupported = "1".equals(xpp.getAttributeValue(null, "manual_video_version"));
                         clipboardSupported = "1".equals(xpp.getAttributeValue(null, "clipboard_version"));
                         clipboardEnabled = "1".equals(xpp.getAttributeValue(null, "clipboard_enabled"));
+                        String micVerAttr = xpp.getAttributeValue(null, "mic_version");
+                        if (micVerAttr != null && !micVerAttr.isEmpty()) {
+                            try {
+                                micVersion = Integer.parseInt(micVerAttr);
+                            } catch (NumberFormatException ignored) {
+                                micVersion = 0;
+                            }
+                        }
+                        micEnabled = "1".equals(xpp.getAttributeValue(null, "mic_enabled"));
+                        micDriverReady = "1".equals(xpp.getAttributeValue(null, "mic_driver_ready"));
+                        micAutoTrigger = "1".equals(xpp.getAttributeValue(null, "mic_auto_trigger"));
                         String msg = xpp.getAttributeValue(null, "status_message");
                         if (msg != null && !msg.isEmpty()) {
                             statusMessage = msg;
@@ -161,6 +180,26 @@ public class StreamModesResponse {
 
     public boolean isClipboardSyncEnabled() {
         return supportsClipboardSync() && clipboardEnabled;
+    }
+
+    public boolean supportsMicForwarding() {
+        return validDocument && successStatus && statusCode == 200 && micVersion > 0;
+    }
+
+    public int getMicVersion() {
+        return micVersion;
+    }
+
+    public boolean isMicEnabled() {
+        return supportsMicForwarding() && micEnabled;
+    }
+
+    public boolean isMicDriverReady() {
+        return supportsMicForwarding() && micDriverReady;
+    }
+
+    public boolean isMicAutoTriggerSupported() {
+        return supportsMicForwarding() && micAutoTrigger;
     }
 
     public boolean isModeAvailable(String mode) {
