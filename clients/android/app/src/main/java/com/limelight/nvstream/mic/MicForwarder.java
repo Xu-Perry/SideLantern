@@ -15,6 +15,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 import okhttp3.HttpUrl;
 import okhttp3.OkHttpClient;
@@ -73,6 +74,10 @@ public class MicForwarder {
         long queueSizeBytes();
 
         void close(int code, String reason);
+
+        default void cancel() {
+            close(1000, "cancelled");
+        }
     }
 
     public interface WebSocketListenerCallbacks {
@@ -87,6 +92,9 @@ public class MicForwarder {
 
     public interface WebSocketTransport {
         WebSocketHandle connect(WebSocketListenerCallbacks callbacks) throws IOException;
+
+        default void shutdown() {
+        }
     }
 
     public interface PermissionRequester {
@@ -157,7 +165,7 @@ public class MicForwarder {
         private long handle = 0L;
 
         @Override
-        public boolean init() {
+        public synchronized boolean init() {
             if (handle != 0L) {
                 return true;
             }
@@ -169,7 +177,7 @@ public class MicForwarder {
         }
 
         @Override
-        public int encode(short[] pcm, int pcmOffset, int frameSamples, byte[] outBuffer) {
+        public synchronized int encode(short[] pcm, int pcmOffset, int frameSamples, byte[] outBuffer) {
             if (handle == 0L) {
                 return -1;
             }
@@ -177,14 +185,14 @@ public class MicForwarder {
         }
 
         @Override
-        public void reset() {
+        public synchronized void reset() {
             if (handle != 0L) {
                 MoonBridge.nativeResetMicOpusEncoder(handle);
             }
         }
 
         @Override
-        public void release() {
+        public synchronized void release() {
             if (handle != 0L) {
                 long toDestroy = handle;
                 handle = 0L;
@@ -202,78 +210,109 @@ public class MicForwarder {
                                              PermissionRequester permissionRequester,
                                              Listener listener) {
         ProbeTransport probeTransport = nvHttp::getStreamModes;
-        WebSocketTransport wsTransport = callbacks -> {
-            OkHttpClient client = nvHttp.createPinnedMicWebSocketClient();
-            HttpUrl url = nvHttp.getMicWebSocketUrl();
-            Request request = new Request.Builder()
-                    .url(url)
-                    .header("Cache-Control", "no-store")
-                    .build();
-
-            final java.util.concurrent.atomic.AtomicReference<WebSocket> wsRef =
-                    new java.util.concurrent.atomic.AtomicReference<>();
-            final WebSocketHandle handle = new WebSocketHandle() {
-                @Override
-                public boolean sendText(String text) {
-                    WebSocket active = wsRef.get();
-                    return active != null && active.send(text);
-                }
-
-                @Override
-                public boolean sendBinary(byte[] bytes) {
-                    WebSocket active = wsRef.get();
-                    return active != null && active.send(ByteString.of(bytes));
-                }
-
-                @Override
-                public long queueSizeBytes() {
-                    WebSocket active = wsRef.get();
-                    return active != null ? active.queueSize() : 0L;
-                }
-
-                @Override
-                public void close(int code, String reason) {
-                    WebSocket active = wsRef.get();
-                    if (active != null) {
-                        active.close(code, reason);
+        final AtomicReference<OkHttpClient> clientRef = new AtomicReference<>();
+        WebSocketTransport wsTransport = new WebSocketTransport() {
+            @Override
+            public WebSocketHandle connect(WebSocketListenerCallbacks callbacks) throws IOException {
+                OkHttpClient client = clientRef.get();
+                if (client == null) {
+                    client = nvHttp.createPinnedMicWebSocketClient();
+                    if (!clientRef.compareAndSet(null, client)) {
+                        OkHttpClient existing = clientRef.get();
+                        if (existing != null) {
+                            client.dispatcher().executorService().shutdown();
+                            client.connectionPool().evictAll();
+                            client = existing;
+                        }
                     }
                 }
-            };
+                HttpUrl url = nvHttp.getMicWebSocketUrl();
+                Request request = new Request.Builder()
+                        .url(url)
+                        .header("Cache-Control", "no-store")
+                        .build();
 
-            WebSocket ws = client.newWebSocket(request, new WebSocketListener() {
-                @Override
-                public void onOpen(WebSocket webSocket, Response response) {
-                    wsRef.compareAndSet(null, webSocket);
-                    callbacks.onOpen(handle);
-                }
+                final AtomicReference<WebSocket> wsRef = new AtomicReference<>();
+                final WebSocketHandle handle = new WebSocketHandle() {
+                    @Override
+                    public boolean sendText(String text) {
+                        WebSocket active = wsRef.get();
+                        return active != null && active.send(text);
+                    }
 
-                @Override
-                public void onMessage(WebSocket webSocket, String text) {
-                    wsRef.compareAndSet(null, webSocket);
-                    callbacks.onTextMessage(handle, text);
-                }
+                    @Override
+                    public boolean sendBinary(byte[] bytes) {
+                        WebSocket active = wsRef.get();
+                        return active != null && active.send(ByteString.of(bytes));
+                    }
 
-                @Override
-                public void onClosing(WebSocket webSocket, int code, String reason) {
-                    webSocket.close(1000, null);
-                }
+                    @Override
+                    public long queueSizeBytes() {
+                        WebSocket active = wsRef.get();
+                        return active != null ? active.queueSize() : 0L;
+                    }
 
-                @Override
-                public void onClosed(WebSocket webSocket, int code, String reason) {
-                    wsRef.compareAndSet(null, webSocket);
-                    callbacks.onClosed(handle, code, reason);
-                }
+                    @Override
+                    public void close(int code, String reason) {
+                        WebSocket active = wsRef.get();
+                        if (active != null) {
+                            active.close(code, reason);
+                        }
+                    }
 
-                @Override
-                public void onFailure(WebSocket webSocket, Throwable t, Response response) {
-                    wsRef.compareAndSet(null, webSocket);
-                    int code = response != null ? response.code() : 0;
-                    String msg = t != null ? t.getMessage() : ("HTTP " + code);
-                    callbacks.onFailure(handle, code, msg);
+                    @Override
+                    public void cancel() {
+                        WebSocket active = wsRef.get();
+                        if (active != null) {
+                            active.cancel();
+                        }
+                    }
+                };
+
+                WebSocket ws = client.newWebSocket(request, new WebSocketListener() {
+                    @Override
+                    public void onOpen(WebSocket webSocket, Response response) {
+                        wsRef.compareAndSet(null, webSocket);
+                        callbacks.onOpen(handle);
+                    }
+
+                    @Override
+                    public void onMessage(WebSocket webSocket, String text) {
+                        wsRef.compareAndSet(null, webSocket);
+                        callbacks.onTextMessage(handle, text);
+                    }
+
+                    @Override
+                    public void onClosing(WebSocket webSocket, int code, String reason) {
+                        webSocket.close(1000, null);
+                    }
+
+                    @Override
+                    public void onClosed(WebSocket webSocket, int code, String reason) {
+                        wsRef.compareAndSet(null, webSocket);
+                        callbacks.onClosed(handle, code, reason);
+                    }
+
+                    @Override
+                    public void onFailure(WebSocket webSocket, Throwable t, Response response) {
+                        wsRef.compareAndSet(null, webSocket);
+                        int code = response != null ? response.code() : 0;
+                        String msg = t != null ? t.getMessage() : ("HTTP " + code);
+                        callbacks.onFailure(handle, code, msg);
+                    }
+                });
+                wsRef.compareAndSet(null, ws);
+                return handle;
+            }
+
+            @Override
+            public void shutdown() {
+                OkHttpClient client = clientRef.getAndSet(null);
+                if (client != null) {
+                    client.dispatcher().executorService().shutdown();
+                    client.connectionPool().evictAll();
                 }
-            });
-            wsRef.compareAndSet(null, ws);
-            return handle;
+            }
         };
 
         return new MicForwarder(
@@ -299,7 +338,9 @@ public class MicForwarder {
     private final TaskScheduler scheduler;
     private final Listener listener;
 
+    private final Object capturerLifecycleLock = new Object();
     private final Object captureLock = new Object();
+    private final Object wsLifecycleLock = new Object();
     private final byte[] opusEncodeBuffer = new byte[MAX_OPUS_ENCODE_BUFFER];
 
     private volatile boolean started = false;
@@ -307,13 +348,14 @@ public class MicForwarder {
     private volatile boolean capturing = false;
     private volatile float inputLevel = 0.0f;
     private volatile WebSocketHandle activeWebSocket = null;
+    private volatile WebSocketHandle pendingWebSocket = null;
     private volatile long streamEpochMs = 0L;
     private int frameSequence = 0;
 
     private boolean sentInitialState = false;
     private boolean lastSentCapturing = false;
     private MicMode lastSentMode = MicMode.AUTO;
-    private long captureRetryAtMs = 0L;
+    private volatile long captureRetryAtMs = 0L;
     private long reconnectBackoffMs = RECONNECT_INITIAL_MS;
     private int probeAttempts = 0;
 
@@ -363,20 +405,37 @@ public class MicForwarder {
         stopped = true;
         cancelScheduledTasks();
 
-        WebSocketHandle wsToClose;
-        synchronized (captureLock) {
-            wsToClose = activeWebSocket;
-            stopCaptureLocked(wsToClose != null);
-            activeWebSocket = null;
-            opusEncoder.release();
+        WebSocketHandle activeToClose;
+        WebSocketHandle pendingToCancel;
+        synchronized (wsLifecycleLock) {
+            activeToClose = activeWebSocket;
+            pendingToCancel = pendingWebSocket;
+            pendingWebSocket = null;
         }
 
-        if (wsToClose != null) {
+        stopCapture(activeToClose != null);
+
+        synchronized (wsLifecycleLock) {
+            synchronized (captureLock) {
+                activeWebSocket = null;
+            }
+        }
+        opusEncoder.release();
+
+        if (pendingToCancel != null && pendingToCancel != activeToClose) {
             try {
-                wsToClose.close(1000, "stream_ended");
+                pendingToCancel.cancel();
             } catch (Throwable ignored) {
             }
         }
+        if (activeToClose != null) {
+            try {
+                activeToClose.close(1000, "stream_ended");
+            } catch (Throwable ignored) {
+            }
+        }
+        wsTransport.shutdown();
+
         stateMachine.setWsConnected(false);
         stateMachine.setForegroundActive(false);
         notifyStatusChanged();
@@ -391,10 +450,9 @@ public class MicForwarder {
             stateMachine.setPermissionGranted(permissionRequester.hasRecordAudioPermission());
         }
         if (!foregroundActive) {
-            // Stop AudioRecord synchronously on caller thread (onPause/onStop) for targetSdk 36 compliance.
-            synchronized (captureLock) {
-                stopCaptureLocked(activeWebSocket != null);
-            }
+            // Stop AudioRecord synchronously on caller thread (onPause/onStop) for targetSdk 36 compliance,
+            // without holding captureLock across AudioRecord thread join.
+            stopCapture(activeWebSocket != null);
         }
         if (!stopped) {
             scheduler.execute(this::evaluateAndSyncOnExecutor);
@@ -473,11 +531,13 @@ public class MicForwarder {
         }
 
         if (!caps.supportsMicForwarding()) {
+            probeAttempts = 0;
             stateMachine.setHostCaps(false, false, false, false);
             notifyStatusChanged();
             return;
         }
 
+        probeAttempts = 0;
         stateMachine.setHostCaps(
                 true,
                 caps.isMicEnabled(),
@@ -497,33 +557,77 @@ public class MicForwarder {
             return;
         }
         try {
-            final WebSocketHandle[] createdRef = new WebSocketHandle[1];
             WebSocketHandle handle = wsTransport.connect(new WebSocketListenerCallbacks() {
                 @Override
                 public void onOpen(WebSocketHandle ws) {
+                    boolean cancelImmediately = false;
+                    synchronized (wsLifecycleLock) {
+                        if (stopped) {
+                            pendingWebSocket = null;
+                            cancelImmediately = true;
+                        } else {
+                            if (pendingWebSocket == ws) {
+                                pendingWebSocket = null;
+                            }
+                            activeWebSocket = ws;
+                        }
+                    }
+                    if (cancelImmediately) {
+                        if (ws != null) {
+                            try {
+                                ws.cancel();
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                        return;
+                    }
                     scheduler.execute(() -> handleWsOpen(ws));
                 }
 
                 @Override
                 public void onTextMessage(WebSocketHandle ws, String text) {
+                    if (stopped) {
+                        return;
+                    }
                     scheduler.execute(() -> handleWsTextMessage(ws, text));
                 }
 
                 @Override
                 public void onClosed(WebSocketHandle ws, int code, String reason) {
+                    synchronized (wsLifecycleLock) {
+                        if (pendingWebSocket == ws) {
+                            pendingWebSocket = null;
+                        }
+                    }
+                    if (stopped) {
+                        return;
+                    }
                     scheduler.execute(() -> handleWsClosedOrFailed(ws, code, reason, false));
                 }
 
                 @Override
                 public void onFailure(WebSocketHandle ws, int httpStatusCode, String errorMessage) {
+                    synchronized (wsLifecycleLock) {
+                        if (pendingWebSocket == ws) {
+                            pendingWebSocket = null;
+                        }
+                    }
+                    if (stopped) {
+                        return;
+                    }
                     scheduler.execute(() -> handleWsClosedOrFailed(ws, httpStatusCode, errorMessage, true));
                 }
             });
-            createdRef[0] = handle;
-            synchronized (captureLock) {
-                if (stopped && handle != null) {
-                    handle.close(1000, "stream_ended");
+            boolean cancelImmediately = false;
+            synchronized (wsLifecycleLock) {
+                if (stopped) {
+                    cancelImmediately = true;
+                } else if (handle != null && activeWebSocket != handle) {
+                    pendingWebSocket = handle;
                 }
+            }
+            if (cancelImmediately && handle != null) {
+                handle.cancel();
             }
         } catch (IOException e) {
             LimeLog.warning("Mic WSS connect failed: " + e.getMessage());
@@ -534,11 +638,16 @@ public class MicForwarder {
     private void handleWsOpen(WebSocketHandle ws) {
         if (stopped || ws == null) {
             if (ws != null) {
-                ws.close(1000, "stream_ended");
+                ws.cancel();
             }
             return;
         }
-        synchronized (captureLock) {
+        synchronized (wsLifecycleLock) {
+            if (stopped) {
+                ws.cancel();
+                return;
+            }
+            pendingWebSocket = null;
             activeWebSocket = ws;
         }
         reconnectBackoffMs = RECONNECT_INITIAL_MS;
@@ -577,8 +686,16 @@ public class MicForwarder {
     }
 
     private void handleWsClosedOrFailed(WebSocketHandle ws, int code, String detail, boolean isFailure) {
-        if (ws != null && activeWebSocket != null && ws != activeWebSocket) {
-            return;
+        synchronized (wsLifecycleLock) {
+            if (ws != null && activeWebSocket != null && ws != activeWebSocket && ws != pendingWebSocket) {
+                return;
+            }
+            if (ws == null || ws == pendingWebSocket) {
+                pendingWebSocket = null;
+            }
+            if (ws == null || ws == activeWebSocket) {
+                activeWebSocket = null;
+            }
         }
         if (pendingPingTask != null) {
             pendingPingTask.cancel();
@@ -588,10 +705,7 @@ public class MicForwarder {
             pendingHoldExpiryTask.cancel();
             pendingHoldExpiryTask = null;
         }
-        synchronized (captureLock) {
-            activeWebSocket = null;
-            stopCaptureLocked(false);
-        }
+        stopCapture(false);
         stateMachine.setWsConnected(false);
         notifyStatusChanged();
 
@@ -640,7 +754,7 @@ public class MicForwarder {
             if (stopped || ws == null) {
                 return;
             }
-            ws.sendText(MicProtocol.buildPingJson(System.currentTimeMillis()));
+            ws.sendText(MicProtocol.buildPingJson(clock.nowMs()));
             schedulePing();
         });
     }
@@ -672,55 +786,67 @@ public class MicForwarder {
             }
         }
 
-        boolean shouldCapture = stateMachine.evaluateCapture(nowMs);
-        synchronized (captureLock) {
-            if (shouldCapture && !capturing) {
-                if (nowMs >= captureRetryAtMs) {
-                    if (opusEncoder.init()) {
-                        opusEncoder.reset();
-                        boolean startedCapture = audioCapturer.start(new FrameCallback() {
-                            @Override
-                            public void onPcmFrame(short[] pcm, int length) {
-                                handleCapturedPcmFrame(pcm, length);
-                            }
+        boolean captureWanted = stateMachine.isCaptureWanted(nowMs);
+        if (captureWanted) {
+            if (!capturing && nowMs >= captureRetryAtMs) {
+                stateMachine.setCaptureError(false);
+                synchronized (capturerLifecycleLock) {
+                    long latestNowMs = clock.nowMs();
+                    if (!stopped && !capturing && stateMachine.isCaptureWanted(latestNowMs)) {
+                        if (opusEncoder.init()) {
+                            opusEncoder.reset();
+                            boolean startedCapture = audioCapturer.start(new FrameCallback() {
+                                @Override
+                                public void onPcmFrame(short[] pcm, int length) {
+                                    handleCapturedPcmFrame(pcm, length);
+                                }
 
-                            @Override
-                            public void onCaptureError() {
-                                scheduler.execute(() -> {
-                                    synchronized (captureLock) {
-                                        stopCaptureLocked(activeWebSocket != null);
-                                    }
-                                    stateMachine.setCaptureError(true);
-                                    captureRetryAtMs = clock.nowMs() + CAPTURE_ERROR_RETRY_MS;
-                                    scheduleCaptureRetry(CAPTURE_ERROR_RETRY_MS);
-                                    evaluateAndSyncOnExecutor();
-                                });
+                                @Override
+                                public void onCaptureError() {
+                                    scheduler.execute(() -> {
+                                        stopCapture(activeWebSocket != null);
+                                        if (stateMachine.isCaptureWanted(clock.nowMs())) {
+                                            stateMachine.setCaptureError(true);
+                                            captureRetryAtMs = clock.nowMs() + CAPTURE_ERROR_RETRY_MS;
+                                            scheduleCaptureRetry(CAPTURE_ERROR_RETRY_MS);
+                                        }
+                                        evaluateAndSyncOnExecutor();
+                                    });
+                                }
+                            });
+                            if (startedCapture) {
+                                boolean keepRunning;
+                                synchronized (captureLock) {
+                                    keepRunning = !stopped && stateMachine.isCaptureWanted(clock.nowMs());
+                                    capturing = keepRunning;
+                                }
+                                if (keepRunning) {
+                                    captureRetryAtMs = 0L;
+                                    stateMachine.setCaptureError(false);
+                                } else {
+                                    audioCapturer.stop();
+                                }
+                            } else {
+                                stateMachine.setCaptureError(true);
+                                captureRetryAtMs = latestNowMs + CAPTURE_ERROR_RETRY_MS;
+                                scheduleCaptureRetry(CAPTURE_ERROR_RETRY_MS);
                             }
-                        });
-                        if (startedCapture) {
-                            capturing = true;
-                            captureRetryAtMs = 0L;
-                            stateMachine.setCaptureError(false);
                         } else {
                             stateMachine.setCaptureError(true);
-                            captureRetryAtMs = nowMs + CAPTURE_ERROR_RETRY_MS;
+                            captureRetryAtMs = latestNowMs + CAPTURE_ERROR_RETRY_MS;
                             scheduleCaptureRetry(CAPTURE_ERROR_RETRY_MS);
                         }
-                    } else {
-                        stateMachine.setCaptureError(true);
-                        captureRetryAtMs = nowMs + CAPTURE_ERROR_RETRY_MS;
-                        scheduleCaptureRetry(CAPTURE_ERROR_RETRY_MS);
                     }
                 }
-            } else if (!shouldCapture) {
-                captureRetryAtMs = 0L;
-                if (pendingCaptureRetryTask != null) {
-                    pendingCaptureRetryTask.cancel();
-                    pendingCaptureRetryTask = null;
-                }
-                if (capturing) {
-                    stopCaptureLocked(activeWebSocket != null);
-                }
+            }
+        } else {
+            captureRetryAtMs = 0L;
+            if (pendingCaptureRetryTask != null) {
+                pendingCaptureRetryTask.cancel();
+                pendingCaptureRetryTask = null;
+            }
+            if (capturing) {
+                stopCapture(activeWebSocket != null);
             }
         }
 
@@ -746,24 +872,30 @@ public class MicForwarder {
         }
     }
 
-    private void stopCaptureLocked(boolean sendEou) {
-        if (capturing) {
-            capturing = false;
-            audioCapturer.stop();
-            inputLevel = 0.0f;
-            if (sendEou && activeWebSocket != null) {
-                long tsMs = Math.max(0L, clock.nowMs() - streamEpochMs);
-                byte[] eouFrame = MicProtocol.buildAudioFrame(
-                        MicProtocol.FLAG_DTX_SILENCE | MicProtocol.FLAG_END_OF_UTTERANCE,
-                        frameSequence++,
-                        tsMs,
-                        null, 0, 0);
-                frameSequence &= 0xFFFF;
-                activeWebSocket.sendBinary(eouFrame);
+    private void stopCapture(boolean sendEou) {
+        synchronized (capturerLifecycleLock) {
+            synchronized (captureLock) {
+                if (capturing) {
+                    capturing = false;
+                    inputLevel = 0.0f;
+                    WebSocketHandle ws = activeWebSocket;
+                    if (sendEou && ws != null) {
+                        long tsMs = Math.max(0L, clock.nowMs() - streamEpochMs);
+                        byte[] eouFrame = MicProtocol.buildAudioFrame(
+                                MicProtocol.FLAG_DTX_SILENCE | MicProtocol.FLAG_END_OF_UTTERANCE,
+                                frameSequence++,
+                                tsMs,
+                                null, 0, 0);
+                        frameSequence &= 0xFFFF;
+                        ws.sendBinary(eouFrame);
+                    }
+                } else {
+                    inputLevel = 0.0f;
+                }
             }
-        } else {
+            // Release captureLock BEFORE calling audioCapturer.stop() so captureThread can never
+            // deadlock waiting on captureLock while stop() joins captureThread.
             audioCapturer.stop();
-            inputLevel = 0.0f;
         }
     }
 

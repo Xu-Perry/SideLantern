@@ -3,6 +3,7 @@ package com.limelight.nvstream.http;
 import android.content.Context;
 
 import com.limelight.R;
+import com.limelight.nvstream.mic.MicProtocol;
 
 import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserFactory;
@@ -183,7 +184,7 @@ public class StreamModesResponse {
     }
 
     public boolean supportsMicForwarding() {
-        return validDocument && successStatus && statusCode == 200 && micVersion > 0;
+        return validDocument && successStatus && statusCode == 200 && micVersion == MicProtocol.PROTOCOL_VERSION;
     }
 
     public int getMicVersion() {

@@ -152,5 +152,17 @@ public class StreamModesResponseTest {
         assertFalse(disabledResp.isMicEnabled());
         assertFalse(disabledResp.isMicDriverReady());
         assertFalse(disabledResp.isMicAutoTriggerSupported());
+
+        String unsupportedMicVersionXml =
+                "<root status_code=\"200\" version=\"1\" mic_version=\"2\""
+                        + " mic_enabled=\"1\" mic_driver_ready=\"1\" mic_auto_trigger=\"1\">"
+                        + "<mode id=\"primary\" available=\"1\" reason=\"\"/>"
+                        + "<mode id=\"secondary\" available=\"1\" reason=\"\"/>"
+                        + "<mode id=\"extend\" available=\"1\" reason=\"\"/>"
+                        + "</root>";
+        StreamModesResponse v2Resp = new StreamModesResponse(200, unsupportedMicVersionXml);
+        assertEquals(2, v2Resp.getMicVersion());
+        assertFalse(v2Resp.supportsMicForwarding());
+        assertFalse(v2Resp.isMicEnabled());
     }
 }

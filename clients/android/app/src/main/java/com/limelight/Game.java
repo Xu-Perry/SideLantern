@@ -4830,8 +4830,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
         };
 
-        micForwarder = MicForwarder.createAndroid(micHttp, initialMode, permissionRequester, snapshot ->
+        final MicForwarder[] createdRef = new MicForwarder[1];
+        MicForwarder created = MicForwarder.createAndroid(micHttp, initialMode, permissionRequester, snapshot ->
                 mainHandler.post(() -> {
+                    if (micForwarder != createdRef[0] || isFinishing() || isDestroyed()) {
+                        return;
+                    }
                     if (micStatusBadge != null) {
                         micStatusBadge.update(snapshot);
                     }
@@ -4839,7 +4843,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         sidebarOverlay.updateMicState(snapshot);
                     }
                 }));
-        micForwarder.start(isForegroundResumed);
+        createdRef[0] = created;
+        micForwarder = created;
+        created.start(isForegroundResumed);
     }
 
     private void stopMicForwarding() {

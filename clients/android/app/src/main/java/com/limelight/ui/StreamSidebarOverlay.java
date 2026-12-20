@@ -1302,7 +1302,7 @@ public class StreamSidebarOverlay extends FrameLayout {
         } else if (uiState == MicUiState.ERROR) {
             statusRes = R.string.sl_mic_status_error;
             statusColor = SideLanternTheme.dangerRed(ctx);
-        } else if (uiState == MicUiState.MUTED) {
+        } else if (uiState == MicUiState.MUTED || (activeMode == MicMode.AUTO && micSnapshot.muted)) {
             statusRes = R.string.sl_mic_status_muted;
             statusColor = SideLanternTheme.dangerRed(ctx);
         } else if (uiState == MicUiState.DEMANDED_ACTIVE) {

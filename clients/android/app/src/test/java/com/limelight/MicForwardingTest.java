@@ -227,6 +227,30 @@ public class MicForwardingTest {
     }
 
     @Test
+    public void idleHostDemandFalseDoesNotEnterHoldWindow() {
+        MicStateMachine sm = new MicStateMachine(MicMode.AUTO);
+        sm.setHostCaps(true, true, true, true);
+        sm.setWsConnected(true);
+        sm.setForegroundActive(true);
+        sm.setPermissionGranted(false);
+
+        long t = 2000L;
+        // Duplicate/initial mic_demand(false) while idle must NOT open hold window or prompt permission
+        sm.onHostDemand(false, 10000L, t);
+        assertEquals(-1L, sm.nextHoldExpiryDelayMs(t));
+        assertFalse(sm.shouldRequestPermission(t));
+        assertFalse(sm.evaluateCapture(t));
+        assertEquals(MicUiState.IDLE, sm.snapshot(t, 0f).uiState);
+
+        // Even with permission granted, idle mic_demand(false) stays idle
+        sm.setPermissionGranted(true);
+        sm.onHostDemand(false, 10000L, t + 100L);
+        assertEquals(-1L, sm.nextHoldExpiryDelayMs(t + 100L));
+        assertFalse(sm.evaluateCapture(t + 100L));
+        assertEquals(MicUiState.IDLE, sm.snapshot(t + 100L, 0f).uiState);
+    }
+
+    @Test
     public void manualOffMuteDriverMissingAndPermissionDenialNoSpam() {
         MicStateMachine sm = new MicStateMachine(MicMode.MANUAL);
         sm.setHostCaps(true, true, true, true);
@@ -489,6 +513,208 @@ public class MicForwardingTest {
         forwarder.stop();
     }
 
+    @Test
+    public void forwarderRecoversFromStartFailureAndMidStreamCaptureErrorAfterBackoff() throws Exception {
+        FakeScheduler scheduler = new FakeScheduler();
+        FakeClock clock = new FakeClock(1000L);
+        FakeCapturer capturer = new FakeCapturer();
+        capturer.startSuccess = false;
+        FakeEncoder encoder = new FakeEncoder();
+        FakePermission permission = new FakePermission(true);
+        FakeWebSocketHandle ws = new FakeWebSocketHandle();
+        final MicForwarder.WebSocketListenerCallbacks[] wsCbs = new MicForwarder.WebSocketListenerCallbacks[1];
+
+        String supportedXml = "<root status_code=\"200\" version=\"1\" mic_version=\"1\""
+                + " mic_enabled=\"1\" mic_driver_ready=\"1\" mic_auto_trigger=\"1\">"
+                + "<mode id=\"primary\" available=\"1\" reason=\"\"/>"
+                + "<mode id=\"secondary\" available=\"1\" reason=\"\"/>"
+                + "<mode id=\"extend\" available=\"1\" reason=\"\"/>"
+                + "</root>";
+
+        MicForwarder forwarder = new MicForwarder(
+                MicMode.AUTO,
+                () -> new StreamModesResponse(200, supportedXml),
+                cbs -> {
+                    wsCbs[0] = cbs;
+                    return ws;
+                },
+                capturer,
+                encoder,
+                permission,
+                clock,
+                scheduler,
+                null);
+
+        forwarder.start(true);
+        scheduler.runImmediate(clock);
+        wsCbs[0].onOpen(ws);
+        scheduler.runImmediate(clock);
+
+        // Demand arrives while capturer.start() fails -> enters ERROR, schedules 2500ms retry
+        wsCbs[0].onTextMessage(ws, "{\"type\":\"mic_demand\",\"active\":true,\"hold_hint_ms\":10000}");
+        scheduler.runImmediate(clock);
+        assertEquals(1, capturer.startCalls);
+        assertFalse(capturer.running);
+        assertEquals(MicUiState.ERROR, forwarder.getStatusSnapshot().uiState);
+
+        // Before 2500ms expires, extra status messages do NOT cancel retry or tight-loop start()
+        clock.advance(1000L);
+        wsCbs[0].onTextMessage(ws, "{\"type\":\"status\",\"state\":\"streaming\",\"dropped_frames\":0}");
+        scheduler.runDueTasks(clock);
+        assertEquals(1, capturer.startCalls);
+        assertEquals(MicUiState.ERROR, forwarder.getStatusSnapshot().uiState);
+
+        // At +2500ms, retry fires automatically and recovers!
+        capturer.startSuccess = true;
+        clock.advance(1500L);
+        scheduler.runDueTasks(clock);
+        assertEquals(2, capturer.startCalls);
+        assertTrue(capturer.running);
+        assertEquals(MicUiState.DEMANDED_ACTIVE, forwarder.getStatusSnapshot().uiState);
+        assertTrue(new JSONObject(ws.sentTexts.get(ws.sentTexts.size() - 1)).getBoolean("capturing"));
+
+        // Mid-stream capture error stops capture, reports ERROR, and recovers 2500ms later
+        capturer.startSuccess = true;
+        capturer.callback.onCaptureError();
+        scheduler.runImmediate(clock);
+        assertFalse(capturer.running);
+        assertEquals(MicUiState.ERROR, forwarder.getStatusSnapshot().uiState);
+
+        clock.advance(2500L);
+        scheduler.runDueTasks(clock);
+        assertEquals(3, capturer.startCalls);
+        assertTrue(capturer.running);
+        assertEquals(MicUiState.DEMANDED_ACTIVE, forwarder.getStatusSnapshot().uiState);
+
+        forwarder.stop();
+    }
+
+    @Test
+    public void forwarderCancelsInFlightHandshakeOnStopAndAvoidsDeadlockOnJoin() throws Exception {
+        FakeScheduler scheduler = new FakeScheduler();
+        FakeClock clock = new FakeClock(1000L);
+        FakeCapturer capturer = new FakeCapturer();
+        FakeEncoder encoder = new FakeEncoder();
+        FakePermission permission = new FakePermission(true);
+        FakeWebSocketHandle ws = new FakeWebSocketHandle();
+        final MicForwarder.WebSocketListenerCallbacks[] wsCbs = new MicForwarder.WebSocketListenerCallbacks[1];
+        final boolean[] transportShutdown = {false};
+
+        String supportedXml = "<root status_code=\"200\" version=\"1\" mic_version=\"1\""
+                + " mic_enabled=\"1\" mic_driver_ready=\"1\" mic_auto_trigger=\"1\">"
+                + "<mode id=\"primary\" available=\"1\" reason=\"\"/>"
+                + "<mode id=\"secondary\" available=\"1\" reason=\"\"/>"
+                + "<mode id=\"extend\" available=\"1\" reason=\"\"/>"
+                + "</root>";
+
+        MicForwarder forwarder = new MicForwarder(
+                MicMode.AUTO,
+                () -> new StreamModesResponse(200, supportedXml),
+                new MicForwarder.WebSocketTransport() {
+                    @Override
+                    public MicForwarder.WebSocketHandle connect(MicForwarder.WebSocketListenerCallbacks cbs) {
+                        wsCbs[0] = cbs;
+                        return ws;
+                    }
+
+                    @Override
+                    public void shutdown() {
+                        transportShutdown[0] = true;
+                    }
+                },
+                capturer,
+                encoder,
+                permission,
+                clock,
+                scheduler,
+                null);
+
+        // Start and connect, but stop() BEFORE onOpen() arrives (in-flight handshake)
+        forwarder.start(true);
+        scheduler.runImmediate(clock);
+        assertNotNull(wsCbs[0]);
+        assertFalse(ws.cancelled);
+
+        forwarder.stop();
+        assertTrue("Pending in-flight WebSocket must be cancelled on stop()", ws.cancelled);
+        assertTrue("WebSocketTransport must be shut down on stop()", transportShutdown[0]);
+
+        // Even if late onOpen fires from OkHttp after stop(), it synchronously cancels without leaking
+        FakeWebSocketHandle lateWs = new FakeWebSocketHandle();
+        wsCbs[0].onOpen(lateWs);
+        assertTrue("Late onOpen after stop() must cancel synchronously", lateWs.cancelled);
+    }
+
+    @Test
+    public void stopDoesNotDeadlockWhenCapturerStopJoinsPcmCallbackThread() throws Exception {
+        FakeScheduler scheduler = new FakeScheduler();
+        FakeClock clock = new FakeClock(1000L);
+        FakeEncoder encoder = new FakeEncoder();
+        FakePermission permission = new FakePermission(true);
+        FakeWebSocketHandle ws = new FakeWebSocketHandle();
+        final MicForwarder.WebSocketListenerCallbacks[] wsCbs = new MicForwarder.WebSocketListenerCallbacks[1];
+
+        // Simulates AndroidMicCapturer.stop() joining a capture thread that calls onPcmFrame()
+        MicForwarder.AudioCapturer joiningCapturer = new MicForwarder.AudioCapturer() {
+            MicForwarder.FrameCallback cb;
+            boolean active;
+
+            @Override
+            public boolean start(MicForwarder.FrameCallback callback) {
+                this.cb = callback;
+                this.active = true;
+                return true;
+            }
+
+            @Override
+            public void stop() {
+                if (!active) {
+                    return;
+                }
+                active = false;
+                Thread worker = new Thread(() -> cb.onPcmFrame(new short[MicProtocol.FRAME_SAMPLES], MicProtocol.FRAME_SAMPLES));
+                worker.start();
+                try {
+                    worker.join(2000L);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        };
+
+        String supportedXml = "<root status_code=\"200\" version=\"1\" mic_version=\"1\""
+                + " mic_enabled=\"1\" mic_driver_ready=\"1\" mic_auto_trigger=\"1\">"
+                + "<mode id=\"primary\" available=\"1\" reason=\"\"/>"
+                + "<mode id=\"secondary\" available=\"1\" reason=\"\"/>"
+                + "<mode id=\"extend\" available=\"1\" reason=\"\"/>"
+                + "</root>";
+
+        MicForwarder forwarder = new MicForwarder(
+                MicMode.AUTO,
+                () -> new StreamModesResponse(200, supportedXml),
+                cbs -> {
+                    wsCbs[0] = cbs;
+                    return ws;
+                },
+                joiningCapturer,
+                encoder,
+                permission,
+                clock,
+                scheduler,
+                null);
+
+        forwarder.start(true);
+        scheduler.runImmediate(clock);
+        wsCbs[0].onOpen(ws);
+        wsCbs[0].onTextMessage(ws, "{\"type\":\"mic_demand\",\"active\":true,\"hold_hint_ms\":10000}");
+        scheduler.runImmediate(clock);
+
+        // Must complete cleanly without deadlock
+        forwarder.setForegroundActive(false);
+        forwarder.stop();
+        assertTrue(encoder.released);
+    }
+
     // -------------------------------------------------------------------------
     // 5. Fail-closed pinned mTLS & Proxy.NO_PROXY checks
     // -------------------------------------------------------------------------
@@ -730,10 +956,16 @@ public class MicForwardingTest {
 
     private static final class FakeCapturer implements MicForwarder.AudioCapturer {
         boolean running = false;
+        boolean startSuccess = true;
+        int startCalls = 0;
         MicForwarder.FrameCallback callback;
 
         @Override
         public boolean start(MicForwarder.FrameCallback callback) {
+            startCalls++;
+            if (!startSuccess) {
+                return false;
+            }
             this.callback = callback;
             this.running = true;
             return true;
@@ -797,6 +1029,7 @@ public class MicForwardingTest {
         final List<String> sentTexts = new ArrayList<>();
         final List<byte[]> sentBinaries = new ArrayList<>();
         boolean closed = false;
+        boolean cancelled = false;
 
         @Override
         public boolean sendText(String text) {
@@ -818,6 +1051,11 @@ public class MicForwardingTest {
         @Override
         public void close(int code, String reason) {
             closed = true;
+        }
+
+        @Override
+        public void cancel() {
+            cancelled = true;
         }
     }
 }

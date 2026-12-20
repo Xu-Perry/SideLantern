@@ -205,10 +205,11 @@ public class MicStateMachine {
     }
 
     public synchronized void onHostDemand(boolean active, long holdHintMs, long nowMs) {
+        boolean wasDemanded = this.hostDemanded;
         this.hostDemanded = active;
         if (active) {
             this.holdActive = false;
-        } else if (holdHintMs > 0L && mode == MicMode.AUTO && foregroundActive) {
+        } else if (wasDemanded && holdHintMs > 0L && mode == MicMode.AUTO && foregroundActive) {
             this.holdActive = true;
             this.holdUntilMs = nowMs + holdHintMs;
         } else {
@@ -254,15 +255,23 @@ public class MicStateMachine {
     }
 
     /**
-     * Evaluates whether {@code AudioRecord} capture should currently be running at {@code nowMs}.
+     * Returns true when capture is logically demanded/active with permission granted,
+     * independent of transient {@code captureError} backoff state.
      */
-    public synchronized boolean evaluateCapture(long nowMs) {
+    public synchronized boolean isCaptureWanted(long nowMs) {
         boolean wants = wantsRawCaptureLocked(nowMs);
         if (!wants) {
             captureError = false;
             return false;
         }
-        return hasPermission && !captureError;
+        return hasPermission;
+    }
+
+    /**
+     * Evaluates whether {@code AudioRecord} capture should currently be running at {@code nowMs}.
+     */
+    public synchronized boolean evaluateCapture(long nowMs) {
+        return isCaptureWanted(nowMs) && !captureError;
     }
 
     /**

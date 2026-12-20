@@ -17,6 +17,8 @@ import com.limelight.LimeLog;
  */
 public class AndroidMicCapturer implements MicForwarder.AudioCapturer {
     private static final long STOP_JOIN_TIMEOUT_MS = 500L;
+    private static final long ZERO_READ_SLEEP_MS = 5L;
+    private static final int MAX_CONSECUTIVE_ZERO_READS = 100;
 
     private final Object lifecycleLock = new Object();
     private volatile boolean running = false;
@@ -105,7 +107,7 @@ public class AndroidMicCapturer implements MicForwarder.AudioCapturer {
                 this.captureThread = new Thread(() -> runCaptureLoop(activeRecord, callback), "SideLantern-MicCapture");
                 this.captureThread.start();
                 return true;
-            } catch (SecurityException | IllegalStateException | IllegalArgumentException e) {
+            } catch (RuntimeException e) {
                 LimeLog.warning("AudioRecord start failed: " + e.getMessage());
                 releaseEffects(createdAec, createdNs);
                 if (record != null) {
@@ -127,6 +129,7 @@ public class AndroidMicCapturer implements MicForwarder.AudioCapturer {
 
         short[] frame = new short[MicProtocol.FRAME_SAMPLES];
         int filled = 0;
+        int consecutiveZeroReads = 0;
 
         while (running) {
             int read;
@@ -148,8 +151,21 @@ public class AndroidMicCapturer implements MicForwarder.AudioCapturer {
                 break;
             }
             if (read == 0) {
+                consecutiveZeroReads++;
+                if (consecutiveZeroReads >= MAX_CONSECUTIVE_ZERO_READS) {
+                    LimeLog.warning("AudioRecord stalled (" + consecutiveZeroReads + " consecutive zero reads)");
+                    callback.onCaptureError();
+                    break;
+                }
+                try {
+                    Thread.sleep(ZERO_READ_SLEEP_MS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
                 continue;
             }
+            consecutiveZeroReads = 0;
             filled += read;
             if (filled == MicProtocol.FRAME_SAMPLES) {
                 filled = 0;
