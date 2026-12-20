@@ -1,0 +1,440 @@
+#import <Foundation/Foundation.h>
+#import <Security/Security.h>
+#import <UIKit/UIKit.h>
+#include <math.h>
+#include <unistd.h>
+#include "opus.h"
+#import "SLMicProtocol.h"
+
+@interface SLMicControlMessageTestFacade : NSObject
++ (nullable instancetype)parseJSONString:(nullable NSString *)jsonString;
+@property (nonatomic, readonly) SLMicControlMessageType type;
+@property (nonatomic, readonly) NSInteger protocolVersion;
+@property (nonatomic, readonly) NSInteger sampleRate;
+@property (nonatomic, readonly) NSInteger channels;
+@property (nonatomic, readonly) NSInteger frameMs;
+@property (nonatomic, readonly) BOOL driverReady;
+@property (nonatomic, readonly) BOOL hasDriverReady;
+@property (nonatomic, readonly) BOOL autoTrigger;
+@property (nonatomic, readonly) BOOL hasAutoTrigger;
+@property (nonatomic, readonly) BOOL demandActive;
+@property (nonatomic, copy, readonly, nullable) NSString *demandReason;
+@property (nonatomic, readonly) uint32_t holdHintMs;
+@property (nonatomic, copy, readonly, nullable) NSString *statusState;
+@property (nonatomic, readonly) uint64_t droppedFrames;
+@property (nonatomic, readonly) uint64_t timestampMs;
+@end
+
+@interface SLMicStatusSnapshotTestFacade : NSObject
+@property (nonatomic, readonly) BOOL supported;
+@property (nonatomic, readonly) BOOL hostEnabled;
+@property (nonatomic, readonly) BOOL driverReady;
+@property (nonatomic, readonly) BOOL autoTrigger;
+@property (nonatomic, readonly) BOOL wsConnected;
+@property (nonatomic, readonly) BOOL hostDemanded;
+@property (nonatomic, readonly) BOOL capturing;
+@property (nonatomic, readonly) BOOL muted;
+@property (nonatomic, readonly) BOOL permissionDenied;
+@property (nonatomic, readonly) BOOL firstAutoBanner;
+@property (nonatomic, readonly) float inputLevel;
+@property (nonatomic, readonly) SLMicMode mode;
+@property (nonatomic, readonly) SLMicUiState uiState;
+@property (nonatomic, readonly) SLMicErrorReason errorReason;
+@end
+
+@interface SLMicStateMachineTestFacade : NSObject
+- (instancetype)initWithInitialMode:(SLMicMode)initialMode;
+- (void)setSupported:(BOOL)supported
+         hostEnabled:(BOOL)hostEnabled
+         driverReady:(BOOL)driverReady
+         autoTrigger:(BOOL)autoTrigger;
+- (void)setWsConnected:(BOOL)connected;
+- (void)setMode:(SLMicMode)mode;
+- (void)toggleMuteOrManual;
+- (void)setMuted:(BOOL)muted;
+- (void)setPermissionDenied:(BOOL)denied;
+- (void)setCaptureError:(BOOL)failed;
+- (void)onHostDemandActive:(BOOL)active holdHintMs:(uint32_t)holdHintMs atTime:(NSTimeInterval)now;
+- (BOOL)evaluateCaptureAtTime:(NSTimeInterval)now;
+- (SLMicStatusSnapshotTestFacade *)snapshotAtTime:(NSTimeInterval)now inputLevel:(float)inputLevel;
+@end
+
+@interface SLStreamModesTestFacade : NSObject
+- (void)populateWithData:(NSData *)data;
+@property (nonatomic, readonly) BOOL supportsMicForwarding;
+@property (nonatomic, readonly) NSInteger micVersion;
+@property (nonatomic, readonly) BOOL micEnabled;
+@property (nonatomic, readonly) BOOL micDriverReady;
+@property (nonatomic, readonly) BOOL micAutoTrigger;
+@end
+
+@interface SLMicForwarderTestFacade : NSObject
++ (BOOL)evaluatePinnedServerTrust:(nullable SecTrustRef)serverTrust expectedDERCert:(nullable NSData *)expectedCert;
+@end
+
+@interface SLHttpManagerTestFacade : NSObject
++ (NSURLSessionConfiguration *)ephemeralDirectSessionConfiguration;
+@end
+
+static void Require(BOOL condition, NSString *message) {
+    if (!condition) {
+        @throw [NSException exceptionWithName:@"MicForwardingCheckFailed" reason:message userInfo:nil];
+    }
+}
+
+static Class RequireClass(NSString *name) {
+    Class cls = NSClassFromString(name);
+    Require(cls != Nil, [NSString stringWithFormat:@"Missing class %@ in app binary", name]);
+    return cls;
+}
+
+static void TestBinaryFramePackingAndUnpacking(void) {
+    Class proto = RequireClass(@"SLMicProtocol");
+
+    const uint8_t payloadBytes[3] = {0xAA, 0xBB, 0xCC};
+    NSData *payload = [NSData dataWithBytes:payloadBytes length:sizeof(payloadBytes)];
+    NSData *frame = [proto buildAudioFrameWithFlags:(0x01 | 0x04)
+                                           sequence:0xABCD
+                                        timestampMs:0x12345678
+                                        opusPayload:payload];
+    const uint8_t expected[11] = {
+        0x15, 0x00,
+        0xAB, 0xCD,
+        0x12, 0x34, 0x56, 0x78,
+        0xAA, 0xBB, 0xCC
+    };
+    Require(frame.length == sizeof(expected), @"Binary frame length mismatch");
+    Require(memcmp(frame.bytes, expected, sizeof(expected)) == 0, @"Binary frame header/payload byte mismatch");
+
+    SLMicAudioFrameHeader header = {0};
+    NSData *parsedPayload = nil;
+    Require([proto parseAudioFrame:frame headerOut:&header opusPayloadOut:&parsedPayload], @"Valid binary frame failed to parse");
+    Require(header.version == 1, @"Expected version 1");
+    Require(header.flags == 0x05, @"Expected flags 0x05");
+    Require(header.sequence == 0xABCD, @"Expected sequence 0xABCD");
+    Require(header.timestampMs == 0x12345678, @"Expected timestamp 0x12345678");
+    Require([parsedPayload isEqualToData:payload], @"Parsed Opus payload mismatch");
+
+    // Empty payload is allowed when FLAG_DTX_SILENCE (0x02) is set.
+    NSData *eouFrame = [proto buildAudioFrameWithFlags:(0x02 | 0x04) sequence:42 timestampMs:999 opusPayload:nil];
+    Require(eouFrame.length == 8, @"EOU DTX frame should be 8 bytes");
+    Require([proto parseAudioFrame:eouFrame headerOut:&header opusPayloadOut:&parsedPayload], @"DTX empty frame should parse");
+    Require(header.sequence == 42 && header.timestampMs == 999 && parsedPayload.length == 0, @"DTX empty frame header mismatch");
+
+    // Empty payload without DTX flag must fail.
+    NSData *emptyNonDtx = [proto buildAudioFrameWithFlags:0x01 sequence:1 timestampMs:1 opusPayload:nil];
+    Require(![proto parseAudioFrame:emptyNonDtx headerOut:&header opusPayloadOut:&parsedPayload], @"Non-DTX empty payload must fail");
+
+    // Truncated frame must fail.
+    Require(![proto parseAudioFrame:[frame subdataWithRange:NSMakeRange(0, 7)] headerOut:&header opusPayloadOut:&parsedPayload],
+            @"Truncated frame must fail");
+
+    // Wrong version nibble (2 instead of 1) must fail.
+    uint8_t badVersionBytes[9] = {0x21, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x10, 0xFF};
+    Require(![proto parseAudioFrame:[NSData dataWithBytes:badVersionBytes length:sizeof(badVersionBytes)]
+                         headerOut:&header
+                    opusPayloadOut:&parsedPayload],
+            @"Unsupported protocol version nibble must fail");
+
+    // Oversized (> 1500 byte) Opus payload must fail.
+    NSMutableData *oversizedPayload = [NSMutableData dataWithLength:1501];
+    NSData *oversizedFrame = [proto buildAudioFrameWithFlags:0x01 sequence:1 timestampMs:1 opusPayload:oversizedPayload];
+    Require(![proto parseAudioFrame:oversizedFrame headerOut:&header opusPayloadOut:&parsedPayload],
+            @"Oversized Opus payload (>1500 bytes) must fail");
+}
+
+static void TestJSONControlMessages(void) {
+    Class proto = RequireClass(@"SLMicProtocol");
+    Class msgCls = RequireClass(@"SLMicControlMessage");
+
+    SLMicControlMessageTestFacade *hello = [msgCls parseJSONString:
+        @"{\"type\":\"hello\",\"version\":1,\"sample_rate\":48000,\"channels\":1,\"frame_ms\":20,\"driver_ready\":true,\"auto_trigger\":true}"];
+    Require(hello != nil && hello.type == SLMicControlMessageTypeHello, @"Failed to parse hello");
+    Require(hello.protocolVersion == 1 && hello.sampleRate == 48000 && hello.channels == 1 && hello.frameMs == 20, @"hello codec fields mismatch");
+    Require(hello.hasDriverReady && hello.driverReady && hello.hasAutoTrigger && hello.autoTrigger, @"hello capability flags mismatch");
+
+    SLMicControlMessageTestFacade *helloNoDriver = [msgCls parseJSONString:
+        @"{\"type\":\"hello\",\"version\":1,\"driver_ready\":false,\"auto_trigger\":false}"];
+    Require(helloNoDriver != nil && helloNoDriver.hasDriverReady && !helloNoDriver.driverReady, @"hello driver_ready=false mismatch");
+
+    SLMicControlMessageTestFacade *demandOn = [msgCls parseJSONString:
+        @"{\"type\":\"mic_demand\",\"active\":true,\"reason\":\"host_app_capture\",\"hold_hint_ms\":10000}"];
+    Require(demandOn != nil && demandOn.type == SLMicControlMessageTypeMicDemand, @"Failed to parse mic_demand");
+    Require(demandOn.demandActive && [demandOn.demandReason isEqualToString:@"host_app_capture"] && demandOn.holdHintMs == 10000,
+            @"mic_demand fields mismatch");
+
+    SLMicControlMessageTestFacade *demandOffDefaultHold = [msgCls parseJSONString:@"{\"type\":\"mic_demand\",\"active\":false}"];
+    Require(demandOffDefaultHold != nil && !demandOffDefaultHold.demandActive && demandOffDefaultHold.holdHintMs == 10000,
+            @"mic_demand default hold_hint_ms mismatch");
+
+    SLMicControlMessageTestFacade *statusMsg = [msgCls parseJSONString:
+        @"{\"type\":\"status\",\"state\":\"driver_missing\",\"dropped_frames\":7}"];
+    Require(statusMsg != nil && statusMsg.type == SLMicControlMessageTypeStatus, @"Failed to parse status");
+    Require([statusMsg.statusState isEqualToString:@"driver_missing"] && statusMsg.droppedFrames == 7, @"status fields mismatch");
+
+    SLMicControlMessageTestFacade *pongMsg = [msgCls parseJSONString:@"{\"type\":\"pong\",\"ts\":987654321}"];
+    Require(pongMsg != nil && pongMsg.type == SLMicControlMessageTypePong && pongMsg.timestampMs == 987654321ULL, @"pong fields mismatch");
+
+    Require([msgCls parseJSONString:@"not-json"] == nil, @"Malformed JSON should return nil");
+    Require([msgCls parseJSONString:@"[]"] == nil, @"Non-object JSON should return nil");
+
+    // Serialize mic_state
+    NSString *stateJSON = [proto buildMicStateJSONWithCapturing:YES mode:SLMicModeAuto];
+    NSDictionary *stateDict = [NSJSONSerialization JSONObjectWithData:[stateJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    Require([stateDict[@"type"] isEqualToString:@"mic_state"], @"mic_state type mismatch");
+    Require([stateDict[@"capturing"] boolValue] == YES, @"mic_state capturing mismatch");
+    Require([stateDict[@"mode"] isEqualToString:@"auto"], @"mic_state mode mismatch");
+    Require([stateDict[@"sample_rate"] integerValue] == 48000, @"mic_state sample_rate mismatch");
+    Require([stateDict[@"channels"] integerValue] == 1, @"mic_state channels mismatch");
+    Require([stateDict[@"frame_ms"] integerValue] == 20, @"mic_state frame_ms mismatch");
+
+    // Serialize ping
+    NSString *pingJSON = [proto buildPingJSONWithTimestampMs:123456789ULL];
+    NSDictionary *pingDict = [NSJSONSerialization JSONObjectWithData:[pingJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
+    Require([pingDict[@"type"] isEqualToString:@"ping"] && [pingDict[@"ts"] unsignedLongLongValue] == 123456789ULL,
+            @"ping serialization mismatch");
+}
+
+static void TestStreamModesParsing(void) {
+    Class respCls = RequireClass(@"StreamModesResponse");
+
+    NSString *xmlSupported =
+        @"<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+        "<root status_code=\"200\" version=\"1\" mic_version=\"1\" mic_enabled=\"1\" mic_driver_ready=\"1\" mic_auto_trigger=\"1\">"
+        "<mode id=\"primary\" available=\"1\" reason=\"\" />"
+        "<mode id=\"secondary\" available=\"0\" reason=\"secondary_display_unavailable\" />"
+        "<mode id=\"extend\" available=\"1\" reason=\"\" />"
+        "</root>";
+    SLStreamModesTestFacade *supportedResp = [[respCls alloc] init];
+    [supportedResp populateWithData:[xmlSupported dataUsingEncoding:NSUTF8StringEncoding]];
+    Require(supportedResp.supportsMicForwarding && supportedResp.micVersion == 1, @"Expected supportsMicForwarding");
+    Require(supportedResp.micEnabled && supportedResp.micDriverReady && supportedResp.micAutoTrigger, @"Expected all mic flags enabled");
+
+    NSString *xmlStock =
+        @"<?xml version=\"1.0\" encoding=\"utf-8\"?>"
+        "<root status_code=\"200\" version=\"1\">"
+        "<mode id=\"primary\" available=\"1\" reason=\"\" />"
+        "<mode id=\"secondary\" available=\"0\" reason=\"secondary_display_unavailable\" />"
+        "<mode id=\"extend\" available=\"0\" reason=\"unsupported_platform\" />"
+        "</root>";
+    SLStreamModesTestFacade *stockResp = [[respCls alloc] init];
+    [stockResp populateWithData:[xmlStock dataUsingEncoding:NSUTF8StringEncoding]];
+    Require(!stockResp.supportsMicForwarding && stockResp.micVersion == 0 && !stockResp.micEnabled,
+            @"Stock host without mic_version must disable mic forwarding");
+}
+
+static void TestStateMachine(void) {
+    Class smCls = RequireClass(@"SLMicStateMachine");
+
+    NSTimeInterval t = 100.0;
+    SLMicStateMachineTestFacade *sm = [[smCls alloc] initWithInitialMode:SLMicModeAuto];
+    Require([sm snapshotAtTime:t inputLevel:0.0f].uiState == SLMicUiStateUnavailable, @"Initially unsupported -> Unavailable");
+
+    [sm setSupported:YES hostEnabled:YES driverReady:YES autoTrigger:YES];
+    [sm setWsConnected:YES];
+    SLMicStatusSnapshotTestFacade *snap = [sm snapshotAtTime:t inputLevel:0.0f];
+    Require(snap.uiState == SLMicUiStateIdle && !snap.capturing, @"Connected with no demand -> Idle");
+
+    // Host demand active -> DemandedActive + firstAutoBanner
+    [sm onHostDemandActive:YES holdHintMs:10000 atTime:t];
+    snap = [sm snapshotAtTime:t inputLevel:0.5f];
+    Require(snap.capturing && snap.uiState == SLMicUiStateDemandedActive && snap.firstAutoBanner && fabsf(snap.inputLevel - 0.5f) < 0.01f,
+            @"Auto demand active failed");
+
+    // First auto banner expires after 4s
+    t += 4.5;
+    snap = [sm snapshotAtTime:t inputLevel:0.3f];
+    Require(snap.capturing && !snap.firstAutoBanner, @"firstAutoBanner should expire after 4s");
+
+    // Demand stops with 10s hold window -> stays capturing inside window, stops after expiry
+    [sm onHostDemandActive:NO holdHintMs:10000 atTime:t];
+    Require([sm evaluateCaptureAtTime:t + 9.9], @"Hold window should keep capture active at 9.9s");
+    Require(![sm evaluateCaptureAtTime:t + 10.0], @"Hold window must expire at 10.0s");
+    snap = [sm snapshotAtTime:t + 10.0 inputLevel:0.8f];
+    Require(!snap.capturing && snap.uiState == SLMicUiStateIdle && snap.inputLevel == 0.0f, @"Expected Idle after hold expiry");
+
+    // Manual mute override in Auto mode
+    t += 11.0;
+    [sm onHostDemandActive:YES holdHintMs:10000 atTime:t];
+    Require([sm evaluateCaptureAtTime:t], @"Should capture on demand");
+    [sm toggleMuteOrManual];
+    snap = [sm snapshotAtTime:t inputLevel:0.4f];
+    Require(!snap.capturing && snap.muted && snap.uiState == SLMicUiStateMuted, @"Mute override in Auto failed");
+    [sm toggleMuteOrManual];
+    snap = [sm snapshotAtTime:t inputLevel:0.4f];
+    Require(snap.capturing && !snap.muted && snap.uiState == SLMicUiStateDemandedActive, @"Unmute in Auto failed");
+
+    // Manual mode ignores host demand and toggles manually
+    [sm onHostDemandActive:NO holdHintMs:0 atTime:t];
+    [sm setMode:SLMicModeManual];
+    [sm onHostDemandActive:YES holdHintMs:10000 atTime:t];
+    Require(![sm evaluateCaptureAtTime:t], @"Manual mode must ignore host demand");
+    [sm toggleMuteOrManual];
+    snap = [sm snapshotAtTime:t inputLevel:0.6f];
+    Require(snap.capturing && snap.uiState == SLMicUiStateManualActive, @"Manual toggle ON failed");
+    [sm toggleMuteOrManual];
+    Require(![sm evaluateCaptureAtTime:t], @"Manual toggle OFF failed");
+
+    // Off mode ignores host demand; toggle promotes to active Manual
+    [sm setMode:SLMicModeOff];
+    snap = [sm snapshotAtTime:t inputLevel:0.0f];
+    Require(!snap.capturing && snap.uiState == SLMicUiStateDisabled, @"Off mode must be Disabled");
+    [sm toggleMuteOrManual];
+    snap = [sm snapshotAtTime:t inputLevel:0.2f];
+    Require(snap.mode == SLMicModeManual && snap.capturing && snap.uiState == SLMicUiStateManualActive,
+            @"Toggle from Off should activate Manual");
+
+    // Host driver_ready=false -> DriverMissing & no capture
+    [sm setMode:SLMicModeAuto];
+    [sm setSupported:YES hostEnabled:YES driverReady:NO autoTrigger:YES];
+    [sm onHostDemandActive:YES holdHintMs:10000 atTime:t];
+    snap = [sm snapshotAtTime:t inputLevel:0.5f];
+    Require(!snap.capturing && !snap.driverReady && snap.uiState == SLMicUiStateDriverMissing,
+            @"driver_ready=false must yield DriverMissing and stop capture");
+
+    // Recover driver_ready=true, then test permissionDenied error state
+    [sm setSupported:YES hostEnabled:YES driverReady:YES autoTrigger:YES];
+    [sm setPermissionDenied:YES];
+    snap = [sm snapshotAtTime:t inputLevel:0.5f];
+    Require(!snap.capturing && snap.permissionDenied && snap.uiState == SLMicUiStateError &&
+            snap.errorReason == SLMicErrorReasonPermissionDenied,
+            @"Permission denied state failed");
+
+    // Transient captureError state
+    [sm setPermissionDenied:NO];
+    [sm setCaptureError:YES];
+    snap = [sm snapshotAtTime:t inputLevel:0.5f];
+    Require(!snap.capturing && snap.uiState == SLMicUiStateError && snap.errorReason == SLMicErrorReasonCaptureFailed,
+            @"Capture failed error state failed");
+}
+
+static void TestPreferencesURLPinningAndInfoPlist(void) {
+    Class proto = RequireClass(@"SLMicProtocol");
+    Class fwdCls = RequireClass(@"SLMicForwarder");
+    Class httpCls = RequireClass(@"HttpManager");
+
+    NSString *suiteName = [NSString stringWithFormat:@"com.sidelantern.mic.test.%u", arc4random()];
+    NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suiteName];
+    @try {
+        Require([proto loadModePreference:defaults] == SLMicModeAuto, @"Default mic mode must be Auto");
+        [proto saveModePreference:SLMicModeManual defaults:defaults];
+        Require([proto loadModePreference:defaults] == SLMicModeManual, @"Saved Manual mode mismatch");
+        [proto saveModePreference:SLMicModeOff defaults:defaults];
+        Require([proto loadModePreference:defaults] == SLMicModeOff, @"Saved Off mode mismatch");
+
+        Require(![proto loadKeepBluetoothA2DPPreference:defaults], @"Default KeepBluetoothA2DP must be NO");
+        [proto saveKeepBluetoothA2DPPreference:YES defaults:defaults];
+        Require([proto loadKeepBluetoothA2DPPreference:defaults], @"Saved KeepBluetoothA2DP mismatch");
+    } @finally {
+        [defaults removePersistentDomainForName:suiteName];
+    }
+
+    NSURL *lanWSS = [proto webSocketURLFromBaseURL:[NSURL URLWithString:@"https://192.168.1.25:47984"]];
+    Require([lanWSS.absoluteString isEqualToString:@"wss://192.168.1.25:47984/sidelantern/v1/mic"], @"LAN WSS URL mismatch");
+
+    NSURL *loopbackWSS = [proto webSocketURLFromBaseURL:[NSURL URLWithString:@"https://127.0.0.1:51234"]];
+    Require([loopbackWSS.absoluteString isEqualToString:@"wss://127.0.0.1:51234/sidelantern/v1/mic"], @"Loopback WSS URL mismatch");
+
+    NSURL *ipv6WSS = [proto webSocketURLFromBaseURL:[NSURL URLWithString:@"https://[::1]:47984"]];
+    Require([ipv6WSS.absoluteString isEqualToString:@"wss://[::1]:47984/sidelantern/v1/mic"], @"IPv6 WSS URL mismatch");
+
+    // Fail-closed cert pinning checks
+    Require(![fwdCls evaluatePinnedServerTrust:NULL expectedDERCert:[NSData dataWithBytes:"abc" length:3]],
+            @"NULL trust must fail closed");
+    Require(![fwdCls evaluatePinnedServerTrust:NULL expectedDERCert:nil],
+            @"Empty cert must fail closed");
+
+    // No-proxy URLSession configuration check
+    NSURLSessionConfiguration *cfg = [httpCls ephemeralDirectSessionConfiguration];
+    Require(cfg.connectionProxyDictionary != nil && cfg.connectionProxyDictionary.count == 0,
+            @"ephemeralDirectSessionConfiguration must set connectionProxyDictionary = @{}");
+
+    // Info.plist NSMicrophoneUsageDescription check
+    NSString *micDesc = [NSBundle.mainBundle objectForInfoDictionaryKey:@"NSMicrophoneUsageDescription"];
+    Require(micDesc.length > 0, @"Missing NSMicrophoneUsageDescription in app Info.plist");
+}
+
+static void TestOpusRoundtripSmoke(void) {
+    Class proto = RequireClass(@"SLMicProtocol");
+
+    int encErr = OPUS_OK;
+    OpusEncoder *encoder = opus_encoder_create(48000, 1, OPUS_APPLICATION_VOIP, &encErr);
+    Require(encoder != NULL && encErr == OPUS_OK, @"opus_encoder_create failed");
+
+    opus_encoder_ctl(encoder, OPUS_SET_BITRATE(32000));
+    opus_encoder_ctl(encoder, OPUS_SET_VBR(1));
+    opus_encoder_ctl(encoder, OPUS_SET_INBAND_FEC(1));
+    opus_encoder_ctl(encoder, OPUS_SET_DTX(1));
+    opus_encoder_ctl(encoder, OPUS_SET_SIGNAL(OPUS_SIGNAL_VOICE));
+
+    int decErr = OPUS_OK;
+    OpusDecoder *decoder = opus_decoder_create(48000, 1, &decErr);
+    Require(decoder != NULL && decErr == OPUS_OK, @"opus_decoder_create failed");
+
+    @try {
+        float inputPCM[960];
+        float outputPCM[960];
+        uint8_t opusPacket[512];
+        double decodedRms = 0.0;
+
+        for (int frameIdx = 0; frameIdx < 3; frameIdx++) {
+            for (int i = 0; i < 960; i++) {
+                double t = (double)(frameIdx * 960 + i) / 48000.0;
+                inputPCM[i] = 0.35f * sinf((float)(2.0 * M_PI * 440.0 * t));
+            }
+            opus_int32 encodedLen = opus_encode_float(encoder, inputPCM, 960, opusPacket, sizeof(opusPacket));
+            Require(encodedLen > 0 && encodedLen <= 1500, @"Opus encode produced invalid packet length");
+
+            NSData *rawPacket = [NSData dataWithBytes:opusPacket length:(NSUInteger)encodedLen];
+            NSData *wireFrame = [proto buildAudioFrameWithFlags:0x01
+                                                       sequence:(uint16_t)frameIdx
+                                                    timestampMs:(uint32_t)(frameIdx * 20)
+                                                    opusPayload:rawPacket];
+            SLMicAudioFrameHeader hdr = {0};
+            NSData *unpackedPayload = nil;
+            Require([proto parseAudioFrame:wireFrame headerOut:&hdr opusPayloadOut:&unpackedPayload],
+                    @"Wire frame roundtrip parse failed");
+            Require(hdr.sequence == (uint16_t)frameIdx && hdr.timestampMs == (uint32_t)(frameIdx * 20),
+                    @"Wire frame header sequence/timestamp mismatch");
+
+            int decodedSamples = opus_decode_float(decoder,
+                                                   (const unsigned char *)unpackedPayload.bytes,
+                                                   (opus_int32)unpackedPayload.length,
+                                                   outputPCM,
+                                                   960,
+                                                   0);
+            Require(decodedSamples == 960, @"opus_decode_float did not return 960 samples");
+
+            double sumSq = 0.0;
+            for (int i = 0; i < 960; i++) {
+                sumSq += (double)outputPCM[i] * (double)outputPCM[i];
+            }
+            decodedRms = sqrt(sumSq / 960.0);
+        }
+        Require(decodedRms > 0.05, [NSString stringWithFormat:@"Decoded Opus sine wave RMS too low: %f", decodedRms]);
+    } @finally {
+        opus_decoder_destroy(decoder);
+        opus_encoder_destroy(encoder);
+    }
+}
+
+__attribute__((constructor)) static void StartMicForwardingCheck(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.6 * NSEC_PER_SEC)),
+                   dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @try {
+            TestBinaryFramePackingAndUnpacking();
+            TestJSONControlMessages();
+            TestStreamModesParsing();
+            TestStateMachine();
+            TestPreferencesURLPinningAndInfoPlist();
+            TestOpusRoundtripSmoke();
+            puts("Mic forwarding checks passed: binary framing, JSON control messages, stream-modes caps, state machine, prefs/URL/pinning/Info.plist, and Opus 48kHz roundtrip.");
+            fflush(stdout);
+            _exit(0);
+        } @catch (NSException *exception) {
+            fprintf(stderr, "MicForwardingCheck failed: %s\n", exception.description.UTF8String);
+            fflush(stderr);
+            _exit(1);
+        }
+    });
+}
