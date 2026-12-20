@@ -418,3 +418,56 @@ test('updates and tolerates missing remote access endpoint', async (t) => {
   const legacy = await fixture(t, () => [404, {}]);
   assert.equal(await legacy.client.setRemoteAccess({tailscaleIp: '100.64.0.5'}), null);
 });
+
+test('reads and installs virtual mic via host API and tolerates 404 on legacy engines', async (t) => {
+  const {client, requests} = await fixture(t, ({method, url}) => {
+    if (url === '/api/virtual-mic' && method === 'GET') {
+      return [200, {
+        status: true,
+        platform: 'win32',
+        supported: true,
+        steam_installed: true,
+        driver_inf_found: true,
+        endpoints_ready: false,
+        render_endpoint_ready: false,
+        capture_endpoint_ready: false,
+        driver_inf_path: 'C:\\Program Files (x86)\\Common Files\\Steam\\drivers\\Windows10\\x64\\SteamStreamingMicrophone.inf',
+        installed: false,
+        auto_trigger: false
+      }];
+    }
+    if (url === '/api/virtual-mic' && method === 'POST') {
+      return [200, {
+        status: false,
+        ok: false,
+        platform: 'win32',
+        supported: true,
+        requires_elevation: true,
+        win32_error: 5,
+        error: 'Administrator privileges are required.',
+        steam_installed: true,
+        driver_inf_found: true,
+        endpoints_ready: false,
+        installed: false,
+        auto_trigger: false
+      }];
+    }
+    return [404, {}];
+  });
+
+  const status = await client.getVirtualMic();
+  assert.equal(status.platform, 'win32');
+  assert.equal(status.steamInstalled, true);
+  assert.equal(status.driverInfFound, true);
+  assert.equal(status.endpointsReady, false);
+
+  const installResult = await client.installVirtualMic();
+  assert.equal(installResult.ok, false);
+  assert.equal(installResult.requiresElevation, true);
+  assert.equal(installResult.win32Error, 5);
+  assert.deepEqual(requests.at(-1).body, {action: 'install'});
+
+  const legacy = await fixture(t, () => [404, {}]);
+  assert.equal(await legacy.client.getVirtualMic(), null);
+  assert.equal(await legacy.client.installVirtualMic(), null);
+});

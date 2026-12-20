@@ -39,6 +39,8 @@
 #include "nvhttp.h"
 #ifdef __APPLE__
   #include "platform/macos/virtual_mic_host.h"
+#elif defined(_WIN32)
+  #include "platform/windows/virtual_mic_host.h"
 #endif
 
 namespace mic_relay {
@@ -476,6 +478,8 @@ namespace mic_relay {
   std::shared_ptr<virtual_mic_sink> make_platform_sink() {
 #ifdef __APPLE__
     return platf::macos::virtual_mic::make_sink();
+#elif defined(_WIN32)
+    return platf::windows::virtual_mic::make_sink();
 #else
     return std::make_shared<noop_virtual_mic_sink>();
 #endif

@@ -2,7 +2,7 @@
 
 - **Date**: 2026-12-20
 - **Status**: Implementing
-- **Scope**: Host Engine (`src/`, macOS initial + cross-platform interfaces), macOS Virtual Microphone (`src/platform/macos/virtual_mic/`), Desktop Native Player (`player/`), Desktop App (`desktop/`), with protocol alignment for iOS, Android, and Windows.
+- **Scope**: Host Engine (`src/`, macOS & Windows), macOS Virtual Microphone (`src/platform/macos/virtual_mic/`), Windows Virtual Microphone Host (`src/platform/windows/virtual_mic_host.*`), Desktop Native Player (`player/`), Desktop App (`desktop/`), with protocol alignment for iOS and Android.
 
 ---
 
@@ -132,7 +132,7 @@ All host relay logic talks to an injectable `mic_relay::virtual_mic_sink` interf
 - `reset()`
 - `set_demand_callback(std::function<void(bool active)> cb)`
 
-Non-macOS platforms currently compile cleanly with a safe no-op/stub sink until Windows/Linux backends are plugged in.
+Both macOS and Windows provide native `virtual_mic_sink` implementations; Linux/other platforms compile cleanly with a safe no-op/stub sink until a platform backend is plugged in.
 
 ### 5.2 macOS Input-Only `AudioServerPlugIn` (`SideLanternMic.driver`)
 - Bundle installed to `/Library/Audio/Plug-Ins/HAL/SideLanternMic.driver` (bundled inside `SideLantern.app/Contents/Resources/drivers/SideLanternMic.driver` and signed with Hardened Runtime + timestamp).
@@ -147,7 +147,27 @@ Non-macOS platforms currently compile cleanly with a safe no-op/stub sink until 
   - Observes `kAudioDevicePropertyDeviceIsRunningSomewhere` via `AudioObjectAddPropertyListener` to emit `on_demand_changed(bool)`.
   - Persists the original `kAudioHardwarePropertyDefaultInputDevice` UID to disk before switching to `SideLantern Virtual Mic` on stream start, and restores it on stream stop or crash recovery at startup.
 
-### 5.3 Future Windows, iOS & Android Alignment
-- **Windows Host**: Tier 1 reuses `SteamStreamingMicrophone.inf` via WASAPI render + `IPolicyConfig::SetDefaultEndpoint(eCapture)`; Tier 2 adapts user-installed VB-Cable; `IAudioSessionManager2` + `IAudioSessionEvents::OnStateChanged(AudioSessionStateActive)` drives the identical `mic_demand` signal.
+### 5.3 Windows Host Virtual Microphone (`SteamStreamingMicrophone.inf`, Steam-Only Strategy)
+- **Steam-only support policy (strict)**:
+  - SideLantern NEVER bundles Valve driver binaries, VB-Cable guides, third-party virtual audio drivers, or unsigned kernel drivers on Windows.
+  - Detection inspects `%CommonProgramFiles(x86)%\Steam\drivers\Windows10\x64\SteamStreamingMicrophone.inf` and Steam registry install paths (`HKCU\Software\Valve\Steam\SteamPath`, `HKLM\SOFTWARE\WOW6432Node\Valve\Steam\InstallPath`, `HKLM\SOFTWARE\Valve\Steam\InstallPath`), mirroring `SteamStreamingSpeakers.inf` handling in `src/platform/windows/audio.cpp`.
+  - When Steam is **not** installed, Windows host microphone forwarding is unsupported (`mic_driver_ready="0"`, `mic_auto_trigger="0"`), and the Desktop Host Settings UI displays a concise info prompt explaining that Windows host microphone forwarding currently requires Steam to be installed.
+  - When Steam **is** installed and the virtual mic endpoints are not yet registered, SideLantern supports on-demand installation of the local `SteamStreamingMicrophone.inf` via `DiInstallDriverW` (`newdev.dll`, triggered through `/api/virtual-mic` when the host runs elevated under `SideLanternService`, or via an elevated desktop helper fallback).
+- **Endpoint matching & readiness (`src/platform/windows/virtual_mic_host.{h,cpp}`)**:
+  - Enumerates active WASAPI endpoints (`DEVICE_STATE_ACTIVE`) to locate both:
+    - Render endpoint (`eRender`): `Speakers (Steam Streaming Microphone)` (or localized display name whose adapter/device name contains `Steam Streaming Microphone`).
+    - Capture endpoint (`eCapture`): `Microphone (Steam Streaming Microphone)` (matching `Steam Streaming Microphone`).
+  - Exposes structured status (`steam_installed`, `driver_inf_found`, `endpoints_ready`, `driver_inf_path`) for `/sidelantern/v1/stream-modes` (`mic_driver_ready`, `mic_auto_trigger`) and `GET / POST /api/virtual-mic`.
+- **WASAPI render injection**:
+  - Dedicated `COINIT_MULTITHREADED` worker thread activates `IAudioClient` in shared mode on the `eRender` endpoint, queries `GetMixFormat()`, and converts incoming 48 kHz mono `float32` PCM into the endpoint's mix format (float32, int16, int24/int32, mono or multi-channel).
+  - Starts the render stream only while audio frames are queued, writes brief silence on underrun, and stops the WASAPI render client cleanly when idle so no CPU is wasted between utterances.
+- **On-demand auto-trigger (`IAudioSessionManager2`)**:
+  - Activates `IAudioSessionManager2` on the `eCapture` endpoint, enumerates existing sessions, registers `IAudioSessionNotification`, and attaches `IAudioSessionEvents` to each session.
+  - Tracks active non-self capture sessions: `0 -> >0` triggers `on_demand_changed(true)`, `>0 -> 0` triggers `on_demand_changed(false)` (debounced 400 ms in `mic_relay::service`), with clean COM unregistration and release on teardown.
+- **Default input device save / switch / restore**:
+  - Uses `IPolicyConfig::SetDefaultEndpoint` across `eConsole`, `eMultimedia`, and `eCommunications` on `eCapture`.
+  - Saves the original default capture endpoint ID to `virtual_mic_restore.txt` under `platf::appdata()` before switching to `Microphone (Steam Streaming Microphone)` on stream start, restores it on stream stop and at `platf::init()` crash recovery, and leaves user-selected overrides untouched if the user switched default input manually mid-stream.
+
+### 5.4 Future iOS & Android Alignment
 - **iOS Client**: `NSURLSessionWebSocketTask` (pinned mTLS) + `AVAudioEngine`/`VoiceProcessingIO` + `libopus.a`, switching `AVAudioSessionCategoryPlayAndRecord` strictly on demand (respecting `hold_hint_ms`) and keeping `AVAudioSessionCategoryPlayback` otherwise so AirPods retain A2DP stereo quality.
 - **Android Client**: `OkHttp` `newWebSocket` + `AudioRecord(VOICE_COMMUNICATION)` + `AcousticEchoCanceler` + JNI `libopus.a`, active only while `Game` is in foreground.

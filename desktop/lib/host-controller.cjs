@@ -536,6 +536,8 @@ function createHostController({
     getDisplays: () => current?.client.getDisplays?.(),
     getVirtualDisplay: () => current?.client.getVirtualDisplay?.(),
     setVirtualDisplay: payload => schedule(() => withClient(client => client.setVirtualDisplay(payload))),
+    getVirtualMic: () => current?.client.getVirtualMic?.(),
+    installVirtualMic: () => schedule(() => withClient(client => client.installVirtualMic())),
     setRemoteAccess: payload => {
       if (state.phase !== 'running' || !current?.client.setRemoteAccess) return Promise.resolve(null);
       return current.client.setRemoteAccess(payload);

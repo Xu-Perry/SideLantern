@@ -1229,6 +1229,99 @@ test('host settings renders and saves encodingQualityPreset and adaptiveStreamin
   assert.match(renderer.element('encoding-quality-preset-note').textContent, /Lowest encoding overhead/);
 });
 
+test('renders Windows Steam-only virtual mic states (no Steam, needs driver + install, ready) in zh-CN and en', async () => {
+  const base = getState({
+    preferences: { theme: 'system', launchAtLogin: false, language: 'zh-CN' },
+    platform: 'win32',
+    virtualMic: {
+      platform: 'win32',
+      supported: true,
+      steamInstalled: false,
+      driverInfFound: false,
+      endpointsReady: false,
+      installed: false
+    }
+  });
+  let installCalls = 0;
+  const renderer = mount(base, undefined, undefined, {
+    async installVirtualMic() {
+      installCalls += 1;
+      return {
+        ...base,
+        virtualMic: {
+          platform: 'win32',
+          supported: true,
+          steamInstalled: true,
+          driverInfFound: true,
+          endpointsReady: true,
+          installed: true,
+          needsReboot: false
+        }
+      };
+    }
+  });
+  await nextTurn();
+
+  // State 1: Steam NOT installed -> clean non-error info prompt, no action button, no VB-Cable text
+  assert.equal(renderer.element('virtual-mic-row').hidden, false);
+  assert.match(renderer.element('virtual-mic-badge').textContent, /暂不支持/);
+  assert.equal(renderer.element('virtual-mic-badge').className, 'badge');
+  assert.match(renderer.element('virtual-mic-help').textContent, /暂不支持.*仅支持已安装 Steam/);
+  assert.doesNotMatch(renderer.element('virtual-mic-help').textContent, /VB-Cable/i);
+  assert.equal(renderer.element('virtual-mic-action').hidden, true);
+  assert.ok(!renderer.element('virtual-mic-feedback').textContent);
+
+  // Switch to English in no-Steam state
+  renderer.publish({
+    ...base,
+    preferences: { theme: 'system', launchAtLogin: false, language: 'en' }
+  });
+  assert.match(renderer.element('virtual-mic-badge').textContent, /Unsupported/);
+  assert.match(renderer.element('virtual-mic-help').textContent, /requires Steam to be installed/);
+  assert.doesNotMatch(renderer.element('virtual-mic-help').textContent, /VB-Cable/i);
+
+  // State 2: Steam installed, driver not yet registered -> shows install action
+  const needsDriverState = {
+    ...base,
+    virtualMic: {
+      platform: 'win32',
+      supported: true,
+      steamInstalled: true,
+      driverInfFound: true,
+      endpointsReady: false,
+      installed: false
+    }
+  };
+  renderer.publish(needsDriverState);
+  assert.match(renderer.element('virtual-mic-badge').textContent, /驱动未注册/);
+  assert.equal(renderer.element('virtual-mic-action').hidden, false);
+  assert.match(renderer.element('virtual-mic-action').textContent, /安装 Steam 虚拟麦克风/);
+
+  // Click install -> transitions to State 3: Steam virtual mic ready (green badge ok)
+  await renderer.element('virtual-mic-action').handlers.get('click')();
+  assert.equal(installCalls, 1);
+  assert.match(renderer.element('virtual-mic-badge').textContent, /Steam 虚拟麦克风已就绪/);
+  assert.equal(renderer.element('virtual-mic-badge').className, 'badge ok');
+  assert.equal(renderer.element('virtual-mic-action').hidden, true);
+  assert.match(renderer.element('virtual-mic-feedback').textContent, /Steam 虚拟麦克风驱动已注册并就绪/);
+
+  // English ready state
+  renderer.publish({
+    ...base,
+    preferences: { theme: 'system', launchAtLogin: false, language: 'en' },
+    virtualMic: {
+      platform: 'win32',
+      supported: true,
+      steamInstalled: true,
+      driverInfFound: true,
+      endpointsReady: true,
+      installed: true
+    }
+  });
+  assert.match(renderer.element('virtual-mic-badge').textContent, /Steam Virtual Microphone ready/);
+  assert.equal(renderer.element('virtual-mic-badge').className, 'badge ok');
+});
+
 test('triggers warmupRemoteDevices on Remote Devices view and surfaces non-blocking relay bitrate notice in zh-CN and en', async () => {
   let warmupCount = 0;
   const base = getState({

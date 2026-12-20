@@ -354,6 +354,8 @@ protected:
     server->resource["^/api/displays$"]["GET"] = confighttp::getDisplays;
     server->resource["^/api/virtual-display$"]["GET"] = confighttp::getVirtualDisplay;
     server->resource["^/api/virtual-display$"]["POST"] = confighttp::setVirtualDisplay;
+    server->resource["^/api/virtual-mic$"]["GET"] = confighttp::getVirtualMic;
+    server->resource["^/api/virtual-mic$"]["POST"] = confighttp::setVirtualMic;
     server->resource["^/api/config$"]["GET"] = confighttp::getConfig;
     server->resource["^/api/config$"]["POST"] = confighttp::saveConfig;
     server->resource["^/api/remote-access$"]["GET"] = confighttp::getRemoteAccess;
@@ -392,6 +394,7 @@ protected:
       server_thread.join();
     }
     confighttp::reset_virtual_input_license_status_provider_for_testing();
+    confighttp::reset_virtual_mic_providers_for_testing();
     confighttp::reset_permission_statuses_for_testing();
     confighttp::reset_portal_token_path_provider_for_testing();
 
@@ -2687,6 +2690,72 @@ TEST_F(ConfigHttpTest, ConfigEndpointLiveUpdatesMicForwardingToggle) {
   ASSERT_EQ(enable_resp->status_code, "200 OK");
   EXPECT_TRUE(config::stream.mic_forwarding.load());
   EXPECT_TRUE(mic_relay::global_service()->is_enabled());
+}
+
+TEST_F(ConfigHttpTest, VirtualMicEndpointsRequireAuthCsrfAndReturnStatus) {
+  confighttp::set_virtual_mic_providers_for_testing(
+    []() {
+      return nlohmann::json {
+        {"status", true},
+        {"platform", "win32"},
+        {"supported", true},
+        {"steam_installed", true},
+        {"driver_inf_found", true},
+        {"endpoints_ready", false},
+        {"installed", false},
+        {"auto_trigger", false},
+      };
+    },
+    []() {
+      return nlohmann::json {
+        {"status", true},
+        {"ok", true},
+        {"platform", "win32"},
+        {"supported", true},
+        {"requires_elevation", false},
+        {"win32_error", 0},
+        {"error", ""},
+        {"steam_installed", true},
+        {"driver_inf_found", true},
+        {"endpoints_ready", true},
+        {"installed", true},
+        {"auto_trigger", true},
+      };
+    }
+  );
+
+  // Unauthenticated GET is rejected
+  const auto unauth = client->request("GET", "/api/virtual-mic");
+  ASSERT_EQ(unauth->status_code, "401 Unauthorized");
+
+  const auto headers = authenticated_json_headers();
+  const auto get_resp = client->request("GET", "/api/virtual-mic", "", headers);
+  ASSERT_EQ(get_resp->status_code, "200 OK");
+  const auto status_json = nlohmann::json::parse(get_resp->content.string());
+  EXPECT_EQ(status_json.at("platform"), "win32");
+  EXPECT_TRUE(status_json.at("steam_installed").get<bool>());
+  EXPECT_FALSE(status_json.at("endpoints_ready").get<bool>());
+
+  // Invalid action rejected
+  const auto bad_action = client->request(
+    "POST",
+    "/api/virtual-mic",
+    nlohmann::json {{"action", "uninstall"}}.dump(),
+    headers
+  );
+  ASSERT_EQ(bad_action->status_code, "400 Bad Request");
+
+  // Valid install POST succeeds
+  const auto post_resp = client->request(
+    "POST",
+    "/api/virtual-mic",
+    nlohmann::json {{"action", "install"}}.dump(),
+    headers
+  );
+  ASSERT_EQ(post_resp->status_code, "200 OK");
+  const auto install_json = nlohmann::json::parse(post_resp->content.string());
+  EXPECT_TRUE(install_json.at("ok").get<bool>());
+  EXPECT_TRUE(install_json.at("endpoints_ready").get<bool>());
 }
 
 TEST(ConfigHttpBindAddressTest, BindsLoopbackForPcOriginWhenNoBindAddressConfigured) {

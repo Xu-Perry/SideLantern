@@ -8,8 +8,11 @@ const {
   COREAUDIOD_RESTARTED_MARKER,
   COREAUDIOD_RESTART_FAILED_MARKER,
   DEVICE_NAME,
+  WIN_STEAM_MIC_INF_NAME,
+  buildWinSteamInfCandidates,
   createVirtualMicManager,
-  extractAudioDeviceNames
+  extractAudioDeviceNames,
+  parseRegQueryValue
 } = require('../lib/virtual-mic.cjs');
 
 function audioProfileJson(deviceNames) {
@@ -35,10 +38,10 @@ function bundledDriverPaths() {
   ]);
 }
 
-test('createVirtualMicManager reports non-macOS platforms as unsupported', async () => {
-  const manager = createVirtualMicManager({ platform: 'win32' });
+test('createVirtualMicManager reports unsupported OS platforms cleanly', async () => {
+  const manager = createVirtualMicManager({ platform: 'linux' });
   assert.deepEqual(manager.getStatus(), {
-    platform: 'win32',
+    platform: 'linux',
     supported: false,
     installed: false,
     bundled: false,
@@ -47,6 +50,170 @@ test('createVirtualMicManager reports non-macOS platforms as unsupported', async
   });
   await assert.rejects(manager.install(), /无需手动安装/);
   await assert.rejects(manager.uninstall(), /无需手动卸载/);
+});
+
+test('buildWinSteamInfCandidates and parseRegQueryValue normalize and deduplicate Steam INF paths', () => {
+  const regOut = [
+    'HKEY_CURRENT_USER\\Software\\Valve\\Steam',
+    '    SteamPath    REG_SZ    D:/Games/Steam/'
+  ].join('\r\n');
+  const parsedRoot = parseRegQueryValue(regOut, 'SteamPath');
+  assert.equal(parsedRoot, 'D:\\Games\\Steam');
+
+  const candidates = buildWinSteamInfCandidates({
+    env: {
+      'CommonProgramFiles(x86)': 'C:\\Program Files (x86)\\Common Files',
+      CommonProgramFiles: 'C:\\Program Files\\Common Files'
+    },
+    steamRoots: [parsedRoot, 'c:/program files (x86)/common files/Steam'],
+    arch: 'x64'
+  });
+  assert.deepEqual(candidates, [
+    `C:\\Program Files (x86)\\Common Files\\Steam\\drivers\\Windows10\\x64\\${WIN_STEAM_MIC_INF_NAME}`,
+    `C:\\Program Files\\Common Files\\Steam\\drivers\\Windows10\\x64\\${WIN_STEAM_MIC_INF_NAME}`,
+    `D:\\Games\\Steam\\drivers\\Windows10\\x64\\${WIN_STEAM_MIC_INF_NAME}`
+  ]);
+});
+
+test('win32 virtual mic reports ready state from managed host API', async () => {
+  const manager = createVirtualMicManager({
+    platform: 'win32',
+    arch: 'x64',
+    env: { 'CommonProgramFiles(x86)': 'C:\\Program Files (x86)\\Common Files' },
+    existsSync: () => false,
+    getManagedVirtualMic: async () => ({
+      platform: 'win32',
+      supported: true,
+      steamInstalled: true,
+      driverInfFound: true,
+      endpointsReady: true,
+      installed: true,
+      driverInfPath: 'C:\\Program Files (x86)\\Common Files\\Steam\\drivers\\Windows10\\x64\\SteamStreamingMicrophone.inf'
+    })
+  });
+
+  const status = await manager.refreshStatus();
+  assert.equal(status.platform, 'win32');
+  assert.equal(status.supported, true);
+  assert.equal(status.steamInstalled, true);
+  assert.equal(status.driverInfFound, true);
+  assert.equal(status.endpointsReady, true);
+  assert.equal(status.installed, true);
+  assert.equal(manager.getStatus().installed, true);
+
+  const installResult = await manager.install();
+  assert.equal(installResult.deviceReady, true);
+  assert.equal(installResult.needsReboot, false);
+  await assert.rejects(manager.uninstall(), /复用 Steam 自带驱动/);
+});
+
+test('win32 virtual mic installs via host API when Steam is present and endpoints are missing', async () => {
+  let endpointsReady = false;
+  let installCalls = 0;
+
+  const manager = createVirtualMicManager({
+    platform: 'win32',
+    arch: 'x64',
+    env: { 'CommonProgramFiles(x86)': 'C:\\Program Files (x86)\\Common Files' },
+    existsSync: () => false,
+    getManagedVirtualMic: async () => ({
+      platform: 'win32',
+      supported: true,
+      steamInstalled: true,
+      driverInfFound: true,
+      endpointsReady,
+      installed: endpointsReady,
+      driverInfPath: 'C:\\Program Files (x86)\\Common Files\\Steam\\drivers\\Windows10\\x64\\SteamStreamingMicrophone.inf'
+    }),
+    installManagedVirtualMic: async () => {
+      installCalls += 1;
+      endpointsReady = true;
+      return { ok: true, endpointsReady: true, installed: true };
+    }
+  });
+
+  const before = await manager.refreshStatus();
+  assert.equal(before.steamInstalled, true);
+  assert.equal(before.driverInfFound, true);
+  assert.equal(before.endpointsReady, false);
+
+  const after = await manager.install();
+  assert.equal(installCalls, 1);
+  assert.equal(after.endpointsReady, true);
+  assert.equal(after.installed, true);
+  assert.equal(after.deviceReady, true);
+  assert.equal(after.needsReboot, false);
+});
+
+test('win32 virtual mic falls back to elevated pnputil when host API requires elevation or engine is stopped', async () => {
+  const infPath = 'D:\\Steam\\drivers\\Windows10\\x64\\SteamStreamingMicrophone.inf';
+  let endpointCount = 0;
+  let clock = 0;
+  const execCalls = [];
+
+  const manager = createVirtualMicManager({
+    platform: 'win32',
+    arch: 'x64',
+    env: { SystemRoot: 'C:\\Windows', 'CommonProgramFiles(x86)': 'C:\\Program Files (x86)\\Common Files' },
+    existsSync: (target) => target === 'D:\\Steam' || target === infPath,
+    now: () => clock,
+    sleep: async (ms) => {
+      clock += ms;
+    },
+    waitTimeoutMs: 2000,
+    pollIntervalMs: 200,
+    getManagedVirtualMic: async () => ({
+      platform: 'win32',
+      supported: true,
+      steamInstalled: true,
+      driverInfFound: true,
+      endpointsReady: endpointCount >= 2,
+      installed: endpointCount >= 2,
+      driverInfPath: infPath
+    }),
+    installManagedVirtualMic: async () => ({
+      ok: false,
+      requiresElevation: true,
+      error: 'Administrator privileges are required.'
+    }),
+    runExec: async (cmd, args) => {
+      execCalls.push({ cmd, args });
+      if (/powershell\.exe$/i.test(cmd)) {
+        endpointCount = 2;
+        return { stdout: 'PNPUTIL_EXIT=0\r\n', stderr: '' };
+      }
+      return { stdout: '', stderr: '' };
+    }
+  });
+
+  const result = await manager.install();
+  assert.equal(result.endpointsReady, true);
+  assert.equal(result.deviceReady, true);
+  assert.equal(result.needsReboot, false);
+  assert.equal(execCalls.length, 1);
+  assert.match(execCalls[0].args.join(' '), /pnputil\.exe.*SteamStreamingMicrophone\.inf.*\/install/);
+});
+
+test('win32 virtual mic handles no-Steam state locally and rejects driver installation cleanly', async () => {
+  const manager = createVirtualMicManager({
+    platform: 'win32',
+    arch: 'x64',
+    env: { SystemRoot: 'C:\\Windows', 'CommonProgramFiles(x86)': 'C:\\Program Files (x86)\\Common Files' },
+    existsSync: () => false,
+    runExec: async () => {
+      throw new Error('reg key not found');
+    }
+  });
+
+  const status = await manager.refreshStatus();
+  assert.equal(status.platform, 'win32');
+  assert.equal(status.supported, true);
+  assert.equal(status.steamInstalled, false);
+  assert.equal(status.driverInfFound, false);
+  assert.equal(status.endpointsReady, false);
+  assert.equal(status.installed, false);
+  assert.equal(status.driverInfPath, '');
+  await assert.rejects(manager.install(), /仅支持已安装 Steam/);
 });
 
 test('extractAudioDeviceNames extracts only real CoreAudio device entries', () => {

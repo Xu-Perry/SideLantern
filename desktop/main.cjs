@@ -107,7 +107,9 @@ const preferencesFile = path.join(dataDir, 'preferences.json');
 const diagnosticsLog = createDiagnosticsLog({dataDirectory: dataDir});
 const virtualMic = createVirtualMicManager({
   resourcesPath: installed ? process.resourcesPath : '',
-  repoRoot: path.join(__dirname, '..')
+  repoRoot: path.join(__dirname, '..'),
+  getManagedVirtualMic: () => host.getVirtualMic(),
+  installManagedVirtualMic: () => host.installVirtualMic()
 });
 
 function logDesktop(message) {
@@ -124,6 +126,7 @@ const host = createHostController({
     logDesktop(`host auto-recovered (reason=${reason}, attempt=${attempt}); syncing remote access and display`);
     await syncRemoteAccessToEngine();
     await refreshDisplay(true).catch(() => {});
+    await virtualMic.refreshStatus().catch(() => {});
     updateTrayMenu();
   },
   onLog: message => logDesktop(message),
@@ -910,7 +913,7 @@ function formatRemoteActionError(error, {device = null, endpoint = null, hostNam
 
 function registerIpc() {
   const actions = {
-    getState: async () => {await host.refresh(); await refreshDisplay(true); return state();},
+    getState: async () => {await host.refresh(); await refreshDisplay(true); await virtualMic.refreshStatus().catch(() => {}); return state();},
     start: async () => {
       logDesktop('host start requested');
       await clientStore.setAllowRemoteControl(true);
@@ -918,6 +921,7 @@ function registerIpc() {
       await host.start();
       await syncRemoteAccessToEngine();
       await refreshDisplay(true);
+      await virtualMic.refreshStatus().catch(() => {});
       updateTrayMenu();
       logDesktop('host started');
       return state();
@@ -928,6 +932,7 @@ function registerIpc() {
       await host.stop();
       await networkRouter.setHosting(false, hostPort).catch(() => {});
       await refreshDisplay(true);
+      await virtualMic.refreshStatus().catch(() => {});
       updateTrayMenu();
       logDesktop('host stopped');
       return state();
@@ -944,6 +949,7 @@ function registerIpc() {
       await host.start();
       await syncRemoteAccessToEngine();
       await refreshDisplay(true);
+      await virtualMic.refreshStatus().catch(() => {});
       logDesktop('host restarted');
       return state();
     },

@@ -1289,6 +1289,7 @@ function renderStream(snapshot) {
   renderHostPort(snapshot);
   const active = snapshot.phase === 'running';
   const isMac = snapshot.platform === 'darwin';
+  const isWin = snapshot.platform === 'win32';
   for (const option of Array.from(fields.encoder?.options ?? [])) {
     if (option.value === 'videotoolbox') option.hidden = !isMac;
     if (['nvenc', 'quicksync', 'amdvce'].includes(option.value)) option.hidden = isMac;
@@ -1325,20 +1326,64 @@ function renderStream(snapshot) {
   const virtualMicRow = byId('virtual-mic-row');
   if (virtualMicRow) {
     const vmic = snapshot.virtualMic;
-    const showVmic = isMac && Boolean(vmic?.supported !== false);
+    const showMacVmic = isMac && Boolean(vmic?.supported !== false);
+    const showWinVmic = isWin && Boolean(vmic && vmic.supported !== false);
+    const showVmic = showMacVmic || showWinVmic;
     virtualMicRow.hidden = !showVmic;
     if (showVmic) {
       const badge = byId('virtual-mic-badge');
       const actionBtn = byId('virtual-mic-action');
-      const installed = Boolean(vmic?.installed);
-      const bundled = vmic?.bundled !== false;
-      if (badge) {
-        badge.textContent = t(installed ? 'virtualMicInstalled' : 'virtualMicNotInstalled');
-        badge.className = `badge ${installed ? 'ok' : ''}`;
-      }
-      if (actionBtn) {
-        actionBtn.textContent = t(installed ? 'virtualMicUninstall' : (bundled ? 'virtualMicInstall' : 'virtualMicBundleMissing'));
-        actionBtn.disabled = busy || (!installed && !bundled);
+      if (showWinVmic) {
+        const steamInstalled = Boolean(vmic?.steamInstalled);
+        const driverInfFound = Boolean(vmic?.driverInfFound);
+        const ready = Boolean(vmic?.endpointsReady || vmic?.installed);
+        setText('virtual-mic-title', t('winVirtualMicTitle'));
+        if (ready) {
+          setText('virtual-mic-help', t('winVirtualMicReadyHelp'));
+          if (badge) {
+            badge.textContent = t('winVirtualMicReady');
+            badge.className = 'badge ok';
+          }
+          if (actionBtn) {
+            actionBtn.hidden = true;
+            actionBtn.disabled = true;
+          }
+        } else if (steamInstalled && driverInfFound) {
+          setText('virtual-mic-help', t('winVirtualMicNeedsDriverHelp'));
+          if (badge) {
+            badge.textContent = t('winVirtualMicNeedsDriver');
+            badge.className = 'badge';
+          }
+          if (actionBtn) {
+            actionBtn.hidden = false;
+            actionBtn.textContent = t('winVirtualMicInstall');
+            actionBtn.disabled = busy;
+          }
+        } else {
+          setText('virtual-mic-help', t('winVirtualMicNoSteamHelp'));
+          if (badge) {
+            badge.textContent = t('winVirtualMicUnsupportedBadge');
+            badge.className = 'badge';
+          }
+          if (actionBtn) {
+            actionBtn.hidden = true;
+            actionBtn.disabled = true;
+          }
+        }
+      } else {
+        const installed = Boolean(vmic?.installed);
+        const bundled = vmic?.bundled !== false;
+        setText('virtual-mic-title', t('virtualMicTitle'));
+        setText('virtual-mic-help', t('virtualMicHelp'));
+        if (badge) {
+          badge.textContent = t(installed ? 'virtualMicInstalled' : 'virtualMicNotInstalled');
+          badge.className = `badge ${installed ? 'ok' : ''}`;
+        }
+        if (actionBtn) {
+          actionBtn.hidden = false;
+          actionBtn.textContent = t(installed ? 'virtualMicUninstall' : (bundled ? 'virtualMicInstall' : 'virtualMicBundleMissing'));
+          actionBtn.disabled = busy || (!installed && !bundled);
+        }
       }
     }
   }
@@ -2499,7 +2544,24 @@ byId('open-preferences').addEventListener('click', () => {
 });
 byId('virtual-mic-action')?.addEventListener('click', async () => {
   if (busy) return;
+  const isWinPlatform = state?.platform === 'win32';
   const installed = Boolean(state?.virtualMic?.installed);
+  if (isWinPlatform) {
+    setStatusMessage('virtual-mic-feedback', t('winVirtualMicInstalling'));
+    const ok = await run(
+      () => api.installVirtualMic(),
+      (msg) => setStatusMessage('virtual-mic-feedback', msg, true)
+    );
+    if (ok) {
+      const ready = Boolean(state?.virtualMic?.endpointsReady || state?.virtualMic?.installed);
+      const needsReboot = Boolean(state?.virtualMic?.needsReboot);
+      const feedbackKey = ready
+        ? 'winVirtualMicInstalledFeedback'
+        : (needsReboot ? 'winVirtualMicInstalledNeedsRebootFeedback' : 'winVirtualMicInstalledFeedback');
+      setStatusMessage('virtual-mic-feedback', t(feedbackKey));
+    }
+    return;
+  }
   setStatusMessage('virtual-mic-feedback', t(installed ? 'virtualMicUninstalling' : 'virtualMicInstalling'));
   const ok = await run(
     () => installed ? api.uninstallVirtualMic() : api.installVirtualMic(),
