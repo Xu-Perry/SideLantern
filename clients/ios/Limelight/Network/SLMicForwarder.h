@@ -10,6 +10,17 @@
 NS_ASSUME_NONNULL_BEGIN
 
 /**
+ * @brief Audio session routing configuration derived from user Bluetooth A2DP preference.
+ */
+typedef struct {
+    BOOL useVoiceChatMode;     ///< YES to use AVAudioSessionModeVoiceChat; NO for AVAudioSessionModeDefault.
+    BOOL allowBluetoothHFP;    ///< YES to allow HFP Bluetooth mic/headset routing.
+    BOOL allowBluetoothA2DP;   ///< YES to allow high-quality A2DP Bluetooth playback.
+    BOOL preferBuiltInMic;     ///< YES to explicitly prefer AVAudioSessionPortBuiltInMic.
+    BOOL enableVoiceProcessing;///< YES to enable VoiceProcessingIO hardware AEC on AVAudioInputNode.
+} SLMicAudioRouteConfig;
+
+/**
  * @brief Manages `/sidelantern/v1/stream-modes` capability probing, pinned mTLS WSS `/sidelantern/v1/mic`
  *        transport, on-demand Opus capture, hardware AEC, and AirPods A2DP/HFP protection.
  */
@@ -19,9 +30,35 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, copy, nullable) void (^statusChangedHandler)(SLMicStatusSnapshot *snapshot);
 
 /**
- * @brief Returns YES while microphone capture is actively holding `AVAudioSessionCategoryPlayAndRecord`.
+ * @brief Returns YES while any microphone forwarder instance holds active capture ownership.
  */
 + (BOOL)isAudioCaptureActive;
+
+/**
+ * @brief Returns the current process-wide active capture ownership refcount.
+ */
++ (int)activeCaptureRefCount;
+
+/**
+ * @brief Acquire a process-wide capture ownership reference for an instance flag.
+ */
++ (BOOL)acquireCaptureOwnership:(BOOL *)ownedFlag;
+
+/**
+ * @brief Release a process-wide capture ownership reference; returns YES when count drops to 0.
+ */
++ (BOOL)releaseCaptureOwnership:(BOOL *)ownedFlag;
+
+/**
+ * @brief Compute audio session routing configuration for the given Keep Bluetooth A2DP setting.
+ */
++ (SLMicAudioRouteConfig)audioRouteConfigForKeepBluetoothA2DP:(BOOL)keepA2DP
+                                       bluetoothA2DPOutputActive:(BOOL)a2dpOutputActive;
+
+/**
+ * @brief Re-apply active `PlayAndRecord` category/mode/options if SDL2 audio device open altered them.
+ */
++ (void)reapplyActiveAudioSessionCategoryIfNeeded;
 
 /**
  * @brief Verify a TLS server trust against an exact pinned DER certificate (fail-closed).

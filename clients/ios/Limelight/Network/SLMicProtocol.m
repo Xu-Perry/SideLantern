@@ -243,8 +243,15 @@ static const NSTimeInterval SLMicFirstAutoBannerDurationSeconds = 4.0;
     _muted = muted;
 }
 
+- (void)setPermissionPending:(BOOL)pending {
+    _permissionPending = pending;
+}
+
 - (void)setPermissionDenied:(BOOL)denied {
     _permissionDenied = denied;
+    if (denied) {
+        _permissionPending = NO;
+    }
 }
 
 - (void)setCaptureError:(BOOL)failed {
@@ -252,15 +259,11 @@ static const NSTimeInterval SLMicFirstAutoBannerDurationSeconds = 4.0;
 }
 
 - (void)onHostDemandActive:(BOOL)active holdHintMs:(uint32_t)holdHintMs atTime:(NSTimeInterval)now {
+    BOOL wasDemanded = _hostDemanded;
     _hostDemanded = active;
     if (active) {
         _holdActive = NO;
-        if (_mode == SLMicModeAuto && !_muted && !_firstAutoSeen) {
-            _firstAutoSeen = YES;
-            _firstAutoBanner = YES;
-            _firstAutoBannerUntil = now + SLMicFirstAutoBannerDurationSeconds;
-        }
-    } else if (holdHintMs > 0) {
+    } else if (wasDemanded && holdHintMs > 0) {
         _holdActive = YES;
         _holdUntil = now + ((NSTimeInterval)holdHintMs / 1000.0);
     } else {
@@ -294,7 +297,12 @@ static const NSTimeInterval SLMicFirstAutoBannerDurationSeconds = 4.0;
     if (!wantCapture) {
         _captureError = NO;
     }
-    BOOL capturing = wantCapture && !_captureError;
+    BOOL capturing = wantCapture && !_captureError && !_permissionPending;
+    if (capturing && _mode == SLMicModeAuto && !_firstAutoSeen) {
+        _firstAutoSeen = YES;
+        _firstAutoBanner = YES;
+        _firstAutoBannerUntil = now + SLMicFirstAutoBannerDurationSeconds;
+    }
 
     SLMicStatusSnapshot *snap = [[SLMicStatusSnapshot alloc] init];
     snap.supported = _supported;

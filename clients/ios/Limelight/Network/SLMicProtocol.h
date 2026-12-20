@@ -151,6 +151,7 @@ typedef struct {
 @property (nonatomic, readonly) BOOL autoTrigger;
 @property (nonatomic, readonly) BOOL wsConnected;
 @property (nonatomic, readonly) BOOL muted;
+@property (nonatomic, readonly) BOOL permissionPending;
 @property (nonatomic, readonly) BOOL permissionDenied;
 @property (nonatomic, readonly) BOOL captureError;
 
@@ -189,6 +190,11 @@ typedef struct {
  * @brief Set explicit local mute state.
  */
 - (void)setMuted:(BOOL)muted;
+
+/**
+ * @brief Record whether the system microphone permission prompt is currently awaiting user response.
+ */
+- (void)setPermissionPending:(BOOL)pending;
 
 /**
  * @brief Record whether iOS microphone recording permission was denied.

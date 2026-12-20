@@ -14,10 +14,45 @@
 
 #include <mach/mach_time.h>
 #include <math.h>
+#include <os/lock.h>
 #include <stdatomic.h>
 #include "opus.h"
 
-static _Atomic BOOL SLMicCaptureActiveFlag = NO;
+static os_unfair_lock SLMicOwnershipLock = OS_UNFAIR_LOCK_INIT;
+static int SLMicActiveCaptureCount = 0;
+static _Atomic BOOL SLMicActiveKeepA2DP = NO;
+
+#if !TARGET_OS_TV
+static BOOL SLMicIsBluetoothA2DPOutputActive(AVAudioSession *session) {
+    for (AVAudioSessionPortDescription *output in session.currentRoute.outputs) {
+        if ([output.portType isEqualToString:AVAudioSessionPortBluetoothA2DP]) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static void SLMicRestorePlaybackAudioSession(BOOL activateSession, NSString *context) {
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    NSError *prefError = nil;
+    if (![session setPreferredInput:nil error:&prefError]) {
+        Log(LOG_W, @"Mic failed to clear preferredInput (%@): %@", context, prefError);
+    }
+    NSError *catError = nil;
+    if (![session setCategory:AVAudioSessionCategoryPlayback
+                         mode:AVAudioSessionModeDefault
+                      options:AVAudioSessionCategoryOptionMixWithOthers
+                        error:&catError]) {
+        Log(LOG_W, @"Mic failed to restore AVAudioSession Playback/Default (%@): %@", context, catError);
+    }
+    if (activateSession) {
+        NSError *actError = nil;
+        if (![session setActive:YES error:&actError]) {
+            Log(LOG_W, @"Mic failed to reactivate AVAudioSession (%@): %@", context, actError);
+        }
+    }
+}
+#endif
 
 static NSTimeInterval SLMicMonotonicNow(void) {
     static mach_timebase_info_data_t timebase;
@@ -61,7 +96,6 @@ static NSTimeInterval SLMicMonotonicNow(void) {
     NSInteger _reconnectAttempt;
     uint16_t _seq;
     NSTimeInterval _streamEpoch;
-    NSUInteger _lastDispatchedLevelFrameCount;
 
     HttpManager *_httpManager;
     NSURLSession *_wsSession;
@@ -72,21 +106,145 @@ static NSTimeInterval SLMicMonotonicNow(void) {
     dispatch_source_t _disabledReprobeTimer;
 
     SLMicStatusSnapshot *_latestSnapshot;
+    os_unfair_lock _snapshotLock;
     _Atomic float _smoothedInputLevel;
     _Atomic uint64_t _captureGeneration;
+    BOOL _ownsAudioSessionCapture;
 
 #if !TARGET_OS_TV
     AVAudioEngine *_audioEngine;
     NSMutableData *_pcmAccumulator;
     OpusEncoder *_opusEncoder;
     BOOL _audioCapturing;
-    BOOL _selfInitiatedSessionChange;
+    NSTimeInterval _ignoreRouteChangesUntil;
+    NSString *_activeInputPortUID;
+    double _activeInputSampleRate;
     BOOL _observersRegistered;
 #endif
 }
 
 + (BOOL)isAudioCaptureActive {
-    return atomic_load(&SLMicCaptureActiveFlag);
+    os_unfair_lock_lock(&SLMicOwnershipLock);
+    BOOL active = (SLMicActiveCaptureCount > 0);
+    os_unfair_lock_unlock(&SLMicOwnershipLock);
+    return active;
+}
+
++ (int)activeCaptureRefCount {
+    os_unfair_lock_lock(&SLMicOwnershipLock);
+    int count = SLMicActiveCaptureCount;
+    os_unfair_lock_unlock(&SLMicOwnershipLock);
+    return count;
+}
+
++ (BOOL)acquireCaptureOwnership:(BOOL *)ownedFlag {
+    if (ownedFlag == NULL) {
+        return NO;
+    }
+    os_unfair_lock_lock(&SLMicOwnershipLock);
+    BOOL acquired = NO;
+    if (!*ownedFlag) {
+        *ownedFlag = YES;
+        SLMicActiveCaptureCount++;
+        acquired = YES;
+    }
+    os_unfair_lock_unlock(&SLMicOwnershipLock);
+    return acquired;
+}
+
++ (BOOL)releaseCaptureOwnership:(BOOL *)ownedFlag {
+    if (ownedFlag == NULL) {
+        return NO;
+    }
+    os_unfair_lock_lock(&SLMicOwnershipLock);
+    BOOL shouldRestorePlayback = NO;
+    if (*ownedFlag) {
+        *ownedFlag = NO;
+        if (SLMicActiveCaptureCount > 0) {
+            SLMicActiveCaptureCount--;
+        }
+        shouldRestorePlayback = (SLMicActiveCaptureCount == 0);
+    }
+    os_unfair_lock_unlock(&SLMicOwnershipLock);
+    return shouldRestorePlayback;
+}
+
++ (SLMicAudioRouteConfig)audioRouteConfigForKeepBluetoothA2DP:(BOOL)keepA2DP
+                                       bluetoothA2DPOutputActive:(BOOL)a2dpOutputActive {
+    (void)a2dpOutputActive;
+    SLMicAudioRouteConfig cfg = {0};
+    if (keepA2DP) {
+        // AVAudioSessionModeVoiceChat implicitly forces AllowBluetoothHFP, and VoiceProcessingIO
+        // can also trigger HFP negotiation; keep Default mode, built-in mic, and A2DP output.
+        cfg.useVoiceChatMode = NO;
+        cfg.allowBluetoothHFP = NO;
+        cfg.allowBluetoothA2DP = YES;
+        cfg.preferBuiltInMic = YES;
+        cfg.enableVoiceProcessing = NO;
+    } else {
+        cfg.useVoiceChatMode = YES;
+        cfg.allowBluetoothHFP = YES;
+        cfg.allowBluetoothA2DP = NO;
+        cfg.preferBuiltInMic = NO;
+        cfg.enableVoiceProcessing = YES;
+    }
+    return cfg;
+}
+
++ (AVAudioSessionCategoryOptions)audioSessionOptionsForConfig:(SLMicAudioRouteConfig)cfg {
+#if TARGET_OS_TV
+    (void)cfg;
+    return 0;
+#else
+    AVAudioSessionCategoryOptions options = AVAudioSessionCategoryOptionDefaultToSpeaker;
+    if (cfg.allowBluetoothA2DP) {
+        options |= AVAudioSessionCategoryOptionAllowBluetoothA2DP;
+    }
+    if (cfg.allowBluetoothHFP) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        options |= AVAudioSessionCategoryOptionAllowBluetooth;
+#pragma clang diagnostic pop
+    }
+    return options;
+#endif
+}
+
++ (void)reapplyActiveAudioSessionCategoryIfNeeded {
+#if !TARGET_OS_TV
+    if (![self isAudioCaptureActive]) {
+        return;
+    }
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    BOOL keepA2DP = atomic_load(&SLMicActiveKeepA2DP);
+    SLMicAudioRouteConfig cfg = [self audioRouteConfigForKeepBluetoothA2DP:keepA2DP
+                                                bluetoothA2DPOutputActive:SLMicIsBluetoothA2DPOutputActive(session)];
+    AVAudioSessionMode expectedMode = cfg.useVoiceChatMode ? AVAudioSessionModeVoiceChat : AVAudioSessionModeDefault;
+    AVAudioSessionCategoryOptions expectedOptions = [self audioSessionOptionsForConfig:cfg];
+
+    if (![session.category isEqualToString:AVAudioSessionCategoryPlayAndRecord] ||
+        ![session.mode isEqualToString:expectedMode] ||
+        session.categoryOptions != expectedOptions) {
+        NSError *catError = nil;
+        if (![session setCategory:AVAudioSessionCategoryPlayAndRecord
+                             mode:expectedMode
+                          options:expectedOptions
+                            error:&catError]) {
+            Log(LOG_W, @"Mic failed to reapply PlayAndRecord category/mode: %@", catError);
+        }
+    }
+    if (cfg.preferBuiltInMic) {
+        for (AVAudioSessionPortDescription *port in session.availableInputs) {
+            if ([port.portType isEqualToString:AVAudioSessionPortBuiltInMic]) {
+                if (![session.preferredInput.UID isEqualToString:port.UID]) {
+                    NSError *prefError = nil;
+                    [session setPreferredInput:port error:&prefError];
+                }
+                break;
+            }
+        }
+    }
+#endif
 }
 
 + (BOOL)evaluatePinnedServerTrust:(nullable SecTrustRef)serverTrust
@@ -129,6 +287,7 @@ static NSTimeInterval SLMicMonotonicNow(void) {
         _stateMachine = [[SLMicStateMachine alloc] initWithInitialMode:initialMode];
         _lastSentMode = initialMode;
         _streamEpoch = SLMicMonotonicNow();
+        _snapshotLock = OS_UNFAIR_LOCK_INIT;
         _latestSnapshot = [_stateMachine snapshotAtTime:_streamEpoch inputLevel:0.0f];
         atomic_init(&_smoothedInputLevel, 0.0f);
         atomic_init(&_captureGeneration, 0);
@@ -170,19 +329,16 @@ static NSTimeInterval SLMicMonotonicNow(void) {
         opus_encoder_destroy(_opusEncoder);
         _opusEncoder = NULL;
     }
-    if (atomic_exchange(&SLMicCaptureActiveFlag, NO)) {
-        [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback
-                                         withOptions:AVAudioSessionCategoryOptionMixWithOthers
-                                               error:nil];
+    if ([SLMicForwarder releaseCaptureOwnership:&_ownsAudioSessionCapture]) {
+        SLMicRestorePlaybackAudioSession(NO, @"dealloc");
     }
 #endif
 }
 
 - (SLMicStatusSnapshot *)statusSnapshot {
-    __block SLMicStatusSnapshot *snap = nil;
-    dispatch_sync(_queue, ^{
-        snap = [self->_latestSnapshot copy];
-    });
+    os_unfair_lock_lock(&_snapshotLock);
+    SLMicStatusSnapshot *snap = [_latestSnapshot copy];
+    os_unfair_lock_unlock(&_snapshotLock);
     return snap;
 }
 
@@ -219,7 +375,7 @@ static NSTimeInterval SLMicMonotonicNow(void) {
         [self->_httpManager cancelActiveRequests];
         [self tearDownWebSocketOnQueueWithCode:NSURLSessionWebSocketCloseCodeNormalClosure reason:@"stream_ended"];
         [self->_stateMachine setWsConnected:NO];
-        [self stopAudioCaptureIfNeededOnQueueSendEOU:NO];
+        [self stopAudioCaptureIfNeededOnQueueSendEOU:NO forBackground:NO];
         [self publishSnapshotOnQueue];
     });
 #endif
@@ -235,14 +391,7 @@ static NSTimeInterval SLMicMonotonicNow(void) {
         }
         self->_pausedForBackground = YES;
         [self cancelTimersOnQueue];
-        [self stopAudioCaptureIfNeededOnQueueSendEOU:YES];
-        if (self->_wsConnected && self->_wsTask != nil) {
-            NSString *stateJSON = SLMicBuildMicStateJSON(NO, self->_stateMachine.mode);
-            NSURLSessionWebSocketMessage *msg = [[NSURLSessionWebSocketMessage alloc] initWithString:stateJSON];
-            [self->_wsTask sendMessage:msg completionHandler:^(NSError * _Nullable error) {
-                (void)error;
-            }];
-        }
+        [self stopAudioCaptureIfNeededOnQueueSendEOU:NO forBackground:YES];
         [self tearDownWebSocketOnQueueWithCode:NSURLSessionWebSocketCloseCodeNormalClosure reason:@"background"];
         [self->_stateMachine setWsConnected:NO];
         [self publishSnapshotOnQueue];
@@ -632,13 +781,17 @@ static NSTimeInterval SLMicMonotonicNow(void) {
     if ([task.response isKindOfClass:NSHTTPURLResponse.class]) {
         httpStatus = [(NSHTTPURLResponse *)task.response statusCode];
     }
-    NSString *closeReason = reasonData.length > 0
-        ? [[NSString alloc] initWithData:reasonData encoding:NSUTF8StringEncoding]
-        : nil;
+    NSString *closeReason = nil;
+    NSData *effectiveReasonData = reasonData.length > 0 ? reasonData : task.closeReason;
+    if (effectiveReasonData.length > 0) {
+        closeReason = [[NSString alloc] initWithData:effectiveReasonData encoding:NSUTF8StringEncoding];
+    }
+    NSURLSessionWebSocketCloseCode effectiveCloseCode =
+        (closeCode != NSURLSessionWebSocketCloseCodeAbnormalClosure) ? closeCode : task.closeCode;
 
     [self tearDownWebSocketOnQueueWithCode:NSURLSessionWebSocketCloseCodeNormalClosure reason:nil];
     [_stateMachine setWsConnected:NO];
-    [self stopAudioCaptureIfNeededOnQueueSendEOU:NO];
+    [self stopAudioCaptureIfNeededOnQueueSendEOU:NO forBackground:NO];
 
     if (_stopped || _pausedForBackground) {
         [self publishSnapshotOnQueue];
@@ -658,7 +811,7 @@ static NSTimeInterval SLMicMonotonicNow(void) {
     }
 
     (void)error;
-    (void)closeCode;
+    (void)effectiveCloseCode;
     [self publishSnapshotOnQueue];
     [self scheduleReconnectOnQueue];
 }
@@ -673,7 +826,7 @@ static NSTimeInterval SLMicMonotonicNow(void) {
     if (wantCapture && !_wasCapturing) {
         [self requestPermissionAndStartCaptureOnQueue];
     } else if (!wantCapture && _wasCapturing) {
-        [self stopAudioCaptureIfNeededOnQueueSendEOU:YES];
+        [self stopAudioCaptureIfNeededOnQueueSendEOU:YES forBackground:NO];
     }
 
     if (_wsConnected && _wsTask != nil && (!_sentInitialState || _lastSentMode != _stateMachine.mode)) {
@@ -686,11 +839,14 @@ static NSTimeInterval SLMicMonotonicNow(void) {
 - (void)requestPermissionAndStartCaptureOnQueue {
     AVAudioSessionRecordPermission perm = [AVAudioSession sharedInstance].recordPermission;
     if (perm == AVAudioSessionRecordPermissionDenied) {
+        [_stateMachine setPermissionPending:NO];
         [_stateMachine setPermissionDenied:YES];
         [self publishSnapshotOnQueue];
         return;
     }
     if (perm == AVAudioSessionRecordPermissionUndetermined) {
+        [_stateMachine setPermissionPending:YES];
+        [self publishSnapshotOnQueue];
         if (_permissionRequestInFlight) {
             return;
         }
@@ -706,6 +862,7 @@ static NSTimeInterval SLMicMonotonicNow(void) {
                 if (strongSelf->_stopped) {
                     return;
                 }
+                [strongSelf->_stateMachine setPermissionPending:NO];
                 [strongSelf->_stateMachine setPermissionDenied:!granted];
                 if (granted && [strongSelf->_stateMachine evaluateCaptureAtTime:SLMicMonotonicNow()]) {
                     [strongSelf startAudioCaptureOnQueue];
@@ -716,6 +873,7 @@ static NSTimeInterval SLMicMonotonicNow(void) {
         }];
         return;
     }
+    [_stateMachine setPermissionPending:NO];
     [_stateMachine setPermissionDenied:NO];
     [self startAudioCaptureOnQueue];
 }
@@ -742,7 +900,7 @@ static NSTimeInterval SLMicMonotonicNow(void) {
         BOOL ok = [strongSelf startCaptureEngineOnAudioQueueWithKeepA2DP:keepA2DP captureGeneration:gen];
         if (!ok) {
             dispatch_async(strongSelf->_queue, ^{
-                if (strongSelf->_stopped) {
+                if (strongSelf->_stopped || gen != atomic_load(&strongSelf->_captureGeneration)) {
                     return;
                 }
                 strongSelf->_wasCapturing = NO;
@@ -756,7 +914,7 @@ static NSTimeInterval SLMicMonotonicNow(void) {
     });
 }
 
-- (void)stopAudioCaptureIfNeededOnQueueSendEOU:(BOOL)sendEOU {
+- (void)stopAudioCaptureIfNeededOnQueueSendEOU:(BOOL)sendEOU forBackground:(BOOL)isBackground {
     if (!_wasCapturing) {
         return;
     }
@@ -765,7 +923,7 @@ static NSTimeInterval SLMicMonotonicNow(void) {
     atomic_fetch_add(&_captureGeneration, 1);
 
     dispatch_async(_audioQueue, ^{
-        [self stopCaptureEngineOnAudioQueue];
+        [self stopCaptureEngineOnAudioQueueForBackground:isBackground];
     });
 
     if (sendEOU && _wsConnected && _wsTask != nil) {
@@ -797,7 +955,9 @@ static NSTimeInterval SLMicMonotonicNow(void) {
 - (void)publishSnapshotOnQueue {
     float level = atomic_load(&_smoothedInputLevel);
     SLMicStatusSnapshot *snap = [_stateMachine snapshotAtTime:SLMicMonotonicNow() inputLevel:level];
+    os_unfair_lock_lock(&_snapshotLock);
     _latestSnapshot = snap;
+    os_unfair_lock_unlock(&_snapshotLock);
     void (^handler)(SLMicStatusSnapshot *) = self.statusChangedHandler;
     if (handler != nil) {
         SLMicStatusSnapshot *copy = [snap copy];
@@ -828,11 +988,6 @@ static NSTimeInterval SLMicMonotonicNow(void) {
             Log(LOG_D, @"Mic WSS audio frame send failed: %@", error.localizedDescription);
         }
     }];
-    _lastDispatchedLevelFrameCount++;
-    if (_lastDispatchedLevelFrameCount >= 5) {
-        _lastDispatchedLevelFrameCount = 0;
-        [self publishSnapshotOnQueue];
-    }
 }
 
 #pragma mark - Audio Capture & Opus Encoding (on _audioQueue)
@@ -858,19 +1013,6 @@ static NSTimeInterval SLMicMonotonicNow(void) {
     return YES;
 }
 
-- (AVAudioSessionCategoryOptions)audioSessionOptionsWithKeepA2DP:(BOOL)keepA2DP {
-    AVAudioSessionCategoryOptions options = AVAudioSessionCategoryOptionDefaultToSpeaker;
-    if (keepA2DP) {
-        options |= AVAudioSessionCategoryOptionAllowBluetoothA2DP;
-    } else {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-        options |= AVAudioSessionCategoryOptionAllowBluetooth;
-#pragma clang diagnostic pop
-    }
-    return options;
-}
-
 - (BOOL)startCaptureEngineOnAudioQueueWithKeepA2DP:(BOOL)keepA2DP captureGeneration:(uint64_t)gen {
     if (gen != atomic_load(&_captureGeneration)) {
         return NO;
@@ -880,22 +1022,45 @@ static NSTimeInterval SLMicMonotonicNow(void) {
     }
     [_pcmAccumulator setLength:0];
 
+    _ignoreRouteChangesUntil = SLMicMonotonicNow() + 0.6;
     [Connection prepareAudioForSessionChange];
-    atomic_store(&SLMicCaptureActiveFlag, YES);
+    [SLMicForwarder acquireCaptureOwnership:&_ownsAudioSessionCapture];
+    atomic_store(&SLMicActiveKeepA2DP, keepA2DP);
     BOOL started = NO;
     AVAudioEngine *engine = nil;
     @try {
-        _selfInitiatedSessionChange = YES;
         AVAudioSession *session = [AVAudioSession sharedInstance];
+        BOOL a2dpActive = SLMicIsBluetoothA2DPOutputActive(session);
+        SLMicAudioRouteConfig routeCfg = [SLMicForwarder audioRouteConfigForKeepBluetoothA2DP:keepA2DP
+                                                                   bluetoothA2DPOutputActive:a2dpActive];
+        AVAudioSessionMode mode = routeCfg.useVoiceChatMode ? AVAudioSessionModeVoiceChat : AVAudioSessionModeDefault;
+        AVAudioSessionCategoryOptions options = [SLMicForwarder audioSessionOptionsForConfig:routeCfg];
+
         NSError *sessionError = nil;
-        AVAudioSessionCategoryOptions options = [self audioSessionOptionsWithKeepA2DP:keepA2DP];
         if (![session setCategory:AVAudioSessionCategoryPlayAndRecord
-                             mode:AVAudioSessionModeVoiceChat
+                             mode:mode
                           options:options
                             error:&sessionError]) {
-            Log(LOG_E, @"Mic failed to set AVAudioSession PlayAndRecord/VoiceChat: %@", sessionError);
+            Log(LOG_E, @"Mic failed to set AVAudioSession PlayAndRecord: %@", sessionError);
             return NO;
         }
+        if (routeCfg.preferBuiltInMic) {
+            AVAudioSessionPortDescription *builtInMic = nil;
+            for (AVAudioSessionPortDescription *port in session.availableInputs) {
+                if ([port.portType isEqualToString:AVAudioSessionPortBuiltInMic]) {
+                    builtInMic = port;
+                    break;
+                }
+            }
+            NSError *prefError = nil;
+            if (![session setPreferredInput:builtInMic error:&prefError]) {
+                Log(LOG_W, @"Mic failed to set preferredInput to BuiltInMic: %@", prefError);
+            }
+        } else {
+            NSError *prefError = nil;
+            [session setPreferredInput:nil error:&prefError];
+        }
+
         NSError *activeError = nil;
         if (![session setActive:YES error:&activeError]) {
             Log(LOG_E, @"Mic failed to activate AVAudioSession: %@", activeError);
@@ -904,9 +1069,11 @@ static NSTimeInterval SLMicMonotonicNow(void) {
 
         engine = [[AVAudioEngine alloc] init];
         AVAudioInputNode *inputNode = engine.inputNode;
-        NSError *vpError = nil;
-        if (![inputNode setVoiceProcessingEnabled:YES error:&vpError]) {
-            Log(LOG_W, @"Mic VoiceProcessingIO unavailable (falling back to standard input): %@", vpError);
+        if (routeCfg.enableVoiceProcessing) {
+            NSError *vpError = nil;
+            if (![inputNode setVoiceProcessingEnabled:YES error:&vpError]) {
+                Log(LOG_W, @"Mic VoiceProcessingIO unavailable (falling back to standard input): %@", vpError);
+            }
         }
 
         AVAudioFormat *inputFormat = [inputNode outputFormatForBus:0];
@@ -997,6 +1164,8 @@ static NSTimeInterval SLMicMonotonicNow(void) {
 
         _audioEngine = engine;
         _audioCapturing = YES;
+        _activeInputPortUID = [session.currentRoute.inputs.firstObject.UID copy];
+        _activeInputSampleRate = inputFormat.sampleRate;
         started = YES;
     } @catch (NSException *exception) {
         Log(LOG_E, @"Mic audio capture exception: %@", exception.reason);
@@ -1006,64 +1175,64 @@ static NSTimeInterval SLMicMonotonicNow(void) {
         }
         started = NO;
     } @finally {
-        _selfInitiatedSessionChange = NO;
         if (!started) {
             _audioCapturing = NO;
             _audioEngine = nil;
-            atomic_store(&SLMicCaptureActiveFlag, NO);
-            [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback
-                                             withOptions:AVAudioSessionCategoryOptionMixWithOthers
-                                                   error:nil];
-            [[AVAudioSession sharedInstance] setActive:YES error:nil];
+            _activeInputPortUID = nil;
+            _activeInputSampleRate = 0.0;
+            if ([SLMicForwarder releaseCaptureOwnership:&_ownsAudioSessionCapture]) {
+                SLMicRestorePlaybackAudioSession(YES, @"startCaptureEngine failed");
+            }
         }
         [Connection resumeAudioAfterSessionChange];
+        _ignoreRouteChangesUntil = SLMicMonotonicNow() + 0.6;
     }
     return started;
 }
 
-- (void)stopCaptureEngineOnAudioQueue {
+- (void)stopCaptureEngineOnAudioQueueForBackground:(BOOL)isBackground {
     _audioCapturing = NO;
+    _activeInputPortUID = nil;
+    _activeInputSampleRate = 0.0;
     [_pcmAccumulator setLength:0];
     if (_audioEngine != nil) {
         [_audioEngine.inputNode removeTapOnBus:0];
         [_audioEngine stop];
         _audioEngine = nil;
     }
-    BOOL wasActive = atomic_exchange(&SLMicCaptureActiveFlag, NO);
-    if (!wasActive) {
+    if (![SLMicForwarder releaseCaptureOwnership:&_ownsAudioSessionCapture]) {
         return;
     }
 
+    _ignoreRouteChangesUntil = SLMicMonotonicNow() + 0.6;
     [Connection prepareAudioForSessionChange];
     @try {
-        _selfInitiatedSessionChange = YES;
-        [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback
-                                         withOptions:AVAudioSessionCategoryOptionMixWithOthers
-                                               error:nil];
-        [[AVAudioSession sharedInstance] setActive:YES error:nil];
+        SLMicRestorePlaybackAudioSession(!isBackground, isBackground ? @"pauseForBackground" : @"stopCapture");
     } @finally {
-        _selfInitiatedSessionChange = NO;
         [Connection resumeAudioAfterSessionChange];
+        _ignoreRouteChangesUntil = SLMicMonotonicNow() + 0.6;
     }
 }
 
 - (void)restartAudioCaptureForOptionsChangeOnAudioQueueWithKeepA2DP:(BOOL)keepA2DP {
     uint64_t gen = atomic_load(&_captureGeneration);
-    [self stopCaptureEngineOnAudioQueue];
+    [self stopCaptureEngineOnAudioQueueForBackground:NO];
     if (gen != atomic_load(&_captureGeneration)) {
         return;
     }
     if (![self startCaptureEngineOnAudioQueueWithKeepA2DP:keepA2DP captureGeneration:gen]) {
+        __weak typeof(self) weakSelf = self;
         dispatch_async(_queue, ^{
-            if (self->_stopped) {
+            SLMicForwarder *strongSelf = weakSelf;
+            if (strongSelf == nil || strongSelf->_stopped || gen != atomic_load(&strongSelf->_captureGeneration)) {
                 return;
             }
-            self->_wasCapturing = NO;
-            [self->_stateMachine setCaptureError:YES];
-            if (self->_wsConnected && self->_wsTask != nil) {
-                [self sendMicStateOnQueue:NO];
+            strongSelf->_wasCapturing = NO;
+            [strongSelf->_stateMachine setCaptureError:YES];
+            if (strongSelf->_wsConnected && strongSelf->_wsTask != nil) {
+                [strongSelf sendMicStateOnQueue:NO];
             }
-            [self publishSnapshotOnQueue];
+            [strongSelf publishSnapshotOnQueue];
         });
     }
 }
@@ -1134,21 +1303,31 @@ static NSTimeInterval SLMicMonotonicNow(void) {
 
 - (void)handleAudioRouteChange:(NSNotification *)notification {
     AVAudioSessionRouteChangeReason reason = (AVAudioSessionRouteChangeReason)[notification.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue];
+    if (reason == AVAudioSessionRouteChangeReasonCategoryChange) {
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
     dispatch_async(_audioQueue, ^{
-        if (self->_selfInitiatedSessionChange) {
+        SLMicForwarder *strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            return;
+        }
+        if (SLMicMonotonicNow() < strongSelf->_ignoreRouteChangesUntil) {
             return;
         }
         [Connection ensureAudioPlaybackResumedAfterSessionChange];
-        if (!self->_audioCapturing) {
+        if (!strongSelf->_audioCapturing) {
             return;
         }
-        if (reason == AVAudioSessionRouteChangeReasonNewDeviceAvailable ||
-            reason == AVAudioSessionRouteChangeReasonOldDeviceUnavailable ||
-            reason == AVAudioSessionRouteChangeReasonOverride ||
-            reason == AVAudioSessionRouteChangeReasonRouteConfigurationChange ||
-            !self->_audioEngine.isRunning) {
+        AVAudioSession *session = [AVAudioSession sharedInstance];
+        NSString *currentUID = session.currentRoute.inputs.firstObject.UID;
+        double currentRate = [strongSelf->_audioEngine.inputNode outputFormatForBus:0].sampleRate;
+        BOOL portChanged = (currentUID != nil && ![currentUID isEqualToString:strongSelf->_activeInputPortUID]);
+        BOOL rateChanged = (currentRate > 0.0 && fabs(currentRate - strongSelf->_activeInputSampleRate) > 0.5);
+        BOOL engineStopped = (strongSelf->_audioEngine == nil || !strongSelf->_audioEngine.isRunning);
+        if (portChanged || rateChanged || engineStopped) {
             BOOL keepA2DP = SLMicLoadKeepBluetoothA2DPPreference(nil);
-            [self restartAudioCaptureForOptionsChangeOnAudioQueueWithKeepA2DP:keepA2DP];
+            [strongSelf restartAudioCaptureForOptionsChangeOnAudioQueueWithKeepA2DP:keepA2DP];
         }
     });
 }

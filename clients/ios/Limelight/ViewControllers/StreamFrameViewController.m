@@ -232,6 +232,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     SLClipboardSyncManager *_clipboardSyncManager;
     SLMicForwarder *_micForwarder;
     SLMicHudButton *_micHudButton;
+    SLMicStatusSnapshot *_lastMicSnapshot;
     BOOL _shownFirstAutoMicBanner;
     TailscaleRelayUpgradeController *_relayUpgradeController;
     BOOL _observingNetworkRouteForUpgrade;
@@ -1479,18 +1480,33 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (void)updateMicUIWithSnapshot:(SLMicStatusSnapshot *)snapshot {
+    SLMicStatusSnapshot *previous = _lastMicSnapshot;
+    BOOL visualChanged = (previous == nil && snapshot != nil) ||
+                         (previous != nil && snapshot == nil) ||
+                         (previous != nil && snapshot != nil &&
+                          (previous.supported != snapshot.supported ||
+                           previous.hostEnabled != snapshot.hostEnabled ||
+                           previous.mode != snapshot.mode ||
+                           previous.uiState != snapshot.uiState ||
+                           previous.capturing != snapshot.capturing ||
+                           previous.muted != snapshot.muted ||
+                           previous.driverReady != snapshot.driverReady ||
+                           previous.errorReason != snapshot.errorReason));
+    _lastMicSnapshot = [snapshot copy];
     [_settingsSidebar updateMicStatusSnapshot:snapshot];
-    if (_micHudButton != nil && snapshot != nil) {
-        [_micHudButton applySnapshot:snapshot];
+    if (visualChanged) {
+        if (_micHudButton != nil && snapshot != nil) {
+            [_micHudButton applySnapshot:snapshot];
+        }
+        [self.view setNeedsLayout];
     }
-    [self.view setNeedsLayout];
 }
 
 - (void)layoutMicHudButtonInButtonArea:(CGRect)buttonArea resumeOverlayVisible:(BOOL)resumeOverlayVisible {
     if (_micHudButton == nil) {
         return;
     }
-    SLMicStatusSnapshot *snap = _micForwarder ? _micForwarder.statusSnapshot : nil;
+    SLMicStatusSnapshot *snap = _lastMicSnapshot ?: (_micForwarder ? _micForwarder.statusSnapshot : nil);
     BOOL shouldShow = !resumeOverlayVisible &&
                       !_isEditingGamepadLayout &&
                       !_settingsSidebar.visible &&
@@ -1503,7 +1519,6 @@ static BOOL StreamHasTextResponder(UIView *view) {
     if (!shouldShow) {
         return;
     }
-    [_micHudButton applySnapshot:snap];
     CGSize micSize = [_micHudButton sizeThatFits:buttonArea.size];
     BOOL settingsOnLeft = !_settingsFloatButton.hidden && (_settingsFloatButton.center.x < CGRectGetMidX(buttonArea));
     CGFloat micX = settingsOnLeft

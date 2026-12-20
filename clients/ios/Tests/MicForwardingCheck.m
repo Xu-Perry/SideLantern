@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include "opus.h"
 #import "SLMicProtocol.h"
+#import "SLMicForwarder.h"
 
 @interface SLMicControlMessageTestFacade : NSObject
 + (nullable instancetype)parseJSONString:(nullable NSString *)jsonString;
@@ -52,6 +53,7 @@
 - (void)setMode:(SLMicMode)mode;
 - (void)toggleMuteOrManual;
 - (void)setMuted:(BOOL)muted;
+- (void)setPermissionPending:(BOOL)pending;
 - (void)setPermissionDenied:(BOOL)denied;
 - (void)setCaptureError:(BOOL)failed;
 - (void)onHostDemandActive:(BOOL)active holdHintMs:(uint32_t)holdHintMs atTime:(NSTimeInterval)now;
@@ -70,6 +72,12 @@
 
 @interface SLMicForwarderTestFacade : NSObject
 + (BOOL)evaluatePinnedServerTrust:(nullable SecTrustRef)serverTrust expectedDERCert:(nullable NSData *)expectedCert;
++ (BOOL)isAudioCaptureActive;
++ (int)activeCaptureRefCount;
++ (BOOL)acquireCaptureOwnership:(BOOL *)ownedFlag;
++ (BOOL)releaseCaptureOwnership:(BOOL *)ownedFlag;
++ (SLMicAudioRouteConfig)audioRouteConfigForKeepBluetoothA2DP:(BOOL)keepA2DP
+                                       bluetoothA2DPOutputActive:(BOOL)a2dpOutputActive;
 @end
 
 @interface SLHttpManagerTestFacade : NSObject
@@ -235,6 +243,26 @@ static void TestStateMachine(void) {
     SLMicStatusSnapshotTestFacade *snap = [sm snapshotAtTime:t inputLevel:0.0f];
     Require(snap.uiState == SLMicUiStateIdle && !snap.capturing, @"Connected with no demand -> Idle");
 
+    // Idle mic_demand(active: false) must NOT start a hold window
+    [sm onHostDemandActive:NO holdHintMs:10000 atTime:t];
+    Require(![sm evaluateCaptureAtTime:t], @"Idle mic_demand(false) must not trigger hold capture");
+    snap = [sm snapshotAtTime:t inputLevel:0.0f];
+    Require(!snap.capturing && snap.uiState == SLMicUiStateIdle, @"Expected Idle after unsolicited mic_demand(false)");
+
+    // Permission pending must NOT report Live or arm firstAutoBanner before grant
+    SLMicStateMachineTestFacade *permSM = [[smCls alloc] initWithInitialMode:SLMicModeAuto];
+    [permSM setSupported:YES hostEnabled:YES driverReady:YES autoTrigger:YES];
+    [permSM setWsConnected:YES];
+    [permSM setPermissionPending:YES];
+    [permSM onHostDemandActive:YES holdHintMs:10000 atTime:t];
+    snap = [permSM snapshotAtTime:t inputLevel:0.5f];
+    Require(!snap.capturing && !snap.firstAutoBanner && snap.uiState == SLMicUiStateIdle,
+            @"Pending permission must not report capturing or firstAutoBanner");
+    [permSM setPermissionPending:NO];
+    snap = [permSM snapshotAtTime:t + 0.5 inputLevel:0.5f];
+    Require(snap.capturing && snap.firstAutoBanner && snap.uiState == SLMicUiStateDemandedActive,
+            @"Granting permission should activate capture and firstAutoBanner");
+
     // Host demand active -> DemandedActive + firstAutoBanner
     [sm onHostDemandActive:YES holdHintMs:10000 atTime:t];
     snap = [sm snapshotAtTime:t inputLevel:0.5f];
@@ -349,9 +377,44 @@ static void TestPreferencesURLPinningAndInfoPlist(void) {
     Require(cfg.connectionProxyDictionary != nil && cfg.connectionProxyDictionary.count == 0,
             @"ephemeralDirectSessionConfiguration must set connectionProxyDictionary = @{}");
 
-    // Info.plist NSMicrophoneUsageDescription check
+    // Info.plist NSMicrophoneUsageDescription check (base + en + zh-Hans)
     NSString *micDesc = [NSBundle.mainBundle objectForInfoDictionaryKey:@"NSMicrophoneUsageDescription"];
     Require(micDesc.length > 0, @"Missing NSMicrophoneUsageDescription in app Info.plist");
+    NSString *zhInfoPlist = [NSBundle.mainBundle pathForResource:@"InfoPlist" ofType:@"strings" inDirectory:nil forLocalization:@"zh-Hans"];
+    Require(zhInfoPlist.length > 0, @"Missing zh-Hans InfoPlist.strings in app bundle");
+    NSDictionary *zhStrings = [NSDictionary dictionaryWithContentsOfFile:zhInfoPlist];
+    Require([zhStrings[@"NSMicrophoneUsageDescription"] length] > 0,
+            @"Missing localized NSMicrophoneUsageDescription in zh-Hans InfoPlist.strings");
+
+    // Refcounted capture ownership checks (P1-6)
+    BOOL owner1 = NO;
+    BOOL owner2 = NO;
+    int baselineCount = [fwdCls activeCaptureRefCount];
+    Require(baselineCount == 0 && ![fwdCls isAudioCaptureActive], @"Expected 0 active capture refcount initially");
+    Require([fwdCls acquireCaptureOwnership:&owner1] && owner1, @"First owner should acquire");
+    Require(![fwdCls acquireCaptureOwnership:&owner1], @"Duplicate acquire by same owner must be idempotent");
+    Require([fwdCls activeCaptureRefCount] == 1 && [fwdCls isAudioCaptureActive], @"Refcount should be 1");
+    Require([fwdCls acquireCaptureOwnership:&owner2] && owner2, @"Second owner should acquire");
+    Require([fwdCls activeCaptureRefCount] == 2, @"Refcount should be 2");
+    BOOL unowned = NO;
+    Require(![fwdCls releaseCaptureOwnership:&unowned] && [fwdCls activeCaptureRefCount] == 2,
+            @"Non-owner release must not decrement refcount or restore playback");
+    Require(![fwdCls releaseCaptureOwnership:&owner1] && !owner1 && [fwdCls activeCaptureRefCount] == 1,
+            @"Releasing owner1 while owner2 active must NOT restore playback");
+    Require([fwdCls releaseCaptureOwnership:&owner2] && !owner2 && [fwdCls activeCaptureRefCount] == 0,
+            @"Releasing final owner2 must return YES to restore playback");
+    Require(![fwdCls isAudioCaptureActive], @"Expected inactive after final release");
+
+    // Keep Bluetooth A2DP routing config checks (P1-2)
+    SLMicAudioRouteConfig defaultCfg = [fwdCls audioRouteConfigForKeepBluetoothA2DP:NO bluetoothA2DPOutputActive:NO];
+    Require(defaultCfg.useVoiceChatMode && defaultCfg.allowBluetoothHFP && !defaultCfg.allowBluetoothA2DP &&
+            !defaultCfg.preferBuiltInMic && defaultCfg.enableVoiceProcessing,
+            @"Default mic routing should enable VoiceChat + HFP + VoiceProcessing");
+
+    SLMicAudioRouteConfig keepA2DPCfg = [fwdCls audioRouteConfigForKeepBluetoothA2DP:YES bluetoothA2DPOutputActive:YES];
+    Require(!keepA2DPCfg.useVoiceChatMode && !keepA2DPCfg.allowBluetoothHFP && keepA2DPCfg.allowBluetoothA2DP &&
+            keepA2DPCfg.preferBuiltInMic && !keepA2DPCfg.enableVoiceProcessing,
+            @"Keep A2DP routing must use Default mode, BuiltInMic, A2DP output, and disable VoiceChat/HFP/VoiceProcessing");
 }
 
 static void TestOpusRoundtripSmoke(void) {
