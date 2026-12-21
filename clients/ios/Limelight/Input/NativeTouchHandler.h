@@ -15,6 +15,7 @@
 NS_ASSUME_NONNULL_BEGIN
 
 FOUNDATION_EXPORT const CGFloat kSLNativeTouchMoveDeadzonePt;
+FOUNDATION_EXPORT const NSTimeInterval kSLNativeTouchDoubleTapMaxHoldSec;
 FOUNDATION_EXPORT const NSTimeInterval kSLNativeTouchDoubleTapWindowSec;
 FOUNDATION_EXPORT const CGFloat kSLNativeTouchDoubleTapDistancePt;
 FOUNDATION_EXPORT const float kSLNativeTouchMaxNormalizedContactAxis;

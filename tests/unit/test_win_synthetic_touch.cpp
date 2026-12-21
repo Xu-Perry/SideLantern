@@ -165,6 +165,7 @@ TEST(WinSyntheticTouchHelpersTest, MultiTouchPreservesSinglePrimaryAndClearsOnPr
   EXPECT_EQ(count_primary_flags(keepalive_after), 0U);
   EXPECT_NE(keepalive_after.contacts[0].pointer_flags & helpers::flag_update, 0U);
 
+  // While finger 2 remains active, a new finger 3 must NOT re-acquire PRIMARY mid-gesture.
   const auto down3 = machine.apply_event({
     .kind = helpers::touch_event_kind_e::down,
     .pointer_id = 30,
@@ -173,10 +174,28 @@ TEST(WinSyntheticTouchHelpersTest, MultiTouchPreservesSinglePrimaryAndClearsOnPr
     .y = 0.5F,
   });
   ASSERT_EQ(down3.count, 2U);
-  EXPECT_EQ(count_primary_flags(down3), 1U);
-  EXPECT_EQ(machine.primary_pointer_id(), std::optional<std::int32_t> {30});
-  EXPECT_NE(find_contact(down3, 30)->pointer_flags & helpers::flag_primary, 0U);
+  EXPECT_EQ(count_primary_flags(down3), 0U);
+  EXPECT_FALSE(machine.primary_pointer_id().has_value());
+  EXPECT_EQ(find_contact(down3, 30)->pointer_flags & helpers::flag_primary, 0U);
   EXPECT_EQ(find_contact(down3, 20)->pointer_flags & helpers::flag_primary, 0U);
+
+  // Once ALL contacts lift (active count reaches 0), the next gesture acquires PRIMARY.
+  static_cast<void>(machine.apply_event({.kind = helpers::touch_event_kind_e::up, .pointer_id = 20}));
+  EXPECT_EQ(machine.active_count(), 1U);
+  static_cast<void>(machine.apply_event({.kind = helpers::touch_event_kind_e::up, .pointer_id = 30}));
+  EXPECT_EQ(machine.active_count(), 0U);
+
+  const auto down4 = machine.apply_event({
+    .kind = helpers::touch_event_kind_e::down,
+    .pointer_id = 40,
+    .viewport = vp,
+    .x = 0.6F,
+    .y = 0.6F,
+  });
+  ASSERT_EQ(down4.count, 1U);
+  EXPECT_EQ(count_primary_flags(down4), 1U);
+  EXPECT_EQ(machine.primary_pointer_id(), std::optional<std::int32_t> {40});
+  EXPECT_NE(find_contact(down4, 40)->pointer_flags & helpers::flag_primary, 0U);
 }
 
 TEST(WinSyntheticTouchHelpersTest, CancelAndCancelAllClearConfidenceAndPrimary) {

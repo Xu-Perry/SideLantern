@@ -5,10 +5,32 @@
 
 #ifdef _WIN32
 
+  #ifndef DOXYGEN
+    #if defined(WINVER) && WINVER < 0x0A00
+      #undef WINVER
+    #endif
+    #ifndef WINVER
+      #define WINVER 0x0A00
+    #endif
+    #if defined(_WIN32_WINNT) && _WIN32_WINNT < 0x0A00
+      #undef _WIN32_WINNT
+    #endif
+    #ifndef _WIN32_WINNT
+      #define _WIN32_WINNT 0x0A00
+    #endif
+    #if defined(NTDDI_VERSION) && NTDDI_VERSION < 0x0A000006
+      #undef NTDDI_VERSION
+    #endif
+    #ifndef NTDDI_VERSION
+      #define NTDDI_VERSION 0x0A000006
+    #endif
+  #endif
+
   // standard includes
   #include <algorithm>
   #include <array>
   #include <chrono>
+  #include <condition_variable>
   #include <cstdint>
   #include <memory>
   #include <mutex>
@@ -17,6 +39,9 @@
   #include <thread>
 
   // lib includes
+  #ifndef NOMINMAX
+    #define NOMINMAX
+  #endif
   #ifndef WIN32_LEAN_AND_MEAN
     #define WIN32_LEAN_AND_MEAN
   #endif
@@ -232,17 +257,16 @@ namespace platf::windows {
     impl_t(const synthetic_pointer_api_t &api_ref, HSYNTHETICPOINTERDEVICE device_handle):
         api {api_ref},
         device {device_handle} {
-      repeat_thread = std::jthread {[this](std::stop_token stop_token) {
-        while (!stop_token.stop_requested()) {
-          std::this_thread::sleep_for(helpers::keepalive_interval);
-          if (stop_token.stop_requested()) {
+      repeat_thread = std::jthread {[this]() {
+        std::unique_lock lock {mutex};
+        while (!stop_requested && open) {
+          wake_cv.wait_for(lock, helpers::keepalive_interval, [this] {
+            return stop_requested || !open;
+          });
+          if (stop_requested || !open) {
             break;
           }
 
-          std::lock_guard lock {mutex};
-          if (!open) {
-            break;
-          }
           const auto frame = state.build_keepalive_frame();
           if (frame.empty()) {
             continue;
@@ -253,11 +277,15 @@ namespace platf::windows {
     }
 
     /**
-     * @brief Stop the keepalive thread, cancel any active contacts, and destroy the device handle.
+     * @brief Wake and stop the keepalive thread, cancel active contacts, and destroy the device handle.
      */
     ~impl_t() {
+      {
+        std::lock_guard lock {mutex};
+        stop_requested = true;
+      }
+      wake_cv.notify_all();
       if (repeat_thread.joinable()) {
-        repeat_thread.request_stop();
         repeat_thread.join();
       }
 
@@ -317,9 +345,11 @@ namespace platf::windows {
     const synthetic_pointer_api_t &api;  ///< Resolved user32 function table.
     HSYNTHETICPOINTERDEVICE device = nullptr;  ///< Owned Win32 synthetic pointer device handle.
     std::mutex mutex;  ///< Serializes state transitions, injections, and keepalive refreshes.
+    std::condition_variable wake_cv;  ///< Wakes the keepalive worker immediately during teardown.
     helpers::touch_state_machine state;  ///< Active contact state and frame builder.
     helpers::failure_log_limiter log_limiter;  ///< Rate limiter for injection failure warnings.
     bool open = true;  ///< Whether `device` is still valid.
+    bool stop_requested = false;  ///< Signals the keepalive worker to exit promptly.
     std::jthread repeat_thread;  ///< 50ms keepalive refresh worker.
   };
 
@@ -327,6 +357,10 @@ namespace platf::windows {
       impl_ {std::move(impl)} {}
 
   synthetic_touch_device_t::~synthetic_touch_device_t() = default;
+
+  bool synthetic_touch_device_t::is_available() noexcept {
+    return load_synthetic_pointer_api().available();
+  }
 
   std::unique_ptr<synthetic_touch_device_t> synthetic_touch_device_t::create() {
     const auto &api = load_synthetic_pointer_api();

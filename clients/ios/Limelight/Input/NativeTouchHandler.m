@@ -22,8 +22,9 @@
 #endif
 
 const CGFloat kSLNativeTouchMoveDeadzonePt = 6.0;
-const NSTimeInterval kSLNativeTouchDoubleTapWindowSec = 0.45;
-const CGFloat kSLNativeTouchDoubleTapDistancePt = 14.0;
+const NSTimeInterval kSLNativeTouchDoubleTapMaxHoldSec = 0.25;
+const NSTimeInterval kSLNativeTouchDoubleTapWindowSec = 0.38;
+const CGFloat kSLNativeTouchDoubleTapDistancePt = 9.0;
 const float kSLNativeTouchMaxNormalizedContactAxis = 0.012f;
 
 static const uint32_t kSLNativeTouchPointerIdMask = 0x7FFFFFFFU;
@@ -71,6 +72,7 @@ static CGFloat SLPointDistance(CGPoint a, CGPoint b) {
 
 @interface SLNativeTouchRecord : NSObject
 @property (nonatomic) uint32_t pointerId;
+@property (nonatomic) NSTimeInterval downTimestamp;
 @property (nonatomic) CGPoint downViewPoint;
 @property (nonatomic) CGPoint anchorViewPoint;
 @property (nonatomic) CGPoint lockedVideoPoint;
@@ -169,6 +171,7 @@ static CGFloat SLPointDistance(CGPoint a, CGPoint b) {
     if (isNew) {
         record = [[SLNativeTouchRecord alloc] init];
         record.pointerId = [self allocatePointerId];
+        record.downTimestamp = timestamp;
         record.downViewPoint = viewPoint;
         record.anchorViewPoint = viewPoint;
         record.lockedVideoPoint = videoPoint;
@@ -247,19 +250,21 @@ static CGFloat SLPointDistance(CGPoint a, CGPoint b) {
     BOOL useLockedPoint = (!record.didExitDeadzone && !record.hadMultiTouch);
     CGPoint emitPoint = useLockedPoint ? record.lockedVideoPoint : videoPoint;
     uint32_t pointerId = record.pointerId;
+    NSTimeInterval holdDuration = timestamp - record.downTimestamp;
+    BOOL isQuickTap = (holdDuration >= 0.0 && holdDuration <= kSLNativeTouchDoubleTapMaxHoldSec);
     CGPoint anchorViewPoint = record.anchorViewPoint;
     CGPoint lockedVideoPoint = record.lockedVideoPoint;
 
     [_records removeObjectForKey:key];
     [_usedPointerIds removeIndex:pointerId];
 
-    if (useLockedPoint && _records.count == 0U) {
+    if (useLockedPoint && isQuickTap && _records.count == 0U) {
         _hasLastTap = YES;
         _lastTapTimestamp = timestamp;
         _lastTapViewPoint = anchorViewPoint;
         _lastTapVideoPoint = lockedVideoPoint;
         _lastTapVideoSize = videoSize;
-    } else if (!useLockedPoint) {
+    } else if (!useLockedPoint || !isQuickTap) {
         [self clearLastTap];
     }
 

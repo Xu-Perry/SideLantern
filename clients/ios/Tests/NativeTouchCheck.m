@@ -157,43 +157,52 @@ static void TestDoubleTapSnappingAndThresholds(void) {
     CGSize videoSize = CGSizeMake(800.0, 450.0);
     NSObject *key = [NSObject new];
 
-    // First tap at (300, 200)
+    // First quick tap (50ms hold <= 250ms) at (300, 200)
     uint32_t id1 = [machine beginTouchKey:key viewPoint:CGPointMake(300, 200) videoPoint:CGPointMake(300, 200)
                                 videoSize:videoSize timestamp:10.0 pressure:0.0f majorRadius:10.0 batchTouchCount:1];
     [machine endTouchKey:key videoPoint:CGPointMake(300, 200) videoSize:videoSize timestamp:10.05 pressure:0.0f majorRadius:10.0];
 
-    // Second tap within 450ms and 14pt -> MUST snap to (300, 200), AND jitter around (310, 200) stays locked!
-    uint32_t id2 = [machine beginTouchKey:key viewPoint:CGPointMake(310, 200) videoPoint:CGPointMake(310, 200)
+    // Second tap within 380ms and 9pt (7pt away, 250ms after UP) -> MUST snap to (300, 200), AND jitter stays locked!
+    uint32_t id2 = [machine beginTouchKey:key viewPoint:CGPointMake(307, 200) videoPoint:CGPointMake(307, 200)
                                 videoSize:videoSize timestamp:10.30 pressure:0.0f majorRadius:10.0 batchTouchCount:1];
     Require(id2 != id1 && id2 == id1 + 1, @"Pointer ID must increment monotonically across taps");
     Require(NearlyEqual(events[2].x, 300.0f / 800.0f, 1e-6f) && NearlyEqual(events[2].y, 200.0f / 450.0f, 1e-6f),
-            @"Second tap within threshold must snap to first tap coordinates");
+            @"Second quick tap within 9pt and 380ms must snap to first tap coordinates");
 
-    [machine moveTouchKey:key viewPoint:CGPointMake(312, 201) videoPoint:CGPointMake(312, 201)
+    [machine moveTouchKey:key viewPoint:CGPointMake(309, 201) videoPoint:CGPointMake(309, 201)
                 videoSize:videoSize pressure:0.0f majorRadius:10.0];
     Require(events.count == 3, @"Micro-jitter around snapped second tap must stay suppressed");
 
-    [machine endTouchKey:key videoPoint:CGPointMake(312, 201) videoSize:videoSize timestamp:10.35 pressure:0.0f majorRadius:10.0];
+    [machine endTouchKey:key videoPoint:CGPointMake(309, 201) videoSize:videoSize timestamp:10.35 pressure:0.0f majorRadius:10.0];
     Require(NearlyEqual(events[3].x, 300.0f / 800.0f, 1e-6f) && NearlyEqual(events[3].y, 200.0f / 450.0f, 1e-6f),
             @"Second tap UP must stay locked to snapped coordinates");
 
-    // Third tap outside time window (0.46s > 0.45s) must NOT snap.
+    // Third tap outside time window (0.39s > 0.38s) must NOT snap.
     uint32_t id3 = [machine beginTouchKey:key viewPoint:CGPointMake(305, 200) videoPoint:CGPointMake(305, 200)
-                                videoSize:videoSize timestamp:10.81 pressure:0.0f majorRadius:10.0 batchTouchCount:1];
+                                videoSize:videoSize timestamp:10.74 pressure:0.0f majorRadius:10.0 batchTouchCount:1];
     Require(id3 == id2 + 1, @"Pointer ID must continue incrementing monotonically");
-    Require(NearlyEqual(events[4].x, 305.0f / 800.0f, 1e-6f), @"Tap outside time window must not snap");
-    [machine endTouchKey:key videoPoint:CGPointMake(305, 200) videoSize:videoSize timestamp:10.85 pressure:0.0f majorRadius:10.0];
+    Require(NearlyEqual(events[4].x, 305.0f / 800.0f, 1e-6f), @"Tap outside 380ms time window must not snap");
+    [machine endTouchKey:key videoPoint:CGPointMake(305, 200) videoSize:videoSize timestamp:10.79 pressure:0.0f majorRadius:10.0];
 
-    // Fourth tap outside distance threshold (15pt > 14pt) must NOT snap.
-    [machine beginTouchKey:key viewPoint:CGPointMake(320, 200) videoPoint:CGPointMake(320, 200)
-                 videoSize:videoSize timestamp:11.0 pressure:0.0f majorRadius:10.0 batchTouchCount:1];
-    Require(NearlyEqual(events[6].x, 320.0f / 800.0f, 1e-6f), @"Tap outside distance threshold must not snap");
-    [machine endTouchKey:key videoPoint:CGPointMake(320, 200) videoSize:videoSize timestamp:11.05 pressure:0.0f majorRadius:10.0];
+    // Fourth tap outside tightened distance threshold (14pt > 9pt) must NOT snap.
+    [machine beginTouchKey:key viewPoint:CGPointMake(319, 200) videoPoint:CGPointMake(319, 200)
+                 videoSize:videoSize timestamp:10.95 pressure:0.0f majorRadius:10.0 batchTouchCount:1];
+    Require(NearlyEqual(events[6].x, 319.0f / 800.0f, 1e-6f), @"Quick taps 14pt apart (>9pt) must not snap");
+    [machine endTouchKey:key videoPoint:CGPointMake(319, 200) videoSize:videoSize timestamp:11.00 pressure:0.0f majorRadius:10.0];
+
+    // Long-press (>300ms hold) followed immediately by a tap within 9pt & 380ms must NOT snap.
+    [machine beginTouchKey:key viewPoint:CGPointMake(400, 220) videoPoint:CGPointMake(400, 220)
+                 videoSize:videoSize timestamp:12.00 pressure:0.0f majorRadius:10.0 batchTouchCount:1];
+    [machine endTouchKey:key videoPoint:CGPointMake(400, 220) videoSize:videoSize timestamp:12.35 pressure:0.0f majorRadius:10.0];
+    [machine beginTouchKey:key viewPoint:CGPointMake(404, 220) videoPoint:CGPointMake(404, 220)
+                 videoSize:videoSize timestamp:12.50 pressure:0.0f majorRadius:10.0 batchTouchCount:1];
+    Require(NearlyEqual(events[10].x, 404.0f / 800.0f, 1e-6f), @"Tap after long-press (>250ms hold) must not snap");
+    [machine endTouchKey:key videoPoint:CGPointMake(404, 220) videoSize:videoSize timestamp:12.55 pressure:0.0f majorRadius:10.0];
 
     // Video size change must prevent snapping.
-    [machine beginTouchKey:key viewPoint:CGPointMake(321, 200) videoPoint:CGPointMake(321, 200)
-                 videoSize:CGSizeMake(1000.0, 500.0) timestamp:11.10 pressure:0.0f majorRadius:10.0 batchTouchCount:1];
-    Require(NearlyEqual(events[8].x, 321.0f / 1000.0f, 1e-6f), @"Tap after video size change must not snap");
+    [machine beginTouchKey:key viewPoint:CGPointMake(405, 220) videoPoint:CGPointMake(405, 220)
+                 videoSize:CGSizeMake(1000.0, 500.0) timestamp:12.60 pressure:0.0f majorRadius:10.0 batchTouchCount:1];
+    Require(NearlyEqual(events[12].x, 405.0f / 1000.0f, 1e-6f), @"Tap after video size change must not snap");
 }
 
 static void TestMultiTouchBypassesDeadzoneAndKeepsMonotonicIdsAfterCancel(void) {

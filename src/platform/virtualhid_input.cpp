@@ -600,11 +600,6 @@ namespace platf::virtualhid {
 
   client_context_t::client_context_t(input_context_t &input):
       global {&input} {
-    if (!global->runtime) {
-      return;
-    }
-
-    const auto &capabilities = global->runtime->capabilities();
 #ifdef _WIN32
     const bool use_windows_touch = global->backend != lvh::BackendKind::fake;
     if (use_windows_touch) {
@@ -613,6 +608,11 @@ namespace platf::virtualhid {
 #else
     constexpr bool use_windows_touch = false;
 #endif
+    if (!global->runtime) {
+      return;
+    }
+
+    const auto &capabilities = global->runtime->capabilities();
     if (!use_windows_touch && capabilities.supports_touchscreen) {
       lvh::CreateTouchscreenOptions options;
       options.profile = lvh::profiles::touchscreen();

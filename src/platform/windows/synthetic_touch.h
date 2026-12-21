@@ -25,6 +25,13 @@ namespace platf::windows {
   class synthetic_touch_device_t {
   public:
     /**
+     * @brief Return whether Windows synthetic pointer APIs are available on this system.
+     *
+     * @return True when user32 exposes the synthetic pointer entry points.
+     */
+    static bool is_available() noexcept;
+
+    /**
      * @brief Create a Windows synthetic touchscreen device when supported by the OS.
      *
      * @return Owning pointer to the device, or nullptr when synthetic touch APIs are unavailable.

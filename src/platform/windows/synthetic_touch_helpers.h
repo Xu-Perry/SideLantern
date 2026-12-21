@@ -342,6 +342,7 @@ namespace platf::windows::synthetic_touch_helpers {
       contacts_ = {};
       active_count_ = 0U;
       primary_pointer_id_.reset();
+      gesture_active_ = false;
     }
 
   private:
@@ -376,6 +377,9 @@ namespace platf::windows::synthetic_touch_helpers {
       if (primary_pointer_id_.has_value() && *primary_pointer_id_ == erased_id) {
         primary_pointer_id_.reset();
       }
+      if (active_count_ == 0U) {
+        gesture_active_ = false;
+      }
     }
 
     void apply_single_primary(touch_frame_t &frame) const noexcept {
@@ -404,8 +408,11 @@ namespace platf::windows::synthetic_touch_helpers {
       const bool was_touching = target.touching;
       const bool is_down_transition = touching && !was_touching;
 
-      if (is_down_transition && !primary_pointer_id_.has_value()) {
-        primary_pointer_id_ = sample.pointer_id;
+      if (is_down_transition) {
+        if (!gesture_active_) {
+          primary_pointer_id_ = sample.pointer_id;
+          gesture_active_ = true;
+        }
       }
 
       touch_contact_frame_t entry;
@@ -520,6 +527,7 @@ namespace platf::windows::synthetic_touch_helpers {
     std::array<contact_slot_t, max_contacts> contacts_ {};
     std::size_t active_count_ = 0U;
     std::optional<std::int32_t> primary_pointer_id_ {};
+    bool gesture_active_ = false;
   };
 
   /**
