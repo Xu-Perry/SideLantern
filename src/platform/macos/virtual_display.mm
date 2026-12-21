@@ -448,6 +448,7 @@ namespace platf::macos::virtual_display {
 
       std::lock_guard op_lock {state().op_mutex};
       std::uint32_t display_id {0};
+      CGVirtualDisplay *failed_display = nil;
       {
         std::lock_guard lock {state().mutex};
         CGVirtualDisplaySettings *settings = build_settings(classes, mode);
@@ -514,16 +515,19 @@ namespace platf::macos::virtual_display {
           const BOOL applied = [created applySettings:settings];
           [settings release];
           if (!applied || created.displayID == 0) {
-            [created release];
+            failed_display = created;
             BOOST_LOG(error) << "Failed to apply initial settings to macOS CGVirtualDisplay."sv;
-            return false;
+          } else {
+            state().display = created;
+            state().display_id = created.displayID;
+            state().current_mode = mode;
+            display_id = created.displayID;
           }
-
-          state().display = created;
-          state().display_id = created.displayID;
-          state().current_mode = mode;
-          display_id = created.displayID;
         }
+      }
+      if (failed_display) {
+        [failed_display release];
+        return false;
       }
 
       if (!wait_for_display_active(display_id)) {

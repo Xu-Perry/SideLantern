@@ -263,7 +263,20 @@ namespace platf::macos::secondary_display {
         if (!is_online(online_ids, entry.display_id)) {
           continue;
         }
+        if (!entry.original_brightness || !std::isfinite(*entry.original_brightness)) {
+          continue;
+        }
+        const float original = std::clamp(*entry.original_brightness, 0.0f, 1.0f);
+        if (original < DIM_RESTORE_THRESHOLD) {
+          continue;
+        }
         const auto current = read_brightness(entry.display_id);
+        if (!current || !std::isfinite(*current)) {
+          failures.brightness_failed_ids.insert(entry.display_id);
+          BOOST_LOG(warning) << "Failed to read current macOS display brightness ("sv << context << ") for display "sv
+                             << entry.display_id << "; retaining recovery entry."sv;
+          continue;
+        }
         const auto restore_value = resolve_brightness_to_restore(entry, current);
         if (!restore_value) {
           continue;
@@ -400,7 +413,7 @@ namespace platf::macos::secondary_display {
         system_power_callback,
         &monitor->notifier
       );
-      if (monitor->root_port == IO_OBJECT_NULL || !monitor->notify_port) {
+      if (monitor->root_port == IO_OBJECT_NULL || !monitor->notify_port || monitor->notifier == IO_OBJECT_NULL) {
         BOOST_LOG(warning) << "IORegisterForSystemPower failed; pre-sleep brightness restoration will be unavailable."sv;
         if (monitor->notifier != IO_OBJECT_NULL) {
           (void) IODeregisterForSystemPower(&monitor->notifier);

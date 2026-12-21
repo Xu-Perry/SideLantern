@@ -525,6 +525,46 @@ TEST(MacosSecondaryDisplayTest, DeactivateAndRecoverRetainRecoveryFileOnFailureA
   sd::recover_stale_secondary_display();
   EXPECT_EQ(display1_mirror, 0U);
   EXPECT_FALSE(std::filesystem::exists(file));
+
+  // Transient read_brightness() failure on an online dimmed display must also retain the recovery file
+  // instead of silently deleting it before verifying or restoring brightness.
+  bool fail_brightness_read_display1 = true;
+  display1_brightness = 0.0f;
+  display1_mirror = 0;
+  ops.read_brightness = [&](std::uint32_t id) -> std::optional<float> {
+    if (id == 1) {
+      return fail_brightness_read_display1 ? std::nullopt : std::optional<float> {display1_brightness};
+    }
+    if (id == 2) {
+      return display2_brightness;
+    }
+    return std::nullopt;
+  };
+  sd::test_set_ops(ops);
+
+  const sd::recovery_state_t read_fail_session {
+    .schema_version = sd::RECOVERY_SCHEMA_VERSION,
+    .virtual_display_id = 42,
+    .displays = {
+      {.display_id = 1, .is_builtin = true, .original_brightness = 0.70f, .original_mirror_of = 0},
+    },
+  };
+  ASSERT_TRUE(sd::write_recovery_file(file, read_fail_session));
+  sd::test_seed_active_session(read_fail_session, file);
+
+  sd::deactivate_and_restore();
+  EXPECT_FLOAT_EQ(display1_brightness, 0.0f);
+  ASSERT_TRUE(std::filesystem::exists(file));
+  const auto retained_after_read_fail = sd::read_recovery_file(file);
+  ASSERT_TRUE(retained_after_read_fail.has_value());
+  ASSERT_EQ(retained_after_read_fail->displays.size(), 1U);
+  EXPECT_EQ(retained_after_read_fail->displays[0].display_id, 1U);
+
+  // Once DisplayServices brightness becomes readable again, startup recovery restores it and deletes the file.
+  fail_brightness_read_display1 = false;
+  sd::recover_stale_secondary_display();
+  EXPECT_FLOAT_EQ(display1_brightness, 0.70f);
+  EXPECT_FALSE(std::filesystem::exists(file));
 }
 
 TEST(MacosSecondaryDisplayTest, SetMacosVirtualDisplayBlocksWhileStreamClaimedOrSecondaryActive) {
