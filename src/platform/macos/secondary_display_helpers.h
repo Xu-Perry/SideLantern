@@ -388,4 +388,89 @@ namespace platf::macos::secondary_display {
     std::error_code ec;
     std::filesystem::remove(path, ec);
   }
+
+  /** @brief Per-display restoration failures recorded during teardown, rollback, or crash recovery. */
+  struct restoration_failures_t {
+    std::unordered_set<std::uint32_t> brightness_failed_ids;  ///< Display IDs whose brightness write failed.
+    std::unordered_set<std::uint32_t> mirror_failed_ids;  ///< Display IDs whose mirror topology restoration failed.
+
+    /** @brief Report whether all attempted restorations succeeded. */
+    [[nodiscard]] bool all_succeeded() const {
+      return brightness_failed_ids.empty() && mirror_failed_ids.empty();
+    }
+  };
+
+  /**
+   * @brief Build a reduced recovery snapshot containing only displays whose restoration failed.
+   *
+   * Displays that were restored cleanly, already restored, or offline are omitted. For displays
+   * where only mirror restoration failed, `original_brightness` is cleared so subsequent startup
+   * recovery will not overwrite brightness that was already restored.
+   *
+   * @param original Recovery snapshot being restored.
+   * @param failures Brightness and mirror failures observed during restoration.
+   * @return Remaining recovery snapshot, or `std::nullopt` when all affected displays were restored.
+   */
+  [[nodiscard]] inline std::optional<recovery_state_t> build_remaining_recovery_state(
+    const recovery_state_t &original,
+    const restoration_failures_t &failures
+  ) {
+    if (failures.all_succeeded()) {
+      return std::nullopt;
+    }
+
+    recovery_state_t remaining {
+      .schema_version = original.schema_version,
+      .virtual_display_id = original.virtual_display_id,
+    };
+    remaining.displays.reserve(original.displays.size());
+
+    for (const auto &entry : original.displays) {
+      const bool brightness_failed = failures.brightness_failed_ids.contains(entry.display_id);
+      const bool mirror_failed = failures.mirror_failed_ids.contains(entry.display_id);
+      if (!brightness_failed && !mirror_failed) {
+        continue;
+      }
+
+      recovery_display_entry_t kept = entry;
+      if (!brightness_failed) {
+        kept.original_brightness.reset();
+      }
+      remaining.displays.push_back(kept);
+    }
+
+    if (remaining.displays.empty()) {
+      return std::nullopt;
+    }
+    return remaining;
+  }
+
+  /**
+   * @brief Remove the recovery snapshot on complete restoration, or retain/rewrite remaining entries on failure.
+   *
+   * Deletes `path` only when every affected online display was restored cleanly. If any brightness or
+   * mirror restoration failed, atomically rewrites `path` with only the remaining unrestored entries
+   * (preserving the previous file on disk if rewriting fails) so startup recovery can retry later.
+   *
+   * @param path Persisted recovery snapshot path.
+   * @param original Recovery snapshot that was being restored.
+   * @param failures Brightness and mirror failures observed during restoration.
+   * @return True when restoration completed and the recovery file was removed, false when retained.
+   */
+  [[nodiscard]] inline bool finalize_recovery_file(
+    const std::filesystem::path &path,
+    const recovery_state_t &original,
+    const restoration_failures_t &failures
+  ) {
+    const auto remaining = build_remaining_recovery_state(original, failures);
+    if (!remaining) {
+      remove_recovery_file(path);
+      return true;
+    }
+    if (!path.empty()) {
+      // Rewrite with only the remaining unrestored entries; keep the prior file if rewrite fails.
+      (void) write_recovery_file(path, *remaining);
+    }
+    return false;
+  }
 }  // namespace platf::macos::secondary_display

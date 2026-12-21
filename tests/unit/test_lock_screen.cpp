@@ -522,9 +522,15 @@ TEST(MacOsLockScreenTest, ValidateStreamRequestDoesNotWakeForInvalidOrUnsupporte
     boost::property_tree::ptree tree;
     const auto result = nvhttp::test_support::validate_stream_request({{"sidelantern_mode", "secondary"}}, tree);
     EXPECT_FALSE(result.accepted);
-    EXPECT_EQ(tree.get<int>("root.<xmlattr>.status_code"), 501);
-    EXPECT_EQ(tree.get<std::string>("root.sidelantern_reason"), "unsupported_platform");
-    EXPECT_EQ(wake_count.load(), 0);
+    if (platf::macos::virtual_display::is_available()) {
+      EXPECT_EQ(tree.get<int>("root.<xmlattr>.status_code"), 503);
+      EXPECT_EQ(tree.get<std::string>("root.sidelantern_reason"), "secondary_display_unavailable");
+      EXPECT_EQ(wake_count.load(), 1);
+    } else {
+      EXPECT_EQ(tree.get<int>("root.<xmlattr>.status_code"), 501);
+      EXPECT_EQ(tree.get<std::string>("root.sidelantern_reason"), "unsupported_platform");
+      EXPECT_EQ(wake_count.load(), 0);
+    }
   }
 }
 

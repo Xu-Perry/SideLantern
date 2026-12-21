@@ -88,7 +88,8 @@ namespace platf::macos::virtual_display {
 
     /** @brief Global state for the single SideLantern-owned macOS virtual display. */
     struct manager_state_t {
-      std::mutex mutex;  ///< Serializes virtual display lifecycle and status queries.
+      std::mutex op_mutex;  ///< Serializes public lifecycle transitions (`enable`, `update_mode`, `disable`).
+      std::mutex mutex;  ///< Leaf mutex guarding state fields shared with WindowServer's `terminationHandler` and status queries.
       CGVirtualDisplay *display {nil};  ///< Retained CGVirtualDisplay instance while active.
       dispatch_queue_t queue {nullptr};  ///< Dedicated serial queue for WindowServer callbacks.
       std::uint32_t display_id {0};  ///< CoreGraphics ID of the active virtual display.
@@ -264,6 +265,65 @@ namespace platf::macos::virtual_display {
       }
       return false;
     }
+
+    /**
+     * @brief Tear down the active virtual display and wait for WindowServer removal.
+     *
+     * Caller must hold `state().op_mutex` and must NOT hold `state().mutex`.
+     *
+     * @return True after teardown completes.
+     */
+    bool disable_locked() {
+      std::uint32_t old_id = 0;
+      CGVirtualDisplay *old_display = nil;
+      {
+        std::lock_guard lock {state().mutex};
+        ++state().generation;
+        if (state().display) {
+          old_id = state().display_id;
+          old_display = state().display;
+          state().display = nil;
+          state().display_id = 0;
+          state().current_mode.reset();
+        }
+      }
+
+      if (old_display) {
+        @autoreleasepool {
+          [old_display release];
+        }
+        BOOST_LOG(info) << "Disabled macOS virtual display (CGDirectDisplayID="sv << old_id << ")"sv;
+      }
+
+      if (old_id != 0 && is_display_in_online_list(old_id)) {
+        // Hold display-sleep prevention while polling async WindowServer teardown.
+        // Check CGGetOnlineDisplayList instead of CGDisplayIsOnline because CGDisplayIsOnline
+        // can stay non-zero for seconds after macOS 27.2.1 removes the virtual display.
+        IOPMAssertionID assertion = kIOPMNullAssertionID;
+        const IOReturn rc = IOPMAssertionCreateWithName(
+          kIOPMAssertPreventUserIdleDisplaySleep,
+          kIOPMAssertionLevelOn,
+          CFSTR("SideLantern virtual display teardown"),
+          &assertion
+        );
+        const auto start = std::chrono::steady_clock::now();
+        const auto deadline = start + 2000ms;
+        while (is_display_in_online_list(old_id) && std::chrono::steady_clock::now() < deadline) {
+          std::this_thread::sleep_for(50ms);
+        }
+        const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+        if (is_display_in_online_list(old_id)) {
+          BOOST_LOG(warning) << "Timed out after "sv << elapsed_ms
+                             << "ms waiting for macOS virtual display "sv << old_id << " to leave online display list."sv;
+        } else {
+          BOOST_LOG(debug) << "macOS virtual display "sv << old_id << " went offline in "sv << elapsed_ms << "ms."sv;
+        }
+        if (rc == kIOReturnSuccess && assertion != kIOPMNullAssertionID) {
+          (void) IOPMAssertionRelease(assertion);
+        }
+      }
+      return true;
+    }
   }  // namespace
 
   bool is_available() {
@@ -386,6 +446,7 @@ namespace platf::macos::virtual_display {
         return false;
       }
 
+      std::lock_guard op_lock {state().op_mutex};
       std::uint32_t display_id {0};
       {
         std::lock_guard lock {state().mutex};
@@ -425,12 +486,20 @@ namespace platf::macos::virtual_display {
             descriptor.whitePoint = CGPointMake(0.3127, 0.3290);
           }
           descriptor.terminationHandler = ^(id, id) {
-            std::lock_guard handler_lock {state().mutex};
-            if (state().generation == expected_generation && state().display) {
-              [state().display release];
-              state().display = nil;
-              state().display_id = 0;
-              state().current_mode.reset();
+            CGVirtualDisplay *terminated_display = nil;
+            {
+              std::lock_guard handler_lock {state().mutex};
+              if (state().generation == expected_generation && state().display) {
+                terminated_display = state().display;
+                state().display = nil;
+                state().display_id = 0;
+                state().current_mode.reset();
+              }
+            }
+            if (terminated_display) {
+              @autoreleasepool {
+                [terminated_display release];
+              }
             }
           };
 
@@ -459,7 +528,7 @@ namespace platf::macos::virtual_display {
 
       if (!wait_for_display_active(display_id)) {
         BOOST_LOG(error) << "Timed out waiting for macOS virtual display "sv << display_id << " to become active."sv;
-        disable();
+        disable_locked();
         return false;
       }
 
@@ -487,6 +556,7 @@ namespace platf::macos::virtual_display {
         return false;
       }
 
+      std::lock_guard op_lock {state().op_mutex};
       std::uint32_t display_id {0};
       {
         std::lock_guard lock {state().mutex};
@@ -525,47 +595,7 @@ namespace platf::macos::virtual_display {
   }
 
   bool disable() {
-    std::uint32_t old_id = 0;
-    @autoreleasepool {
-      std::lock_guard lock {state().mutex};
-      ++state().generation;
-      if (state().display) {
-        old_id = state().display_id;
-        [state().display release];
-        state().display = nil;
-        state().display_id = 0;
-        state().current_mode.reset();
-        BOOST_LOG(info) << "Disabled macOS virtual display (CGDirectDisplayID="sv << old_id << ")"sv;
-      }
-    }
-
-    if (old_id != 0 && is_display_in_online_list(old_id)) {
-      // Hold display-sleep prevention while polling async WindowServer teardown.
-      // Check CGGetOnlineDisplayList instead of CGDisplayIsOnline because CGDisplayIsOnline
-      // can stay non-zero for seconds after macOS 27.2.1 removes the virtual display.
-      IOPMAssertionID assertion = kIOPMNullAssertionID;
-      const IOReturn rc = IOPMAssertionCreateWithName(
-        kIOPMAssertPreventUserIdleDisplaySleep,
-        kIOPMAssertionLevelOn,
-        CFSTR("SideLantern virtual display teardown"),
-        &assertion
-      );
-      const auto start = std::chrono::steady_clock::now();
-      const auto deadline = start + 2000ms;
-      while (is_display_in_online_list(old_id) && std::chrono::steady_clock::now() < deadline) {
-        std::this_thread::sleep_for(50ms);
-      }
-      const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-      if (is_display_in_online_list(old_id)) {
-        BOOST_LOG(warning) << "Timed out after "sv << elapsed_ms
-                           << "ms waiting for macOS virtual display "sv << old_id << " to leave online display list."sv;
-      } else {
-        BOOST_LOG(debug) << "macOS virtual display "sv << old_id << " went offline in "sv << elapsed_ms << "ms."sv;
-      }
-      if (rc == kIOReturnSuccess && assertion != kIOPMNullAssertionID) {
-        (void) IOPMAssertionRelease(assertion);
-      }
-    }
-    return true;
+    std::lock_guard op_lock {state().op_mutex};
+    return disable_locked();
   }
 }  // namespace platf::macos::virtual_display

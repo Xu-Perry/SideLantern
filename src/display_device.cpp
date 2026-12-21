@@ -3689,6 +3689,86 @@ namespace display_device {
 #endif
   }
 
+  std::optional<virtual_display_apply_result_t> check_macos_virtual_display_mutation_guard(
+    const std::optional<std::uint32_t> active_display_id,
+    std::string_view configured_output,
+    const bool stream_active,
+    std::string_view active_capture_output,
+    const bool display_claimed,
+    const bool secondary_display_active
+  ) {
+    // Reject all mutations (disable, enable, or mode change) independently of active RTSP sessions
+    // while display preparation / launch claim or a macOS secondary mirror session is active.
+    if (display_claimed || secondary_display_active) {
+      return virtual_display_apply_result_t {.ok = false, .http_status = 409, .error = "stream_active"};
+    }
+
+    if (stream_active && active_display_id && *active_display_id != 0) {
+      const bool using_virtual = active_capture_output == std::to_string(*active_display_id) ||
+                                 configured_output == "macos-virtual-sidelantern";
+      if (using_virtual) {
+        return virtual_display_apply_result_t {.ok = false, .http_status = 409, .error = "stream_active"};
+      }
+    }
+
+    return std::nullopt;
+  }
+
+  virtual_display_apply_result_t set_macos_virtual_display(
+    [[maybe_unused]] const virtual_display_request_t &request,
+    [[maybe_unused]] std::string_view configured_output,
+    [[maybe_unused]] const bool stream_active,
+    [[maybe_unused]] std::string_view active_capture_output
+  ) {
+#ifdef __APPLE__
+    // Fast-path reject before waiting on DD_DATA.mutex if stream preparation, claim, or secondary mode is active.
+    if (stream_display_claimed() || platf::macos::secondary_display::is_active()) {
+      return {.ok = false, .http_status = 409, .error = "stream_active"};
+    }
+
+    const bool mode_requested = request.width.has_value() || request.height.has_value() || request.refresh_rate.has_value();
+    if (request.enabled && mode_requested && (!request.width || !request.height)) {
+      return {.ok = false, .http_status = 400, .error = "Invalid virtual display mode"};
+    }
+
+    std::lock_guard lock {DD_DATA.mutex};
+    const auto active_id = platf::macos::virtual_display::active_display_id();
+    if (const auto blocked = check_macos_virtual_display_mutation_guard(
+          active_id,
+          configured_output,
+          stream_active,
+          active_capture_output,
+          stream_display_claimed(),
+          platf::macos::secondary_display::is_active()
+        )) {
+      return *blocked;
+    }
+
+    if (!request.enabled) {
+      platf::macos::virtual_display::disable();
+      return {.ok = true, .http_status = 200, .error = {}};
+    }
+
+    std::optional<platf::macos::virtual_display::mode_t> requested_mode;
+    if (mode_requested) {
+      requested_mode = platf::macos::virtual_display::mode_t {
+        *request.width,
+        *request.height,
+        request.refresh_rate.value_or(platf::macos::virtual_display::DEFAULT_MODE.refresh_rate),
+      };
+    } else if (const auto existing = platf::macos::virtual_display::status().current_mode) {
+      requested_mode = existing;
+    }
+
+    if (!platf::macos::virtual_display::enable(requested_mode)) {
+      return {.ok = false, .http_status = 400, .error = "Failed to apply virtual display configuration"};
+    }
+    return {.ok = true, .http_status = 200, .error = {}};
+#else
+    return {.ok = false, .http_status = 400, .error = "unsupported"};
+#endif
+  }
+
   std::shared_ptr<platf::deinit_t> prepare_stream_display(
     stream_mode_e mode,
     const stream_display_t &target,
@@ -3790,7 +3870,7 @@ namespace display_device {
       }
       if (mode == stream_mode_e::secondary) {
         const auto rollback_macos_virtual = [&] {
-          // Clear claim flags before returning so ~stream_display_claim_t never re-enters DD_DATA.mutex.
+          // Roll back under DD_DATA.mutex and clear claim flags so teardown finishes atomically before returning.
           if (claim->restore_macos_secondary_mirror) {
             claim->restore_macos_secondary_mirror = false;
             platf::macos::secondary_display::deactivate_and_restore();
