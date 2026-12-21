@@ -270,3 +270,75 @@ TEST(WinVirtualMicHelpersTest, DefaultCaptureRestoreRespectsUserOverrideAndPersi
   EXPECT_FALSE(helpers::read_restore_id_file(restore_file).has_value());
   std::filesystem::remove_all(tmp_dir);
 }
+
+TEST(WinVirtualMicHelpersTest, DetectsDeviceFormatMismatchesAndNon48kRates) {
+  // Exact live FUXI bug: Render = 2ch 48000 Hz s32, Capture = 1ch 44100 Hz s32 -> mismatch.
+  const helpers::mix_format_spec_t fuxi_render {helpers::mix_sample_format_e::s32, 2, 48000};
+  const helpers::mix_format_spec_t fuxi_capture {helpers::mix_sample_format_e::s32, 1, 44100};
+  EXPECT_FALSE(helpers::device_format_matches(fuxi_render, fuxi_capture));
+  EXPECT_TRUE(helpers::device_format_needs_normalization(fuxi_render, fuxi_capture));
+
+  // Matching bit depth / channels difference (2ch s32 vs 2ch s24_in_32) -> mismatch.
+  const helpers::mix_format_spec_t render_s24 {helpers::mix_sample_format_e::s24_in_32, 2, 48000};
+  EXPECT_FALSE(helpers::device_format_matches(fuxi_render, render_s24));
+  EXPECT_TRUE(helpers::device_format_needs_normalization(fuxi_render, render_s24));
+
+  // Matching 48 kHz endpoints -> no-op.
+  const helpers::mix_format_spec_t capture_48k_s32 {helpers::mix_sample_format_e::s32, 2, 48000};
+  EXPECT_TRUE(helpers::device_format_matches(fuxi_render, capture_48k_s32));
+  EXPECT_FALSE(helpers::device_format_needs_normalization(fuxi_render, capture_48k_s32));
+
+  // Matching non-48 kHz endpoints (e.g., both 44.1 kHz) -> triggers normalization to 48 kHz.
+  const helpers::mix_format_spec_t matched_44k_a {helpers::mix_sample_format_e::s16, 2, 44100};
+  const helpers::mix_format_spec_t matched_44k_b {helpers::mix_sample_format_e::s16, 2, 44100};
+  EXPECT_TRUE(helpers::device_format_matches(matched_44k_a, matched_44k_b));
+  EXPECT_TRUE(helpers::device_format_needs_normalization(matched_44k_a, matched_44k_b));
+
+  // Unreadable format triggers normalization probe safely.
+  EXPECT_TRUE(helpers::device_format_needs_normalization(fuxi_render, std::nullopt));
+  EXPECT_TRUE(helpers::device_format_needs_normalization(std::nullopt, capture_48k_s32));
+}
+
+TEST(WinVirtualMicHelpersTest, SelectsCommonSteamMicFormatInPriorityOrder) {
+  // Prefer highest candidate supported on both endpoints (2ch s32 -> 2ch s24in32 -> 2ch s16 -> 1ch s32 -> 1ch s16).
+  std::vector<std::string> probe_log;
+  const auto first = helpers::select_common_steam_mic_format([&](const helpers::mix_format_spec_t &cand) {
+    probe_log.push_back(helpers::format_mix_spec(cand));
+    return true;
+  });
+  ASSERT_TRUE(first.has_value());
+  EXPECT_EQ(helpers::format_mix_spec(*first), "2ch 48000Hz s32");
+  EXPECT_EQ(probe_log.size(), 1U);
+
+  // Fallback through full priority chain down to 1ch 48000Hz s16.
+  probe_log.clear();
+  const auto fallback_1ch_s16 = helpers::select_common_steam_mic_format([&](const helpers::mix_format_spec_t &cand) {
+    probe_log.push_back(helpers::format_mix_spec(cand));
+    return cand.channels == 1 && cand.sample_format == helpers::mix_sample_format_e::s16;
+  });
+  ASSERT_TRUE(fallback_1ch_s16.has_value());
+  EXPECT_EQ(helpers::format_mix_spec(*fallback_1ch_s16), "1ch 48000Hz s16");
+  EXPECT_EQ(
+    probe_log,
+    (std::vector<std::string> {
+      "2ch 48000Hz s32",
+      "2ch 48000Hz s24in32",
+      "2ch 48000Hz s16",
+      "1ch 48000Hz s32",
+      "1ch 48000Hz s16",
+    })
+  );
+
+  // Fallback when only 2ch s16 is common.
+  const auto fallback_2ch_s16 = helpers::select_common_steam_mic_format([](const helpers::mix_format_spec_t &cand) {
+    return cand.channels == 2 && cand.sample_format == helpers::mix_sample_format_e::s16;
+  });
+  ASSERT_TRUE(fallback_2ch_s16.has_value());
+  EXPECT_EQ(helpers::format_mix_spec(*fallback_2ch_s16), "2ch 48000Hz s16");
+
+  // Returns nullopt if no candidate is supported.
+  const auto none = helpers::select_common_steam_mic_format([](const helpers::mix_format_spec_t &) {
+    return false;
+  });
+  EXPECT_FALSE(none.has_value());
+}

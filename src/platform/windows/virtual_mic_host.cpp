@@ -82,9 +82,10 @@ namespace platf::windows::virtual_mic {
     constexpr PROPERTYKEY kPKEY_Device_DeviceDesc = {{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 2};
     constexpr PROPERTYKEY kPKEY_Device_FriendlyName = {{0xa45c254e, 0xdf1c, 0x4efd, {0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0}}, 14};
     constexpr PROPERTYKEY kPKEY_DeviceInterface_FriendlyName = {{0x026e516e, 0xb814, 0x414b, {0x83, 0xcd, 0x85, 0x6d, 0x6f, 0xef, 0x48, 0x22}}, 2};
+    constexpr PROPERTYKEY kPKEY_AudioEngine_DeviceFormat = {{0xf19f064d, 0x082c, 0x4e27, {0xbc, 0x73, 0x68, 0x82, 0xa1, 0xbb, 0x8e, 0x4c}}, 0};
 
     constexpr std::uint32_t WIN32_ERR_ELEVATION_REQUIRED = 740;
-    constexpr auto RENDER_IDLE_STOP_DELAY = std::chrono::milliseconds {200};
+    constexpr auto RENDER_IDLE_STOP_DELAY = std::chrono::milliseconds {1500};
     constexpr auto RENDER_TICK_PERIOD = std::chrono::milliseconds {10};
 
     template<class T>
@@ -430,6 +431,159 @@ namespace platf::windows::virtual_mic {
       return spec;
     }
 
+    WAVEFORMATEXTENSIBLE make_pcm_device_format(const helpers::mix_format_spec_t &spec) {
+      WAVEFORMATEXTENSIBLE wfx {};
+      wfx.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+      wfx.Format.nChannels = spec.channels;
+      wfx.Format.nSamplesPerSec = spec.sample_rate_hz;
+      WORD bits_per_sample = 16;
+      WORD valid_bits = 16;
+      switch (spec.sample_format) {
+        case helpers::mix_sample_format_e::s32:
+          bits_per_sample = 32;
+          valid_bits = 32;
+          break;
+        case helpers::mix_sample_format_e::s24_in_32:
+          bits_per_sample = 32;
+          valid_bits = 24;
+          break;
+        case helpers::mix_sample_format_e::s24_packed:
+          bits_per_sample = 24;
+          valid_bits = 24;
+          break;
+        case helpers::mix_sample_format_e::s16:
+        default:
+          bits_per_sample = 16;
+          valid_bits = 16;
+          break;
+      }
+      wfx.Format.wBitsPerSample = bits_per_sample;
+      wfx.Format.nBlockAlign = static_cast<WORD>(wfx.Format.nChannels * (bits_per_sample / 8));
+      wfx.Format.nAvgBytesPerSec = wfx.Format.nSamplesPerSec * wfx.Format.nBlockAlign;
+      wfx.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+      wfx.Samples.wValidBitsPerSample = valid_bits;
+      wfx.dwChannelMask = (spec.channels == 1) ? SPEAKER_FRONT_CENTER : (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT);
+      wfx.SubFormat = kSubFormatPcm;
+      return wfx;
+    }
+
+    std::vector<std::uint8_t> copy_waveformat_blob(const WAVEFORMATEX *wfx, std::size_t max_bytes) {
+      if (!wfx || max_bytes < sizeof(WAVEFORMATEX)) {
+        return {};
+      }
+      const std::size_t total_size = sizeof(WAVEFORMATEX) + static_cast<std::size_t>(wfx->cbSize);
+      if (total_size > max_bytes) {
+        return {};
+      }
+      const auto *bytes = reinterpret_cast<const std::uint8_t *>(wfx);
+      return std::vector<std::uint8_t>(bytes, bytes + total_size);
+    }
+
+    std::optional<helpers::mix_format_spec_t> read_endpoint_device_format(
+      IMMDeviceEnumerator *enumerator,
+      IPolicyConfig *policy,
+      const std::wstring &device_id,
+      std::vector<std::uint8_t> &raw_blob_out
+    ) {
+      raw_blob_out.clear();
+      if (enumerator && !device_id.empty()) {
+        com_ptr_t<IMMDevice> dev;
+        if (SUCCEEDED(enumerator->GetDevice(device_id.c_str(), &dev)) && dev) {
+          com_ptr_t<IPropertyStore> props;
+          scoped_prop_variant_t var;
+          if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &props)) && props && SUCCEEDED(props->GetValue(kPKEY_AudioEngine_DeviceFormat, &var.value)) && var.value.vt == VT_BLOB && var.value.blob.cbSize >= sizeof(WAVEFORMATEX) && var.value.blob.pBlobData) {
+            raw_blob_out = copy_waveformat_blob(
+              reinterpret_cast<const WAVEFORMATEX *>(var.value.blob.pBlobData),
+              static_cast<std::size_t>(var.value.blob.cbSize)
+            );
+          }
+        }
+      }
+
+      if (raw_blob_out.empty() && policy && !device_id.empty()) {
+        WAVEFORMATEX *raw_wfx = nullptr;
+        if (SUCCEEDED(policy->GetDeviceFormat(device_id.c_str(), 0, &raw_wfx)) && raw_wfx) {
+          co_wave_format_t owned_wfx {raw_wfx};
+          const std::size_t total_size = sizeof(WAVEFORMATEX) + static_cast<std::size_t>(owned_wfx->cbSize);
+          raw_blob_out = copy_waveformat_blob(owned_wfx.get(), total_size);
+        }
+      }
+
+      if (raw_blob_out.size() < sizeof(WAVEFORMATEX)) {
+        raw_blob_out.clear();
+        return std::nullopt;
+      }
+      return parse_mix_format(reinterpret_cast<const WAVEFORMATEX *>(raw_blob_out.data()));
+    }
+
+    bool apply_raw_device_format(
+      IPolicyConfig *policy,
+      const std::wstring &device_id,
+      const std::vector<std::uint8_t> &raw_blob
+    ) {
+      if (!policy || device_id.empty() || raw_blob.size() < sizeof(WAVEFORMATEX)) {
+        return false;
+      }
+      WAVEFORMATEXTENSIBLE aligned_small {};
+      std::vector<std::uint8_t> large_buf;
+      WAVEFORMATEX *wfx_ptr = nullptr;
+      if (raw_blob.size() <= sizeof(WAVEFORMATEXTENSIBLE)) {
+        std::memcpy(&aligned_small, raw_blob.data(), raw_blob.size());
+        wfx_ptr = &aligned_small.Format;
+      } else {
+        large_buf = raw_blob;
+        wfx_ptr = reinterpret_cast<WAVEFORMATEX *>(large_buf.data());
+      }
+      WAVEFORMATEXTENSIBLE mix_placeholder {};
+      const auto id_copy = device_id;
+      return SUCCEEDED(policy->SetDeviceFormat(
+        id_copy.c_str(),
+        wfx_ptr,
+        reinterpret_cast<WAVEFORMATEX *>(&mix_placeholder)
+      ));
+    }
+
+    bool apply_spec_device_format(
+      IPolicyConfig *policy,
+      const std::wstring &device_id,
+      const helpers::mix_format_spec_t &spec
+    ) {
+      if (!policy || device_id.empty()) {
+        return false;
+      }
+      WAVEFORMATEXTENSIBLE candidate_wfx = make_pcm_device_format(spec);
+      WAVEFORMATEXTENSIBLE mix_placeholder {};
+      const auto id_copy = device_id;
+      return SUCCEEDED(policy->SetDeviceFormat(
+        id_copy.c_str(),
+        &candidate_wfx.Format,
+        reinterpret_cast<WAVEFORMATEX *>(&mix_placeholder)
+      ));
+    }
+
+    com_ptr_t<IAudioClient> activate_audio_client(IMMDeviceEnumerator *enumerator, const std::wstring &device_id) {
+      if (!enumerator || device_id.empty()) {
+        return nullptr;
+      }
+      com_ptr_t<IMMDevice> dev;
+      if (FAILED(enumerator->GetDevice(device_id.c_str(), &dev)) || !dev) {
+        return nullptr;
+      }
+      com_ptr_t<IAudioClient> client;
+      if (FAILED(dev->Activate(kIID_IAudioClient, CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&client))) || !client) {
+        return nullptr;
+      }
+      return client;
+    }
+
+    bool is_exclusive_pcm_supported(IAudioClient *client, const helpers::mix_format_spec_t &spec) {
+      if (!client) {
+        return false;
+      }
+      WAVEFORMATEXTENSIBLE wfx = make_pcm_device_format(spec);
+      return client->IsFormatSupported(AUDCLNT_SHAREMODE_EXCLUSIVE, &wfx.Format, nullptr) == S_OK;
+    }
+
     status_t query_status_with_com() {
       status_t out;
       const auto steam = probe_steam_installation();
@@ -756,6 +910,8 @@ namespace platf::windows::virtual_mic {
         if (render_thread_.joinable()) {
           render_thread_.join();
         }
+        scoped_co_init_t co_init;
+        restore_device_formats();
       }
 
       [[nodiscard]] bool is_driver_ready() const override {
@@ -781,6 +937,10 @@ namespace platf::windows::virtual_mic {
           BOOST_LOG(info) << "win_virtual_mic: Steam Streaming Microphone endpoints are not active"sv;
           return false;
         }
+
+        // Normalize render & capture PKEY_AudioEngine_DeviceFormat BEFORE opening WASAPI clients
+        // so SteamStreamingMicrophone's raw WaveRT loopback ring buffer runs lockstep at 48 kHz.
+        normalize_device_formats(enumerator.get(), render_ep->id, capture_ep->id);
 
         // Save current default capture device and switch to Microphone (Steam Streaming Microphone).
         const auto current_default = get_default_capture_id(enumerator.get());
@@ -813,14 +973,18 @@ namespace platf::windows::virtual_mic {
       void on_stream_stopped() override {
         stop_capture_monitor();
         {
-          std::lock_guard lock {render_mutex_};
+          std::unique_lock lock {render_mutex_};
           render_active_ = false;
           render_device_id_.clear();
           pcm_queue_.clear();
           render_reset_requested_ = true;
+          render_cv_.notify_all();
+          render_cv_.wait_for(lock, std::chrono::seconds {2}, [&]() {
+            return render_exit_ || !render_client_open_;
+          });
         }
-        render_cv_.notify_all();
 
+        restore_device_formats();
         recover_default_input_device();
       }
 
@@ -979,6 +1143,11 @@ namespace platf::windows::virtual_mic {
           buffer_frames = 0;
           residual_bytes.clear();
           residual_offset = 0;
+          {
+            std::lock_guard lock {render_mutex_};
+            render_client_open_ = false;
+          }
+          render_cv_.notify_all();
         };
 
         auto refresh_render_endpoint_id = [&](std::wstring &target_id, bool recreate_enumerator) {
@@ -1022,51 +1191,58 @@ namespace platf::windows::virtual_mic {
           }
 
           constexpr REFERENCE_TIME buffer_duration_100ns = 60 * 10000;  // 60 ms shared buffer
-          WAVEFORMATEX canonical_wfx {};
-          canonical_wfx.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
-          canonical_wfx.nChannels = helpers::CANONICAL_CHANNELS;
-          canonical_wfx.nSamplesPerSec = helpers::CANONICAL_SAMPLE_RATE_HZ;
-          canonical_wfx.wBitsPerSample = 32;
-          canonical_wfx.nBlockAlign = canonical_wfx.nChannels * (canonical_wfx.wBitsPerSample / 8);
-          canonical_wfx.nAvgBytesPerSec = canonical_wfx.nSamplesPerSec * canonical_wfx.nBlockAlign;
-          canonical_wfx.cbSize = 0;
+          helpers::mix_format_spec_t chosen_spec {};
+          bool used_autoconvert = false;
 
-          helpers::mix_format_spec_t chosen_spec {
-            helpers::mix_sample_format_e::f32,
-            helpers::CANONICAL_CHANNELS,
-            helpers::CANONICAL_SAMPLE_RATE_HZ,
-          };
+          // Prefer native GetMixFormat() so StreamFlags=0 bypasses Windows APO channel matrixing/SRC
+          // when Steam endpoints are normalized to 48 kHz.
+          HRESULT init_hr = E_FAIL;
+          co_wave_format_t mix_fmt;
+          if (SUCCEEDED(client->GetMixFormat(&mix_fmt)) && mix_fmt) {
+            const auto parsed_spec = parse_mix_format(mix_fmt.get());
+            if (parsed_spec) {
+              chosen_spec = *parsed_spec;
+              init_hr = client->Initialize(
+                AUDCLNT_SHAREMODE_SHARED,
+                0,
+                buffer_duration_100ns,
+                0,
+                mix_fmt.get(),
+                nullptr
+              );
+            }
+          }
 
-          HRESULT init_hr = client->Initialize(
-            AUDCLNT_SHAREMODE_SHARED,
-            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
-            buffer_duration_100ns,
-            0,
-            &canonical_wfx,
-            nullptr
-          );
           if (FAILED(init_hr)) {
-            // Re-activate cleanly before falling back to native mix format.
+            // Re-activate cleanly before falling back to AUTOCONVERTPCM with explicit mono channel mask.
             client.reset();
             if (FAILED(dev->Activate(kIID_IAudioClient, CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&client))) || !client) {
               return false;
             }
-            co_wave_format_t mix_fmt;
-            if (FAILED(client->GetMixFormat(&mix_fmt)) || !mix_fmt) {
-              return false;
-            }
-            const auto parsed_spec = parse_mix_format(mix_fmt.get());
-            if (!parsed_spec) {
-              BOOST_LOG(warning) << "win_virtual_mic: unsupported WASAPI mix format on Steam render endpoint"sv;
-              return false;
-            }
-            chosen_spec = *parsed_spec;
+            WAVEFORMATEXTENSIBLE canonical_wfx {};
+            canonical_wfx.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+            canonical_wfx.Format.nChannels = helpers::CANONICAL_CHANNELS;
+            canonical_wfx.Format.nSamplesPerSec = helpers::CANONICAL_SAMPLE_RATE_HZ;
+            canonical_wfx.Format.wBitsPerSample = 32;
+            canonical_wfx.Format.nBlockAlign = canonical_wfx.Format.nChannels * (canonical_wfx.Format.wBitsPerSample / 8);
+            canonical_wfx.Format.nAvgBytesPerSec = canonical_wfx.Format.nSamplesPerSec * canonical_wfx.Format.nBlockAlign;
+            canonical_wfx.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+            canonical_wfx.Samples.wValidBitsPerSample = 32;
+            canonical_wfx.dwChannelMask = SPEAKER_FRONT_CENTER;
+            canonical_wfx.SubFormat = kSubFormatIeeeFloat;
+
+            chosen_spec = helpers::mix_format_spec_t {
+              helpers::mix_sample_format_e::f32,
+              helpers::CANONICAL_CHANNELS,
+              helpers::CANONICAL_SAMPLE_RATE_HZ,
+            };
+            used_autoconvert = true;
             init_hr = client->Initialize(
               AUDCLNT_SHAREMODE_SHARED,
-              0,
+              AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
               buffer_duration_100ns,
               0,
-              mix_fmt.get(),
+              &canonical_wfx.Format,
               nullptr
             );
           }
@@ -1083,9 +1259,59 @@ namespace platf::windows::virtual_mic {
           if (FAILED(client->GetService(kIID_IAudioRenderClient, reinterpret_cast<void **>(&rc))) || !rc) {
             return false;
           }
+
+          // Pre-fill initial queued PCM (or a 10 ms silence cushion) before Start() so WASAPI never drains an empty buffer.
+          const std::size_t frame_stride = chosen_spec.frame_bytes();
+          if (frame_stride > 0) {
+            const double rate_ratio = static_cast<double>(helpers::CANONICAL_SAMPLE_RATE_HZ) /
+                                      static_cast<double>(chosen_spec.sample_rate_hz);
+            const auto needed_in = chosen_spec.sample_rate_hz == helpers::CANONICAL_SAMPLE_RATE_HZ ? static_cast<std::size_t>(frames) : std::max<std::size_t>(1, static_cast<std::size_t>(std::floor(static_cast<double>(frames) * rate_ratio)));
+            std::size_t popped = 0;
+            {
+              std::lock_guard lock {render_mutex_};
+              mono_scratch.resize(needed_in);
+              popped = pcm_queue_.pop(mono_scratch.data(), needed_in);
+            }
+            if (popped > 0) {
+              const std::size_t written_frames = helpers::convert_mono_f32_to_mix(
+                mono_scratch.data(),
+                popped,
+                chosen_spec,
+                encoded_scratch
+              );
+              const UINT32 submit_frames = static_cast<UINT32>(std::min<std::size_t>(frames, written_frames));
+              if (submit_frames > 0) {
+                BYTE *buffer_ptr = nullptr;
+                if (SUCCEEDED(rc->GetBuffer(submit_frames, &buffer_ptr)) && buffer_ptr) {
+                  const std::size_t submit_bytes = static_cast<std::size_t>(submit_frames) * frame_stride;
+                  std::memcpy(buffer_ptr, encoded_scratch.data(), submit_bytes);
+                  if (FAILED(rc->ReleaseBuffer(submit_frames, 0))) {
+                    return false;
+                  }
+                  if (written_frames > submit_frames) {
+                    residual_bytes.assign(encoded_scratch.begin() + static_cast<std::ptrdiff_t>(submit_bytes), encoded_scratch.end());
+                    residual_offset = 0;
+                  }
+                }
+              }
+            } else {
+              const UINT32 cushion_frames = std::min<UINT32>(frames, std::max<UINT32>(1, chosen_spec.sample_rate_hz / 100));
+              BYTE *buffer_ptr = nullptr;
+              if (cushion_frames > 0 && SUCCEEDED(rc->GetBuffer(cushion_frames, &buffer_ptr)) && buffer_ptr) {
+                if (FAILED(rc->ReleaseBuffer(cushion_frames, AUDCLNT_BUFFERFLAGS_SILENT))) {
+                  return false;
+                }
+              }
+            }
+          }
+
           if (FAILED(client->Start())) {
             return false;
           }
+          BOOST_LOG(info) << "win_virtual_mic: render client started ("sv
+                          << helpers::format_mix_spec(chosen_spec)
+                          << ", buffer="sv << frames
+                          << " frames, mode="sv << (used_autoconvert ? "autoconvert"sv : "native"sv) << ")"sv;
           audio_client = std::move(client);
           render_client = std::move(rc);
           open_device_id = target_id;
@@ -1116,19 +1342,28 @@ namespace platf::windows::virtual_mic {
               teardown_client();
               continue;
             }
+            render_client_open_ = true;
             target_device_id = render_device_id_;
             has_samples = pcm_queue_.size() > 0 || residual_offset < residual_bytes.size();
           }
 
           if (reset_requested) {
             teardown_client();
+            std::lock_guard lock {render_mutex_};
+            if (!render_active_ || render_device_id_.empty()) {
+              continue;
+            }
+            render_client_open_ = true;
+            target_device_id = render_device_id_;
           }
 
           if (!has_samples && !client_started) {
+            teardown_client();
             continue;
           }
 
           if (!ensure_client(target_device_id)) {
+            teardown_client();
             std::unique_lock lock {render_mutex_};
             render_cv_.wait_for(lock, std::chrono::milliseconds {50}, [&]() {
               return render_exit_;
@@ -1285,6 +1520,139 @@ namespace platf::windows::virtual_mic {
         teardown_client();
       }
 
+      void normalize_device_formats(
+        IMMDeviceEnumerator *enumerator,
+        const std::wstring &render_id,
+        const std::wstring &capture_id
+      ) {
+        restore_device_formats();
+        auto policy = create_policy_config();
+
+        std::vector<std::uint8_t> orig_render_raw;
+        std::vector<std::uint8_t> orig_capture_raw;
+        const auto render_spec = read_endpoint_device_format(enumerator, policy.get(), render_id, orig_render_raw);
+        const auto capture_spec = read_endpoint_device_format(enumerator, policy.get(), capture_id, orig_capture_raw);
+
+        BOOST_LOG(info) << "win_virtual_mic: current PKEY_AudioEngine_DeviceFormat render="sv
+                        << (render_spec ? helpers::format_mix_spec(*render_spec) : "unreadable"s)
+                        << " capture="sv
+                        << (capture_spec ? helpers::format_mix_spec(*capture_spec) : "unreadable"s);
+
+        if (!helpers::device_format_needs_normalization(render_spec, capture_spec)) {
+          return;
+        }
+        if (!policy) {
+          BOOST_LOG(warning) << "win_virtual_mic: IPolicyConfig unavailable; cannot normalize Steam mic formats"sv;
+          return;
+        }
+
+        auto render_probe = activate_audio_client(enumerator, render_id);
+        auto capture_probe = activate_audio_client(enumerator, capture_id);
+        if (!render_probe || !capture_probe) {
+          BOOST_LOG(warning) << "win_virtual_mic: failed to activate WASAPI clients for Steam mic format probe"sv;
+          return;
+        }
+
+        bool render_changed = false;
+        bool capture_changed = false;
+        const auto selected = helpers::select_common_steam_mic_format([&](const helpers::mix_format_spec_t &candidate) {
+          if (!is_exclusive_pcm_supported(render_probe.get(), candidate) || !is_exclusive_pcm_supported(capture_probe.get(), candidate)) {
+            return false;
+          }
+
+          const bool render_ok = render_spec && helpers::device_format_matches(*render_spec, candidate);
+          const bool capture_ok = capture_spec && helpers::device_format_matches(*capture_spec, candidate);
+
+          render_changed = false;
+          if (!render_ok) {
+            if (!apply_spec_device_format(policy.get(), render_id, candidate)) {
+              return false;
+            }
+            render_changed = true;
+          }
+
+          capture_changed = false;
+          if (!capture_ok) {
+            if (!apply_spec_device_format(policy.get(), capture_id, candidate)) {
+              if (render_changed && !orig_render_raw.empty()) {
+                apply_raw_device_format(policy.get(), render_id, orig_render_raw);
+                render_probe = activate_audio_client(enumerator, render_id);
+              }
+              return false;
+            }
+            capture_changed = true;
+          }
+
+          std::vector<std::uint8_t> ignored_raw;
+          const auto verified_render = read_endpoint_device_format(enumerator, policy.get(), render_id, ignored_raw);
+          const auto verified_capture = read_endpoint_device_format(enumerator, policy.get(), capture_id, ignored_raw);
+          if (helpers::device_format_needs_normalization(verified_render, verified_capture)) {
+            if (capture_changed && !orig_capture_raw.empty()) {
+              apply_raw_device_format(policy.get(), capture_id, orig_capture_raw);
+              capture_probe = activate_audio_client(enumerator, capture_id);
+            }
+            if (render_changed && !orig_render_raw.empty()) {
+              apply_raw_device_format(policy.get(), render_id, orig_render_raw);
+              render_probe = activate_audio_client(enumerator, render_id);
+            }
+            return false;
+          }
+          return true;
+        });
+
+        if (selected) {
+          {
+            std::lock_guard fmt_lock {format_state_mutex_};
+            if (render_changed && !orig_render_raw.empty()) {
+              saved_render_format_id_ = render_id;
+              saved_render_device_format_ = std::move(orig_render_raw);
+            }
+            if (capture_changed && !orig_capture_raw.empty()) {
+              saved_capture_format_id_ = capture_id;
+              saved_capture_device_format_ = std::move(orig_capture_raw);
+            }
+          }
+          BOOST_LOG(info) << "win_virtual_mic: normalized Steam mic endpoints to "sv
+                          << helpers::format_mix_spec(*selected);
+          return;
+        }
+
+        BOOST_LOG(warning) << "win_virtual_mic: no common 48 kHz integer PCM format accepted by both Steam endpoints"sv;
+      }
+
+      void restore_device_formats() {
+        std::wstring render_id;
+        std::vector<std::uint8_t> render_blob;
+        std::wstring capture_id;
+        std::vector<std::uint8_t> capture_blob;
+        {
+          std::lock_guard fmt_lock {format_state_mutex_};
+          render_id = std::exchange(saved_render_format_id_, {});
+          render_blob = std::exchange(saved_render_device_format_, {});
+          capture_id = std::exchange(saved_capture_format_id_, {});
+          capture_blob = std::exchange(saved_capture_device_format_, {});
+        }
+        if (render_blob.empty() && capture_blob.empty()) {
+          return;
+        }
+        auto policy = create_policy_config();
+        if (!policy) {
+          return;
+        }
+        if (!render_blob.empty() && apply_raw_device_format(policy.get(), render_id, render_blob)) {
+          BOOST_LOG(info) << "win_virtual_mic: restored Steam render endpoint device format"sv;
+        }
+        if (!capture_blob.empty() && apply_raw_device_format(policy.get(), capture_id, capture_blob)) {
+          BOOST_LOG(info) << "win_virtual_mic: restored Steam capture endpoint device format"sv;
+        }
+      }
+
+      std::mutex format_state_mutex_;
+      std::wstring saved_render_format_id_;
+      std::vector<std::uint8_t> saved_render_device_format_;
+      std::wstring saved_capture_format_id_;
+      std::vector<std::uint8_t> saved_capture_device_format_;
+
       std::mutex callback_mutex_;
       demand_callback_t demand_callback_;
       std::mutex monitor_ptr_mutex_;
@@ -1295,6 +1663,7 @@ namespace platf::windows::virtual_mic {
       bool render_exit_ {false};
       bool render_active_ {false};
       bool render_reset_requested_ {false};
+      bool render_client_open_ {false};
       std::wstring render_device_id_;
       helpers::bounded_pcm_queue pcm_queue_;
       std::thread render_thread_;

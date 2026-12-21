@@ -55,6 +55,25 @@ namespace platf::windows::virtual_mic_helpers {
     }
 
     /**
+     * @brief Return the significant bits per sample corresponding to `sample_format`.
+     *
+     * @return Valid bit count (16, 24, or 32).
+     */
+    [[nodiscard]] std::uint16_t valid_bits_per_sample() const {
+      switch (sample_format) {
+        case mix_sample_format_e::s16:
+          return 16;
+        case mix_sample_format_e::s24_packed:
+        case mix_sample_format_e::s24_in_32:
+          return 24;
+        case mix_sample_format_e::f32:
+        case mix_sample_format_e::s32:
+          return 32;
+      }
+      return 32;
+    }
+
+    /**
      * @brief Compute the byte stride of one multi-channel audio frame.
      *
      * @return Frame size in bytes.
@@ -806,6 +825,108 @@ namespace platf::windows::virtual_mic_helpers {
   inline void remove_restore_id_file(const std::filesystem::path &path) {
     std::error_code ec;
     std::filesystem::remove(path, ec);
+  }
+
+  /**
+   * @brief Check whether render and capture endpoint device formats match cleanly.
+   *
+   * Compares validity, channel count, sample rate, sample format representation, and valid bits per sample.
+   *
+   * @param a Render (or first) endpoint format specification.
+   * @param b Capture (or second) endpoint format specification.
+   * @return True when both formats are valid and identically matched.
+   */
+  [[nodiscard]] inline bool device_format_matches(const mix_format_spec_t &a, const mix_format_spec_t &b) {
+    return a.valid() &&
+           b.valid() &&
+           a.channels == b.channels &&
+           a.sample_rate_hz == b.sample_rate_hz &&
+           a.sample_format == b.sample_format &&
+           a.valid_bits_per_sample() == b.valid_bits_per_sample();
+  }
+
+  /**
+   * @brief Determine whether Steam render/capture device formats require normalization to 48 kHz.
+   *
+   * @param render_spec Parsed render endpoint `PKEY_AudioEngine_DeviceFormat` (if readable).
+   * @param capture_spec Parsed capture endpoint `PKEY_AudioEngine_DeviceFormat` (if readable).
+   * @return True if either endpoint format is missing, mismatched, or not running at 48000 Hz.
+   */
+  [[nodiscard]] inline bool device_format_needs_normalization(
+    const std::optional<mix_format_spec_t> &render_spec,
+    const std::optional<mix_format_spec_t> &capture_spec
+  ) {
+    if (!render_spec || !capture_spec) {
+      return true;
+    }
+    if (!device_format_matches(*render_spec, *capture_spec)) {
+      return true;
+    }
+    return render_spec->sample_rate_hz != CANONICAL_SAMPLE_RATE_HZ;
+  }
+
+  /**
+   * @brief Format a `mix_format_spec_t` as a concise diagnostic label (e.g., `"2ch 48000Hz s32"`).
+   *
+   * @param spec Format specification to describe.
+   * @return Human-readable format string for logs.
+   */
+  [[nodiscard]] inline std::string format_mix_spec(const mix_format_spec_t &spec) {
+    const char *fmt_name = "unknown";
+    switch (spec.sample_format) {
+      case mix_sample_format_e::f32:
+        fmt_name = "f32";
+        break;
+      case mix_sample_format_e::s32:
+        fmt_name = "s32";
+        break;
+      case mix_sample_format_e::s24_in_32:
+        fmt_name = "s24in32";
+        break;
+      case mix_sample_format_e::s24_packed:
+        fmt_name = "s24packed";
+        break;
+      case mix_sample_format_e::s16:
+        fmt_name = "s16";
+        break;
+    }
+    return std::to_string(spec.channels) + "ch " + std::to_string(spec.sample_rate_hz) + "Hz " + fmt_name;
+  }
+
+  /**
+   * @brief Return ordered 48 kHz integer PCM candidates probed during Steam mic normalization.
+   *
+   * Prefers stereo 48 kHz formats first (matching `Steam Streaming Microphone` default render pin),
+   * then falls back to mono 48 kHz integer PCM formats.
+   *
+   * @return Ordered list of candidate device format specs.
+   */
+  [[nodiscard]] inline const std::vector<mix_format_spec_t> &canonical_device_format_candidates() {
+    static const std::vector<mix_format_spec_t> candidates {
+      {mix_sample_format_e::s32, 2, CANONICAL_SAMPLE_RATE_HZ},
+      {mix_sample_format_e::s24_in_32, 2, CANONICAL_SAMPLE_RATE_HZ},
+      {mix_sample_format_e::s16, 2, CANONICAL_SAMPLE_RATE_HZ},
+      {mix_sample_format_e::s32, 1, CANONICAL_SAMPLE_RATE_HZ},
+      {mix_sample_format_e::s16, 1, CANONICAL_SAMPLE_RATE_HZ},
+    };
+    return candidates;
+  }
+
+  /**
+   * @brief Select the highest-priority 48 kHz integer PCM format accepted by a probe predicate.
+   *
+   * @tparam ProbeFn Callable accepting `const mix_format_spec_t &` and returning `bool`.
+   * @param is_supported_on_both Predicate returning true when both render and capture endpoints accept the format.
+   * @return First matching candidate, or `std::nullopt` if none are supported.
+   */
+  template<typename ProbeFn>
+  [[nodiscard]] inline std::optional<mix_format_spec_t> select_common_steam_mic_format(ProbeFn &&is_supported_on_both) {
+    for (const auto &candidate : canonical_device_format_candidates()) {
+      if (is_supported_on_both(candidate)) {
+        return candidate;
+      }
+    }
+    return std::nullopt;
   }
 
 }  // namespace platf::windows::virtual_mic_helpers
