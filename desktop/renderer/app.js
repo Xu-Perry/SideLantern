@@ -1323,13 +1323,19 @@ function renderStream(snapshot) {
     }
     source.value = configured ? 'configured' : snapshot.outputId ? 'virtual' : 'primary';
   }
+  const virtualMicCard = byId('host-virtual-mic-card');
   const virtualMicRow = byId('virtual-mic-row');
-  if (virtualMicRow) {
+  if (virtualMicCard || virtualMicRow) {
     const vmic = snapshot.virtualMic;
     const showMacVmic = isMac && Boolean(vmic?.supported !== false);
     const showWinVmic = isWin && Boolean(vmic && vmic.supported !== false);
     const showVmic = showMacVmic || showWinVmic;
-    virtualMicRow.hidden = !showVmic;
+    if (virtualMicCard) {
+      virtualMicCard.hidden = !showVmic;
+    }
+    if (virtualMicRow) {
+      virtualMicRow.hidden = !showVmic;
+    }
     if (showVmic) {
       const badge = byId('virtual-mic-badge');
       const actionBtn = byId('virtual-mic-action');

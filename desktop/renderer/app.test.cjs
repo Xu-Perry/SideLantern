@@ -1178,6 +1178,7 @@ test('host settings renders and saves encodingQualityPreset and adaptiveStreamin
   assert.equal(fields.adaptiveStreaming.checked, false);
   assert.equal(fields.clipboardSync.checked, false);
   assert.equal(fields.micForwarding.checked, false);
+  assert.equal(renderer.element('host-virtual-mic-card').hidden, false);
   assert.equal(renderer.element('virtual-mic-row').hidden, false);
   assert.match(renderer.element('virtual-mic-badge').textContent, /未安装/);
   assert.match(renderer.element('virtual-mic-action').textContent, /安装虚拟麦克风/);
@@ -1227,6 +1228,14 @@ test('host settings renders and saves encodingQualityPreset and adaptiveStreamin
   }));
   assert.equal(fields.encodingQualityPreset.value, 'low_latency');
   assert.match(renderer.element('encoding-quality-preset-note').textContent, /Lowest encoding overhead/);
+
+  // Unsupported virtualMic hides the standalone card cleanly
+  renderer.publish(getState({
+    platform: 'linux',
+    virtualMic: { platform: 'linux', supported: false }
+  }));
+  assert.equal(renderer.element('host-virtual-mic-card').hidden, true);
+  assert.equal(renderer.element('virtual-mic-row').hidden, true);
 });
 
 test('renders Windows Steam-only virtual mic states (no Steam, needs driver + install, ready) in zh-CN and en', async () => {
@@ -1263,6 +1272,7 @@ test('renders Windows Steam-only virtual mic states (no Steam, needs driver + in
   await nextTurn();
 
   // State 1: Steam NOT installed -> clean non-error info prompt, no action button, no VB-Cable text
+  assert.equal(renderer.element('host-virtual-mic-card').hidden, false);
   assert.equal(renderer.element('virtual-mic-row').hidden, false);
   assert.match(renderer.element('virtual-mic-badge').textContent, /暂不支持/);
   assert.equal(renderer.element('virtual-mic-badge').className, 'badge');
