@@ -495,6 +495,55 @@ static void TestMonoChannel0ExtractionAndConverter(void) {
     Require(err == nil && pcm441.length >= 440 * sizeof(float), @"44.1 kHz -> 48 kHz conversion failed");
     Require(cachedConv != firstConv && fabs(cachedFmt.sampleRate - 44100.0) < 0.5,
             @"Sample rate change must recreate cached AVAudioConverter");
+
+    // 5. Interleaved stereo 48 kHz buffer isolates channel 0 (no converter created) without interleaving ch1.
+    cachedFmt = nil;
+    cachedConv = nil;
+    AVAudioFormat *fmt48Interleaved = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
+                                                                       sampleRate:48000.0
+                                                                         channels:2
+                                                                      interleaved:YES];
+    AVAudioPCMBuffer *buf48Interleaved = [[AVAudioPCMBuffer alloc] initWithPCMFormat:fmt48Interleaved frameCapacity:4];
+    buf48Interleaved.frameLength = 4;
+    float *inter48 = buf48Interleaved.floatChannelData[0];
+    inter48[0] = 0.25f;  inter48[1] = -0.99f;
+    inter48[2] = -0.50f; inter48[3] = 0.99f;
+    inter48[4] = 0.75f;  inter48[5] = 0.88f;
+    inter48[6] = -0.125f;inter48[7] = -0.77f;
+
+    NSData *pcm48Inter = [fwdCls extractMonoFloat32Channel0FromBuffer:buf48Interleaved
+                                                      cachedInputFormat:&cachedFmt
+                                                        cachedConverter:&cachedConv
+                                                               outError:&err];
+    Require(err == nil && pcm48Inter.length == 4 * sizeof(float) && cachedConv == nil,
+            @"Interleaved 48 kHz buffer must extract ch0 cleanly without AVAudioConverter");
+    const float *out48Inter = (const float *)pcm48Inter.bytes;
+    Require(fabsf(out48Inter[0] - 0.25f) < 1e-6f && fabsf(out48Inter[1] + 0.50f) < 1e-6f &&
+            fabsf(out48Inter[2] - 0.75f) < 1e-6f && fabsf(out48Inter[3] + 0.125f) < 1e-6f,
+            @"Interleaved 48 kHz extraction must ignore ch1 values");
+
+    // 6. Interleaved stereo 24 kHz buffer extracts ch0 (+0.4f) cleanly before AVAudioConverter resampling.
+    AVAudioFormat *fmt24Interleaved = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
+                                                                       sampleRate:24000.0
+                                                                         channels:2
+                                                                      interleaved:YES];
+    AVAudioPCMBuffer *buf24Interleaved = [[AVAudioPCMBuffer alloc] initWithPCMFormat:fmt24Interleaved frameCapacity:240];
+    buf24Interleaved.frameLength = 240;
+    float *inter24 = buf24Interleaved.floatChannelData[0];
+    for (AVAudioFrameCount i = 0; i < 240; i++) {
+        inter24[i * 2] = 0.4f;
+        inter24[i * 2 + 1] = -0.9f;
+    }
+    NSData *pcm24Inter = [fwdCls extractMonoFloat32Channel0FromBuffer:buf24Interleaved
+                                                      cachedInputFormat:&cachedFmt
+                                                        cachedConverter:&cachedConv
+                                                               outError:&err];
+    Require(err == nil && pcm24Inter.length >= 440 * sizeof(float) && cachedConv != nil,
+            @"Interleaved 24 kHz -> 48 kHz conversion failed");
+    const float *out24Inter = (const float *)pcm24Inter.bytes;
+    NSUInteger midIdx = (pcm24Inter.length / sizeof(float)) / 2;
+    Require(fabsf(out24Inter[midIdx] - 0.4f) < 0.05f,
+            @"Interleaved 24 kHz conversion must isolate ch0 (+0.4f) rather than interleaving ch1 (-0.9f)");
 }
 
 static void TestOpusRoundtripSmoke(void) {

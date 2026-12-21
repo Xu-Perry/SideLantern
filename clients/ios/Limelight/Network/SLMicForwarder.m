@@ -262,6 +262,20 @@ static NSTimeInterval SLMicMonotonicNow(void) {
 }
 
 #if !TARGET_OS_TV
+static void SLMicCopyMonoChannel0(const float *src,
+                                  AVAudioFrameCount frames,
+                                  AVAudioChannelCount chCount,
+                                  BOOL interleaved,
+                                  float *dst) {
+    if (interleaved && chCount > 1) {
+        for (AVAudioFrameCount i = 0; i < frames; i++) {
+            dst[i] = src[i * chCount];
+        }
+    } else {
+        memcpy(dst, src, (size_t)frames * sizeof(float));
+    }
+}
+
 + (nullable NSData *)extractMonoFloat32Channel0FromBuffer:(nullable AVAudioPCMBuffer *)buffer
                                         cachedInputFormat:(AVAudioFormat * _Nullable * _Nonnull)cachedInputFormat
                                           cachedConverter:(AVAudioConverter * _Nullable * _Nonnull)cachedConverter
@@ -272,10 +286,14 @@ static NSTimeInterval SLMicMonotonicNow(void) {
     if (buffer == nil ||
         buffer.frameLength == 0 ||
         buffer.format.sampleRate <= 0 ||
+        buffer.format.channelCount == 0 ||
         buffer.floatChannelData == NULL) {
         return nil;
     }
 
+    const AVAudioFrameCount frames = buffer.frameLength;
+    const AVAudioChannelCount chCount = buffer.format.channelCount;
+    const BOOL interleaved = buffer.format.isInterleaved;
     const double sampleRate = buffer.format.sampleRate;
     const float *ch0 = buffer.floatChannelData[0];
     if (ch0 == NULL) {
@@ -284,11 +302,19 @@ static NSTimeInterval SLMicMonotonicNow(void) {
 
     // Fast path: 48 kHz tap buffer needs no AVAudioConverter; isolate channel 0 directly.
     if (fabs(sampleRate - (double)SLMicSampleRateHz) <= 0.5) {
-        return [NSData dataWithBytes:ch0 length:(NSUInteger)buffer.frameLength * sizeof(float)];
+        if (interleaved && chCount > 1) {
+            NSMutableData *monoData = [NSMutableData dataWithLength:(NSUInteger)frames * sizeof(float)];
+            if (monoData == nil) {
+                return nil;
+            }
+            SLMicCopyMonoChannel0(ch0, frames, chCount, YES, (float *)monoData.mutableBytes);
+            return monoData;
+        }
+        return [NSData dataWithBytes:ch0 length:(NSUInteger)frames * sizeof(float)];
     }
 
-    AVAudioFormat *monoSrcFmt = *cachedInputFormat;
-    AVAudioConverter *converter = *cachedConverter;
+    AVAudioFormat *monoSrcFmt = (cachedInputFormat != NULL) ? *cachedInputFormat : nil;
+    AVAudioConverter *converter = (cachedConverter != NULL) ? *cachedConverter : nil;
     if (monoSrcFmt == nil || converter == nil || fabs(monoSrcFmt.sampleRate - sampleRate) > 0.5) {
         monoSrcFmt = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
                                                       sampleRate:sampleRate
@@ -305,17 +331,21 @@ static NSTimeInterval SLMicMonotonicNow(void) {
         if (converter == nil) {
             return nil;
         }
-        *cachedInputFormat = monoSrcFmt;
-        *cachedConverter = converter;
+        if (cachedInputFormat != NULL) {
+            *cachedInputFormat = monoSrcFmt;
+        }
+        if (cachedConverter != NULL) {
+            *cachedConverter = converter;
+        }
     }
 
     AVAudioPCMBuffer *monoBuffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:monoSrcFmt
-                                                                 frameCapacity:buffer.frameLength];
+                                                                 frameCapacity:frames];
     if (monoBuffer == nil || monoBuffer.floatChannelData == NULL) {
         return nil;
     }
-    memcpy(monoBuffer.floatChannelData[0], ch0, (size_t)buffer.frameLength * sizeof(float));
-    monoBuffer.frameLength = buffer.frameLength;
+    SLMicCopyMonoChannel0(ch0, frames, chCount, interleaved, monoBuffer.floatChannelData[0]);
+    monoBuffer.frameLength = frames;
 
     AVAudioFrameCount outCapacity = (AVAudioFrameCount)ceil((double)buffer.frameLength * ((double)SLMicSampleRateHz / MAX(1.0, sampleRate))) + 64;
     AVAudioPCMBuffer *outBuffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:converter.outputFormat
@@ -1259,17 +1289,19 @@ static NSTimeInterval SLMicMonotonicNow(void) {
             });
         }];
 
+        __weak AVAudioEngine *weakEngine = engine;
         id<NSObject> configObserver = [NSNotificationCenter.defaultCenter addObserverForName:AVAudioEngineConfigurationChangeNotification
                                                                                       object:engine
                                                                                        queue:nil
                                                                                   usingBlock:^(NSNotification * _Nonnull note) {
             (void)note;
             SLMicForwarder *strongSelf = weakSelf;
-            if (strongSelf == nil) {
+            AVAudioEngine *strongEngine = weakEngine;
+            if (strongSelf == nil || strongEngine == nil) {
                 return;
             }
             dispatch_async(strongSelf->_audioQueue, ^{
-                [strongSelf handleAudioEngineConfigurationChangeOnAudioQueue:engine captureGeneration:gen];
+                [strongSelf handleAudioEngineConfigurationChangeOnAudioQueue:strongEngine captureGeneration:gen];
             });
         }];
         _configChangeObserver = configObserver;
@@ -1318,6 +1350,23 @@ static NSTimeInterval SLMicMonotonicNow(void) {
     }
 }
 
+- (void)abortAudioCaptureWithErrorOnAudioQueueForGeneration:(uint64_t)gen {
+    [self stopCaptureEngineOnAudioQueueForBackground:NO];
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(_queue, ^{
+        SLMicForwarder *strongSelf = weakSelf;
+        if (strongSelf == nil || strongSelf->_stopped || gen != atomic_load(&strongSelf->_captureGeneration)) {
+            return;
+        }
+        strongSelf->_wasCapturing = NO;
+        [strongSelf->_stateMachine setCaptureError:YES];
+        if (strongSelf->_wsConnected && strongSelf->_wsTask != nil) {
+            [strongSelf sendMicStateOnQueue:NO];
+        }
+        [strongSelf publishSnapshotOnQueue];
+    });
+}
+
 - (void)handleAudioEngineConfigurationChangeOnAudioQueue:(AVAudioEngine *)engine
                                        captureGeneration:(uint64_t)gen {
     if (!_audioCapturing || _pausedForBackground || _stopped || gen != atomic_load(&_captureGeneration)) {
@@ -1334,20 +1383,7 @@ static NSTimeInterval SLMicMonotonicNow(void) {
     }
     if (_engineRestartCountInWindow >= 4) {
         Log(LOG_E, @"Mic AVAudioEngine stopped repeatedly on configuration changes; aborting capture");
-        [self stopCaptureEngineOnAudioQueueForBackground:NO];
-        __weak typeof(self) weakSelf = self;
-        dispatch_async(_queue, ^{
-            SLMicForwarder *strongSelf = weakSelf;
-            if (strongSelf == nil || strongSelf->_stopped || gen != atomic_load(&strongSelf->_captureGeneration)) {
-                return;
-            }
-            strongSelf->_wasCapturing = NO;
-            [strongSelf->_stateMachine setCaptureError:YES];
-            if (strongSelf->_wsConnected && strongSelf->_wsTask != nil) {
-                [strongSelf sendMicStateOnQueue:NO];
-            }
-            [strongSelf publishSnapshotOnQueue];
-        });
+        [self abortAudioCaptureWithErrorOnAudioQueueForGeneration:gen];
         return;
     }
 
@@ -1356,7 +1392,10 @@ static NSTimeInterval SLMicMonotonicNow(void) {
         @"Mic AVAudioEngine configuration changed (isRunning=NO); restarting engine only (attempt %lu)",
         (unsigned long)_engineRestartCountInWindow);
     [SLMicForwarder reapplyActiveAudioSessionCategoryIfNeeded];
-    [self createAndStartAudioEngineOnAudioQueueForGeneration:gen];
+    if (![self createAndStartAudioEngineOnAudioQueueForGeneration:gen]) {
+        Log(LOG_E, @"Mic AVAudioEngine failed to restart after configuration change; releasing capture");
+        [self abortAudioCaptureWithErrorOnAudioQueueForGeneration:gen];
+    }
 }
 
 - (BOOL)startCaptureEngineOnAudioQueueWithKeepA2DP:(BOOL)keepA2DP captureGeneration:(uint64_t)gen {
