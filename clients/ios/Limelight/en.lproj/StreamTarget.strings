@@ -144,8 +144,8 @@
 "mic.mode.auto" = "Auto";
 "mic.mode.manual" = "Manual";
 "mic.mode.off" = "Off";
-"mic.keep_a2dp.title" = "Keep Bluetooth A2DP (use device mic)";
-"mic.keep_a2dp.detail" = "Keeps Bluetooth headphones in high-quality stereo playback and captures from the device microphone.";
+"mic.keep_a2dp.title" = "Keep Bluetooth A2DP";
+"mic.keep_a2dp.detail" = "Use device mic to avoid Bluetooth HFP quality drop";
 "mic.action.mute" = "Mute Microphone";
 "mic.action.unmute" = "Unmute Microphone";
 "mic.action.start" = "Start Microphone";

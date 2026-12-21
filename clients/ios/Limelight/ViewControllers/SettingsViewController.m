@@ -116,6 +116,35 @@ static UIColor *SettingsPineAccentColor(void) {
     }];
 }
 
+/**
+ * @brief Build a horizontal settings header row pairing a wrappable label with a fixed-width UISwitch.
+ */
+static UIStackView *CreateSettingsSwitchHeader(UILabel *label, UISwitch *toggle) {
+    label.numberOfLines = 0;
+    [label setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [label setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [toggle setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [toggle setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[label, toggle]];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 12;
+    return row;
+}
+
+/**
+ * @brief Build a secondary footnote label beneath a settings row.
+ */
+static UILabel *CreateSettingsDetailLabel(NSString *text) {
+    UILabel *detail = [[UILabel alloc] init];
+    detail.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    detail.adjustsFontForContentSizeCategory = YES;
+    detail.numberOfLines = 0;
+    detail.textColor = UIColor.secondaryLabelColor;
+    detail.text = text;
+    return detail;
+}
+
 -(int)getSliderValueForBitrate:(NSInteger)bitrate {
     int i;
 
@@ -1011,7 +1040,6 @@ static UIColor *SettingsPineAccentColor(void) {
     a2dpLabel.text = NSLocalizedStringFromTable(@"mic.keep_a2dp.title", @"StreamTarget", nil);
     a2dpLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     a2dpLabel.adjustsFontForContentSizeCategory = YES;
-    a2dpLabel.numberOfLines = 0;
     a2dpLabel.textColor = UIColor.labelColor;
 
     _keepBluetoothA2DPSwitch = [[UISwitch alloc] init];
@@ -1020,19 +1048,9 @@ static UIColor *SettingsPineAccentColor(void) {
     _keepBluetoothA2DPSwitch.accessibilityIdentifier = @"setting-mic-keep-a2dp";
     _keepBluetoothA2DPSwitch.accessibilityLabel = a2dpLabel.text;
     [_keepBluetoothA2DPSwitch addTarget:self action:@selector(micKeepBluetoothA2DPSwitchChanged:) forControlEvents:UIControlEventValueChanged];
-    [_keepBluetoothA2DPSwitch setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
 
-    UIStackView *a2dpHeader = [[UIStackView alloc] initWithArrangedSubviews:@[a2dpLabel, _keepBluetoothA2DPSwitch]];
-    a2dpHeader.axis = UILayoutConstraintAxisHorizontal;
-    a2dpHeader.alignment = UIStackViewAlignmentCenter;
-    a2dpHeader.spacing = 12;
-
-    UILabel *a2dpDetail = [[UILabel alloc] init];
-    a2dpDetail.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-    a2dpDetail.adjustsFontForContentSizeCategory = YES;
-    a2dpDetail.numberOfLines = 0;
-    a2dpDetail.textColor = UIColor.secondaryLabelColor;
-    a2dpDetail.text = NSLocalizedStringFromTable(@"mic.keep_a2dp.detail", @"StreamTarget", nil);
+    UIStackView *a2dpHeader = CreateSettingsSwitchHeader(a2dpLabel, _keepBluetoothA2DPSwitch);
+    UILabel *a2dpDetail = CreateSettingsDetailLabel(NSLocalizedStringFromTable(@"mic.keep_a2dp.detail", @"StreamTarget", nil));
 
     UIStackView *a2dpRow = [[UIStackView alloc] initWithArrangedSubviews:@[a2dpHeader, a2dpDetail]];
     a2dpRow.axis = UILayoutConstraintAxisVertical;
@@ -1055,6 +1073,8 @@ static UIColor *SettingsPineAccentColor(void) {
     titleLabel.adjustsFontForContentSizeCategory = YES;
     titleLabel.numberOfLines = 0;
     titleLabel.textColor = UIColor.labelColor;
+    [titleLabel setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+    [titleLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
 
     _micBadgeLabel = [[UILabel alloc] init];
     _micBadgeLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleCaption1];
@@ -1109,7 +1129,6 @@ static UIColor *SettingsPineAccentColor(void) {
     a2dpLabel.text = NSLocalizedStringFromTable(@"mic.keep_a2dp.title", @"StreamTarget", nil);
     a2dpLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
     a2dpLabel.adjustsFontForContentSizeCategory = YES;
-    a2dpLabel.numberOfLines = 0;
     a2dpLabel.textColor = UIColor.labelColor;
 
     _keepBluetoothA2DPSwitch = [[UISwitch alloc] init];
@@ -1118,12 +1137,14 @@ static UIColor *SettingsPineAccentColor(void) {
     _keepBluetoothA2DPSwitch.accessibilityIdentifier = @"setting-mic-keep-a2dp";
     _keepBluetoothA2DPSwitch.accessibilityLabel = a2dpLabel.text;
     [_keepBluetoothA2DPSwitch addTarget:self action:@selector(micKeepBluetoothA2DPSwitchChanged:) forControlEvents:UIControlEventValueChanged];
-    [_keepBluetoothA2DPSwitch setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
 
-    UIStackView *a2dpRow = [[UIStackView alloc] initWithArrangedSubviews:@[a2dpLabel, _keepBluetoothA2DPSwitch]];
-    a2dpRow.axis = UILayoutConstraintAxisHorizontal;
-    a2dpRow.alignment = UIStackViewAlignmentCenter;
-    a2dpRow.spacing = 12;
+    UIStackView *a2dpHeader = CreateSettingsSwitchHeader(a2dpLabel, _keepBluetoothA2DPSwitch);
+    UILabel *a2dpDetail = CreateSettingsDetailLabel(NSLocalizedStringFromTable(@"mic.keep_a2dp.detail", @"StreamTarget", nil));
+    a2dpDetail.accessibilityIdentifier = @"setting-mic-keep-a2dp-detail";
+
+    UIStackView *a2dpRow = [[UIStackView alloc] initWithArrangedSubviews:@[a2dpHeader, a2dpDetail]];
+    a2dpRow.axis = UILayoutConstraintAxisVertical;
+    a2dpRow.spacing = 4;
 
     _micStatusLabel = [[UILabel alloc] init];
     _micStatusLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
@@ -1304,7 +1325,6 @@ static UIColor *SettingsPineAccentColor(void) {
     titleLabel.text = NSLocalizedStringFromTable(@"clipboard.title", @"StreamTarget", nil);
     titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     titleLabel.adjustsFontForContentSizeCategory = YES;
-    titleLabel.numberOfLines = 0;
     titleLabel.textColor = UIColor.labelColor;
 
     _clipboardSyncSwitch = [[UISwitch alloc] init];
@@ -1313,12 +1333,8 @@ static UIColor *SettingsPineAccentColor(void) {
     _clipboardSyncSwitch.accessibilityIdentifier = @"setting-clipboard-sync";
     _clipboardSyncSwitch.accessibilityLabel = titleLabel.text;
     [_clipboardSyncSwitch addTarget:self action:@selector(clipboardSyncSwitchChanged:) forControlEvents:UIControlEventValueChanged];
-    [_clipboardSyncSwitch setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
 
-    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[titleLabel, _clipboardSyncSwitch]];
-    header.axis = UILayoutConstraintAxisHorizontal;
-    header.alignment = UIStackViewAlignmentCenter;
-    header.spacing = 12;
+    UIStackView *header = CreateSettingsSwitchHeader(titleLabel, _clipboardSyncSwitch);
 
     UILabel *effect = [[UILabel alloc] init];
     effect.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
@@ -1346,7 +1362,6 @@ static UIColor *SettingsPineAccentColor(void) {
     titleLabel.text = NSLocalizedStringFromTable(@"clipboard.title", @"StreamTarget", nil);
     titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
     titleLabel.adjustsFontForContentSizeCategory = YES;
-    titleLabel.numberOfLines = 0;
     titleLabel.textColor = UIColor.labelColor;
 
     _clipboardSyncSwitch = [[UISwitch alloc] init];
@@ -1355,12 +1370,8 @@ static UIColor *SettingsPineAccentColor(void) {
     _clipboardSyncSwitch.accessibilityIdentifier = @"setting-clipboard-sync";
     _clipboardSyncSwitch.accessibilityLabel = titleLabel.text;
     [_clipboardSyncSwitch addTarget:self action:@selector(clipboardSyncSwitchChanged:) forControlEvents:UIControlEventValueChanged];
-    [_clipboardSyncSwitch setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
 
-    UIStackView *header = [[UIStackView alloc] initWithArrangedSubviews:@[titleLabel, _clipboardSyncSwitch]];
-    header.axis = UILayoutConstraintAxisHorizontal;
-    header.alignment = UIStackViewAlignmentCenter;
-    header.spacing = 12;
+    UIStackView *header = CreateSettingsSwitchHeader(titleLabel, _clipboardSyncSwitch);
 
     UILabel *descriptionLabel = [[UILabel alloc] init];
     descriptionLabel.text = NSLocalizedStringFromTable(@"clipboard.description", @"StreamTarget", nil);
