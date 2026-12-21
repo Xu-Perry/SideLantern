@@ -57,6 +57,8 @@
 #endif
 
 #ifdef __APPLE__
+  #include "platform/macos/lock_screen.h"
+  #include "platform/macos/secondary_display.h"
   #include "platform/macos/virtual_display.h"
 
   #include <display_device/macos/display_power.h>
@@ -2535,6 +2537,7 @@ namespace display_device {
         DD_DATA.set_as_primary = {};
         DD_DATA.set_reverting_topology = {};
 #ifdef __APPLE__
+        platf::macos::secondary_display::deactivate_and_restore();
         platf::macos::virtual_display::disable();
 #endif
       }
@@ -2848,6 +2851,7 @@ namespace display_device {
       std::optional<windows_virtual_hdr_restore_t> restore_windows_virtual_display_hdr;  ///< Previous HDR state to restore when a Windows MttVDD display's HDR state was changed for the stream.
 #ifdef __APPLE__
       std::optional<platf::macos::virtual_display::mode_t> restore_macos_virtual_display_mode;  ///< Previous mode to restore when an existing macOS virtual display was resized for the stream.
+      bool restore_macos_secondary_mirror {false};  ///< Whether macOS secondary display mirror and backlight dimming must be restored on release.
 #endif
 
       /** @brief Restore the display configuration before allowing another launch. */
@@ -2858,9 +2862,15 @@ namespace display_device {
 #else
           false;
 #endif
+        const bool has_macos_secondary_restore =
+#ifdef __APPLE__
+          restore_macos_secondary_mirror;
+#else
+          false;
+#endif
         const bool has_windows_restore = restore_windows_virtual_display_mode.has_value();
         const bool has_windows_hdr_restore = restore_windows_virtual_display_hdr.has_value();
-        if (restore_layout || remember_resolution || destroy_macos_virtual_display || has_macos_restore || has_windows_restore || has_windows_hdr_restore) {
+        if (restore_layout || remember_resolution || destroy_macos_virtual_display || has_macos_restore || has_macos_secondary_restore || has_windows_restore || has_windows_hdr_restore) {
           std::lock_guard lock {DD_DATA.mutex};
           if (restore_layout) {
             std::optional<windows_virtual_hdr_restore_t> post_revert_hdr_restore;
@@ -2892,6 +2902,10 @@ namespace display_device {
             }
           }
 #ifdef __APPLE__
+          if (restore_macos_secondary_mirror) {
+            restore_macos_secondary_mirror = false;
+            platf::macos::secondary_display::deactivate_and_restore();
+          }
           if (destroy_macos_virtual_display) {
             platf::macos::virtual_display::disable();
           } else if (restore_macos_virtual_display_mode && platf::macos::virtual_display::active_display_id()) {
@@ -3697,8 +3711,12 @@ namespace display_device {
     std::lock_guard lock {DD_DATA.mutex};
 #ifdef __APPLE__
     if (target.device_id == platf::macos::virtual_display::VIRTUAL_DISPLAY_ID) {
-      if (mode != stream_mode_e::extend) {
+      if (mode != stream_mode_e::extend && mode != stream_mode_e::secondary) {
         return {};
+      }
+      if (mode == stream_mode_e::secondary) {
+        // Ensure physical displays are awake before creating or mirroring onto the virtual display.
+        (void) platf::macos::lock_screen::wake_display_and_wait();
       }
       claim->is_virtual = true;
       const auto client_mode = (sync_resolution && requested_mode) ?
@@ -3768,6 +3786,52 @@ namespace display_device {
                                << client_mode->width << 'x' << client_mode->height << '@'
                                << client_mode->refresh_rate << "Hz; keeping existing mode.";
           }
+        }
+      }
+      if (mode == stream_mode_e::secondary) {
+        const auto rollback_macos_virtual = [&] {
+          // Clear claim flags before returning so ~stream_display_claim_t never re-enters DD_DATA.mutex.
+          if (claim->restore_macos_secondary_mirror) {
+            claim->restore_macos_secondary_mirror = false;
+            platf::macos::secondary_display::deactivate_and_restore();
+          }
+          if (claim->destroy_macos_virtual_display) {
+            claim->destroy_macos_virtual_display = false;
+            platf::macos::virtual_display::disable();
+          } else if (claim->restore_macos_virtual_display_mode) {
+            const auto restore_mode = *claim->restore_macos_virtual_display_mode;
+            claim->restore_macos_virtual_display_mode.reset();
+            (void) platf::macos::virtual_display::enable(restore_mode);
+          }
+        };
+        if (!platf::macos::secondary_display::activate_secondary_mirror_and_dim(*active_id)) {
+          BOOST_LOG(error) << "Failed to activate macOS secondary display mirror and dim for virtual display "
+                           << *active_id << '.';
+          rollback_macos_virtual();
+          return {};
+        }
+        claim->restore_macos_secondary_mirror = true;
+        const auto mirrored_id = platf::macos::virtual_display::active_display_id();
+        const auto mirrored_status = platf::macos::virtual_display::status();
+        bool capture_target_ok = mirrored_id.has_value() && *mirrored_id == *active_id && mirrored_status.enabled &&
+                                 mirrored_status.current_mode.has_value() &&
+                                 mirrored_status.current_mode->width > 0 && mirrored_status.current_mode->height > 0;
+        if (capture_target_ok && DD_DATA.sm_instance) {
+          const auto expected_name = std::to_string(*mirrored_id);
+          const auto current_devices = DD_DATA.sm_instance->execute([](auto &settings_iface) {
+            return settings_iface.enumAvailableDevices();
+          });
+          // While mirrored, CGDisplayCopyDisplayMode may return nullptr so libdisplaydevice omits m_info;
+          // accept a matching display name once active status and pixel dimensions are verified above.
+          capture_target_ok = std::ranges::any_of(current_devices, [&](const auto &device) {
+            return device.m_display_name == expected_name;
+          });
+        }
+        if (!capture_target_ok) {
+          BOOST_LOG(error) << "macOS virtual display " << *active_id
+                           << " failed post-mirror verification; rolling back.";
+          rollback_macos_virtual();
+          return {};
         }
       }
       if (!DD_DATA.virtual_resolution_file.empty() && !claim->restore_macos_virtual_display_mode.has_value()) {
@@ -4166,6 +4230,9 @@ namespace display_device {
       }
       if (DD_DATA.virtual_resolution && DD_DATA.virtual_resolution->device_id == claim->device_id) {
         DD_DATA.virtual_resolution->initial = Resolution {client_mode->width, client_mode->height};
+      }
+      if (claim->stream_mode == stream_mode_e::secondary) {
+        platf::macos::secondary_display::reapply_dim_if_active();
       }
       BOOST_LOG(info) << "Synced active macOS virtual display to "
                       << client_mode->width << 'x' << client_mode->height << '@'
