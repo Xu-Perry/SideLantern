@@ -313,6 +313,55 @@ static void RunChecks(void) {
                 [NSString stringWithFormat:@"Test3: mic A2DP switch right edge (%.1f) misaligned with clipboard switch (%.1f)",
                  CGRectGetMaxX(a2dpSwitchInCard), CGRectGetMaxX(clipboardSwitchInCard)]);
 
+        // Verify portrait -> landscape rotation keeps the right Tab Rail width (76pt) and label widths (>= 56pt, no 6pt 1-char collapse)
+        // even with iPhone landscape horizontal safe area insets (59pt).
+        container.additionalSafeAreaInsets = UIEdgeInsetsMake(0, 59, 21, 59);
+        testWindow.frame = CGRectMake(0, 0, 852, 393);
+        rootHost.view.frame = testWindow.bounds;
+        parentVC.view.frame = rootHost.view.bounds;
+        overlayParent.view.frame = rootHost.view.bounds;
+        [sidebar layoutInFrame:CGRectMake(432, 0, 420, 393)];
+        ForceFullLayout(testWindow, container.view);
+        Require(fabs(menu.view.frame.size.width - 76.0) < 0.5,
+                [NSString stringWithFormat:@"Test3: expected Tab Rail width 76 after portrait->landscape rotation, got %.1f",
+                 menu.view.frame.size.width]);
+        NSArray<UIButton *> *railButtons = [menu valueForKey:@"_buttons"];
+        Require(railButtons.count == 4, @"Test3: expected 4 Tab Rail buttons");
+        for (UIButton *railButton in railButtons) {
+            UILabel *tabLabel = [railButton viewWithTag:102];
+            Require(railButton.frame.size.width >= 60.0 && tabLabel != nil && tabLabel.frame.size.width >= 56.0,
+                    [NSString stringWithFormat:@"Test3: Tab Rail label collapsed after portrait->landscape rotation (btn=%@, lbl=%@)",
+                     NSStringFromCGRect(railButton.frame), NSStringFromCGRect(tabLabel.frame)]);
+        }
+        // Rotate back landscape -> portrait and verify horizontal bottom tabs restore cleanly, then restore 844x390 landscape for keyboard tests.
+        container.additionalSafeAreaInsets = UIEdgeInsetsZero;
+        testWindow.frame = CGRectMake(0, 0, 393, 852);
+        rootHost.view.frame = testWindow.bounds;
+        parentVC.view.frame = rootHost.view.bounds;
+        overlayParent.view.frame = rootHost.view.bounds;
+        sidebar.bottomSheetMode = YES;
+        [sidebar layoutInFrame:CGRectMake(0, 278, 393, 574)];
+        ForceFullLayout(testWindow, container.view);
+        for (UIButton *railButton in railButtons) {
+            UILabel *tabLabel = [railButton viewWithTag:102];
+            Require(railButton.frame.size.width >= 70.0 && fabs(railButton.frame.size.height - 44.0) < 1.0 && tabLabel.frame.size.width >= 65.0,
+                    [NSString stringWithFormat:@"Test3: horizontal bottom tab broken after landscape->portrait rotation (btn=%@, lbl=%@)",
+                     NSStringFromCGRect(railButton.frame), NSStringFromCGRect(tabLabel.frame)]);
+        }
+        testWindow.frame = CGRectMake(0, 0, 844, 390);
+        rootHost.view.frame = testWindow.bounds;
+        parentVC.view.frame = rootHost.view.bounds;
+        overlayParent.view.frame = rootHost.view.bounds;
+        sidebar.bottomSheetMode = NO;
+        [sidebar layoutInFrame:landscapeSidebarFrame];
+        ForceFullLayout(testWindow, container.view);
+        for (UIButton *railButton in railButtons) {
+            UILabel *tabLabel = [railButton viewWithTag:102];
+            Require(railButton.frame.size.width >= 60.0 && tabLabel.frame.size.width >= 56.0,
+                    [NSString stringWithFormat:@"Test3: Tab Rail label collapsed on second portrait->landscape rotation (btn=%@, lbl=%@)",
+                     NSStringFromCGRect(railButton.frame), NSStringFromCGRect(tabLabel.frame)]);
+        }
+
         CGRect landscapeKb = CGRectMake(0, 210, 844, 180);
         PostKeyboardNotification(UIKeyboardWillChangeFrameNotification, landscapeKb);
         ForceFullLayout(testWindow, container.view);

@@ -229,6 +229,7 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
             [item.bottomAnchor constraintLessThanOrEqualToAnchor:button.bottomAnchor constant:-2],
             [item.leadingAnchor constraintEqualToAnchor:button.leadingAnchor constant:2],
             [item.trailingAnchor constraintEqualToAnchor:button.trailingAnchor constant:-2],
+            [label.widthAnchor constraintEqualToAnchor:item.widthAnchor],
             ]];
         NSLayoutConstraint *minHeight = [button.heightAnchor constraintGreaterThanOrEqualToConstant:72];
         minHeight.active = YES;
@@ -297,6 +298,9 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
         item.spacing = horizontal ? 2 : 6;
         UILabel *label = [item viewWithTag:102];
         label.numberOfLines = horizontal ? 1 : 2;
+        label.preferredMaxLayoutWidth = 0;
+        [label invalidateIntrinsicContentSize];
+        [item setNeedsLayout];
     }
     _scroll.scrollEnabled = !horizontal;
 }
