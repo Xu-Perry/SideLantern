@@ -971,6 +971,7 @@ namespace platf::windows::virtual_mic {
       }
 
       void on_stream_stopped() override {
+        scoped_co_init_t co_init;
         stop_capture_monitor();
         {
           std::unique_lock lock {render_mutex_};
@@ -1172,6 +1173,23 @@ namespace platf::windows::virtual_mic {
             return true;
           }
           teardown_client();
+          {
+            std::lock_guard lock {render_mutex_};
+            if (render_exit_ || !render_active_ || render_device_id_.empty()) {
+              return false;
+            }
+            render_client_open_ = true;
+          }
+          bool open_succeeded = false;
+          auto reset_open_on_error = util::fail_guard([&]() {
+            if (!open_succeeded) {
+              {
+                std::lock_guard lock {render_mutex_};
+                render_client_open_ = false;
+              }
+              render_cv_.notify_all();
+            }
+          });
           if (!enumerator) {
             enumerator = create_device_enumerator();
           }
@@ -1308,6 +1326,7 @@ namespace platf::windows::virtual_mic {
           if (FAILED(client->Start())) {
             return false;
           }
+          open_succeeded = true;
           BOOST_LOG(info) << "win_virtual_mic: render client started ("sv
                           << helpers::format_mix_spec(chosen_spec)
                           << ", buffer="sv << frames
@@ -1635,6 +1654,7 @@ namespace platf::windows::virtual_mic {
         if (render_blob.empty() && capture_blob.empty()) {
           return;
         }
+        scoped_co_init_t co_init;
         auto policy = create_policy_config();
         if (!policy) {
           return;
