@@ -15,7 +15,7 @@ check_bundle="$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$1/Info.p
 
 xcrun --sdk iphonesimulator clang -fobjc-arc -dynamiclib -arch arm64 -isysroot "$check_sdk" \
     -mios-simulator-version-min=15.0 \
-    -framework Foundation -framework UIKit -framework Security \
+    -framework Foundation -framework UIKit -framework Security -framework AVFoundation \
     -I "$check_root/Limelight/Network" \
     -I "$check_root/libs/opus/include/opus" \
     -L "$check_root/libs/opus/lib/iOS-Sim" -lopus \

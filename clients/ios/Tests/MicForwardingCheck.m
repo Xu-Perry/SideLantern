@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
+#import <AVFoundation/AVFoundation.h>
 #import <UIKit/UIKit.h>
 #include <math.h>
 #include <unistd.h>
@@ -78,6 +79,10 @@
 + (BOOL)releaseCaptureOwnership:(BOOL *)ownedFlag;
 + (SLMicAudioRouteConfig)audioRouteConfigForKeepBluetoothA2DP:(BOOL)keepA2DP
                                        bluetoothA2DPOutputActive:(BOOL)a2dpOutputActive;
++ (nullable NSData *)extractMonoFloat32Channel0FromBuffer:(nullable AVAudioPCMBuffer *)buffer
+                                        cachedInputFormat:(AVAudioFormat * _Nullable * _Nonnull)cachedInputFormat
+                                          cachedConverter:(AVAudioConverter * _Nullable * _Nonnull)cachedConverter
+                                                 outError:(NSError * _Nullable * _Nullable)outError;
 @end
 
 @interface SLHttpManagerTestFacade : NSObject
@@ -405,16 +410,91 @@ static void TestPreferencesURLPinningAndInfoPlist(void) {
             @"Releasing final owner2 must return YES to restore playback");
     Require(![fwdCls isAudioCaptureActive], @"Expected inactive after final release");
 
-    // Keep Bluetooth A2DP routing config checks (P1-2)
+    // Keep Bluetooth A2DP routing & detached VoiceProcessingIO disable checks
     SLMicAudioRouteConfig defaultCfg = [fwdCls audioRouteConfigForKeepBluetoothA2DP:NO bluetoothA2DPOutputActive:NO];
     Require(defaultCfg.useVoiceChatMode && defaultCfg.allowBluetoothHFP && !defaultCfg.allowBluetoothA2DP &&
-            !defaultCfg.preferBuiltInMic && defaultCfg.enableVoiceProcessing,
-            @"Default mic routing should enable VoiceChat + HFP + VoiceProcessing");
+            !defaultCfg.preferBuiltInMic && !defaultCfg.enableVoiceProcessing,
+            @"Default mic routing should enable VoiceChat + HFP and keep detached VoiceProcessingIO disabled");
 
     SLMicAudioRouteConfig keepA2DPCfg = [fwdCls audioRouteConfigForKeepBluetoothA2DP:YES bluetoothA2DPOutputActive:YES];
     Require(!keepA2DPCfg.useVoiceChatMode && !keepA2DPCfg.allowBluetoothHFP && keepA2DPCfg.allowBluetoothA2DP &&
             keepA2DPCfg.preferBuiltInMic && !keepA2DPCfg.enableVoiceProcessing,
             @"Keep A2DP routing must use Default mode, BuiltInMic, A2DP output, and disable VoiceChat/HFP/VoiceProcessing");
+}
+
+static void TestMonoChannel0ExtractionAndConverter(void) {
+    Class fwdCls = RequireClass(@"SLMicForwarder");
+
+    AVAudioFormat *cachedFmt = nil;
+    AVAudioConverter *cachedConv = nil;
+    NSError *err = nil;
+
+    // 1. Null / empty guard
+    Require([fwdCls extractMonoFloat32Channel0FromBuffer:nil cachedInputFormat:&cachedFmt cachedConverter:&cachedConv outError:&err] == nil,
+            @"nil buffer should return nil");
+
+    // 2. 48 kHz 2-channel buffer: isolates channel 0 cleanly with ZERO AVAudioConverter created.
+    AVAudioFormat *fmt48Stereo = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
+                                                                  sampleRate:48000.0
+                                                                    channels:2
+                                                                 interleaved:NO];
+    AVAudioPCMBuffer *buf48 = [[AVAudioPCMBuffer alloc] initWithPCMFormat:fmt48Stereo frameCapacity:4];
+    buf48.frameLength = 4;
+    buf48.floatChannelData[0][0] = 0.25f;
+    buf48.floatChannelData[0][1] = -0.50f;
+    buf48.floatChannelData[0][2] = 0.75f;
+    buf48.floatChannelData[0][3] = -0.125f;
+    buf48.floatChannelData[1][0] = -0.99f;
+    buf48.floatChannelData[1][1] = 0.99f;
+    buf48.floatChannelData[1][2] = 0.88f;
+    buf48.floatChannelData[1][3] = -0.77f;
+
+    NSData *pcm48 = [fwdCls extractMonoFloat32Channel0FromBuffer:buf48 cachedInputFormat:&cachedFmt cachedConverter:&cachedConv outError:&err];
+    Require(pcm48.length == 4 * sizeof(float), @"Expected 4 float samples at 48 kHz fast path");
+    Require(cachedConv == nil && cachedFmt == nil, @"48 kHz fast path must not allocate AVAudioConverter");
+    const float *out48 = (const float *)pcm48.bytes;
+    Require(fabsf(out48[0] - 0.25f) < 1e-6f && fabsf(out48[1] + 0.50f) < 1e-6f &&
+            fabsf(out48[2] - 0.75f) < 1e-6f && fabsf(out48[3] + 0.125f) < 1e-6f,
+            @"48 kHz fast path must preserve channel 0 and ignore channel 1");
+
+    // 3. 24 kHz 2-channel buffer (VoiceChat route): lazily creates 1ch converter and resamples to ~2x frames.
+    AVAudioFormat *fmt24Stereo = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
+                                                                  sampleRate:24000.0
+                                                                    channels:2
+                                                                 interleaved:NO];
+    AVAudioPCMBuffer *buf24 = [[AVAudioPCMBuffer alloc] initWithPCMFormat:fmt24Stereo frameCapacity:480];
+    buf24.frameLength = 480;
+    for (AVAudioFrameCount i = 0; i < 480; i++) {
+        buf24.floatChannelData[0][i] = 0.4f;
+        buf24.floatChannelData[1][i] = -0.9f;
+    }
+    NSData *pcm24 = [fwdCls extractMonoFloat32Channel0FromBuffer:buf24 cachedInputFormat:&cachedFmt cachedConverter:&cachedConv outError:&err];
+    Require(err == nil && pcm24.length >= 900 * sizeof(float), @"24 kHz -> 48 kHz conversion failed");
+    Require(cachedFmt != nil && cachedFmt.channelCount == 1 && fabs(cachedFmt.sampleRate - 24000.0) < 0.5,
+            @"Cached mono input format must be 1ch 24 kHz");
+    AVAudioConverter *firstConv = cachedConv;
+    Require(firstConv != nil, @"Expected lazy AVAudioConverter creation");
+
+    // Subsequent 24 kHz buffer reuses exact cached converter instance.
+    NSData *pcm24Second = [fwdCls extractMonoFloat32Channel0FromBuffer:buf24 cachedInputFormat:&cachedFmt cachedConverter:&cachedConv outError:&err];
+    Require(pcm24Second.length >= 900 * sizeof(float) && cachedConv == firstConv,
+            @"Subsequent same-rate buffer must reuse cached AVAudioConverter");
+
+    // 4. Sample rate change to 44.1 kHz recreates converter cleanly.
+    AVAudioFormat *fmt441 = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
+                                                             sampleRate:44100.0
+                                                               channels:2
+                                                            interleaved:NO];
+    AVAudioPCMBuffer *buf441 = [[AVAudioPCMBuffer alloc] initWithPCMFormat:fmt441 frameCapacity:441];
+    buf441.frameLength = 441;
+    for (AVAudioFrameCount i = 0; i < 441; i++) {
+        buf441.floatChannelData[0][i] = 0.25f;
+        buf441.floatChannelData[1][i] = -0.75f;
+    }
+    NSData *pcm441 = [fwdCls extractMonoFloat32Channel0FromBuffer:buf441 cachedInputFormat:&cachedFmt cachedConverter:&cachedConv outError:&err];
+    Require(err == nil && pcm441.length >= 440 * sizeof(float), @"44.1 kHz -> 48 kHz conversion failed");
+    Require(cachedConv != firstConv && fabs(cachedFmt.sampleRate - 44100.0) < 0.5,
+            @"Sample rate change must recreate cached AVAudioConverter");
 }
 
 static void TestOpusRoundtripSmoke(void) {
@@ -490,6 +570,7 @@ __attribute__((constructor)) static void StartMicForwardingCheck(void) {
             TestStreamModesParsing();
             TestStateMachine();
             TestPreferencesURLPinningAndInfoPlist();
+            TestMonoChannel0ExtractionAndConverter();
             TestOpusRoundtripSmoke();
             puts("Mic forwarding checks passed: binary framing, JSON control messages, stream-modes caps, state machine, prefs/URL/pinning/Info.plist, and Opus 48kHz roundtrip.");
             fflush(stdout);

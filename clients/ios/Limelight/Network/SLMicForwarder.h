@@ -5,6 +5,9 @@
 
 #import <Foundation/Foundation.h>
 #import <Security/Security.h>
+#if !TARGET_OS_TV
+#import <AVFoundation/AVFoundation.h>
+#endif
 #import "SLMicProtocol.h"
 
 NS_ASSUME_NONNULL_BEGIN
@@ -17,7 +20,7 @@ typedef struct {
     BOOL allowBluetoothHFP;    ///< YES to allow HFP Bluetooth mic/headset routing.
     BOOL allowBluetoothA2DP;   ///< YES to allow high-quality A2DP Bluetooth playback.
     BOOL preferBuiltInMic;     ///< YES to explicitly prefer AVAudioSessionPortBuiltInMic.
-    BOOL enableVoiceProcessing;///< YES to enable VoiceProcessingIO hardware AEC on AVAudioInputNode.
+    BOOL enableVoiceProcessing;///< Disabled while SDL2 AudioQueue drives output (reserved; always NO).
 } SLMicAudioRouteConfig;
 
 /**
@@ -59,6 +62,23 @@ typedef struct {
  * @brief Re-apply active `PlayAndRecord` category/mode/options if SDL2 audio device open altered them.
  */
 + (void)reapplyActiveAudioSessionCategoryIfNeeded;
+
+#if !TARGET_OS_TV
+/**
+ * @brief Extract channel-0 mono 48 kHz float32 PCM samples from an `AVAudioEngine` input buffer,
+ *        using zero-copy pass-through at 48 kHz or a lazily created 1-channel `AVAudioConverter`.
+ *
+ * @param buffer Incoming audio tap buffer.
+ * @param cachedInputFormat In/out cached 1-channel float32 source format matching `buffer.format.sampleRate`.
+ * @param cachedConverter In/out cached 1-channel `AVAudioConverter` targeting 48 kHz mono float32.
+ * @param outError Optional error output populated if sample-rate conversion fails.
+ * @return Packed 48 kHz mono float32 PCM bytes, or nil if no valid frames are produced.
+ */
++ (nullable NSData *)extractMonoFloat32Channel0FromBuffer:(nullable AVAudioPCMBuffer *)buffer
+                                        cachedInputFormat:(AVAudioFormat * _Nullable * _Nonnull)cachedInputFormat
+                                          cachedConverter:(AVAudioConverter * _Nullable * _Nonnull)cachedConverter
+                                                 outError:(NSError * _Nullable * _Nullable)outError;
+#endif
 
 /**
  * @brief Verify a TLS server trust against an exact pinned DER certificate (fail-closed).

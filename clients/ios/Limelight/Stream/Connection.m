@@ -615,15 +615,6 @@ void ClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t
     if (!isActive) {
         return;
     }
-#if !TARGET_OS_TV
-    if ([SLMicForwarder isAudioCaptureActive]) {
-        [SLMicForwarder reapplyActiveAudioSessionCategoryIfNeeded];
-    } else {
-        SLRestorePlaybackAudioSession(@"resumeAudioFromBackground");
-    }
-#else
-    SLRestorePlaybackAudioSession(@"resumeAudioFromBackground");
-#endif
 
     NSLock *lock = SLAudioLifecycleLock();
     [lock lock];
@@ -638,6 +629,16 @@ void ClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t
     }
     atomic_store(&audioBackgroundPaused, NO);
     [lock unlock];
+
+#if !TARGET_OS_TV
+    if ([SLMicForwarder isAudioCaptureActive]) {
+        [SLMicForwarder reapplyActiveAudioSessionCategoryIfNeeded];
+    } else {
+        SLRestorePlaybackAudioSession(@"resumeAudioFromBackground");
+    }
+#else
+    SLRestorePlaybackAudioSession(@"resumeAudioFromBackground");
+#endif
 }
 
 #if !TARGET_OS_TV

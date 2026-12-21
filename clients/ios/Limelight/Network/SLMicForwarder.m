@@ -113,9 +113,14 @@ static NSTimeInterval SLMicMonotonicNow(void) {
 
 #if !TARGET_OS_TV
     AVAudioEngine *_audioEngine;
+    id<NSObject> _configChangeObserver;
     NSMutableData *_pcmAccumulator;
     OpusEncoder *_opusEncoder;
     BOOL _audioCapturing;
+    BOOL _loggedFirstTapBuffer;
+    BOOL _loggedFirstOpusPacket;
+    NSUInteger _engineRestartCountInWindow;
+    NSTimeInterval _engineRestartWindowStart;
     NSTimeInterval _ignoreRouteChangesUntil;
     NSString *_activeInputPortUID;
     double _activeInputSampleRate;
@@ -173,20 +178,22 @@ static NSTimeInterval SLMicMonotonicNow(void) {
                                        bluetoothA2DPOutputActive:(BOOL)a2dpOutputActive {
     (void)a2dpOutputActive;
     SLMicAudioRouteConfig cfg = {0};
+    // Playback runs via SDL2 AudioQueueNewOutput (not AVAudioEngine.outputNode), so detached
+    // VoiceProcessingIO on AVAudioInputNode must remain disabled; system AEC/AGC/NS is provided
+    // by AVAudioSessionModeVoiceChat when !keepA2DP.
+    cfg.enableVoiceProcessing = NO;
     if (keepA2DP) {
-        // AVAudioSessionModeVoiceChat implicitly forces AllowBluetoothHFP, and VoiceProcessingIO
-        // can also trigger HFP negotiation; keep Default mode, built-in mic, and A2DP output.
+        // AVAudioSessionModeVoiceChat implicitly forces AllowBluetoothHFP; keep Default mode,
+        // built-in mic, and A2DP output.
         cfg.useVoiceChatMode = NO;
         cfg.allowBluetoothHFP = NO;
         cfg.allowBluetoothA2DP = YES;
         cfg.preferBuiltInMic = YES;
-        cfg.enableVoiceProcessing = NO;
     } else {
         cfg.useVoiceChatMode = YES;
         cfg.allowBluetoothHFP = YES;
         cfg.allowBluetoothA2DP = NO;
         cfg.preferBuiltInMic = NO;
-        cfg.enableVoiceProcessing = YES;
     }
     return cfg;
 }
@@ -243,9 +250,107 @@ static NSTimeInterval SLMicMonotonicNow(void) {
                 break;
             }
         }
+    } else if (session.preferredInput != nil) {
+        NSError *prefError = nil;
+        [session setPreferredInput:nil error:&prefError];
+    }
+    NSError *activeError = nil;
+    if (![session setActive:YES error:&activeError]) {
+        Log(LOG_W, @"Mic failed to activate AVAudioSession on reapply: %@", activeError);
     }
 #endif
 }
+
+#if !TARGET_OS_TV
++ (nullable NSData *)extractMonoFloat32Channel0FromBuffer:(nullable AVAudioPCMBuffer *)buffer
+                                        cachedInputFormat:(AVAudioFormat * _Nullable * _Nonnull)cachedInputFormat
+                                          cachedConverter:(AVAudioConverter * _Nullable * _Nonnull)cachedConverter
+                                                 outError:(NSError * _Nullable * _Nullable)outError {
+    if (outError != NULL) {
+        *outError = nil;
+    }
+    if (buffer == nil ||
+        buffer.frameLength == 0 ||
+        buffer.format.sampleRate <= 0 ||
+        buffer.floatChannelData == NULL) {
+        return nil;
+    }
+
+    const double sampleRate = buffer.format.sampleRate;
+    const float *ch0 = buffer.floatChannelData[0];
+    if (ch0 == NULL) {
+        return nil;
+    }
+
+    // Fast path: 48 kHz tap buffer needs no AVAudioConverter; isolate channel 0 directly.
+    if (fabs(sampleRate - (double)SLMicSampleRateHz) <= 0.5) {
+        return [NSData dataWithBytes:ch0 length:(NSUInteger)buffer.frameLength * sizeof(float)];
+    }
+
+    AVAudioFormat *monoSrcFmt = *cachedInputFormat;
+    AVAudioConverter *converter = *cachedConverter;
+    if (monoSrcFmt == nil || converter == nil || fabs(monoSrcFmt.sampleRate - sampleRate) > 0.5) {
+        monoSrcFmt = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
+                                                      sampleRate:sampleRate
+                                                        channels:(AVAudioChannelCount)SLMicChannels
+                                                     interleaved:NO];
+        AVAudioFormat *targetFmt = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
+                                                                    sampleRate:(double)SLMicSampleRateHz
+                                                                      channels:(AVAudioChannelCount)SLMicChannels
+                                                                   interleaved:NO];
+        if (monoSrcFmt == nil || targetFmt == nil) {
+            return nil;
+        }
+        converter = [[AVAudioConverter alloc] initFromFormat:monoSrcFmt toFormat:targetFmt];
+        if (converter == nil) {
+            return nil;
+        }
+        *cachedInputFormat = monoSrcFmt;
+        *cachedConverter = converter;
+    }
+
+    AVAudioPCMBuffer *monoBuffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:monoSrcFmt
+                                                                 frameCapacity:buffer.frameLength];
+    if (monoBuffer == nil || monoBuffer.floatChannelData == NULL) {
+        return nil;
+    }
+    memcpy(monoBuffer.floatChannelData[0], ch0, (size_t)buffer.frameLength * sizeof(float));
+    monoBuffer.frameLength = buffer.frameLength;
+
+    AVAudioFrameCount outCapacity = (AVAudioFrameCount)ceil((double)buffer.frameLength * ((double)SLMicSampleRateHz / MAX(1.0, sampleRate))) + 64;
+    AVAudioPCMBuffer *outBuffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:converter.outputFormat
+                                                                frameCapacity:outCapacity];
+    if (outBuffer == nil) {
+        return nil;
+    }
+
+    __block BOOL fed = NO;
+    NSError *convError = nil;
+    AVAudioConverterOutputStatus status = [converter convertToBuffer:outBuffer
+                                                               error:&convError
+                                                  withInputFromBlock:^AVAudioBuffer * _Nullable(AVAudioPacketCount inNumPackets, AVAudioConverterInputStatus * _Nonnull outStatus) {
+        (void)inNumPackets;
+        if (!fed) {
+            fed = YES;
+            *outStatus = AVAudioConverterInputStatus_HaveData;
+            return monoBuffer;
+        }
+        *outStatus = AVAudioConverterInputStatus_NoDataNow;
+        return nil;
+    }];
+
+    if (convError != nil && outError != NULL) {
+        *outError = convError;
+    }
+    if (status == AVAudioConverterOutputStatus_Error ||
+        outBuffer.frameLength == 0 ||
+        outBuffer.floatChannelData == NULL) {
+        return nil;
+    }
+    return [NSData dataWithBytes:outBuffer.floatChannelData[0]
+                          length:(NSUInteger)outBuffer.frameLength * sizeof(float)];
+}
+#endif
 
 + (BOOL)evaluatePinnedServerTrust:(nullable SecTrustRef)serverTrust
                   expectedDERCert:(nullable NSData *)expectedCert {
@@ -309,6 +414,10 @@ static NSTimeInterval SLMicMonotonicNow(void) {
 - (void)dealloc {
 #if !TARGET_OS_TV
     [self unregisterAudioSessionObservers];
+    if (_configChangeObserver != nil) {
+        [NSNotificationCenter.defaultCenter removeObserver:_configChangeObserver];
+        _configChangeObserver = nil;
+    }
 #endif
     [self cancelTimersOnQueue];
     if (_wsTask != nil) {
@@ -566,12 +675,12 @@ static NSTimeInterval SLMicMonotonicNow(void) {
     NSURLSessionConfiguration *config = [HttpManager ephemeralDirectSessionConfiguration];
     config.URLCache = nil;
     config.requestCachePolicy = NSURLRequestReloadIgnoringLocalCacheData;
-    config.timeoutIntervalForRequest = _remoteRoute ? 12.0 : 5.0;
+    config.timeoutIntervalForRequest = 30.0;
 
     _wsSession = [NSURLSession sessionWithConfiguration:config delegate:self delegateQueue:nil];
     NSURLRequest *request = [NSURLRequest requestWithURL:wsURL
                                              cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
-                                         timeoutInterval:_remoteRoute ? 12.0 : 5.0];
+                                         timeoutInterval:30.0];
     NSURLSessionWebSocketTask *task = [_wsSession webSocketTaskWithRequest:request];
     task.maximumMessageSize = 65536;
     _wsTask = task;
@@ -985,7 +1094,7 @@ static NSTimeInterval SLMicMonotonicNow(void) {
     NSURLSessionWebSocketMessage *msg = [[NSURLSessionWebSocketMessage alloc] initWithData:frame];
     [_wsTask sendMessage:msg completionHandler:^(NSError * _Nullable error) {
         if (error != nil) {
-            Log(LOG_D, @"Mic WSS audio frame send failed: %@", error.localizedDescription);
+            Log(LOG_W, @"Mic WSS audio frame send failed: %@", error.localizedDescription);
         }
     }];
 }
@@ -1013,21 +1122,27 @@ static NSTimeInterval SLMicMonotonicNow(void) {
     return YES;
 }
 
-- (BOOL)startCaptureEngineOnAudioQueueWithKeepA2DP:(BOOL)keepA2DP captureGeneration:(uint64_t)gen {
-    if (gen != atomic_load(&_captureGeneration)) {
-        return NO;
+- (void)teardownAudioEngineOnlyOnAudioQueue {
+    if (_configChangeObserver != nil) {
+        [NSNotificationCenter.defaultCenter removeObserver:_configChangeObserver];
+        _configChangeObserver = nil;
     }
-    if (![self ensureOpusEncoderOnAudioQueue]) {
-        return NO;
+    if (_audioEngine != nil) {
+        [_audioEngine.inputNode removeTapOnBus:0];
+        [_audioEngine stop];
+        _audioEngine = nil;
     }
-    [_pcmAccumulator setLength:0];
+    _activeInputPortUID = nil;
+    _activeInputSampleRate = 0.0;
+}
 
+- (BOOL)configureAudioSessionAndResumeSDLWithKeepA2DP:(BOOL)keepA2DP {
     _ignoreRouteChangesUntil = SLMicMonotonicNow() + 0.6;
     [Connection prepareAudioForSessionChange];
     [SLMicForwarder acquireCaptureOwnership:&_ownsAudioSessionCapture];
     atomic_store(&SLMicActiveKeepA2DP, keepA2DP);
-    BOOL started = NO;
-    AVAudioEngine *engine = nil;
+
+    BOOL configured = NO;
     @try {
         AVAudioSession *session = [AVAudioSession sharedInstance];
         BOOL a2dpActive = SLMicIsBluetoothA2DPOutputActive(session);
@@ -1066,140 +1181,221 @@ static NSTimeInterval SLMicMonotonicNow(void) {
             Log(LOG_E, @"Mic failed to activate AVAudioSession: %@", activeError);
             return NO;
         }
+        configured = YES;
+    } @finally {
+        if (!configured) {
+            if ([SLMicForwarder releaseCaptureOwnership:&_ownsAudioSessionCapture]) {
+                SLMicRestorePlaybackAudioSession(YES, @"configureAudioSession failed");
+            }
+        }
+        // Reopen SDL2 AudioQueue and settle AVAudioSession BEFORE starting AVAudioEngine so
+        // SDL2's update_audio_session never tears down an active AVAudioEngine.
+        [Connection resumeAudioAfterSessionChange];
+        _ignoreRouteChangesUntil = SLMicMonotonicNow() + 0.6;
+    }
+    return configured;
+}
 
+- (BOOL)createAndStartAudioEngineOnAudioQueueForGeneration:(uint64_t)gen {
+    if (gen != atomic_load(&_captureGeneration)) {
+        return NO;
+    }
+
+    [self teardownAudioEngineOnlyOnAudioQueue];
+    _loggedFirstTapBuffer = NO;
+
+    AVAudioSession *session = [AVAudioSession sharedInstance];
+    AVAudioEngine *engine = nil;
+    @try {
         engine = [[AVAudioEngine alloc] init];
         AVAudioInputNode *inputNode = engine.inputNode;
-        if (routeCfg.enableVoiceProcessing) {
-            NSError *vpError = nil;
-            if (![inputNode setVoiceProcessingEnabled:YES error:&vpError]) {
-                Log(LOG_W, @"Mic VoiceProcessingIO unavailable (falling back to standard input): %@", vpError);
-            }
-        }
 
-        AVAudioFormat *inputFormat = [inputNode outputFormatForBus:0];
-        if (inputFormat == nil || inputFormat.sampleRate <= 0 || inputFormat.channelCount == 0) {
-            Log(LOG_E, @"Mic input node returned invalid format: %@", inputFormat);
-            return NO;
-        }
-
-        AVAudioFormat *targetFormat = [[AVAudioFormat alloc] initWithCommonFormat:AVAudioPCMFormatFloat32
-                                                                       sampleRate:(double)SLMicSampleRateHz
-                                                                         channels:(AVAudioChannelCount)SLMicChannels
-                                                                      interleaved:NO];
-        if (targetFormat == nil) {
-            return NO;
-        }
-
-        BOOL needsConvert = (fabs(inputFormat.sampleRate - targetFormat.sampleRate) > 0.5) ||
-                            (inputFormat.channelCount != targetFormat.channelCount) ||
-                            (inputFormat.commonFormat != AVAudioPCMFormatFloat32) ||
-                            inputFormat.isInterleaved;
-        AVAudioConverter *converter = needsConvert
-            ? [[AVAudioConverter alloc] initFromFormat:inputFormat toFormat:targetFormat]
-            : nil;
-        if (needsConvert && converter == nil) {
-            Log(LOG_E, @"Mic failed to initialize AVAudioConverter from %@ to %@", inputFormat, targetFormat);
-            return NO;
-        }
-
-        AVAudioFrameCount tapFrames = (AVAudioFrameCount)MAX(256, lround(inputFormat.sampleRate * 0.02));
+        double initialRate = session.sampleRate > 0.0 ? session.sampleRate : (double)SLMicSampleRateHz;
+        AVAudioFrameCount tapFrames = (AVAudioFrameCount)MAX(256, lround(initialRate * 0.02));
         __weak typeof(self) weakSelf = self;
+        __block AVAudioFormat *cachedMonoInputFormat = nil;
+        __block AVAudioConverter *cachedConverter = nil;
+        __block NSTimeInterval lastConvErrorLogAt = 0.0;
+
+        // Pass format:nil so AVAudioEngine negotiates native input bus format cleanly without
+        // pre-start format mismatch exceptions or unexpected multi-channel layout failures.
         [inputNode installTapOnBus:0
                         bufferSize:tapFrames
-                            format:inputFormat
+                            format:nil
                              block:^(AVAudioPCMBuffer * _Nonnull buffer, AVAudioTime * _Nonnull when) {
             (void)when;
-            if (buffer.frameLength == 0) {
-                return;
-            }
-            NSData *pcmData = nil;
-            if (!needsConvert && buffer.floatChannelData != NULL) {
-                pcmData = [NSData dataWithBytes:buffer.floatChannelData[0]
-                                         length:(NSUInteger)buffer.frameLength * sizeof(float)];
-            } else if (converter != nil) {
-                AVAudioFrameCount outCapacity = (AVAudioFrameCount)ceil((double)buffer.frameLength * (targetFormat.sampleRate / MAX(1.0, buffer.format.sampleRate))) + 64;
-                AVAudioPCMBuffer *outBuffer = [[AVAudioPCMBuffer alloc] initWithPCMFormat:targetFormat frameCapacity:outCapacity];
-                __block BOOL fed = NO;
-                NSError *convError = nil;
-                AVAudioConverterOutputStatus status = [converter convertToBuffer:outBuffer
-                                                                           error:&convError
-                                                              withInputFromBlock:^AVAudioBuffer * _Nullable(AVAudioPacketCount inNumPackets, AVAudioConverterInputStatus * _Nonnull outStatus) {
-                    (void)inNumPackets;
-                    if (!fed) {
-                        fed = YES;
-                        *outStatus = AVAudioConverterInputStatus_HaveData;
-                        return buffer;
-                    }
-                    *outStatus = AVAudioConverterInputStatus_NoDataNow;
-                    return nil;
-                }];
-                if (status == AVAudioConverterOutputStatus_Error ||
-                    outBuffer.frameLength == 0 ||
-                    outBuffer.floatChannelData == NULL) {
-                    return;
-                }
-                pcmData = [NSData dataWithBytes:outBuffer.floatChannelData[0]
-                                         length:(NSUInteger)outBuffer.frameLength * sizeof(float)];
-            }
-            if (pcmData.length == 0) {
-                return;
-            }
             SLMicForwarder *strongSelf = weakSelf;
-            if (strongSelf == nil) {
+            if (strongSelf == nil || gen != atomic_load(&strongSelf->_captureGeneration)) {
                 return;
             }
+            if (buffer.frameLength == 0 || buffer.format.sampleRate <= 0 || buffer.floatChannelData == NULL) {
+                return;
+            }
+            if (!strongSelf->_loggedFirstTapBuffer) {
+                strongSelf->_loggedFirstTapBuffer = YES;
+                Log(LOG_I,
+                    @"Mic first tap buffer received: frames=%u rate=%.0f Hz ch=%u",
+                    (unsigned)buffer.frameLength,
+                    buffer.format.sampleRate,
+                    (unsigned)buffer.format.channelCount);
+            }
+
+            NSError *convError = nil;
+            NSData *pcmData = [SLMicForwarder extractMonoFloat32Channel0FromBuffer:buffer
+                                                                cachedInputFormat:&cachedMonoInputFormat
+                                                                  cachedConverter:&cachedConverter
+                                                                         outError:&convError];
+            if (pcmData.length == 0) {
+                NSTimeInterval now = SLMicMonotonicNow();
+                if (convError != nil && (now - lastConvErrorLogAt) >= 2.0) {
+                    lastConvErrorLogAt = now;
+                    Log(LOG_W, @"Mic AVAudioConverter failed (src=%.0f Hz): %@", buffer.format.sampleRate, convError);
+                }
+                return;
+            }
+
             dispatch_async(strongSelf->_audioQueue, ^{
                 [strongSelf encodeAndEmitPCMDataOnAudioQueue:pcmData captureGeneration:gen];
             });
         }];
 
+        id<NSObject> configObserver = [NSNotificationCenter.defaultCenter addObserverForName:AVAudioEngineConfigurationChangeNotification
+                                                                                      object:engine
+                                                                                       queue:nil
+                                                                                  usingBlock:^(NSNotification * _Nonnull note) {
+            (void)note;
+            SLMicForwarder *strongSelf = weakSelf;
+            if (strongSelf == nil) {
+                return;
+            }
+            dispatch_async(strongSelf->_audioQueue, ^{
+                [strongSelf handleAudioEngineConfigurationChangeOnAudioQueue:engine captureGeneration:gen];
+            });
+        }];
+        _configChangeObserver = configObserver;
+
         [engine prepare];
         NSError *startError = nil;
         if (![engine startAndReturnError:&startError]) {
             Log(LOG_E, @"Mic failed to start AVAudioEngine: %@", startError);
+            if (_configChangeObserver != nil) {
+                [NSNotificationCenter.defaultCenter removeObserver:_configChangeObserver];
+                _configChangeObserver = nil;
+            }
             [inputNode removeTapOnBus:0];
             [engine stop];
             return NO;
         }
 
+        AVAudioFormat *startedFormat = [inputNode outputFormatForBus:0];
+        AVAudioSessionPortDescription *routeIn = session.currentRoute.inputs.firstObject;
+        AVAudioSessionPortDescription *routeOut = session.currentRoute.outputs.firstObject;
+        Log(LOG_I,
+            @"Mic AVAudioEngine started: mode=%@ sessionRate=%.0f Hz nodeRate=%.0f Hz ch=%u in=%@ out=%@",
+            session.mode,
+            session.sampleRate,
+            startedFormat.sampleRate,
+            (unsigned)startedFormat.channelCount,
+            routeIn.portType ?: @"none",
+            routeOut.portType ?: @"none");
+
         _audioEngine = engine;
         _audioCapturing = YES;
-        _activeInputPortUID = [session.currentRoute.inputs.firstObject.UID copy];
-        _activeInputSampleRate = inputFormat.sampleRate;
-        started = YES;
+        _activeInputPortUID = [routeIn.UID copy];
+        _activeInputSampleRate = startedFormat.sampleRate > 0.0 ? startedFormat.sampleRate : session.sampleRate;
+        return YES;
     } @catch (NSException *exception) {
         Log(LOG_E, @"Mic audio capture exception: %@", exception.reason);
+        if (_configChangeObserver != nil) {
+            [NSNotificationCenter.defaultCenter removeObserver:_configChangeObserver];
+            _configChangeObserver = nil;
+        }
         if (engine != nil) {
             [engine.inputNode removeTapOnBus:0];
             [engine stop];
         }
-        started = NO;
-    } @finally {
-        if (!started) {
-            _audioCapturing = NO;
-            _audioEngine = nil;
-            _activeInputPortUID = nil;
-            _activeInputSampleRate = 0.0;
-            if ([SLMicForwarder releaseCaptureOwnership:&_ownsAudioSessionCapture]) {
+        return NO;
+    }
+}
+
+- (void)handleAudioEngineConfigurationChangeOnAudioQueue:(AVAudioEngine *)engine
+                                       captureGeneration:(uint64_t)gen {
+    if (!_audioCapturing || _pausedForBackground || _stopped || gen != atomic_load(&_captureGeneration)) {
+        return;
+    }
+    if (_audioEngine != engine || engine.isRunning) {
+        return;
+    }
+
+    NSTimeInterval now = SLMicMonotonicNow();
+    if (_engineRestartWindowStart <= 0.0 || (now - _engineRestartWindowStart) > 2.0) {
+        _engineRestartWindowStart = now;
+        _engineRestartCountInWindow = 0;
+    }
+    if (_engineRestartCountInWindow >= 4) {
+        Log(LOG_E, @"Mic AVAudioEngine stopped repeatedly on configuration changes; aborting capture");
+        [self stopCaptureEngineOnAudioQueueForBackground:NO];
+        __weak typeof(self) weakSelf = self;
+        dispatch_async(_queue, ^{
+            SLMicForwarder *strongSelf = weakSelf;
+            if (strongSelf == nil || strongSelf->_stopped || gen != atomic_load(&strongSelf->_captureGeneration)) {
+                return;
+            }
+            strongSelf->_wasCapturing = NO;
+            [strongSelf->_stateMachine setCaptureError:YES];
+            if (strongSelf->_wsConnected && strongSelf->_wsTask != nil) {
+                [strongSelf sendMicStateOnQueue:NO];
+            }
+            [strongSelf publishSnapshotOnQueue];
+        });
+        return;
+    }
+
+    _engineRestartCountInWindow++;
+    Log(LOG_W,
+        @"Mic AVAudioEngine configuration changed (isRunning=NO); restarting engine only (attempt %lu)",
+        (unsigned long)_engineRestartCountInWindow);
+    [SLMicForwarder reapplyActiveAudioSessionCategoryIfNeeded];
+    [self createAndStartAudioEngineOnAudioQueueForGeneration:gen];
+}
+
+- (BOOL)startCaptureEngineOnAudioQueueWithKeepA2DP:(BOOL)keepA2DP captureGeneration:(uint64_t)gen {
+    if (gen != atomic_load(&_captureGeneration)) {
+        return NO;
+    }
+    if (![self ensureOpusEncoderOnAudioQueue]) {
+        return NO;
+    }
+    [_pcmAccumulator setLength:0];
+    _loggedFirstOpusPacket = NO;
+    _engineRestartCountInWindow = 0;
+    _engineRestartWindowStart = 0.0;
+
+    if (![self configureAudioSessionAndResumeSDLWithKeepA2DP:keepA2DP]) {
+        return NO;
+    }
+    if (![self createAndStartAudioEngineOnAudioQueueForGeneration:gen]) {
+        _audioCapturing = NO;
+        [self teardownAudioEngineOnlyOnAudioQueue];
+        if ([SLMicForwarder releaseCaptureOwnership:&_ownsAudioSessionCapture]) {
+            _ignoreRouteChangesUntil = SLMicMonotonicNow() + 0.6;
+            [Connection prepareAudioForSessionChange];
+            @try {
                 SLMicRestorePlaybackAudioSession(YES, @"startCaptureEngine failed");
+            } @finally {
+                [Connection resumeAudioAfterSessionChange];
+                _ignoreRouteChangesUntil = SLMicMonotonicNow() + 0.6;
             }
         }
-        [Connection resumeAudioAfterSessionChange];
-        _ignoreRouteChangesUntil = SLMicMonotonicNow() + 0.6;
+        return NO;
     }
-    return started;
+    return YES;
 }
 
 - (void)stopCaptureEngineOnAudioQueueForBackground:(BOOL)isBackground {
     _audioCapturing = NO;
-    _activeInputPortUID = nil;
-    _activeInputSampleRate = 0.0;
     [_pcmAccumulator setLength:0];
-    if (_audioEngine != nil) {
-        [_audioEngine.inputNode removeTapOnBus:0];
-        [_audioEngine stop];
-        _audioEngine = nil;
-    }
+    [self teardownAudioEngineOnlyOnAudioQueue];
     if (![SLMicForwarder releaseCaptureOwnership:&_ownsAudioSessionCapture]) {
         return;
     }
@@ -1266,11 +1462,17 @@ static NSTimeInterval SLMicMonotonicNow(void) {
         [_pcmAccumulator replaceBytesInRange:NSMakeRange(0, frameBytes) withBytes:NULL length:0];
 
         if (encodedBytes > 0) {
+            if (!_loggedFirstOpusPacket) {
+                _loggedFirstOpusPacket = YES;
+                Log(LOG_I, @"Mic encoded first Opus frame (%d bytes)", (int)encodedBytes);
+            }
             NSData *packet = [NSData dataWithBytes:opusOut length:(NSUInteger)encodedBytes];
             __weak typeof(self) weakSelf = self;
             dispatch_async(_queue, ^{
                 [weakSelf sendEncodedOpusPacketOnQueue:packet normalizedLevel:normLevel captureGeneration:gen];
             });
+        } else {
+            Log(LOG_W, @"Mic opus_encode_float returned %d", (int)encodedBytes);
         }
     }
 }
