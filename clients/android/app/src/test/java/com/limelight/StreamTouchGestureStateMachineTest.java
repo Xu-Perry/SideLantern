@@ -75,7 +75,7 @@ public class StreamTouchGestureStateMachineTest {
     }
 
     @Test
-    public void threeFingerQuickTapTriggersKeyboardInTouchscreenMode() {
+    public void threeFingerQuickTapDoesNotTriggerKeyboardInTouchscreenMode() {
         StreamTouchGestureStateMachine sm = new StreamTouchGestureStateMachine();
 
         // Finger 0 down -> TouchContext
@@ -118,11 +118,11 @@ public class StreamTouchGestureStateMachineTest {
         assertTrue(sm.isThreeFingerGestureActive());
         assertFalse(sm.isTwoFingerGestureActive());
 
-        // Finger 0 up (pointerCount == 1, 220 - 140 = 80ms < 300ms): triggers keyboard!
+        // Finger 0 up (pointerCount == 1): 3-finger tap keyboard toggle is disabled across all modes.
         StepResult u0 = sm.onFingerEvent(
                 MotionEvent.ACTION_UP, 1, 0, 220L,
                 false, false, false, true, false, 1, THREE_FINGER_THRESHOLD_MS);
-        assertEquals(Route.TRIGGER_KEYBOARD, u0.route);
+        assertEquals(Route.CONSUMED, u0.route);
         assertFalse(sm.isThreeFingerGestureActive());
         assertFalse(sm.isTwoFingerGestureActive());
     }

@@ -605,38 +605,17 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     }
     streamTouches = [self nonControlTouchesFromSet:touches];
     if (streamTouches.count > 0) {
-        // We still inform the touch handler even if we're going trigger the
-        // keyboard activation gesture. This is important to ensure the touch
-        // handler has a consistent view of touch events to correctly suppress
-        // activation of one or two finger gestures when a three finger gesture
-        // is triggered.
-        NSSet<UITouch *> *nonControlAllTouches = [self nonControlTouchesFromEvent:event];
-        NSUInteger nonControlCount = nonControlAllTouches.count;
-        if (_touchMode != TouchModeAbsolute || nonControlCount < 3) {
-            UITouch *touch = [streamTouches anyObject];
-            if (touch != nil) {
-                _lastInteractionPoint = [touch locationInView:self];
-                _hasLastInteractionPoint = YES;
-            }
+        UITouch *touch = [streamTouches anyObject];
+        if (touch != nil) {
+            _lastInteractionPoint = [touch locationInView:self];
+            _hasLastInteractionPoint = YES;
         }
         [_activeTouchInput unionSet:streamTouches];
         [touchHandler touchesBegan:streamTouches withEvent:event];
-
-        if (_touchMode == TouchModeAbsolute && nonControlCount == 3) {
-            if (self.keyboardVisible) [self hideKeyboard]; else [self showKeyboard];
-        }
     }
 #else
     if (![onScreenControls handleTouchDownEvent:touches]) {
         [touchHandler touchesBegan:touches withEvent:event];
-
-        if ([[event allTouches] count] == 3) {
-            if (isInputingText) {
-                [keyInputField resignFirstResponder]; isInputingText = NO;
-            } else {
-                keyInputField.text = @"0"; [keyInputField becomeFirstResponder]; isInputingText = YES;
-            }
-        }
     }
 #endif
 }

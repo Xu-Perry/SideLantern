@@ -168,6 +168,11 @@ Both iOS and Android expose two persisted user preferences (accessible in Global
 | `natural` | Natural | Always uses natural scroll polarity. |
 | `traditional` | Traditional | Always uses traditional scroll polarity. |
 
+### 5.3 Removal of 3-Finger Keyboard Toggle
+
+- Stock Moonlight's 3-finger tap to toggle the soft keyboard is removed across **all** touch modes (Trackpad, Touchscreen, and Native Multi-Touch) on both iOS and Android so it never conflicts with multi-finger trackpad or touch gestures.
+- The soft keyboard is summoned solely via the Settings/sidebar UI (with a long-press radial quick menu on the floating Settings button planned as a follow-up).
+
 ---
 
 ## 6. Verification Plan

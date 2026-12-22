@@ -206,15 +206,13 @@ public final class StreamTouchGestureStateMachine {
                 threeFingerDownTime = 0L;
             }
             if (actionMasked == MotionEvent.ACTION_UP && pointerCount == 1) {
-                boolean triggerKeyboard = threeFingerDownTime > 0L
-                        && !isCanceledFlag
-                        && !suppressMultiTouch
-                        && (eventTime - threeFingerDownTime) < threeFingerTapThresholdMs;
+                // Stock Moonlight's 3-finger tap keyboard toggle is disabled across all touch modes
+                // (keyboard is summoned via the Settings/sidebar UI to avoid multi-finger conflicts).
                 threeFingerGestureActive = false;
                 threeFingerDownTime = 0L;
                 clearTouchSlots();
                 reusableStepResult.set(
-                        triggerKeyboard ? Route.TRIGGER_KEYBOARD : Route.CONSUMED,
+                        Route.CONSUMED,
                         cancelScale,
                         false,
                         false);
