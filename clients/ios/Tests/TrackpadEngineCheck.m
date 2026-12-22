@@ -881,6 +881,43 @@ static void TestStaggeredLiftSuppressionAndTwoFingerReset(void) {
     Require(EventsOfKind(delegate, @"vscroll").count == 0 && EventsOfKind(delegate, @"hscroll").count == 0,
             @"First uninitialized 2-finger move must anchor without emitting a jump scroll from (0,0)");
     [engine cancelAllInput];
+
+    // 6. Staggered 1->2 finger landing: small jitter (<6pt) within 45ms landing grace must emit ZERO mouse moves.
+    [delegate reset];
+    CGPoint f1 = CGPointMake(200, 200);
+    [engine handleTouchesBeganWithActivePoints:&f1 count:1 viewSize:viewSize timestamp:150.000];
+    f1 = CGPointMake(203, 202);
+    [engine handleTouchesMovedWithActivePoints:&f1 count:1 viewSize:viewSize timestamp:150.016];
+    f1 = CGPointMake(204, 203);
+    [engine handleTouchesMovedWithActivePoints:&f1 count:1 viewSize:viewSize timestamp:150.032];
+    CGPoint twoLand[2] = { f1, CGPointMake(340, 203) };
+    [engine handleTouchesBeganWithActivePoints:twoLand count:2 viewSize:viewSize timestamp:150.036];
+    Require(EventsOfKind(delegate, @"move").count == 0,
+            @"Staggered multi-finger landing within 45ms grace must emit zero cursor moves");
+
+    // 7. UIKit touchesMoved(count=1) arriving BEFORE touchesEnded during 2-finger scroll
+    //    must emit ZERO cursor teleport AND still preserve scroll inertia when touchesEnded arrives.
+    for (int i = 1; i <= 4; i++) {
+        twoLand[0].y += 16.0;
+        twoLand[1].y += 16.0;
+        [engine handleTouchesMovedWithActivePoints:twoLand count:2 viewSize:viewSize timestamp:150.036 + i * 0.016];
+    }
+    Require(EventsOfKind(delegate, @"vscroll").count > 0, @"Expected active 2-finger scroll");
+    // Simulate UIKit stripping ended finger #2 during touchesMoved before touchesEnded fires:
+    // finger #1 is 70pt away from the 2-finger centroid!
+    [engine handleTouchesMovedWithActivePoints:&twoLand[0] count:1 viewSize:viewSize timestamp:150.108];
+    Require(EventsOfKind(delegate, @"move").count == 0,
+            @"touchesMoved(count=1) before touchesEnded during multi-finger gesture must NEVER teleport cursor");
+    [engine handleTouchesEndedWithRemainingPoints:&twoLand[0] count:1 liftedCount:1 viewSize:viewSize timestamp:150.110];
+    Require(engine.isInertiaActive && delegate.inertiaActive,
+            @"Scroll inertia must still engage cleanly when touchesEnded immediately follows");
+    // Subsequent 1-finger move before lifting remaining finger must stay suppressed.
+    CGPoint rem = CGPointMake(twoLand[0].x + 50.0, twoLand[0].y + 50.0);
+    [engine handleTouchesMovedWithActivePoints:&rem count:1 viewSize:viewSize timestamp:150.125];
+    Require(EventsOfKind(delegate, @"move").count == 0,
+            @"Remaining finger after multi-finger lift must emit zero cursor moves");
+    [engine handleTouchesEndedWithRemainingPoints:NULL count:0 liftedCount:1 viewSize:viewSize timestamp:150.140];
+    [engine cancelAllInput];
 }
 
 int main(void) {

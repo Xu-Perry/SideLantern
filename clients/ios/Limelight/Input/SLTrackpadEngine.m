@@ -29,6 +29,8 @@ static const CGFloat kSLTrackpadScrollMultiplier = 10.0;
 static const CGFloat kSLTrackpadTwoFingerScrollEngagePt = 8.0;
 static const NSTimeInterval kSLTrackpadDoubleTapHoldHapticDelay = 0.12;
 static const CGFloat kSLTrackpadDoubleTapDragHapticMovePt = 3.0;
+static const NSTimeInterval kSLTrackpadMultiFingerLandingGrace = 0.045;
+static const CGFloat kSLTrackpadPointerGraceBypassPt = 6.0;
 static const CGFloat kSLTrackpadInertiaMinStartVelocity = 180.0;
 static const CGFloat kSLTrackpadInertiaStopVelocity = 25.0;
 static const CGFloat kSLTrackpadInertiaDecayRate = 5.0;
@@ -253,6 +255,8 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
     CGPoint _originalLocation;
     CGPoint _lastLocation;
     NSTimeInterval _lastMoveTimestamp;
+    NSTimeInterval _singleFingerDownTimestamp;
+    BOOL _pointerEngaged;
     BOOL _touchMoved;
     BOOL _suppressUntilAllUp;
 
@@ -584,7 +588,14 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
     }
 
     if (count == 1) {
+        if (_peakTouchCount >= 2) {
+            // Still inside an unfinished multi-finger gesture; never revert to 1-finger cursor motion.
+            _suppressUntilAllUp = YES;
+            return;
+        }
         _suppressUntilAllUp = NO;
+        _pointerEngaged = NO;
+        _singleFingerDownTimestamp = timestamp;
         _touchMoved = NO;
         _systemGestureFired = NO;
         _multiFingerActiveCount = 0;
@@ -611,6 +622,7 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
             [self.delegate trackpadEngineReleasePendingClick:self];
             _isLeftButtonDragging = YES;
             _isThreeFingerDragging = NO;
+            _pointerEngaged = YES;
             _pendingDoubleTapDragHaptic = YES;
             [self.delegate trackpadEngine:self sendMouseButton:SLTrackpadMouseButtonLeft pressed:YES];
             [self.delegate trackpadEngine:self scheduleLongPressDragAfter:kSLTrackpadDoubleTapHoldHapticDelay];
@@ -687,10 +699,33 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
         return;
     }
 
+    // Never allow staggered lifts observed inside touchesMoved: (e.g. UIKit marking one touch
+    // Ended before touchesEnded: fires) to fall back into lower-finger cursor/scroll handling.
+    // Returning without mutating state lets the immediately following touchesEnded: finalize
+    // 2-/3-finger taps, scroll inertia, drag release, and remaining-finger suppression cleanly.
+    if (_peakTouchCount >= 2 && count < _peakTouchCount) {
+        return;
+    }
+
     NSTimeInterval dt = timestamp - _lastMoveTimestamp;
 
     if (count == 1) {
+        if (_peakTouchCount != 1) {
+            _suppressUntilAllUp = YES;
+            return;
+        }
         CGPoint current = points[0];
+        if (!_pointerEngaged && !_isLeftButtonDragging) {
+            NSTimeInterval sinceDown = timestamp - _singleFingerDownTimestamp;
+            CGFloat distFromOrigin = PointDistance(current, _originalLocation);
+            if (sinceDown < kSLTrackpadMultiFingerLandingGrace && distFromOrigin < kSLTrackpadPointerGraceBypassPt) {
+                _lastLocation = current;
+                _lastMoveTimestamp = timestamp;
+                return;
+            }
+            _pointerEngaged = YES;
+        }
+
         CGFloat dx = current.x - _lastLocation.x;
         CGFloat dy = current.y - _lastLocation.y;
         _lastLocation = current;
@@ -972,6 +1007,8 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
 
 - (void)resetGestureStateOnAllUp {
     _peakTouchCount = 0;
+    _pointerEngaged = NO;
+    _singleFingerDownTimestamp = 0.0;
     _touchMoved = NO;
     _suppressUntilAllUp = NO;
     _systemGestureFired = NO;
