@@ -7,6 +7,7 @@
 //
 
 #import "ServerInfoResponse.h"
+#import "SLTrackpadEngine.h"
 #import <libxml2/libxml/xmlreader.h>
 
 @implementation ServerInfoResponse
@@ -101,10 +102,19 @@
         host.serverCodecModeSupport = [[serverCodecModeString trim] intValue];
     }
 
-    NSString *hostPlatform = [[self getStringTag:@"HostPlatform"] trim];
+    [self populateHostPlatformAndTrackpadPreferences:host];
+}
+
+- (void) populateHostPlatformAndTrackpadPreferences:(TemporaryHost*)host {
+    if (host == nil) {
+        return;
+    }
+    NSString *hostPlatform = [[self getStringTag:TAG_HOST_PLATFORM] trim];
     if (hostPlatform.length > 0) {
         host.hostPlatform = hostPlatform.lowercaseString;
     }
+    host.hostTrackpadThreeFingerDrag = SLTrackpadParseOptionalBoolTag([self getStringTag:TAG_HOST_TRACKPAD_THREE_FINGER_DRAG]);
+    host.hostNaturalScroll = SLTrackpadParseOptionalBoolTag([self getStringTag:TAG_HOST_NATURAL_SCROLL]);
 }
 
 @end

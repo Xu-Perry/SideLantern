@@ -145,6 +145,9 @@
         @synchronized(self) {
             _config.appVersion = appversion;
             _config.gfeVersion = gfeVersion;
+            if (_config.settingsHost != nil) {
+                [serverInfoResp populateHostPlatformAndTrackpadPreferences:_config.settingsHost];
+            }
         }
 
         if (_config.sideLanternMode != nil) {

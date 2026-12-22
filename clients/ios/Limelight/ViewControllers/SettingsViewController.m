@@ -12,6 +12,7 @@
 #import "SWRevealViewController.h"
 #import "SettingsChoiceView.h"
 #import "SLClipboardSyncManager.h"
+#import "SLTrackpadEngine.h"
 
 #import <VideoToolbox/VideoToolbox.h>
 #import <AVFoundation/AVFoundation.h>
@@ -65,6 +66,15 @@
     UILabel *_micBadgeLabel;
     UILabel *_micStatusLabel;
     UIView *_micCardView;
+    NSArray<NSNumber *> *_touchModeSegmentValues;
+    BOOL _touchModeChangedByUser;
+    UISegmentedControl *_trackpadThreeFingerSelector;
+    UISegmentedControl *_trackpadScrollDirectionSelector;
+#if !TARGET_OS_TV
+    UILabel *_trackpadPointerSpeedLabel;
+    UISlider *_trackpadPointerSpeedSlider;
+    CGFloat _trackpadPointerSpeed;
+#endif
 }
 
 @dynamic overrideUserInterfaceStyle;
@@ -448,7 +458,20 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
         [self.hdrSelector setSelectedSegmentIndex:currentSettings.enableHdr ? 1 : 0];
     }
     
-    [self.touchModeSelector setSelectedSegmentIndex:currentSettings.touchMode];
+    if ([self hidesNativeTouchMode]) {
+        while (self.touchModeSelector.numberOfSegments > 2) {
+            [self.touchModeSelector removeSegmentAtIndex:self.touchModeSelector.numberOfSegments - 1 animated:NO];
+        }
+        _touchModeSegmentValues = @[@(TouchModeRelative), @(TouchModeAbsolute)];
+    } else {
+        _touchModeSegmentValues = @[@(TouchModeRelative), @(TouchModeAbsolute), @(TouchModeNative)];
+    }
+    TouchMode initialTouchMode = (TouchMode)SLEffectiveTouchModeValueForHostPlatform(
+        currentSettings.touchMode,
+        self.streaming ? self.hostPlatform : nil,
+        NULL);
+    _touchModeChangedByUser = NO;
+    [self.touchModeSelector setSelectedSegmentIndex:[self segmentIndexForTouchMode:initialTouchMode]];
     [self.touchModeSelector addTarget:self action:@selector(touchModeChanged) forControlEvents:UIControlEventValueChanged];
     [self.statsOverlaySelector setSelectedSegmentIndex:currentSettings.statsOverlay ? 1 : 0];
     [self.btMouseSelector setSelectedSegmentIndex:currentSettings.btMouseSupport ? 1 : 0];
@@ -465,7 +488,7 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
     [self.framerateSelector addTarget:self action:@selector(framerateChoiceChanged) forControlEvents:UIControlEventValueChanged];
     [self.framerateSelector addTarget:self action:@selector(updateBitrate) forControlEvents:UIControlEventValueChanged];
     [self.onscreenControlSelector setSelectedSegmentIndex:onscreenControls];
-    [self.onscreenControlSelector setEnabled:self.streaming ? self.onScreenControlsAvailable : (currentSettings.touchMode == TouchModeRelative)];
+    [self.onscreenControlSelector setEnabled:self.streaming ? self.onScreenControlsAvailable : (initialTouchMode == TouchModeRelative)];
     [self.bitrateSlider setMinimumValue:0];
     [self.bitrateSlider setMaximumValue:(sizeof(bitrateTable) / sizeof(*bitrateTable)) - 1];
     [self.bitrateSlider setValue:[self getSliderValueForBitrate:[self activeBitrate]] animated:YES];
@@ -676,9 +699,17 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
             [customizeButton addTarget:self action:@selector(customizeGamepadLayoutTapped:) forControlEvents:UIControlEventTouchUpInside];
             [row addArrangedSubview:customizeButton];
         }
+        if (!self.streaming && source == self.touchModeSelector) {
+            UILabel *nativeHint = CreateSettingsDetailLabel(NSLocalizedStringFromTable(@"settings.touch.native_hint", @"StreamTarget", nil));
+            nativeHint.accessibilityIdentifier = @"setting-touch-native-hint";
+            [row addArrangedSubview:nativeHint];
+        }
         if (!self.streaming) [row addArrangedSubview:[self effectLabelForControl:source identifier:identifier]];
         [_allSettingRows addObject:row];
         [_rowControls setObject:source forKey:row];
+        if (source == self.touchModeSelector) {
+            [self appendTrackpadPreferenceRows];
+        }
         if (!self.streaming && source == self.bitrateSlider && _remoteBitrateSlider != nil && _remoteBitrateLabel != nil) {
             UIStackView *remoteRow = [[UIStackView alloc] initWithArrangedSubviews:@[_remoteBitrateLabel, _remoteBitrateSlider]];
             remoteRow.axis = UILayoutConstraintAxisVertical;
@@ -710,9 +741,21 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
 
 - (void)refreshVisibleSettingRows {
     if (_settingRows == nil) return;
+    BOOL trackpadModeSelected = ([self selectedTouchMode] == TouchModeRelative);
     NSMutableArray<UIStackView *> *visible = [[NSMutableArray alloc] init];
     for (UIStackView *row in _allSettingRows) {
         UIControl *control = [_rowControls objectForKey:row];
+        if (control == _trackpadThreeFingerSelector ||
+            control == _trackpadScrollDirectionSelector
+#if !TARGET_OS_TV
+            || control == _trackpadPointerSpeedSlider
+#endif
+            ) {
+            if (trackpadModeSelected) {
+                [visible addObject:row];
+            }
+            continue;
+        }
         BOOL video = control == self.resolutionSelector || control == self.framerateSelector || control == self.bitrateSlider;
         if (!self.streaming || control == self.statsOverlaySelector || control == self.touchModeSelector ||
             (control == self.onscreenControlSelector && self.onScreenControlsAvailable) || (video && _manualVideoAvailable)) [visible addObject:row];
@@ -760,7 +803,13 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
                        control == _micModeSelector ||
                        control == _keepBluetoothA2DPSwitch) {
                 [buckets[1] addObject:row];
-            } else if (control == self.touchModeSelector || control == self.onscreenControlSelector ||
+            } else if (control == self.touchModeSelector ||
+                       control == _trackpadThreeFingerSelector ||
+                       control == _trackpadScrollDirectionSelector ||
+#if !TARGET_OS_TV
+                       control == _trackpadPointerSpeedSlider ||
+#endif
+                       control == self.onscreenControlSelector ||
                        control == self.multiControllerSelector || control == self.swapABXYButtonsSelector) {
                 [buckets[2] addObject:row];
             } else {
@@ -986,8 +1035,189 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
     [self saveSettings];
 }
 
+- (BOOL)hidesNativeTouchMode {
+    return self.streaming && !SLTouchModeIsNativeSupportedForHostPlatform(self.hostPlatform);
+}
+
+- (TouchMode)selectedTouchMode {
+    NSInteger index = self.touchModeSelector.selectedSegmentIndex;
+    if (index >= 0 && index < (NSInteger)_touchModeSegmentValues.count) {
+        return (TouchMode)[_touchModeSegmentValues[(NSUInteger)index] integerValue];
+    }
+    return TouchModeRelative;
+}
+
+- (NSInteger)segmentIndexForTouchMode:(TouchMode)mode {
+    NSUInteger index = [_touchModeSegmentValues indexOfObject:@(mode)];
+    return index == NSNotFound ? 0 : (NSInteger)index;
+}
+
+- (void)appendTrackpadPreferenceRows {
+#if !TARGET_OS_TV
+    _trackpadPointerSpeed = SLTrackpadQuantizePointerSpeed(SLTrackpadLoadPointerSpeedPreference(nil));
+
+    _trackpadPointerSpeedLabel = [[UILabel alloc] init];
+    _trackpadPointerSpeedLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    _trackpadPointerSpeedLabel.adjustsFontForContentSizeCategory = YES;
+    _trackpadPointerSpeedLabel.numberOfLines = 0;
+    _trackpadPointerSpeedLabel.textColor = UIColor.labelColor;
+
+    _trackpadPointerSpeedSlider = [[UISlider alloc] init];
+    _trackpadPointerSpeedSlider.minimumValue = (float)kSLTrackpadPointerSpeedMin;
+    _trackpadPointerSpeedSlider.maximumValue = (float)kSLTrackpadPointerSpeedMax;
+    _trackpadPointerSpeedSlider.value = (float)_trackpadPointerSpeed;
+    _trackpadPointerSpeedSlider.continuous = YES;
+    UIColor *pineAccent = SettingsPineAccentColor();
+    _trackpadPointerSpeedSlider.tintColor = pineAccent;
+    _trackpadPointerSpeedSlider.minimumTrackTintColor = pineAccent;
+    _trackpadPointerSpeedSlider.thumbTintColor = nil;
+    _trackpadPointerSpeedSlider.accessibilityIdentifier = @"setting-trackpad-pointer-speed";
+    [_trackpadPointerSpeedSlider addTarget:self
+                                    action:@selector(trackpadPointerSpeedSliderMoved:)
+                          forControlEvents:UIControlEventValueChanged];
+    [_trackpadPointerSpeedSlider addTarget:self
+                                    action:@selector(trackpadPointerSpeedSliderFinished:)
+                          forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside];
+    [self updateTrackpadPointerSpeedText];
+
+    NSMutableArray<UIView *> *pointerSpeedViews = [NSMutableArray arrayWithObjects:_trackpadPointerSpeedLabel, _trackpadPointerSpeedSlider, nil];
+    if (!self.streaming) {
+        UILabel *effect = [[UILabel alloc] init];
+        effect.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+        effect.adjustsFontForContentSizeCategory = YES;
+        effect.numberOfLines = 0;
+        effect.textColor = UIColor.systemGreenColor;
+        effect.text = NSLocalizedStringFromTable(@"settings.effect.live_available", @"StreamTarget", nil);
+        effect.accessibilityIdentifier = @"setting-trackpad-pointer-speed-effect";
+        [pointerSpeedViews addObject:effect];
+    }
+    UIStackView *pointerSpeedRow = [[UIStackView alloc] initWithArrangedSubviews:pointerSpeedViews];
+    pointerSpeedRow.axis = UILayoutConstraintAxisVertical;
+    pointerSpeedRow.spacing = 10;
+    [_allSettingRows addObject:pointerSpeedRow];
+    [_rowControls setObject:_trackpadPointerSpeedSlider forKey:pointerSpeedRow];
+#endif
+
+    NSString *threeFingerTitle = NSLocalizedStringFromTable(@"trackpad.three_finger.title", @"StreamTarget", nil);
+    UILabel *threeFingerLabel = [[UILabel alloc] init];
+    threeFingerLabel.text = threeFingerTitle;
+    threeFingerLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    threeFingerLabel.adjustsFontForContentSizeCategory = YES;
+    threeFingerLabel.numberOfLines = 0;
+    threeFingerLabel.textColor = UIColor.labelColor;
+
+    _trackpadThreeFingerSelector = [[UISegmentedControl alloc] initWithItems:@[
+        NSLocalizedStringFromTable(@"trackpad.follow_host", @"StreamTarget", nil),
+        NSLocalizedStringFromTable(@"trackpad.three_finger.drag", @"StreamTarget", nil),
+        NSLocalizedStringFromTable(@"trackpad.three_finger.system_gestures", @"StreamTarget", nil),
+    ]];
+    _trackpadThreeFingerSelector.selectedSegmentIndex = (NSInteger)SLTrackpadLoadThreeFingerGesturePreference(nil);
+
+    SettingsChoiceView *threeFingerChoice = [[SettingsChoiceView alloc] initWithControl:_trackpadThreeFingerSelector
+                                                                                  label:threeFingerTitle
+                                                                             identifier:@"setting-trackpad-three-finger"];
+    threeFingerChoice.translatesAutoresizingMaskIntoConstraints = NO;
+    [threeFingerChoice addTarget:self action:@selector(refreshSettingsChoices) forControlEvents:UIControlEventValueChanged];
+    [threeFingerChoice addTarget:self action:@selector(settingValueChanged:) forControlEvents:UIControlEventValueChanged];
+    [_settingsChoices addObject:threeFingerChoice];
+
+    NSMutableArray<UIView *> *threeFingerViews = [NSMutableArray arrayWithObjects:threeFingerLabel, threeFingerChoice, nil];
+    if (!self.streaming) {
+        UILabel *effect = [[UILabel alloc] init];
+        effect.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+        effect.adjustsFontForContentSizeCategory = YES;
+        effect.numberOfLines = 0;
+        effect.textColor = UIColor.systemGreenColor;
+        effect.text = NSLocalizedStringFromTable(@"settings.effect.live_available", @"StreamTarget", nil);
+        effect.accessibilityIdentifier = @"setting-trackpad-three-finger-effect";
+        [threeFingerViews addObject:effect];
+    }
+    UIStackView *threeFingerRow = [[UIStackView alloc] initWithArrangedSubviews:threeFingerViews];
+    threeFingerRow.axis = UILayoutConstraintAxisVertical;
+    threeFingerRow.spacing = 10;
+    [_allSettingRows addObject:threeFingerRow];
+    [_rowControls setObject:_trackpadThreeFingerSelector forKey:threeFingerRow];
+
+    NSString *scrollTitle = NSLocalizedStringFromTable(@"trackpad.scroll_direction.title", @"StreamTarget", nil);
+    UILabel *scrollLabel = [[UILabel alloc] init];
+    scrollLabel.text = scrollTitle;
+    scrollLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    scrollLabel.adjustsFontForContentSizeCategory = YES;
+    scrollLabel.numberOfLines = 0;
+    scrollLabel.textColor = UIColor.labelColor;
+
+    _trackpadScrollDirectionSelector = [[UISegmentedControl alloc] initWithItems:@[
+        NSLocalizedStringFromTable(@"trackpad.follow_host", @"StreamTarget", nil),
+        NSLocalizedStringFromTable(@"trackpad.scroll_direction.natural", @"StreamTarget", nil),
+        NSLocalizedStringFromTable(@"trackpad.scroll_direction.traditional", @"StreamTarget", nil),
+    ]];
+    _trackpadScrollDirectionSelector.selectedSegmentIndex = (NSInteger)SLTrackpadLoadScrollDirectionPreference(nil);
+
+    SettingsChoiceView *scrollChoice = [[SettingsChoiceView alloc] initWithControl:_trackpadScrollDirectionSelector
+                                                                             label:scrollTitle
+                                                                        identifier:@"setting-trackpad-scroll-direction"];
+    scrollChoice.translatesAutoresizingMaskIntoConstraints = NO;
+    [scrollChoice addTarget:self action:@selector(refreshSettingsChoices) forControlEvents:UIControlEventValueChanged];
+    [scrollChoice addTarget:self action:@selector(settingValueChanged:) forControlEvents:UIControlEventValueChanged];
+    [_settingsChoices addObject:scrollChoice];
+
+    NSMutableArray<UIView *> *scrollViews = [NSMutableArray arrayWithObjects:scrollLabel, scrollChoice, nil];
+    if (!self.streaming) {
+        UILabel *effect = [[UILabel alloc] init];
+        effect.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+        effect.adjustsFontForContentSizeCategory = YES;
+        effect.numberOfLines = 0;
+        effect.textColor = UIColor.systemGreenColor;
+        effect.text = NSLocalizedStringFromTable(@"settings.effect.live_available", @"StreamTarget", nil);
+        effect.accessibilityIdentifier = @"setting-trackpad-scroll-direction-effect";
+        [scrollViews addObject:effect];
+    }
+    UIStackView *scrollRow = [[UIStackView alloc] initWithArrangedSubviews:scrollViews];
+    scrollRow.axis = UILayoutConstraintAxisVertical;
+    scrollRow.spacing = 10;
+    [_allSettingRows addObject:scrollRow];
+    [_rowControls setObject:_trackpadScrollDirectionSelector forKey:scrollRow];
+}
+
+#if !TARGET_OS_TV
+- (void)updateTrackpadPointerSpeedText {
+    NSString *text = [NSString stringWithFormat:NSLocalizedStringFromTable(@"trackpad.pointer_speed.format", @"StreamTarget", nil),
+                      (double)_trackpadPointerSpeed];
+    _trackpadPointerSpeedLabel.text = text;
+    _trackpadPointerSpeedSlider.accessibilityLabel = text;
+}
+
+- (void)trackpadPointerSpeedSliderMoved:(UISlider *)sender {
+    CGFloat quantized = SLTrackpadQuantizePointerSpeed((CGFloat)sender.value);
+    if (fabs((double)(sender.value - (float)quantized)) > 0.001) {
+        [sender setValue:(float)quantized animated:NO];
+    }
+    BOOL changed = fabs((double)(quantized - _trackpadPointerSpeed)) > 0.001;
+    _trackpadPointerSpeed = quantized;
+    [self updateTrackpadPointerSpeedText];
+    if (changed) {
+        SLTrackpadSavePointerSpeedPreference(_trackpadPointerSpeed, nil);
+        if (self.changeHandler) {
+            self.changeHandler();
+        }
+    }
+}
+
+- (void)trackpadPointerSpeedSliderFinished:(UISlider *)sender {
+    CGFloat quantized = SLTrackpadQuantizePointerSpeed((CGFloat)sender.value);
+    [sender setValue:(float)quantized animated:NO];
+    _trackpadPointerSpeed = quantized;
+    [self updateTrackpadPointerSpeedText];
+    SLTrackpadSavePointerSpeedPreference(_trackpadPointerSpeed, nil);
+    if (self.changeHandler) {
+        self.changeHandler();
+    }
+}
+#endif
+
 - (void) touchModeChanged {
-    self.onScreenControlsAvailable = (self.touchModeSelector.selectedSegmentIndex == TouchModeRelative);
+    _touchModeChangedByUser = YES;
+    self.onScreenControlsAvailable = ([self selectedTouchMode] == TouchModeRelative);
 }
 
 - (void)customizeGamepadLayoutTapped:(UIButton *)sender {
@@ -1937,6 +2167,17 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
 
 - (void) saveSettings {
     if (_editingCustomResolution) return;
+#if !TARGET_OS_TV
+    if (_trackpadPointerSpeedSlider != nil) {
+        SLTrackpadSavePointerSpeedPreference(_trackpadPointerSpeed, nil);
+    }
+#endif
+    if (_trackpadThreeFingerSelector != nil && _trackpadThreeFingerSelector.selectedSegmentIndex >= 0) {
+        SLTrackpadSaveThreeFingerGesturePreference((SLTrackpadThreeFingerGestureMode)_trackpadThreeFingerSelector.selectedSegmentIndex, nil);
+    }
+    if (_trackpadScrollDirectionSelector != nil && _trackpadScrollDirectionSelector.selectedSegmentIndex >= 0) {
+        SLTrackpadSaveScrollDirectionPreference((SLTrackpadScrollDirectionMode)_trackpadScrollDirectionSelector.selectedSegmentIndex, nil);
+    }
     DataManager* dataMan = [[DataManager alloc] init];
     if (self.streaming) {
         if (_activeBitrateDirty) {
@@ -1945,7 +2186,9 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
             [self.bitrateSlider setValue:[self getSliderValueForBitrate:[self activeBitrate]] animated:NO];
             [self updateBitrateText];
         }
-        [dataMan saveTouchMode:(TouchMode)self.touchModeSelector.selectedSegmentIndex];
+        if (_touchModeChangedByUser) {
+            [dataMan saveTouchMode:[self selectedTouchMode]];
+        }
         [dataMan saveLiveControls:self.onScreenControlsAvailable ? @(self.onscreenControlSelector.selectedSegmentIndex) : nil
             statistics:@(self.statsOverlaySelector.selectedSegmentIndex == 1)];
         return;
@@ -1964,7 +2207,7 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
     uint32_t preferredCodec = [self getChosenCodecPreference];
     BOOL btMouseSupport = [self.btMouseSelector selectedSegmentIndex] == 1;
     BOOL useFramePacing = [self.framePacingSelector selectedSegmentIndex] == 1;
-    TouchMode touchMode = (TouchMode)[self.touchModeSelector selectedSegmentIndex];
+    TouchMode touchMode = [self selectedTouchMode];
     BOOL absoluteTouchMode = (touchMode == TouchModeAbsolute);
     BOOL statsOverlay = [self.statsOverlaySelector selectedSegmentIndex] == 1;
     BOOL enableHdr = [self.hdrSelector selectedSegmentIndex] == 1;

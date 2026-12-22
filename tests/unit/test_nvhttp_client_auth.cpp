@@ -12,6 +12,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <optional>
+#include <sstream>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -19,6 +21,8 @@
 // lib includes
 #include <boost/asio/error.hpp>
 #include <boost/asio/ssl/error.hpp>
+#include <boost/property_tree/ptree.hpp>
+#include <boost/property_tree/xml_parser.hpp>
 #include <boost/system/system_error.hpp>
 #include <nlohmann/json.hpp>
 #include <Simple-Web-Server/client_https.hpp>
@@ -29,6 +33,7 @@
 #include <src/nvhttp.h>
 #include <src/platform/common.h>
 #ifdef __APPLE__
+  #include <src/platform/macos/misc.h>
   #include <src/platform/macos/virtual_display.h>
 #endif
 #include <src/rtsp.h>
@@ -570,3 +575,107 @@ TEST_F(ClientAuthorizationTest, ServerInfoExposesHostPlatform) {
 #endif
   EXPECT_NE(body.find(expected_platform), std::string::npos) << body;
 }
+
+TEST_F(ClientAuthorizationTest, ServerInfoExposesTrackpadPreferencesAndPreservesMoonlightXml) {
+  const auto server_credentials = crypto::gen_creds("Sunshine test host", 2048);
+  const auto client_credentials = test_utils::certificates::generate_ca_credentials("Sunshine trackpad prefs client");
+  const auto client_id = nvhttp::test_support::add_client("client", client_credentials.x509, true);
+  ASSERT_FALSE(client_id.empty());
+
+  const auto directory = fs::path {SUNSHINE_TEST_BIN_DIR} / "nvhttp_serverinfo_trackpad_test";
+  std::error_code ec;
+  fs::remove_all(directory, ec);
+  ASSERT_TRUE(fs::create_directories(directory));
+  auto cleanup_directory = util::fail_guard([&directory] {
+    std::error_code remove_error;
+    fs::remove_all(directory, remove_error);
+  });
+
+  const auto write_pem = [&directory](const char *name, const std::string &content) {
+    const auto path = directory / name;
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out << content;
+    return path.string();
+  };
+
+  const auto server_cert = write_pem("server.cert", server_credentials.x509);
+  const auto server_key = write_pem("server.key", server_credentials.pkey);
+  const auto client_cert = write_pem("client.cert", client_credentials.x509);
+  const auto client_key = write_pem("client.key", client_credentials.pkey);
+
+  std::shared_ptr<SimpleWeb::ScopeRunner> handler_scope;
+  auto server = nvhttp::test_support::make_https_server(server_cert, server_key, handler_scope, true);
+  server->config.address = "127.0.0.1";
+  server->config.port = 0;
+
+  std::promise<unsigned short> port_promise;
+  auto port_future = port_promise.get_future();
+  std::thread server_thread([&server, &port_promise] {
+    server->start([&port_promise](unsigned short bound_port) {
+      port_promise.set_value(bound_port);
+    });
+  });
+  auto stop_server = util::fail_guard([&server, &server_thread] {
+    server->stop();
+    if (server_thread.joinable()) {
+      server_thread.join();
+    }
+  });
+
+  const auto port = port_future.get();
+  SimpleWeb::Client<SimpleWeb::HTTPS> client("127.0.0.1:" + std::to_string(port), false, client_cert, client_key);
+  const auto response = client.request("GET", "/serverinfo?uniqueid=0123456789ABCDEF");
+  ASSERT_NE(response, nullptr);
+  const std::string body(std::istreambuf_iterator<char>(response->content), {});
+
+  boost::property_tree::ptree tree;
+  std::istringstream xml_stream(body);
+  ASSERT_NO_THROW(boost::property_tree::read_xml(xml_stream, tree)) << body;
+
+  EXPECT_EQ(tree.get<int>("root.<xmlattr>.status_code"), 200);
+  EXPECT_TRUE(tree.get_optional<std::string>("root.hostname").has_value());
+  EXPECT_TRUE(tree.get_optional<std::string>("root.appversion").has_value());
+  EXPECT_TRUE(tree.get_optional<std::string>("root.GfeVersion").has_value());
+  EXPECT_TRUE(tree.get_optional<std::string>("root.uniqueid").has_value());
+  EXPECT_TRUE(tree.get_optional<int>("root.HttpsPort").has_value());
+  EXPECT_TRUE(tree.get_optional<int>("root.ExternalPort").has_value());
+  EXPECT_EQ(tree.get<int>("root.PairStatus"), 1);
+  EXPECT_TRUE(tree.get_optional<int>("root.currentgame").has_value());
+  EXPECT_TRUE(tree.get_optional<std::string>("root.state").has_value());
+
+  const auto three_finger_drag = tree.get_optional<std::string>("root.HostTrackpadThreeFingerDrag");
+  const auto natural_scroll = tree.get_optional<std::string>("root.HostNaturalScroll");
+  ASSERT_TRUE(three_finger_drag.has_value()) << body;
+  ASSERT_TRUE(natural_scroll.has_value()) << body;
+  EXPECT_TRUE(*three_finger_drag == "0" || *three_finger_drag == "1") << *three_finger_drag;
+  EXPECT_TRUE(*natural_scroll == "0" || *natural_scroll == "1") << *natural_scroll;
+
+#ifdef __APPLE__
+  const auto expected_prefs = platf::macos::read_trackpad_preferences();
+  EXPECT_EQ(*three_finger_drag, expected_prefs.three_finger_drag ? "1" : "0");
+  EXPECT_EQ(*natural_scroll, expected_prefs.natural_scroll ? "1" : "0");
+#else
+  EXPECT_EQ(*three_finger_drag, "0");
+  EXPECT_EQ(*natural_scroll, "0");
+#endif
+}
+
+#ifdef __APPLE__
+TEST(MacosTrackpadPreferencesTest, ResolvesDefaultsAndOverrides) {
+  const auto defaults = platf::macos::resolve_trackpad_preferences(std::nullopt, std::nullopt, std::nullopt);
+  EXPECT_FALSE(defaults.three_finger_drag);
+  EXPECT_TRUE(defaults.natural_scroll);
+
+  const auto builtin_only = platf::macos::resolve_trackpad_preferences(true, std::nullopt, false);
+  EXPECT_TRUE(builtin_only.three_finger_drag);
+  EXPECT_FALSE(builtin_only.natural_scroll);
+
+  const auto bluetooth_only = platf::macos::resolve_trackpad_preferences(false, true, true);
+  EXPECT_TRUE(bluetooth_only.three_finger_drag);
+  EXPECT_TRUE(bluetooth_only.natural_scroll);
+
+  const auto explicitly_disabled = platf::macos::resolve_trackpad_preferences(false, false, false);
+  EXPECT_FALSE(explicitly_disabled.three_finger_drag);
+  EXPECT_FALSE(explicitly_disabled.natural_scroll);
+}
+#endif

@@ -12,6 +12,7 @@
 #import "OnScreenControls.h"
 
 #import "DataManager.h"
+#import "SLTrackpadEngine.h"
 #include "Limelight.h"
 
 @import GameController;
@@ -1065,7 +1066,8 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     // Even if no gamepads are present, we will always count one if OSC is enabled,
     // or it's set to auto and no keyboard or mouse is present. Absolute touch mode
     // disables the OSC.
-    if (level != OnScreenControlsLevelOff && (![ControllerSupport hasKeyboardOrMouse] || level != OnScreenControlsLevelAuto) && settings.touchMode == TouchModeRelative) {
+    TouchMode effectiveTouchMode = (TouchMode)SLEffectiveTouchModeValueForHostPlatform(settings.touchMode, streamConfig.settingsHost.hostPlatform, NULL);
+    if (level != OnScreenControlsLevelOff && (![ControllerSupport hasKeyboardOrMouse] || level != OnScreenControlsLevelAuto) && effectiveTouchMode == TouchModeRelative) {
         mask |= 0x1;
     }
     

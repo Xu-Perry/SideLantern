@@ -34,4 +34,8 @@ public class ConnectionContext {
 
     public String effectiveSideLanternMode;
     public boolean manualVideoEnabled;
+
+    public String hostPlatform;
+    public Boolean hostTrackpadThreeFingerDrag;
+    public Boolean hostNaturalScroll;
 }

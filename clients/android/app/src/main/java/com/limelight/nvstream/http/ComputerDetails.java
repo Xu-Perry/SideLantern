@@ -77,6 +77,8 @@ public class ComputerDetails {
     public String rawAppList;
     public boolean nvidiaServer;
     public String hostPlatform;
+    public Boolean hostTrackpadThreeFingerDrag;
+    public Boolean hostNaturalScroll;
 
     public ComputerDetails() {
         // Use defaults
@@ -149,6 +151,12 @@ public class ComputerDetails {
         this.rawAppList = details.rawAppList;
         if (details.hostPlatform != null && !details.hostPlatform.isEmpty()) {
             this.hostPlatform = details.hostPlatform;
+        }
+        if (details.hostTrackpadThreeFingerDrag != null) {
+            this.hostTrackpadThreeFingerDrag = details.hostTrackpadThreeFingerDrag;
+        }
+        if (details.hostNaturalScroll != null) {
+            this.hostNaturalScroll = details.hostNaturalScroll;
         }
     }
 

@@ -149,6 +149,28 @@
         <item>native</item>
     </string-array>
 
+    <string-array name="trackpad_scroll_direction_names">
+        <item>@string/sl_trackpad_follow_host</item>
+        <item>@string/sl_trackpad_scroll_natural</item>
+        <item>@string/sl_trackpad_scroll_traditional</item>
+    </string-array>
+    <string-array name="trackpad_scroll_direction_values" translatable="false">
+        <item>follow_host</item>
+        <item>natural</item>
+        <item>traditional</item>
+    </string-array>
+
+    <string-array name="trackpad_three_finger_mode_names">
+        <item>@string/sl_trackpad_follow_host</item>
+        <item>@string/sl_trackpad_three_finger_drag</item>
+        <item>@string/sl_trackpad_three_finger_gestures</item>
+    </string-array>
+    <string-array name="trackpad_three_finger_mode_values" translatable="false">
+        <item>follow_host</item>
+        <item>three_finger_drag</item>
+        <item>system_gestures</item>
+    </string-array>
+
     <string-array name="mic_forwarding_mode_names">
         <item>@string/sl_mic_mode_auto</item>
         <item>@string/sl_mic_mode_manual</item>

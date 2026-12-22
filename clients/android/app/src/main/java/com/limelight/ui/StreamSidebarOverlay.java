@@ -25,6 +25,7 @@ import android.widget.Toast;
 import com.limelight.R;
 import com.limelight.binding.input.KeyboardShortcut;
 import com.limelight.binding.input.KeyboardShortcutStore;
+import com.limelight.binding.input.touch.TrackpadPreferences;
 import com.limelight.nvstream.ManualVideoController;
 import com.limelight.nvstream.http.ManualVideoSettings;
 import com.limelight.nvstream.mic.MicProtocol.MicMode;
@@ -59,6 +60,9 @@ public class StreamSidebarOverlay extends FrameLayout {
         default void onBitrateTouchStarted() {}
         void onBitrateCommitted(int bitrateBudgetKbps);
         void onTouchModeChanged(int touchMode);
+        default void onTrackpadPointerSpeedChanged(float pointerSpeed) {}
+        default void onTrackpadScrollDirectionChanged(String scrollDirection) {}
+        default void onTrackpadThreeFingerModeChanged(String threeFingerMode) {}
         void onOnScreenControlsChanged(boolean enabled);
         void onCustomizeGamepadLayout();
         void onStatisticsOverlayChanged(boolean enabled);
@@ -134,6 +138,11 @@ public class StreamSidebarOverlay extends FrameLayout {
     private final SeekBar bitrateSeekBar;
     private final TextView touchModeHeader;
     private final LinearLayout touchModeRow;
+    private final LinearLayout trackpadOptionsGroup;
+    private final TextView trackpadPointerSpeedLabel;
+    private final SeekBar trackpadPointerSpeedSeekBar;
+    private final LinearLayout trackpadScrollRow;
+    private final LinearLayout trackpadThreeFingerRow;
     private final LinearLayout oscGroup;
     private final LinearLayout oscRow;
     private final LinearLayout micGroup;
@@ -152,10 +161,14 @@ public class StreamSidebarOverlay extends FrameLayout {
     private int currentBitrateBudgetKbps = 20000;
     private boolean remoteRoute = false;
     private int touchMode = PreferenceConfiguration.TOUCH_MODE_TRACKPAD;
+    private float trackpadPointerSpeed = TrackpadPreferences.POINTER_SPEED_DEFAULT;
+    private String trackpadScrollDirection = TrackpadPreferences.SCROLL_FOLLOW_HOST;
+    private String trackpadThreeFingerMode = TrackpadPreferences.THREE_FINGER_FOLLOW_HOST;
     private boolean oscEnabled = false;
     private boolean statsEnabled = false;
     private StatusSnapshot micSnapshot = null;
     private boolean updatingSeekBar = false;
+    private boolean updatingTrackpadSpeedSeekBar = false;
     private String lastErrorNoticeKey = null;
     private int navBottomInset = 0;
     private int imeBottomInset = 0;
@@ -505,6 +518,91 @@ public class StreamSidebarOverlay extends FrameLayout {
             touchModeRow.setVisibility(GONE);
         }
 
+        // Trackpad gesture, pointer speed & scroll preferences (Touchpad mode only, hidden on TV)
+        trackpadOptionsGroup = new LinearLayout(context);
+        trackpadOptionsGroup.setOrientation(LinearLayout.VERTICAL);
+        TvFocusHelper.allowChildFocusOverflow(trackpadOptionsGroup);
+
+        trackpadPointerSpeedLabel = makeSectionLabel(formatTrackpadPointerSpeedLabel(trackpadPointerSpeed));
+        trackpadOptionsGroup.addView(trackpadPointerSpeedLabel);
+
+        trackpadPointerSpeedSeekBar = new SeekBar(context);
+        trackpadPointerSpeedSeekBar.setMax(TrackpadPreferences.POINTER_SPEED_SEEKBAR_MAX);
+        trackpadPointerSpeedSeekBar.setProgress(TrackpadPreferences.pointerSpeedPercentToProgress(
+                TrackpadPreferences.pointerSpeedMultiplierToPercent(trackpadPointerSpeed)));
+        trackpadPointerSpeedSeekBar.setProgressTintList(accentTint);
+        trackpadPointerSpeedSeekBar.setThumbTintList(accentTint);
+        trackpadPointerSpeedSeekBar.setPadding(dp(12), dp(8), dp(12), dp(8));
+        TvFocusHelper.applyFocusRing(trackpadPointerSpeedSeekBar, 8f);
+        TvFocusHelper.setFocusKey(trackpadPointerSpeedSeekBar, "sidebar:trackpad:pointer_speed");
+        trackpadPointerSpeedSeekBar.setOnTouchListener((v, event) -> {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                if (v.getParent() != null) {
+                    v.getParent().requestDisallowInterceptTouchEvent(true);
+                }
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                if (v.getParent() != null) {
+                    v.getParent().requestDisallowInterceptTouchEvent(false);
+                }
+            }
+            return false;
+        });
+        trackpadPointerSpeedSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (updatingTrackpadSpeedSeekBar) {
+                    return;
+                }
+                int percent = TrackpadPreferences.pointerSpeedProgressToPercent(progress);
+                float speed = TrackpadPreferences.pointerSpeedPercentToMultiplier(percent);
+                trackpadPointerSpeedLabel.setText(formatTrackpadPointerSpeedLabel(speed));
+                if (fromUser && Math.abs(speed - trackpadPointerSpeed) > 0.001f) {
+                    trackpadPointerSpeed = speed;
+                    if (callbacks != null) {
+                        callbacks.onTrackpadPointerSpeedChanged(speed);
+                    }
+                }
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {}
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                if (seekBar.getParent() != null) {
+                    seekBar.getParent().requestDisallowInterceptTouchEvent(false);
+                }
+                int percent = TrackpadPreferences.pointerSpeedProgressToPercent(seekBar.getProgress());
+                float speed = TrackpadPreferences.pointerSpeedPercentToMultiplier(percent);
+                trackpadPointerSpeed = speed;
+                trackpadPointerSpeedLabel.setText(formatTrackpadPointerSpeedLabel(speed));
+                if (callbacks != null) {
+                    callbacks.onTrackpadPointerSpeedChanged(speed);
+                }
+            }
+        });
+        LinearLayout.LayoutParams speedSeekLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        speedSeekLp.bottomMargin = dp(4);
+        trackpadOptionsGroup.addView(trackpadPointerSpeedSeekBar, speedSeekLp);
+
+        trackpadOptionsGroup.addView(makeSectionLabel(context.getString(R.string.sl_settings_trackpad_scroll_title)));
+        trackpadScrollRow = new LinearLayout(context);
+        trackpadScrollRow.setOrientation(LinearLayout.HORIZONTAL);
+        TvFocusHelper.allowChildFocusOverflow(trackpadScrollRow);
+        trackpadOptionsGroup.addView(trackpadScrollRow);
+
+        trackpadOptionsGroup.addView(makeSectionLabel(context.getString(R.string.sl_settings_trackpad_three_finger_title)));
+        trackpadThreeFingerRow = new LinearLayout(context);
+        trackpadThreeFingerRow.setOrientation(LinearLayout.HORIZONTAL);
+        TvFocusHelper.allowChildFocusOverflow(trackpadThreeFingerRow);
+        trackpadOptionsGroup.addView(trackpadThreeFingerRow);
+        if (isTelevision) {
+            trackpadOptionsGroup.setVisibility(GONE);
+        }
+        settingsBody.addView(trackpadOptionsGroup);
+
         // On-Screen Controls (Touchpad mode only, hidden on TV)
         oscGroup = new LinearLayout(context);
         oscGroup.setOrientation(LinearLayout.VERTICAL);
@@ -669,6 +767,21 @@ public class StreamSidebarOverlay extends FrameLayout {
     public void setHostPlatform(String hostPlatform) {
         this.hostPlatform = hostPlatform;
         shortcutsPanel.setHostPlatform(hostPlatform);
+        rebuildControlToggles();
+    }
+
+    public static int[] getVisibleTouchModes(String hostPlatform) {
+        if (!TrackpadPreferences.isNativeMultiTouchSelectableForHost(hostPlatform)) {
+            return new int[]{
+                    PreferenceConfiguration.TOUCH_MODE_TRACKPAD,
+                    PreferenceConfiguration.TOUCH_MODE_TOUCHSCREEN
+            };
+        }
+        return new int[]{
+                PreferenceConfiguration.TOUCH_MODE_TRACKPAD,
+                PreferenceConfiguration.TOUCH_MODE_TOUCHSCREEN,
+                PreferenceConfiguration.TOUCH_MODE_NATIVE
+        };
     }
 
     public void setRemoteRoute(boolean remoteRoute) {
@@ -699,6 +812,9 @@ public class StreamSidebarOverlay extends FrameLayout {
         bitrateCommitter.cancel();
         if (bitrateSeekBar.getParent() != null) {
             bitrateSeekBar.getParent().requestDisallowInterceptTouchEvent(false);
+        }
+        if (trackpadPointerSpeedSeekBar.getParent() != null) {
+            trackpadPointerSpeedSeekBar.getParent().requestDisallowInterceptTouchEvent(false);
         }
         if (getVisibility() != GONE) {
             setVisibility(GONE);
@@ -991,6 +1107,22 @@ public class StreamSidebarOverlay extends FrameLayout {
         rebuildControlToggles();
     }
 
+    public void updateTrackpadSettings(String scrollDirection, String threeFingerMode) {
+        updateTrackpadSettings(scrollDirection, threeFingerMode, this.trackpadPointerSpeed);
+    }
+
+    public void updateTrackpadSettings(String scrollDirection, String threeFingerMode, float pointerSpeed) {
+        this.trackpadScrollDirection = TrackpadPreferences.normalizeScrollDirection(scrollDirection);
+        this.trackpadThreeFingerMode = TrackpadPreferences.normalizeThreeFingerMode(threeFingerMode);
+        this.trackpadPointerSpeed = TrackpadPreferences.clampPointerSpeed(pointerSpeed);
+        updatingTrackpadSpeedSeekBar = true;
+        trackpadPointerSpeedSeekBar.setProgress(TrackpadPreferences.pointerSpeedPercentToProgress(
+                TrackpadPreferences.pointerSpeedMultiplierToPercent(this.trackpadPointerSpeed)));
+        trackpadPointerSpeedLabel.setText(formatTrackpadPointerSpeedLabel(this.trackpadPointerSpeed));
+        updatingTrackpadSpeedSeekBar = false;
+        rebuildControlToggles();
+    }
+
     public void updateMicState(StatusSnapshot snapshot) {
         this.micSnapshot = snapshot;
         rebuildMicSection();
@@ -1159,22 +1291,30 @@ public class StreamSidebarOverlay extends FrameLayout {
         restoreContainerFocusIfNeeded(fpsRowContainer, prevFocusKey);
     }
 
+    private static int labelResForTouchMode(int modeVal) {
+        if (modeVal == PreferenceConfiguration.TOUCH_MODE_NATIVE) {
+            return R.string.sl_settings_touch_native;
+        }
+        if (modeVal == PreferenceConfiguration.TOUCH_MODE_TOUCHSCREEN) {
+            return R.string.sl_settings_touchscreen;
+        }
+        return R.string.sl_settings_touchpad;
+    }
+
     private void rebuildControlToggles() {
         String prevTouchFocusKey = isOpen() ? TvFocusHelper.captureFocusKey(touchModeRow) : null;
+        String prevScrollFocusKey = isOpen() ? TvFocusHelper.captureFocusKey(trackpadScrollRow) : null;
+        String prevThreeFingerFocusKey = isOpen() ? TvFocusHelper.captureFocusKey(trackpadThreeFingerRow) : null;
         String prevOscFocusKey = isOpen() ? TvFocusHelper.captureFocusKey(oscRow) : null;
         String prevStatsFocusKey = isOpen() ? TvFocusHelper.captureFocusKey(statsRow) : null;
 
-        // Touch mode: Touchpad | Touchscreen | Native Multi-Touch (hidden on TV)
+        // Touch mode: Touchpad | Touchscreen [| Multi-Touch on non-macOS hosts] (hidden on TV)
         touchModeRow.removeAllViews();
-        int[][] modes = new int[][]{
-                {PreferenceConfiguration.TOUCH_MODE_TRACKPAD, R.string.sl_settings_touchpad},
-                {PreferenceConfiguration.TOUCH_MODE_TOUCHSCREEN, R.string.sl_settings_touchscreen},
-                {PreferenceConfiguration.TOUCH_MODE_NATIVE, R.string.sl_settings_touch_native}
-        };
-        for (int i = 0; i < modes.length; i++) {
-            final int modeVal = modes[i][0];
+        int[] visibleModes = getVisibleTouchModes(hostPlatform);
+        for (int i = 0; i < visibleModes.length; i++) {
+            final int modeVal = visibleModes[i];
             TextView chip = makeOptionChip(
-                    getContext().getString(modes[i][1]),
+                    getContext().getString(labelResForTouchMode(modeVal)),
                     touchMode == modeVal,
                     "sidebar:touch:" + modeVal);
             chip.setOnClickListener(v -> {
@@ -1187,6 +1327,66 @@ public class StreamSidebarOverlay extends FrameLayout {
             touchModeRow.addView(chip, lp);
         }
         restoreContainerFocusIfNeeded(touchModeRow, prevTouchFocusKey);
+
+        // Trackpad options (visible ONLY in touchpad mode and never on TV)
+        boolean showTrackpadOptions = !isTelevision && touchMode == PreferenceConfiguration.TOUCH_MODE_TRACKPAD;
+        trackpadOptionsGroup.setVisibility(showTrackpadOptions ? VISIBLE : GONE);
+
+        trackpadScrollRow.removeAllViews();
+        String[] scrollValues = new String[]{
+                TrackpadPreferences.SCROLL_FOLLOW_HOST,
+                TrackpadPreferences.SCROLL_NATURAL,
+                TrackpadPreferences.SCROLL_TRADITIONAL
+        };
+        int[] scrollLabels = new int[]{
+                R.string.sl_trackpad_follow_host,
+                R.string.sl_trackpad_scroll_natural,
+                R.string.sl_trackpad_scroll_traditional
+        };
+        for (int i = 0; i < scrollValues.length; i++) {
+            final String val = scrollValues[i];
+            TextView chip = makeOptionChip(
+                    getContext().getString(scrollLabels[i]),
+                    val.equals(trackpadScrollDirection),
+                    "sidebar:trackpad:scroll:" + val);
+            chip.setOnClickListener(v -> {
+                if (!val.equals(trackpadScrollDirection) && callbacks != null) {
+                    callbacks.onTrackpadScrollDirectionChanged(val);
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = dp(6);
+            trackpadScrollRow.addView(chip, lp);
+        }
+        restoreContainerFocusIfNeeded(trackpadScrollRow, prevScrollFocusKey);
+
+        trackpadThreeFingerRow.removeAllViews();
+        String[] threeFingerValues = new String[]{
+                TrackpadPreferences.THREE_FINGER_FOLLOW_HOST,
+                TrackpadPreferences.THREE_FINGER_DRAG,
+                TrackpadPreferences.THREE_FINGER_SYSTEM_GESTURES
+        };
+        int[] threeFingerLabels = new int[]{
+                R.string.sl_trackpad_follow_host,
+                R.string.sl_trackpad_three_finger_drag,
+                R.string.sl_trackpad_three_finger_gestures
+        };
+        for (int i = 0; i < threeFingerValues.length; i++) {
+            final String val = threeFingerValues[i];
+            TextView chip = makeOptionChip(
+                    getContext().getString(threeFingerLabels[i]),
+                    val.equals(trackpadThreeFingerMode),
+                    "sidebar:trackpad:three_finger:" + val);
+            chip.setOnClickListener(v -> {
+                if (!val.equals(trackpadThreeFingerMode) && callbacks != null) {
+                    callbacks.onTrackpadThreeFingerModeChanged(val);
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = dp(6);
+            trackpadThreeFingerRow.addView(chip, lp);
+        }
+        restoreContainerFocusIfNeeded(trackpadThreeFingerRow, prevThreeFingerFocusKey);
 
         // OSC (visible ONLY in touchpad mode and never on TV)
         oscGroup.setVisibility(!isTelevision && touchMode == PreferenceConfiguration.TOUCH_MODE_TRACKPAD ? VISIBLE : GONE);
@@ -1408,6 +1608,11 @@ public class StreamSidebarOverlay extends FrameLayout {
         TvFocusHelper.applyFocusRing(tv, 8f, selected);
         TvFocusHelper.setFocusKey(tv, focusKey);
         return tv;
+    }
+
+    private String formatTrackpadPointerSpeedLabel(float speed) {
+        float clamped = TrackpadPreferences.clampPointerSpeed(speed);
+        return getContext().getString(R.string.sl_settings_trackpad_pointer_speed_format, clamped);
     }
 
     private String formatBitrateLabel(int kbps) {

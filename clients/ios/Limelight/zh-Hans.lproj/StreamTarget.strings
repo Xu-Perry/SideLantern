@@ -168,3 +168,13 @@
 "mic.status.permission_denied" = "缺少麦克风权限，请在系统设置中允许访问。";
 "mic.status.capture_failed" = "本机麦克风采集启动失败。";
 "mic.toast.first_auto" = "主机应用正在请求麦克风，已开始语音转发";
+"touch.macos_native_fallback_toast" = "macOS 主机不支持原生多点触控，已自动切换为触控板模式";
+"settings.touch.native_hint" = "原生多点触控适用于 Windows 主机，连接 macOS 时会自动切换为触控板模式。";
+"trackpad.follow_host" = "跟随主机";
+"trackpad.three_finger.title" = "三指手势";
+"trackpad.three_finger.drag" = "三指拖移";
+"trackpad.three_finger.system_gestures" = "系统手势";
+"trackpad.scroll_direction.title" = "滚动方向";
+"trackpad.scroll_direction.natural" = "自然";
+"trackpad.scroll_direction.traditional" = "传统";
+"trackpad.pointer_speed.format" = "指针速度 · %.1fx";

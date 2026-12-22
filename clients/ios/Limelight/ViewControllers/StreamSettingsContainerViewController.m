@@ -532,6 +532,7 @@ static void SetPanelFramePreservingTransform(UIView *panel, CGRect frame) {
 
     _settings = [_settingsStoryboard instantiateViewControllerWithIdentifier:@"settingsFrame"];
     _settings.streaming = YES;
+    _settings.hostPlatform = _host.hostPlatform;
     _settings.remoteRoute = self.remoteRoute;
     _settings.onScreenControlsAvailable = self.onScreenControlsAvailable;
     _settings.clipboardSyncEnabled = self.clipboardSyncEnabled;

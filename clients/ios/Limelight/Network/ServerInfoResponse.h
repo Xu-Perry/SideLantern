@@ -21,11 +21,15 @@
 
 // Sunshine extension
 #define TAG_EXTERNAL_PORT @"ExternalPort"
+#define TAG_HOST_PLATFORM @"HostPlatform"
+#define TAG_HOST_TRACKPAD_THREE_FINGER_DRAG @"HostTrackpadThreeFingerDrag"
+#define TAG_HOST_NATURAL_SCROLL @"HostNaturalScroll"
 
 @interface ServerInfoResponse : HttpResponse <Response>
 
 - (void) populateWithData:(NSData *)data;
 - (void) populateHost:(TemporaryHost*)host;
+- (void) populateHostPlatformAndTrackpadPreferences:(TemporaryHost*)host;
 
 @end
 
