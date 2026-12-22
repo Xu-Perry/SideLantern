@@ -176,6 +176,18 @@ public class NvConnection {
         return ownsBridge.get();
     }
 
+    public String getHostPlatform() {
+        return context.hostPlatform;
+    }
+
+    public Boolean getHostTrackpadThreeFingerDrag() {
+        return context.hostTrackpadThreeFingerDrag;
+    }
+
+    public Boolean getHostNaturalScroll() {
+        return context.hostNaturalScroll;
+    }
+
     public boolean isManualVideoEnabled() {
         return context.manualVideoEnabled;
     }
@@ -442,6 +454,9 @@ public class NvConnection {
 
         ComputerDetails details = h.getComputerDetails(serverInfo);
         context.isNvidiaServerSoftware = details.nvidiaServer;
+        context.hostPlatform = details.hostPlatform;
+        context.hostTrackpadThreeFingerDrag = details.hostTrackpadThreeFingerDrag;
+        context.hostNaturalScroll = details.hostNaturalScroll;
         if (context.httpsPort == 0 && details.httpsPort != 0) {
             context.httpsPort = details.httpsPort;
         }

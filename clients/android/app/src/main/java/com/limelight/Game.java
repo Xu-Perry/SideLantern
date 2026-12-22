@@ -13,6 +13,8 @@ import com.limelight.binding.input.capture.InputCaptureManager;
 import com.limelight.binding.input.capture.InputCaptureProvider;
 import com.limelight.binding.input.touch.AbsoluteTouchContext;
 import com.limelight.binding.input.touch.RelativeTouchContext;
+import com.limelight.binding.input.touch.TrackpadGestureEngine;
+import com.limelight.binding.input.touch.TrackpadPreferences;
 import com.limelight.binding.input.driver.UsbDriverService;
 import com.limelight.binding.input.evdev.EvdevListener;
 import com.limelight.binding.input.touch.TouchContext;
@@ -100,6 +102,7 @@ import android.os.SystemClock;
 import android.util.Rational;
 import android.view.Display;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
@@ -236,6 +239,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public static final String EXTRA_SIDELANTERN_MODE = "SideLanternMode";
     public static final String EXTRA_RESUME_ANY_SESSION = "ResumeAnySession";
     public static final String EXTRA_HOST_PLATFORM = "HostPlatform";
+    public static final String EXTRA_HOST_TRACKPAD_THREE_FINGER_DRAG = "HostTrackpadThreeFingerDrag";
+    public static final String EXTRA_HOST_NATURAL_SCROLL = "HostNaturalScroll";
     public static final String EXTRA_IS_REMOTE_ROUTE = "IsRemoteRoute";
 
     // SideLantern connection metadata & live controls
@@ -244,6 +249,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private int hostHttpsPort = 0;
     private String hostUniqueId;
     private String hostPlatform;
+    private Boolean hostTrackpadThreeFingerDrag;
+    private Boolean hostNaturalScroll;
     private String hostPcUuid;
     private String hostSideLanternMode = StreamModesResponse.MODE_PRIMARY;
     private boolean hostResumeAnySession = false;
@@ -327,7 +334,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private final Set<Integer> activeNativeTouchPointers = new HashSet<>();
     private final StreamTouchGestureStateMachine touchGestureStateMachine = new StreamTouchGestureStateMachine();
     private final float[] twoFingerPanDelta = new float[2];
-    private boolean nativeTouchFallbackToAbsolute = false;
+    private boolean nativeTouchFallbackToTrackpad = false;
+    private boolean macOsNativeTouchFallbackToastShown = false;
+    private TrackpadGestureEngine trackpadGestureEngine;
+    private final TrackpadGestureEngine.Pointer[] trackpadPointerBuffer = new TrackpadGestureEngine.Pointer[10];
     private ScaleGestureDetector scaleGestureDetector;
     private float pinchTouchSlopPx = 16f;
     private float streamZoomScale = 1.0f;
@@ -603,10 +613,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
         inputManager.registerInputDeviceListener(keyboardTranslator, null);
 
-        // Initialize touch contexts
+        // Initialize touch contexts & trackpad gesture engine
+        initTrackpadGestureEngine();
         rebuildTouchContexts();
 
-        if (prefConfig.onscreenController && prefConfig.touchscreenTrackpad) {
+        if (prefConfig.onscreenController && isEffectiveTrackpadMode()) {
             // create virtual onscreen controller (touchpad mode only)
             virtualController = new VirtualController(controllerHandler,
                     (FrameLayout)streamView.getParent(),
@@ -616,6 +627,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
 
         setupSideLanternOverlays();
+        maybeNotifyMacOsNativeTouchFallback();
 
         if (prefConfig.usbDriver) {
             // Start the USB driver
@@ -675,6 +687,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         resetLocalGestureState();
         resetStreamZoom();
+        if (trackpadGestureEngine != null) {
+            trackpadGestureEngine.cancel();
+            syncTrackpadEngineConfig(false);
+        }
 
         if (virtualController != null) {
             // Refresh layout of OSC for possible new screen size / orientation
@@ -730,7 +746,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                 // Restore overlays to previous state when leaving PiP
 
-                if (virtualController != null && prefConfig.onscreenController && prefConfig.touchscreenTrackpad) {
+                if (virtualController != null && prefConfig.onscreenController && isEffectiveTrackpadMode()) {
                     virtualController.show();
                 }
                 if (settingsButton != null
@@ -1258,11 +1274,23 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (!applyIntentTargetMetadata(intent)) {
             return;
         }
+        nativeTouchFallbackToTrackpad = false;
+        macOsNativeTouchFallbackToastShown = false;
         relayBitrateSession.initSessionBitrate(NetHelper.selectBitrateKbps(
                 isRemoteRoute, prefConfig.bitrate, prefConfig.remoteBitrate));
+        rebuildTouchContexts();
+        syncTrackpadEngineConfig(false);
         if (sidebarOverlay != null) {
             sidebarOverlay.setHostPlatform(hostPlatform);
+            sidebarOverlay.updateControlState(
+                    getEffectiveTouchMode(),
+                    prefConfig.onscreenController,
+                    prefConfig.enablePerfOverlay);
+            sidebarOverlay.updateTrackpadSettings(
+                    prefConfig.trackpadScrollDirection,
+                    prefConfig.trackpadThreeFingerMode);
         }
+        maybeNotifyMacOsNativeTouchFallback();
         updatePipAutoEnter();
 
         StreamBackgroundStateMachine.Action action = backgroundStateMachine.onSwitchTarget();
@@ -1297,6 +1325,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         mainHandler.removeCallbacks(graceTimeoutRunnable);
         endOverlayBackgroundGrace(false);
         backgroundStateMachine.onUserExit();
+
+        if (trackpadGestureEngine != null) {
+            trackpadGestureEngine.cancel();
+        }
 
         if (conn != null && (connecting || connected)) {
             stopConnection();
@@ -1365,6 +1397,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     @Override
     protected void onPause() {
         isForegroundResumed = false;
+        if (trackpadGestureEngine != null) {
+            trackpadGestureEngine.cancel();
+        }
         if (micForwarder != null) {
             micForwarder.setForegroundActive(false);
         }
@@ -2427,11 +2462,26 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (trySendTouchEvent(view, event)) {
             return true;
         }
-        // Host does not support native touch (LI_ERR_UNSUPPORTED) -> fall back gracefully
+        // Host does not support native touch (LI_ERR_UNSUPPORTED) -> fall back to Trackpad for this session
+        // without overwriting the user's saved global touch mode preference.
         activeNativeTouchPointers.clear();
-        if (!nativeTouchFallbackToAbsolute) {
-            nativeTouchFallbackToAbsolute = true;
-            Toast.makeText(this, R.string.sl_touch_native_unsupported, Toast.LENGTH_LONG).show();
+        if (!nativeTouchFallbackToTrackpad) {
+            nativeTouchFallbackToTrackpad = true;
+            rebuildTouchContexts();
+            syncTrackpadEngineConfig(false);
+            if (prefConfig.onscreenController) {
+                ensureVirtualControllerVisible();
+            }
+            if (sidebarOverlay != null) {
+                sidebarOverlay.updateControlState(
+                        getEffectiveTouchMode(),
+                        prefConfig.onscreenController,
+                        prefConfig.enablePerfOverlay);
+            }
+            int msgRes = KeyboardShortcut.isMacOsHost(hostPlatform)
+                    ? R.string.sl_touch_native_macos_fallback
+                    : R.string.sl_touch_native_unsupported;
+            Toast.makeText(this, msgRes, Toast.LENGTH_LONG).show();
         }
         return false;
     }
@@ -2705,9 +2755,23 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         && isEventPointInOscZone(view, event, actionIndex);
                 boolean isCanceledFlag = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
                         && (event.getFlags() & MotionEvent.FLAG_CANCELED) != 0;
-                boolean nativeTouchMode = prefConfig.touchMode == PreferenceConfiguration.TOUCH_MODE_NATIVE
-                        && !nativeTouchFallbackToAbsolute;
+                boolean nativeTouchMode = isEffectiveNativeTouchMode();
+                boolean trackpadMode = isEffectiveTrackpadMode();
                 int unswallowedPointerCount = countUnswallowedPointers(event);
+
+                if (trackpadMode) {
+                    if (masked == MotionEvent.ACTION_CANCEL) {
+                        touchGestureStateMachine.resetAll();
+                        cancelAllTouches();
+                        return true;
+                    }
+                    if (touchGestureStateMachine.handleOscSwallowOnly(
+                            masked, actionPointerId, isActionPointerInOscZone, unswallowedPointerCount)) {
+                        return true;
+                    }
+                    handleTrackpadTouchEvent(event, masked, actionPointerId, isCanceledFlag, oscHasActiveTouches);
+                    return true;
+                }
 
                 StreamTouchGestureStateMachine.StepResult step = touchGestureStateMachine.onFingerEvent(
                         masked,
@@ -2717,7 +2781,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         isCanceledFlag,
                         isActionPointerInOscZone,
                         oscHasActiveTouches,
-                        !prefConfig.touchscreenTrackpad,
+                        isEffectiveTouchscreenMode(),
                         nativeTouchMode,
                         unswallowedPointerCount,
                         THREE_FINGER_TAP_THRESHOLD);
@@ -2735,20 +2799,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     if (handleNativeMultiTouchEvent(view, event)) {
                         return true;
                     }
-                    // Host rejected native touch -> continue with absolute fallback
-                    step = touchGestureStateMachine.continueAfterNativeTouchFallback(
-                            masked,
-                            event.getPointerCount(),
-                            event.getEventTime(),
-                            isCanceledFlag,
-                            oscHasActiveTouches,
-                            !prefConfig.touchscreenTrackpad,
-                            countUnswallowedPointers(event),
-                            THREE_FINGER_TAP_THRESHOLD,
-                            false);
-                    if (step.shouldCancelScaleDetector) {
-                        cancelScaleGestureDetector(null);
-                    }
+                    // Host rejected native touch -> auto-fell-back to Trackpad for this session
+                    handleTrackpadTouchEvent(event, masked, actionPointerId, isCanceledFlag, oscHasActiveTouches);
+                    return true;
                 }
 
                 if (step.shouldCancelTouches) {
@@ -3300,8 +3353,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 connecting = false;
                 updatePipAutoEnter();
 
+                refreshHostMetadataFromConnection();
+
                 if (virtualController != null && prefConfig.onscreenController
-                        && prefConfig.touchscreenTrackpad && !isHidingOverlays) {
+                        && isEffectiveTrackpadMode() && !isHidingOverlays) {
                     virtualController.show();
                     bringSideLanternOverlaysToFront();
                 }
@@ -3931,9 +3986,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         sidebarOverlay.setHostPlatform(hostPlatform);
         sidebarOverlay.setRemoteRoute(isRemoteRoute);
         sidebarOverlay.updateControlState(
-                prefConfig.touchMode,
+                getEffectiveTouchMode(),
                 prefConfig.onscreenController,
                 prefConfig.enablePerfOverlay);
+        sidebarOverlay.updateTrackpadSettings(
+                prefConfig.trackpadScrollDirection,
+                prefConfig.trackpadThreeFingerMode);
         sidebarOverlay.setCallbacks(new StreamSidebarOverlay.Callbacks() {
             @Override
             public void onDismissed() {
@@ -4015,6 +4073,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             @Override
             public void onTouchModeChanged(int touchMode) {
                 applyTouchMode(touchMode);
+            }
+
+            @Override
+            public void onTrackpadScrollDirectionChanged(String scrollDirection) {
+                applyTrackpadScrollDirection(scrollDirection);
+            }
+
+            @Override
+            public void onTrackpadThreeFingerModeChanged(String threeFingerMode) {
+                applyTrackpadThreeFingerMode(threeFingerMode);
             }
 
             @Override
@@ -4197,6 +4265,308 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         rootOverlayContainer.post(this::updateSettingsButtonBounds);
     }
 
+    private int getEffectiveTouchMode() {
+        return TrackpadPreferences.resolveEffectiveTouchMode(
+                prefConfig != null ? prefConfig.touchMode : PreferenceConfiguration.TOUCH_MODE_TRACKPAD,
+                hostPlatform,
+                nativeTouchFallbackToTrackpad);
+    }
+
+    private boolean isEffectiveTrackpadMode() {
+        return getEffectiveTouchMode() == PreferenceConfiguration.TOUCH_MODE_TRACKPAD;
+    }
+
+    private boolean isEffectiveNativeTouchMode() {
+        return getEffectiveTouchMode() == PreferenceConfiguration.TOUCH_MODE_NATIVE;
+    }
+
+    private boolean isEffectiveTouchscreenMode() {
+        return getEffectiveTouchMode() == PreferenceConfiguration.TOUCH_MODE_TOUCHSCREEN;
+    }
+
+    private void maybeNotifyMacOsNativeTouchFallback() {
+        if (!macOsNativeTouchFallbackToastShown
+                && prefConfig != null
+                && prefConfig.touchMode == PreferenceConfiguration.TOUCH_MODE_NATIVE
+                && KeyboardShortcut.isMacOsHost(hostPlatform)) {
+            macOsNativeTouchFallbackToastShown = true;
+            Toast.makeText(this, R.string.sl_touch_native_macos_fallback, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void refreshHostMetadataFromConnection() {
+        if (conn == null) {
+            return;
+        }
+        int prevEffectiveMode = getEffectiveTouchMode();
+        boolean changed = false;
+
+        String connPlatform = conn.getHostPlatform();
+        if (connPlatform != null && !connPlatform.isEmpty() && !connPlatform.equals(hostPlatform)) {
+            hostPlatform = connPlatform;
+            changed = true;
+        }
+        Boolean connThreeFingerDrag = conn.getHostTrackpadThreeFingerDrag();
+        if (connThreeFingerDrag != null && !connThreeFingerDrag.equals(hostTrackpadThreeFingerDrag)) {
+            hostTrackpadThreeFingerDrag = connThreeFingerDrag;
+            changed = true;
+        }
+        Boolean connNaturalScroll = conn.getHostNaturalScroll();
+        if (connNaturalScroll != null && !connNaturalScroll.equals(hostNaturalScroll)) {
+            hostNaturalScroll = connNaturalScroll;
+            changed = true;
+        }
+
+        if (changed) {
+            syncTrackpadEngineConfig(false);
+            if (getEffectiveTouchMode() != prevEffectiveMode) {
+                cancelAllTouches();
+                rebuildTouchContexts();
+                if (isEffectiveTrackpadMode() && prefConfig.onscreenController) {
+                    ensureVirtualControllerVisible();
+                }
+            }
+            if (sidebarOverlay != null) {
+                sidebarOverlay.setHostPlatform(hostPlatform);
+                sidebarOverlay.updateControlState(
+                        getEffectiveTouchMode(),
+                        prefConfig.onscreenController,
+                        prefConfig.enablePerfOverlay);
+                sidebarOverlay.updateTrackpadSettings(
+                        prefConfig.trackpadScrollDirection,
+                        prefConfig.trackpadThreeFingerMode);
+            }
+            maybeNotifyMacOsNativeTouchFallback();
+        }
+    }
+
+    private void initTrackpadGestureEngine() {
+        for (int i = 0; i < trackpadPointerBuffer.length; i++) {
+            if (trackpadPointerBuffer[i] == null) {
+                trackpadPointerBuffer[i] = new TrackpadGestureEngine.Pointer();
+            }
+        }
+        TrackpadGestureEngine.Sink sink = new TrackpadGestureEngine.Sink() {
+            @Override
+            public void sendMouseMove(short deltaX, short deltaY) {
+                if (conn != null) {
+                    conn.sendMouseMove(deltaX, deltaY);
+                }
+            }
+
+            @Override
+            public void sendMouseMoveAsPosition(short deltaX, short deltaY, short refWidth, short refHeight) {
+                if (conn != null) {
+                    conn.sendMouseMoveAsMousePosition(deltaX, deltaY, refWidth, refHeight);
+                }
+            }
+
+            @Override
+            public void sendMouseButtonDown(byte button) {
+                if (conn != null) {
+                    conn.sendMouseButtonDown(button);
+                }
+            }
+
+            @Override
+            public void sendMouseButtonUp(byte button) {
+                if (conn != null) {
+                    conn.sendMouseButtonUp(button);
+                }
+            }
+
+            @Override
+            public void sendMouseHighResScroll(short amount) {
+                if (conn != null) {
+                    conn.sendMouseHighResScroll(amount);
+                }
+            }
+
+            @Override
+            public void sendMouseHighResHScroll(short amount) {
+                if (conn != null) {
+                    conn.sendMouseHighResHScroll(amount);
+                }
+            }
+
+            @Override
+            public void sendKeyboardInput(short keyCode, byte keyDirection, byte modifiers, byte flags) {
+                if (conn != null) {
+                    conn.sendKeyboardInput(keyCode, keyDirection, modifiers, flags);
+                }
+            }
+
+            @Override
+            public void performHapticFeedback(TrackpadGestureEngine.HapticType type) {
+                if (streamView == null || type == null) {
+                    return;
+                }
+                int feedback = (type == TrackpadGestureEngine.HapticType.DRAG_START)
+                        ? HapticFeedbackConstants.LONG_PRESS
+                        : HapticFeedbackConstants.CLOCK_TICK;
+                streamView.performHapticFeedback(feedback);
+            }
+        };
+        TrackpadGestureEngine.Scheduler scheduler = new TrackpadGestureEngine.Scheduler() {
+            @Override
+            public void schedule(Runnable task, long delayMs) {
+                mainHandler.removeCallbacks(task);
+                mainHandler.postDelayed(task, delayMs);
+            }
+
+            @Override
+            public void cancel(Runnable task) {
+                mainHandler.removeCallbacks(task);
+            }
+        };
+        trackpadGestureEngine = new TrackpadGestureEngine(sink, scheduler, buildTrackpadConfig(false));
+    }
+
+    private TrackpadGestureEngine.Config buildTrackpadConfig(boolean suppressMultiTouch) {
+        TrackpadGestureEngine.Config cfg = new TrackpadGestureEngine.Config();
+        cfg.density = getResources().getDisplayMetrics().density;
+        int vw = streamView != null ? streamView.getWidth() : 0;
+        int vh = streamView != null ? streamView.getHeight() : 0;
+        if (vw <= 0 || vh <= 0) {
+            vw = getResources().getDisplayMetrics().widthPixels;
+            vh = getResources().getDisplayMetrics().heightPixels;
+        }
+        cfg.viewWidth = vw;
+        cfg.viewHeight = vh;
+        cfg.referenceWidth = REFERENCE_HORIZ_RES;
+        cfg.referenceHeight = REFERENCE_VERT_RES;
+        cfg.absoluteMouseMode = prefConfig != null && prefConfig.absoluteMouseMode;
+        cfg.macOsHost = KeyboardShortcut.isMacOsHost(hostPlatform);
+        cfg.naturalScroll = TrackpadPreferences.resolveNaturalScroll(
+                prefConfig != null ? prefConfig.trackpadScrollDirection : TrackpadPreferences.SCROLL_FOLLOW_HOST,
+                hostPlatform,
+                hostNaturalScroll);
+        cfg.threeFingerDrag = TrackpadPreferences.resolveThreeFingerDrag(
+                prefConfig != null ? prefConfig.trackpadThreeFingerMode : TrackpadPreferences.THREE_FINGER_FOLLOW_HOST,
+                hostPlatform,
+                hostTrackpadThreeFingerDrag);
+        cfg.suppressMultiTouch = suppressMultiTouch;
+        return cfg;
+    }
+
+    private void syncTrackpadEngineConfig(boolean suppressMultiTouch) {
+        if (trackpadGestureEngine != null) {
+            trackpadGestureEngine.updateConfig(buildTrackpadConfig(suppressMultiTouch));
+        }
+    }
+
+    private void handleTrackpadTouchEvent(MotionEvent event,
+                                          int masked,
+                                          int actionPointerId,
+                                          boolean isCanceledFlag,
+                                          boolean oscHasActiveTouches) {
+        if (trackpadGestureEngine == null) {
+            initTrackpadGestureEngine();
+        }
+        if (masked == MotionEvent.ACTION_CANCEL
+                || (isCanceledFlag && (masked == MotionEvent.ACTION_UP || masked == MotionEvent.ACTION_POINTER_UP))) {
+            trackpadGestureEngine.cancel();
+            return;
+        }
+
+        boolean suppressMultiTouch = StreamGestureGuard.shouldSuppressMultiTouchGestures(
+                oscHasActiveTouches, touchGestureStateMachine.hasSwallowedPointers());
+        syncTrackpadEngineConfig(suppressMultiTouch);
+
+        // Replay historical samples on MOVE for smooth velocity estimation and sub-pixel tracking
+        if (masked == MotionEvent.ACTION_MOVE) {
+            int historySize = event.getHistorySize();
+            for (int h = 0; h < historySize; h++) {
+                int count = collectUnswallowedTrackpadPointers(event, h);
+                if (count > 0) {
+                    trackpadGestureEngine.onTouchEvent(
+                            TrackpadGestureEngine.Action.MOVE,
+                            actionPointerId,
+                            trackpadPointerBuffer,
+                            count,
+                            event.getHistoricalEventTime(h));
+                }
+            }
+        }
+
+        int count = collectUnswallowedTrackpadPointers(event, -1);
+        TrackpadGestureEngine.Action engineAction;
+        switch (masked) {
+            case MotionEvent.ACTION_DOWN:
+                engineAction = TrackpadGestureEngine.Action.DOWN;
+                break;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                engineAction = (count <= 1)
+                        ? TrackpadGestureEngine.Action.DOWN
+                        : TrackpadGestureEngine.Action.POINTER_DOWN;
+                break;
+            case MotionEvent.ACTION_MOVE:
+                engineAction = TrackpadGestureEngine.Action.MOVE;
+                break;
+            case MotionEvent.ACTION_POINTER_UP: {
+                int remaining = 0;
+                for (int i = 0; i < count; i++) {
+                    if (trackpadPointerBuffer[i].id != actionPointerId) {
+                        remaining++;
+                    }
+                }
+                engineAction = (remaining == 0)
+                        ? TrackpadGestureEngine.Action.UP
+                        : TrackpadGestureEngine.Action.POINTER_UP;
+                break;
+            }
+            case MotionEvent.ACTION_UP:
+                engineAction = TrackpadGestureEngine.Action.UP;
+                break;
+            default:
+                return;
+        }
+
+        trackpadGestureEngine.onTouchEvent(
+                engineAction,
+                actionPointerId,
+                trackpadPointerBuffer,
+                count,
+                event.getEventTime());
+    }
+
+    private int collectUnswallowedTrackpadPointers(MotionEvent event, int historyIndex) {
+        int total = event.getPointerCount();
+        int out = 0;
+        for (int i = 0; i < total && out < trackpadPointerBuffer.length; i++) {
+            int pid = event.getPointerId(i);
+            if (touchGestureStateMachine.isPointerSwallowed(pid)) {
+                continue;
+            }
+            float x = historyIndex >= 0 ? event.getHistoricalX(i, historyIndex) : event.getX(i);
+            float y = historyIndex >= 0 ? event.getHistoricalY(i, historyIndex) : event.getY(i);
+            trackpadPointerBuffer[out++].set(pid, x, y);
+        }
+        return out;
+    }
+
+    private void applyTrackpadScrollDirection(String scrollDirection) {
+        prefConfig.trackpadScrollDirection = TrackpadPreferences.normalizeScrollDirection(scrollDirection);
+        PreferenceConfiguration.saveTrackpadPreferences(this, prefConfig.trackpadScrollDirection, null);
+        syncTrackpadEngineConfig(false);
+        if (sidebarOverlay != null) {
+            sidebarOverlay.updateTrackpadSettings(
+                    prefConfig.trackpadScrollDirection,
+                    prefConfig.trackpadThreeFingerMode);
+        }
+    }
+
+    private void applyTrackpadThreeFingerMode(String threeFingerMode) {
+        prefConfig.trackpadThreeFingerMode = TrackpadPreferences.normalizeThreeFingerMode(threeFingerMode);
+        PreferenceConfiguration.saveTrackpadPreferences(this, null, prefConfig.trackpadThreeFingerMode);
+        syncTrackpadEngineConfig(false);
+        if (sidebarOverlay != null) {
+            sidebarOverlay.updateTrackpadSettings(
+                    prefConfig.trackpadScrollDirection,
+                    prefConfig.trackpadThreeFingerMode);
+        }
+    }
+
     private void rebuildTouchContexts() {
         if (conn == null) {
             for (int i = 0; i < touchContextMap.length; i++) {
@@ -4205,7 +4575,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             return;
         }
         for (int i = 0; i < touchContextMap.length; i++) {
-            if (!prefConfig.touchscreenTrackpad) {
+            if (!isEffectiveTrackpadMode()) {
                 touchContextMap[i] = new AbsoluteTouchContext(conn, i, streamView);
             } else {
                 touchContextMap[i] = new RelativeTouchContext(conn, i,
@@ -4217,6 +4587,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private void cancelAllTouches() {
         touchGestureStateMachine.clearTouchSlots();
+        if (trackpadGestureEngine != null) {
+            trackpadGestureEngine.cancel();
+        }
         for (TouchContext ctx : touchContextMap) {
             if (ctx != null) {
                 ctx.cancelTouch();
@@ -4233,13 +4606,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void applyTouchMode(int touchMode) {
-        if (prefConfig.touchMode == touchMode) {
+        if (getEffectiveTouchMode() == touchMode && !nativeTouchFallbackToTrackpad) {
             return;
         }
         boolean trackpadMode = (touchMode == PreferenceConfiguration.TOUCH_MODE_TRACKPAD);
         prefConfig.touchMode = touchMode;
         prefConfig.touchscreenTrackpad = trackpadMode;
-        nativeTouchFallbackToAbsolute = false;
+        nativeTouchFallbackToTrackpad = false;
 
         // Cancel active gestures (both emulated and native touch) & block new touches until all fingers lift
         cancelAllTouches();
@@ -4253,9 +4626,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // Rebuild touch contexts live without reconnecting or rebuilding decoder
         rebuildTouchContexts();
+        syncTrackpadEngineConfig(false);
 
         // Toggle OSC availability (only available in touchpad mode)
-        if (!trackpadMode) {
+        if (!isEffectiveTrackpadMode()) {
             if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
                 gamepadLayoutEditorOverlay.cancelAndClose();
             }
@@ -4269,7 +4643,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         PreferenceConfiguration.saveLiveStreamControls(this, touchMode, null, null);
         if (sidebarOverlay != null) {
             sidebarOverlay.updateControlState(
-                    prefConfig.touchMode,
+                    getEffectiveTouchMode(),
                     prefConfig.onscreenController,
                     prefConfig.enablePerfOverlay);
         }
@@ -4279,14 +4653,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         prefConfig.onscreenController = enabled;
         PreferenceConfiguration.saveLiveStreamControls(this, null, enabled, null);
         resetLocalGestureState();
-        if (enabled && prefConfig.touchscreenTrackpad) {
+        if (enabled && isEffectiveTrackpadMode()) {
             ensureVirtualControllerVisible();
         } else if (virtualController != null) {
             virtualController.hide();
         }
         if (sidebarOverlay != null) {
             sidebarOverlay.updateControlState(
-                    prefConfig.touchMode,
+                    getEffectiveTouchMode(),
                     prefConfig.onscreenController,
                     prefConfig.enablePerfOverlay);
         }
@@ -4323,9 +4697,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 controllerHandler.clearInputState();
             }
             sidebarOverlay.updateControlState(
-                    prefConfig.touchMode,
+                    getEffectiveTouchMode(),
                     prefConfig.onscreenController,
                     prefConfig.enablePerfOverlay);
+            sidebarOverlay.updateTrackpadSettings(
+                    prefConfig.trackpadScrollDirection,
+                    prefConfig.trackpadThreeFingerMode);
             if (streamView != null) {
                 streamView.setFocusable(false);
                 streamView.setFocusableInTouchMode(false);
@@ -4347,7 +4724,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void openGamepadLayoutEditor() {
-        if (!prefConfig.touchscreenTrackpad) {
+        if (!isEffectiveTrackpadMode()) {
             return;
         }
         if (sidebarOverlay != null && sidebarOverlay.isOpen()) {
@@ -4419,8 +4796,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
             return true;
         }
-        if (prefConfig.touchscreenTrackpad
-                || (prefConfig.touchMode == PreferenceConfiguration.TOUCH_MODE_NATIVE && !nativeTouchFallbackToAbsolute)) {
+        if (!isEffectiveTouchscreenMode()) {
             return true;
         }
         boolean oscActiveTouches = virtualController != null
@@ -4483,7 +4859,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         if (sidebarOverlay != null) {
             sidebarOverlay.updateControlState(
-                    prefConfig.touchMode,
+                    getEffectiveTouchMode(),
                     prefConfig.onscreenController,
                     prefConfig.enablePerfOverlay);
         }
@@ -5229,7 +5605,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private int[] mapToStreamViewCoords(View sourceView, float rawX, float rawY) {
-        if (prefConfig.touchscreenTrackpad) {
+        if (isEffectiveTrackpadMode()) {
             return new int[]{(int) rawX, (int) rawY};
         }
         if (sourceView == streamView) {
@@ -5408,6 +5784,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         boolean resumeAnySession = intent.getBooleanExtra(EXTRA_RESUME_ANY_SESSION, false);
         hostPlatform = intent.getStringExtra(EXTRA_HOST_PLATFORM);
+        hostTrackpadThreeFingerDrag = intent.hasExtra(EXTRA_HOST_TRACKPAD_THREE_FINGER_DRAG)
+                ? Boolean.valueOf(intent.getBooleanExtra(EXTRA_HOST_TRACKPAD_THREE_FINGER_DRAG, false))
+                : null;
+        hostNaturalScroll = intent.hasExtra(EXTRA_HOST_NATURAL_SCROLL)
+                ? Boolean.valueOf(intent.getBooleanExtra(EXTRA_HOST_NATURAL_SCROLL, false))
+                : null;
         boolean explicitRemoteRoute = intent.getBooleanExtra(EXTRA_IS_REMOTE_ROUTE, false);
         NetworkRouter networkRouter = NetworkRouter.getInstance(this);
         isRemoteRoute = NetHelper.isRemoteRoute(this, host, pcUuid, explicitRemoteRoute);
@@ -5600,7 +5982,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             controllerHandler.enableSensors();
         }
         if (virtualController != null && prefConfig.onscreenController
-                && prefConfig.touchscreenTrackpad && !isHidingOverlays) {
+                && isEffectiveTrackpadMode() && !isHidingOverlays) {
             virtualController.show();
             bringSideLanternOverlaysToFront();
         }

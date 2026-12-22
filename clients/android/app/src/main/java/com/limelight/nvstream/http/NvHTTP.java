@@ -433,10 +433,28 @@ public class NvHTTP {
             details.hostPlatform = hostPlatform.trim().toLowerCase(java.util.Locale.US);
         }
 
+        details.hostTrackpadThreeFingerDrag = parseOptionalXmlBoolean(serverInfo, "HostTrackpadThreeFingerDrag");
+        details.hostNaturalScroll = parseOptionalXmlBoolean(serverInfo, "HostNaturalScroll");
+
         // We could reach it so it's online
         details.state = ComputerDetails.State.ONLINE;
 
         return details;
+    }
+
+    static Boolean parseOptionalXmlBoolean(String serverInfo, String tagName) throws IOException, XmlPullParserException {
+        String raw = getXmlString(serverInfo, tagName, false);
+        if (raw == null) {
+            return null;
+        }
+        String trimmed = raw.trim();
+        if ("1".equals(trimmed) || "true".equalsIgnoreCase(trimmed)) {
+            return Boolean.TRUE;
+        }
+        if ("0".equals(trimmed) || "false".equalsIgnoreCase(trimmed)) {
+            return Boolean.FALSE;
+        }
+        return null;
     }
     
     public ComputerDetails getComputerDetails(boolean likelyOnline) throws IOException, XmlPullParserException {

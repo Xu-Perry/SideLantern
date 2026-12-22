@@ -80,6 +80,12 @@ public class ServerHelper {
         if (computer.hostPlatform != null && !computer.hostPlatform.isEmpty()) {
             intent.putExtra(Game.EXTRA_HOST_PLATFORM, computer.hostPlatform);
         }
+        if (computer.hostTrackpadThreeFingerDrag != null) {
+            intent.putExtra(Game.EXTRA_HOST_TRACKPAD_THREE_FINGER_DRAG, computer.hostTrackpadThreeFingerDrag.booleanValue());
+        }
+        if (computer.hostNaturalScroll != null) {
+            intent.putExtra(Game.EXTRA_HOST_NATURAL_SCROLL, computer.hostNaturalScroll.booleanValue());
+        }
         intent.putExtra(Game.EXTRA_RESUME_ANY_SESSION, resumeAnyRunningSession);
         try {
             if (computer.serverCert != null) {

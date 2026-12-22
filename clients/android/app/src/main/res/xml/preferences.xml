@@ -101,6 +101,20 @@
             android:entries="@array/touch_mode_names"
             android:entryValues="@array/touch_mode_values"
             android:defaultValue="trackpad" />
+        <ListPreference
+            android:key="list_trackpad_scroll_direction"
+            android:title="@string/sl_settings_trackpad_scroll_title"
+            android:summary="@string/sl_settings_trackpad_scroll_summary"
+            android:entries="@array/trackpad_scroll_direction_names"
+            android:entryValues="@array/trackpad_scroll_direction_values"
+            android:defaultValue="follow_host" />
+        <ListPreference
+            android:key="list_trackpad_three_finger_mode"
+            android:title="@string/sl_settings_trackpad_three_finger_title"
+            android:summary="@string/sl_settings_trackpad_three_finger_summary"
+            android:entries="@array/trackpad_three_finger_mode_names"
+            android:entryValues="@array/trackpad_three_finger_mode_values"
+            android:defaultValue="follow_host" />
         <CheckBoxPreference
             android:key="checkbox_clipboard_sync"
             android:title="@string/sl_settings_clipboard_sync_title"

@@ -53,6 +53,8 @@ import java.util.Set;
 public class StreamSettings extends Activity {
     public static final List<String> NON_TOUCHSCREEN_REMOVED_KEYS = Collections.unmodifiableList(Arrays.asList(
             "list_touch_mode",
+            "list_trackpad_scroll_direction",
+            "list_trackpad_three_finger_mode",
             "checkbox_show_onscreen_controls",
             "checkbox_vibrate_osc",
             "checkbox_only_show_L3R3",
