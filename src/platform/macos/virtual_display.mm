@@ -289,11 +289,13 @@ namespace platf::macos::virtual_display {
      *
      * @param classes Resolved Objective-C runtime classes.
      * @param target_mode Target physical pixel mode.
+     * @param force_apply_settings Force re-applying settings even when CG modes are enumerable.
      * @return Update result containing the active display ID and whether settings were re-applied.
      */
     existing_display_update_result_t update_existing_display_settings_locked(
       const runtime_classes_t &classes,
-      const mode_t &target_mode
+      const mode_t &target_mode,
+      bool force_apply_settings = false
     ) {
       CGVirtualDisplay *display = nil;
       std::uint32_t display_id = 0;
@@ -321,7 +323,7 @@ namespace platf::macos::virtual_display {
 
       const bool is_mirrored = CGDisplayIsInMirrorSet(display_id) != 0;
       const bool cg_modes_enumerable = has_enumerable_cg_modes(display_id);
-      const bool desired_hidpi = (is_mirrored || !cg_modes_enumerable) ? prefer_hidpi_for_mode(target_mode) : true;
+      const bool desired_hidpi = (!cg_modes_enumerable || force_apply_settings) ? prefer_hidpi_for_mode(target_mode) : true;
       auto required_modes = desired_hidpi ?
                               hidpi_settings_modes_for_primary(target_mode) :
                               ordered_modes_for_primary(target_mode);
@@ -339,7 +341,8 @@ namespace platf::macos::virtual_display {
       }
 
       bool applied_settings = false;
-      if (should_reapply_settings(
+      if (force_apply_settings ||
+          should_reapply_settings(
             registered_modes,
             registered_hidpi,
             required_modes,
@@ -932,10 +935,10 @@ namespace platf::macos::virtual_display {
     bool registered_hidpi,
     const std::vector<mode_t> &required_modes,
     bool desired_hidpi,
-    bool is_mirrored,
+    bool /*is_mirrored*/,
     bool cg_modes_enumerable
   ) {
-    if (is_mirrored || !cg_modes_enumerable) {
+    if (!cg_modes_enumerable) {
       return true;
     }
     if (registered_hidpi != desired_hidpi) {
@@ -1164,8 +1167,18 @@ namespace platf::macos::virtual_display {
       }
 
       if (!apply_cg_display_mode(display_id, mode, applied_settings)) {
-        BOOST_LOG(warning) << "Could not switch macOS virtual display "sv << display_id << " to "sv
-                           << mode.width << 'x' << mode.height << '@' << mode.refresh_rate << "Hz."sv;
+        bool switched = false;
+        if (has_existing_display && !applied_settings) {
+          const auto forced = update_existing_display_settings_locked(classes, mode, true);
+          if (forced.ok && wait_for_display_active(forced.display_id)) {
+            display_id = forced.display_id;
+            switched = apply_cg_display_mode(display_id, mode, forced.applied_settings);
+          }
+        }
+        if (!switched) {
+          BOOST_LOG(warning) << "Could not switch macOS virtual display "sv << display_id << " to "sv
+                             << mode.width << 'x' << mode.height << '@' << mode.refresh_rate << "Hz."sv;
+        }
       }
 
       BOOST_LOG(info) << "macOS virtual display active (CGDirectDisplayID="sv << display_id << ", "sv
@@ -1201,8 +1214,17 @@ namespace platf::macos::virtual_display {
       }
 
       if (!apply_cg_display_mode(updated.display_id, requested_mode, updated.applied_settings)) {
-        BOOST_LOG(warning) << "Could not switch macOS virtual display "sv << updated.display_id << " to "sv
-                           << requested_mode.width << 'x' << requested_mode.height << '@' << requested_mode.refresh_rate << "Hz."sv;
+        bool switched = false;
+        if (!updated.applied_settings) {
+          const auto forced = update_existing_display_settings_locked(classes, requested_mode, true);
+          if (forced.ok && wait_for_display_active(forced.display_id)) {
+            switched = apply_cg_display_mode(forced.display_id, requested_mode, forced.applied_settings);
+          }
+        }
+        if (!switched) {
+          BOOST_LOG(warning) << "Could not switch macOS virtual display "sv << updated.display_id << " to "sv
+                             << requested_mode.width << 'x' << requested_mode.height << '@' << requested_mode.refresh_rate << "Hz."sv;
+        }
       }
 
       BOOST_LOG(info) << "Updated macOS virtual display mode (CGDirectDisplayID="sv << updated.display_id << ", "sv

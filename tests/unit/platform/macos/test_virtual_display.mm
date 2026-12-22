@@ -439,9 +439,11 @@ TEST(MacosVirtualDisplayTest, ShouldReapplySettingsNeverSkipsWhenMirroredOrModes
   EXPECT_FALSE(should_reapply_settings(registered_4k_60, true, required_1080p_60, true, false, true));
   EXPECT_FALSE(should_reapply_settings(registered_4k_60, true, required_4k_120, true, false, true));
 
-  // Mirrored (secondary mode) must NEVER skip applySettings:, even when every mode is already registered.
+  // Mirrored mode skips redundant applySettings: when CG modes are enumerable and already registered
+  // (avoiding async WindowServer mirror-set rebuilds on macOS 15), but always re-applies when
+  // hiDPI differs, modes are missing, or CG mode enumeration is unavailable (macOS 27.2.1+).
   EXPECT_TRUE(should_reapply_settings(registered_4k_60, true, required_1080p_60, false, true, true));
-  EXPECT_TRUE(should_reapply_settings(registered_4k_60, true, required_1080p_60, true, true, true));
+  EXPECT_FALSE(should_reapply_settings(registered_4k_60, true, required_1080p_60, true, true, true));
   EXPECT_TRUE(should_reapply_settings(registered_4k_60, true, registered_4k_60, true, true, false));
 
   // Unenumerable CoreGraphics display modes must also re-apply settings.
