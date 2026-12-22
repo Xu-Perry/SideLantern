@@ -52,6 +52,15 @@ namespace platf::macos::virtual_display {
     }
   };
 
+  /** @brief Active CoreGraphics mode metadata including backing pixels, logical points, and source provenance. */
+  struct active_cg_mode_t {
+    mode_t physical_mode;  ///< Physical backing pixel dimensions and refresh rate.
+    unsigned int logical_width {0};  ///< Logical desktop width in points.
+    unsigned int logical_height {0};  ///< Logical desktop height in points.
+    bool is_hidpi {false};  ///< True when backing pixels exceed logical dimensions.
+    bool from_cg_mode {false};  ///< True when read from a non-null `CGDisplayModeRef`, false when synthesized.
+  };
+
   /** @brief Current availability, attachment state, and supported modes of the macOS virtual display. */
   struct status_t {
     bool available {false};  ///< Whether CoreGraphics CGVirtualDisplay classes are available at runtime.
@@ -157,6 +166,62 @@ namespace platf::macos::virtual_display {
     const std::vector<cg_mode_candidate_t> &candidates,
     const mode_t &target,
     bool prefer_hidpi
+  );
+
+  /**
+   * @brief Check whether a mode has valid backing pixel dimensions and refresh rate for `CGVirtualDisplay`.
+   *
+   * Accepts even dimensions from `640x480` up to the `6016x3384` descriptor backing ceiling
+   * (`DESCRIPTOR_MAX_PIXELS_WIDE x DESCRIPTOR_MAX_PIXELS_HIGH`) and refresh rates within `[30, 120]`,
+   * so user-selected System Settings 5K/6K scaled HiDPI presets can be preserved and restored.
+   *
+   * @param mode Candidate physical backing pixel mode.
+   * @return True when `mode` is valid for `CGVirtualDisplay`.
+   */
+  [[nodiscard]] bool is_valid_backing_mode(const mode_t &mode);
+
+  /**
+   * @brief Check whether a CoreGraphics active-mode reading confirms a target physical mode and HiDPI state.
+   *
+   * Requires `active.from_cg_mode == true` so synthesized readings from `CGDisplayPixelsWide/High`
+   * when `CGDisplayCopyDisplayMode` returns null cannot satisfy pre-switch skip or post-switch
+   * confirmation checks. Compares full `mode_t` including width, height, and refresh rate.
+   *
+   * @param active Observed active display mode metadata.
+   * @param target Desired physical pixel mode including refresh rate.
+   * @param expected_hidpi Expected HiDPI state (`true` for 2x backing, `false` for 1x).
+   * @return True only when a real `CGDisplayModeRef` matches `target` and `expected_hidpi`.
+   */
+  [[nodiscard]] bool active_cg_mode_matches_target(
+    const active_cg_mode_t &active,
+    const mode_t &target,
+    bool expected_hidpi
+  );
+
+  /**
+   * @brief Determine whether `CGVirtualDisplay` settings must be re-applied before switching modes.
+   *
+   * Skips redundant `applySettings:` rebuilds only when the display is not mirrored, CoreGraphics
+   * mode enumeration is available, the applied `hiDPI` flag matches `desired_hidpi`, and every
+   * required logical mode is already registered. While mirrored or when CoreGraphics mode
+   * enumeration is unavailable, always returns true so `applySettings:` applies the new primary
+   * mode and HiDPI flag directly.
+   *
+   * @param registered_modes Logical modes currently registered on the virtual display.
+   * @param registered_hidpi Whether the currently applied settings enabled `hiDPI`.
+   * @param required_modes Logical modes required for the target primary mode.
+   * @param desired_hidpi Desired `hiDPI` flag for the target mode.
+   * @param is_mirrored True when `CGDisplayIsInMirrorSet` reports the display is mirrored.
+   * @param cg_modes_enumerable True when `CGDisplayCopyAllDisplayModes` returned at least one mode.
+   * @return True when `[display applySettings:]` must be invoked.
+   */
+  [[nodiscard]] bool should_reapply_settings(
+    const std::vector<mode_t> &registered_modes,
+    bool registered_hidpi,
+    const std::vector<mode_t> &required_modes,
+    bool desired_hidpi,
+    bool is_mirrored,
+    bool cg_modes_enumerable
   );
 
   /**

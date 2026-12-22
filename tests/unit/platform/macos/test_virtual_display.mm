@@ -9,6 +9,7 @@
 
   // standard includes
   #include <algorithm>
+  #include <cmath>
   #include <filesystem>
   #include <fstream>
   #include <sstream>
@@ -17,6 +18,8 @@
 
   // lib includes
   #include <CoreGraphics/CoreGraphics.h>
+  #include <CoreMedia/CoreMedia.h>
+  #include <CoreVideo/CoreVideo.h>
   #include <display_device/settings_manager_interface.h>
 
   // local includes
@@ -24,9 +27,14 @@
   #include "src/display_device.h"
   #include "src/platform/macos/display_helpers.h"
   #include "src/platform/macos/misc.h"
+  #import "src/platform/macos/sc_capture.h"
   #include "src/platform/macos/virtual_display.h"
   #include "src/thread_safe.h"
+
+  // Avoid conflict between AVFoundation (via ScreenCaptureKit) and libavutil both defining AVMediaType.
+  #define AVMediaType AVMediaType_FFmpeg
   #include "src/video.h"
+  #undef AVMediaType
 
 namespace {
   /**
@@ -51,6 +59,10 @@ namespace {
     const bool expect_hidpi = platf::macos::virtual_display::prefer_hidpi_for_mode(expected);
     EXPECT_EQ(CGDisplayModeGetWidth(mode), expect_hidpi ? expected.width / 2U : expected.width);
     EXPECT_EQ(CGDisplayModeGetHeight(mode), expect_hidpi ? expected.height / 2U : expected.height);
+    const double raw_rate = CGDisplayModeGetRefreshRate(mode);
+    if (raw_rate > 1.0) {
+      EXPECT_EQ(static_cast<unsigned int>(std::llround(raw_rate)), expected.refresh_rate);
+    }
     CGDisplayModeRelease(mode);
   }
 }  // namespace
@@ -273,6 +285,87 @@ TEST(MacosVirtualDisplayTest, MirroredLogicalSizeMatchesTargetRecognizesHidpiHal
   EXPECT_FALSE(mirrored_logical_size_matches_target(0, 0, mode_1080p, false));
 }
 
+TEST(MacosVirtualDisplayTest, IsValidBackingModeAcceptsUpToSixKDescriptorCeiling) {
+  using platf::macos::virtual_display::is_valid_backing_mode;
+  using platf::macos::virtual_display::mode_t;
+  using platf::macos::virtual_display::resolve_extend_mode;
+
+  // Standard stream modes and Apple-native 5K/6K scaled HiDPI backing modes are valid.
+  EXPECT_TRUE(is_valid_backing_mode({1920, 1080, 60}));
+  EXPECT_TRUE(is_valid_backing_mode({3840, 2160, 120}));
+  EXPECT_TRUE(is_valid_backing_mode({4608, 2592, 60}));
+  EXPECT_TRUE(is_valid_backing_mode({5120, 2880, 60}));
+  EXPECT_TRUE(is_valid_backing_mode({6016, 3384, 60}));
+  EXPECT_EQ(resolve_extend_mode(0, 0, 0, mode_t {5120, 2880, 60}), (mode_t {5120, 2880, 60}));
+
+  // Dimensions beyond descriptor ceiling, below minimum, odd pixels, or invalid refresh rates are rejected.
+  EXPECT_FALSE(is_valid_backing_mode({6018, 3384, 60}));
+  EXPECT_FALSE(is_valid_backing_mode({6016, 3386, 60}));
+  EXPECT_FALSE(is_valid_backing_mode({320, 240, 60}));
+  EXPECT_FALSE(is_valid_backing_mode({3841, 2160, 60}));
+  EXPECT_FALSE(is_valid_backing_mode({3840, 2161, 60}));
+  EXPECT_FALSE(is_valid_backing_mode({1920, 1080, 24}));
+  EXPECT_FALSE(is_valid_backing_mode({1920, 1080, 144}));
+}
+
+TEST(MacosVirtualDisplayTest, ActiveCgModeMatchesTargetRequiresRealCgModeAndFullRefreshRate) {
+  using platf::macos::virtual_display::active_cg_mode_matches_target;
+  using platf::macos::virtual_display::active_cg_mode_t;
+  using platf::macos::virtual_display::mode_t;
+
+  const mode_t mode_4k_60 {3840, 2160, 60};
+  const mode_t mode_4k_120 {3840, 2160, 120};
+  const mode_t mode_1080p_60 {1920, 1080, 60};
+  const mode_t mode_1080p_120 {1920, 1080, 120};
+
+  // Real CGDisplayModeRef with exact dimensions, refresh rate, and HiDPI state matches.
+  const active_cg_mode_t real_4k_60_hidpi {mode_4k_60, 1920, 1080, true, true};
+  EXPECT_TRUE(active_cg_mode_matches_target(real_4k_60_hidpi, mode_4k_60, true));
+
+  // Synthesized fallback readings (from_cg_mode == false) must NEVER satisfy pre-switch skip or confirmation.
+  const active_cg_mode_t synthesized_4k_60_hidpi {mode_4k_60, 1920, 1080, true, false};
+  EXPECT_FALSE(active_cg_mode_matches_target(synthesized_4k_60_hidpi, mode_4k_60, true));
+  const active_cg_mode_t synthesized_1080p_60_lodpi {mode_1080p_60, 1920, 1080, false, false};
+  EXPECT_FALSE(active_cg_mode_matches_target(synthesized_1080p_60_lodpi, mode_1080p_60, false));
+
+  // Refresh-rate mismatches (60Hz vs 120Hz) must fail confirmation even when resolution and HiDPI match.
+  EXPECT_FALSE(active_cg_mode_matches_target(real_4k_60_hidpi, mode_4k_120, true));
+  const active_cg_mode_t real_1080p_60_lodpi {mode_1080p_60, 1920, 1080, false, true};
+  EXPECT_TRUE(active_cg_mode_matches_target(real_1080p_60_lodpi, mode_1080p_60, false));
+  EXPECT_FALSE(active_cg_mode_matches_target(real_1080p_60_lodpi, mode_1080p_120, false));
+
+  // HiDPI mismatches and pixel dimension mismatches must fail.
+  EXPECT_FALSE(active_cg_mode_matches_target(real_4k_60_hidpi, mode_4k_60, false));
+  EXPECT_FALSE(active_cg_mode_matches_target(real_1080p_60_lodpi, mode_4k_60, true));
+}
+
+TEST(MacosVirtualDisplayTest, ShouldReapplySettingsNeverSkipsWhenMirroredOrModesUnenumerable) {
+  using platf::macos::virtual_display::hidpi_settings_modes_for_primary;
+  using platf::macos::virtual_display::mode_t;
+  using platf::macos::virtual_display::should_reapply_settings;
+
+  const auto registered_4k_60 = hidpi_settings_modes_for_primary({3840, 2160, 60});
+  const auto required_1080p_60 = hidpi_settings_modes_for_primary({1920, 1080, 60});
+  const auto required_4k_120 = hidpi_settings_modes_for_primary({3840, 2160, 120});
+
+  // Unmirrored with enumerable CG modes, matching hiDPI flag, and all modes registered -> skip applySettings:.
+  EXPECT_FALSE(should_reapply_settings(registered_4k_60, true, required_1080p_60, true, false, true));
+
+  // Mirrored (secondary mode) must NEVER skip applySettings:, even when every mode is already registered.
+  EXPECT_TRUE(should_reapply_settings(registered_4k_60, true, required_1080p_60, false, true, true));
+  EXPECT_TRUE(should_reapply_settings(registered_4k_60, true, required_1080p_60, true, true, true));
+  EXPECT_TRUE(should_reapply_settings(registered_4k_60, true, registered_4k_60, true, true, false));
+
+  // Unenumerable CoreGraphics display modes must also re-apply settings.
+  EXPECT_TRUE(should_reapply_settings(registered_4k_60, true, required_1080p_60, true, false, false));
+
+  // Changing hiDPI flag (e.g., recovering from mirrored 1x to unmirrored HiDPI) must re-apply settings.
+  EXPECT_TRUE(should_reapply_settings(registered_4k_60, false, required_1080p_60, true, false, true));
+
+  // Switching to an unregistered refresh rate or custom preset must re-apply settings.
+  EXPECT_TRUE(should_reapply_settings(registered_4k_60, true, required_4k_120, true, false, true));
+}
+
 TEST(MacosVirtualDisplayTest, HidpiDisplayGeometryAndTouchPortMappingHaveZeroOffset) {
   struct dummy_display_t final: public platf::display_t {
     platf::capture_e capture(const push_captured_image_cb_t &, const pull_free_image_cb_t &, bool *) override {
@@ -398,11 +491,32 @@ TEST(MacosVirtualDisplayTest, HidpiActivates2xFor4kAnd1xFor1080pAndSwitchesClean
     EXPECT_TRUE(has_3008_2x);
     EXPECT_TRUE(has_3840_1x);
 
-    // Switching to 1080p activates at 1x LoDPI (logical 1920x1080, pixel 1920x1080).
+    // Switching 60Hz <-> 120Hz at 4K HiDPI confirms full refresh-rate transitions.
+    const platf::macos::virtual_display::mode_t mode_4k_120 {3840, 2160, 120};
+    ASSERT_TRUE(platf::macos::virtual_display::update_mode(mode_4k_120));
+    EXPECT_EQ(platf::macos::virtual_display::active_display_id(), display_id);
+    expect_active_mode(*display_id, mode_4k_120);
+    ASSERT_TRUE(platf::macos::virtual_display::update_mode(mode_4k));
+    EXPECT_EQ(platf::macos::virtual_display::active_display_id(), display_id);
+    expect_active_mode(*display_id, mode_4k);
+
+    // Switching to 1080p activates at 1x LoDPI (logical 1920x1080, pixel 1920x1080) and handles 60Hz <-> 120Hz.
     const platf::macos::virtual_display::mode_t mode_1080p {1920, 1080, 60};
     ASSERT_TRUE(platf::macos::virtual_display::update_mode(mode_1080p));
     EXPECT_EQ(platf::macos::virtual_display::active_display_id(), display_id);
     expect_active_mode(*display_id, mode_1080p);
+    const platf::macos::virtual_display::mode_t mode_1080p_120 {1920, 1080, 120};
+    ASSERT_TRUE(platf::macos::virtual_display::update_mode(mode_1080p_120));
+    EXPECT_EQ(platf::macos::virtual_display::active_display_id(), display_id);
+    expect_active_mode(*display_id, mode_1080p_120);
+    ASSERT_TRUE(platf::macos::virtual_display::update_mode(mode_1080p));
+    expect_active_mode(*display_id, mode_1080p);
+
+    // Restoring a user-picked 5K scaled HiDPI mode (2560x1440 logical, 5120x2880 pixel) succeeds.
+    const platf::macos::virtual_display::mode_t mode_5k_scaled {5120, 2880, 60};
+    ASSERT_TRUE(platf::macos::virtual_display::update_mode(mode_5k_scaled));
+    EXPECT_EQ(platf::macos::virtual_display::active_display_id(), display_id);
+    expect_active_mode(*display_id, mode_5k_scaled);
 
     // Switching to 2560x1600 activates at HiDPI 2x (logical 1280x800, pixel 2560x1600).
     const platf::macos::virtual_display::mode_t mode_1600p {2560, 1600, 60};
@@ -417,6 +531,109 @@ TEST(MacosVirtualDisplayTest, HidpiActivates2xFor4kAnd1xFor1080pAndSwitchesClean
 
     EXPECT_TRUE(platf::macos::virtual_display::disable());
     EXPECT_EQ(platf::macos::virtual_display::active_mode_for_display(*display_id), std::nullopt);
+  }};
+  platf::run_background_event_loop(finished);
+}
+
+TEST(MacosVirtualDisplayTest, MirroredSecondaryModeSwitchesBetween1080pAnd4kAndCapturesFullBacking) {
+  if (!platf::macos::virtual_display::is_available()) {
+    GTEST_SKIP() << "CGVirtualDisplay is unavailable in this environment.";
+  }
+
+  auto main_mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
+  ASSERT_NE(main_mode, nullptr);
+  CGDisplayModeRelease(main_mode);
+  platf::init_background_application();
+
+  safe::event_t<bool> finished;
+  const std::jthread request {[&] {
+    auto signal_finished = util::fail_guard([&] {
+      finished.raise(true);
+    });
+    [[maybe_unused]] const virtual_display_guard_t guard;
+
+    const bool original_sync = config::video.virtual_display_sync_resolution.load();
+    auto restore_sync = util::fail_guard([&] {
+      config::video.virtual_display_sync_resolution.store(original_sync);
+    });
+    config::video.virtual_display_sync_resolution.store(true);
+
+    display_device::stream_display_t target;
+    target.device_id = std::string {platf::macos::virtual_display::VIRTUAL_DISPLAY_ID};
+
+    const auto capture_one_frame_size = [](CGDirectDisplayID display_id, unsigned int expected_w, unsigned int expected_h, bool expected_hidpi) {
+      if (@available(macOS 14.0, *)) {
+        if (!CGPreflightScreenCaptureAccess()) {
+          return;
+        }
+        @autoreleasepool {
+          SCCapture *capture = [[SCCapture alloc] initWithDisplay:display_id frameRate:60];
+          ASSERT_NE(capture, nil);
+          auto release_capture = util::fail_guard([capture] {
+            [capture stopCapture];
+            [capture release];
+          });
+          EXPECT_EQ(capture.frameWidth, static_cast<int>(expected_w));
+          EXPECT_EQ(capture.frameHeight, static_cast<int>(expected_h));
+          dispatch_semaphore_t signal = [capture captureVideo];
+          ASSERT_NE(signal, nullptr);
+          ASSERT_NE(capture.contentFilter, nil);
+          const float scale = capture.contentFilter.pointPixelScale;
+          const CGRect content_rect = capture.contentFilter.contentRect;
+          EXPECT_FLOAT_EQ(scale, expected_hidpi ? 2.0f : 1.0f);
+          EXPECT_EQ(static_cast<unsigned int>(std::llround(content_rect.size.width * scale)), expected_w);
+          EXPECT_EQ(static_cast<unsigned int>(std::llround(content_rect.size.height * scale)), expected_h);
+          CMSampleBufferRef sample = nullptr;
+          const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+          while (!sample && std::chrono::steady_clock::now() < deadline) {
+            sample = [capture copyLatestSampleBuffer];
+            if (!sample) {
+              std::this_thread::sleep_for(std::chrono::milliseconds(25));
+            }
+          }
+          ASSERT_NE(sample, nullptr);
+          CVImageBufferRef image = CMSampleBufferGetImageBuffer(sample);
+          ASSERT_NE(image, nullptr);
+          EXPECT_EQ(CVPixelBufferGetWidth(image), expected_w);
+          EXPECT_EQ(CVPixelBufferGetHeight(image), expected_h);
+          CFRelease(sample);
+        }
+      }
+    };
+
+    {
+      auto claim = display_device::prepare_stream_display(
+        display_device::stream_mode_e::secondary,
+        target,
+        display_device::stream_request_mode_t {1920, 1080, 60, std::nullopt}
+      );
+      ASSERT_NE(claim, nullptr);
+      const auto display_id = platf::macos::virtual_display::active_display_id();
+      ASSERT_TRUE(display_id.has_value());
+      EXPECT_EQ(platf::macos::virtual_display::active_mode_for_display(*display_id), (platf::macos::virtual_display::mode_t {1920, 1080, 60}));
+      capture_one_frame_size(*display_id, 1920, 1080, false);
+
+      // Switch mirrored virtual display from 1080p@1x -> 4K@2x HiDPI mid-stream.
+      ASSERT_TRUE(display_device::sync_active_virtual_display_mode(3840, 2160, 60));
+      EXPECT_EQ(platf::macos::virtual_display::active_display_id(), display_id);
+      EXPECT_EQ(platf::macos::virtual_display::active_mode_for_display(*display_id), (platf::macos::virtual_display::mode_t {3840, 2160, 60}));
+      EXPECT_EQ(platf::macos::virtual_display::status().current_mode, (platf::macos::virtual_display::mode_t {3840, 2160, 60}));
+      capture_one_frame_size(*display_id, 3840, 2160, true);
+
+      // Switch back from 4K@2x -> 1080p@1x while mirrored.
+      ASSERT_TRUE(display_device::sync_active_virtual_display_mode(1920, 1080, 60));
+      EXPECT_EQ(platf::macos::virtual_display::active_display_id(), display_id);
+      EXPECT_EQ(platf::macos::virtual_display::active_mode_for_display(*display_id), (platf::macos::virtual_display::mode_t {1920, 1080, 60}));
+      capture_one_frame_size(*display_id, 1920, 1080, false);
+
+      // Switch back to 4K@2x again while mirrored.
+      ASSERT_TRUE(display_device::sync_active_virtual_display_mode(3840, 2160, 60));
+      EXPECT_EQ(platf::macos::virtual_display::active_mode_for_display(*display_id), (platf::macos::virtual_display::mode_t {3840, 2160, 60}));
+      capture_one_frame_size(*display_id, 3840, 2160, true);
+    }
+
+    EXPECT_FALSE(platf::macos::virtual_display::active_display_id().has_value());
+    EXPECT_FALSE(CGDisplayIsInMirrorSet(CGMainDisplayID()));
   }};
   platf::run_background_event_loop(finished);
 }
