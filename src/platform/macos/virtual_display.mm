@@ -721,14 +721,16 @@ namespace platf::macos::virtual_display {
     // physical DPI (`isHiDPI`) to render visual scaling tiles ("Larger Text ... More Space")
     // instead of a resolution list in System Settings -> Displays.
     const double desc_scale = std::min(max_fit, std::max(2.0, needed_4k));
+    const unsigned int min_w = std::min(primary_mode.width, DESCRIPTOR_MAX_PIXELS_WIDE);
+    const unsigned int min_h = std::min(primary_mode.height, DESCRIPTOR_MAX_PIXELS_HIGH);
     const unsigned int max_w = std::clamp(
       static_cast<unsigned int>(std::floor(w * desc_scale)) & ~3U,
-      primary_mode.width,
+      min_w,
       DESCRIPTOR_MAX_PIXELS_WIDE
     );
     const unsigned int max_h = std::clamp(
       static_cast<unsigned int>(std::floor(h * desc_scale)) & ~3U,
-      primary_mode.height,
+      min_h,
       DESCRIPTOR_MAX_PIXELS_HIGH
     );
 

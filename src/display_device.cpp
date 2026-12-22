@@ -3870,15 +3870,32 @@ namespace display_device {
               return {};
             }
             if (*active_id != previous_id && !wait_for_virtual_display_visible(*active_id)) {
+              claim->restore_macos_virtual_display_mode.reset();
               if (previous_mode) {
                 (void) platf::macos::virtual_display::enable(*previous_mode);
               }
               return {};
             }
           } else {
-            BOOST_LOG(warning) << "Could not resize active macOS virtual display to client mode "
-                               << client_mode->width << 'x' << client_mode->height << '@'
-                               << client_mode->refresh_rate << "Hz; keeping existing mode.";
+            active_id = platf::macos::virtual_display::active_display_id();
+            if (!active_id) {
+              BOOST_LOG(warning) << "macOS virtual display was torn down during failed mode resize to "
+                                 << client_mode->width << 'x' << client_mode->height << '@'
+                                 << client_mode->refresh_rate << "Hz; attempting to restore previous mode.";
+              if (previous_mode && platf::macos::virtual_display::enable(*previous_mode)) {
+                active_id = platf::macos::virtual_display::active_display_id();
+                if (active_id && !wait_for_virtual_display_visible(*active_id)) {
+                  active_id.reset();
+                }
+              }
+              if (!active_id) {
+                return {};
+              }
+            } else {
+              BOOST_LOG(warning) << "Could not resize active macOS virtual display to client mode "
+                                 << client_mode->width << 'x' << client_mode->height << '@'
+                                 << client_mode->refresh_rate << "Hz; keeping existing mode.";
+            }
           }
         }
       }
