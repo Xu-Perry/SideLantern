@@ -53,6 +53,7 @@
 #include "platform/common.h"
 #ifdef __APPLE__
   #include "platform/macos/lock_screen.h"
+  #include "platform/macos/misc.h"
   #include "platform/macos/virtual_display.h"
 #endif
 #include "process.h"
@@ -110,6 +111,34 @@ namespace nvhttp {
       return "windows";
 #else
       return "linux";
+#endif
+    }
+
+    /**
+     * @brief Host trackpad preferences advertised to mobile clients in `/serverinfo`.
+     */
+    struct host_trackpad_preferences_t {
+      bool three_finger_drag {false};  ///< True when the host has three-finger drag enabled.
+      bool natural_scroll {false};  ///< True when the host has natural scroll enabled.
+    };
+
+    /**
+     * @brief Read host trackpad preferences for `/serverinfo`.
+     *
+     * @return Host trackpad preference flags; both false on non-macOS platforms.
+     */
+    host_trackpad_preferences_t host_trackpad_preferences() {
+#ifdef __APPLE__
+      const auto prefs = platf::macos::read_trackpad_preferences();
+      return {
+        .three_finger_drag = prefs.three_finger_drag,
+        .natural_scroll = prefs.natural_scroll,
+      };
+#else
+      return {
+        .three_finger_drag = false,
+        .natural_scroll = false,
+      };
 #endif
     }
 
@@ -2017,6 +2046,9 @@ namespace nvhttp {
     tree.put("root.currentgame", current_appid);
     tree.put("root.state", current_appid > 0 ? "SUNSHINE_SERVER_BUSY" : "SUNSHINE_SERVER_FREE");
     tree.put("root.HostPlatform", std::string {host_platform_name()});
+    const auto trackpad_prefs = host_trackpad_preferences();
+    tree.put("root.HostTrackpadThreeFingerDrag", trackpad_prefs.three_finger_drag ? 1 : 0);
+    tree.put("root.HostNaturalScroll", trackpad_prefs.natural_scroll ? 1 : 0);
 
     std::ostringstream data;
 

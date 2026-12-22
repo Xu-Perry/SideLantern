@@ -17,11 +17,13 @@
 #include <cstdlib>
 #include <future>
 #include <memory>
+#include <optional>
 
 // platform includes
 #include <AppKit/AppKit.h>
 #include <arpa/inet.h>
 #include <AVFoundation/AVFoundation.h>
+#include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -114,6 +116,48 @@ namespace platf {
       return ![[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:((NSOperatingSystemVersion) {10, 15, 0})] ||
              CGPreflightScreenCaptureAccess == nullptr || CGPreflightScreenCaptureAccess();
 #pragma clang diagnostic pop
+    }
+
+    /**
+     * @brief Decode a CoreFoundation boolean or numeric preference value.
+     *
+     * @param value CoreFoundation preference value returned by `CFPreferencesCopyAppValue`.
+     * @return Decoded boolean when `value` is a `CFBoolean` or `CFNumber`, otherwise `std::nullopt`.
+     */
+    std::optional<bool> cf_preference_to_bool(CFPropertyListRef value) {
+      if (!value) {
+        return std::nullopt;
+      }
+
+      const auto type_id = CFGetTypeID(value);
+      if (type_id == CFBooleanGetTypeID()) {
+        return CFBooleanGetValue(static_cast<CFBooleanRef>(value)) != FALSE;
+      }
+      if (type_id == CFNumberGetTypeID()) {
+        int numeric_value = 0;
+        if (CFNumberGetValue(static_cast<CFNumberRef>(value), kCFNumberIntType, &numeric_value)) {
+          return numeric_value != 0;
+        }
+      }
+      return std::nullopt;
+    }
+
+    /**
+     * @brief Read a boolean preference key from a CoreFoundation application domain.
+     *
+     * @param domain CoreFoundation preference domain (or `kCFPreferencesAnyApplication`).
+     * @param key Preference key name.
+     * @return Decoded boolean value when set and valid, otherwise `std::nullopt`.
+     */
+    std::optional<bool> read_cf_bool_preference(CFStringRef domain, CFStringRef key) {
+      CFPreferencesAppSynchronize(domain);
+      CFPropertyListRef raw_value = CFPreferencesCopyAppValue(key, domain);
+      if (!raw_value) {
+        return std::nullopt;
+      }
+      const auto decoded = cf_preference_to_bool(raw_value);
+      CFRelease(raw_value);
+      return decoded;
     }
 
     /**
@@ -980,6 +1024,16 @@ namespace platf {
   std::string resolve_render_device() {
     return {};
   }
+
+  namespace macos {
+    trackpad_preferences_t read_trackpad_preferences() {
+      return resolve_trackpad_preferences(
+        read_cf_bool_preference(CFSTR("com.apple.AppleMultitouchTrackpad"), CFSTR("TrackpadThreeFingerDrag")),
+        read_cf_bool_preference(CFSTR("com.apple.driver.AppleBluetoothMultitouch.trackpad"), CFSTR("TrackpadThreeFingerDrag")),
+        read_cf_bool_preference(kCFPreferencesAnyApplication, CFSTR("com.apple.swipescrolldirection"))
+      );
+    }
+  }  // namespace macos
 }  // namespace platf
 
 namespace dyn {

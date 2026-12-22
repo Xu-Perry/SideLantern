@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <optional>
 #include <vector>
 
 // local includes
@@ -106,6 +107,42 @@ namespace platf {
    * @return True when Sunshine can capture the screen.
    */
   bool is_screen_capture_allowed();
+
+  namespace macos {
+    /**
+     * @brief Host trackpad preferences advertised to mobile clients in `/serverinfo`.
+     */
+    struct trackpad_preferences_t {
+      bool three_finger_drag {false};  ///< True when macOS Three Finger Drag is enabled.
+      bool natural_scroll {false};  ///< True when macOS natural scrolling is enabled.
+    };
+
+    /**
+     * @brief Combine raw macOS trackpad preference values into effective host defaults.
+     *
+     * @param builtin_three_finger_drag `TrackpadThreeFingerDrag` from `com.apple.AppleMultitouchTrackpad`, if set.
+     * @param bluetooth_three_finger_drag `TrackpadThreeFingerDrag` from `com.apple.driver.AppleBluetoothMultitouch.trackpad`, if set.
+     * @param natural_scroll `com.apple.swipescrolldirection` from `.GlobalPreferences`, if set.
+     * @return Effective trackpad preferences, with `natural_scroll` defaulting to true when unset.
+     */
+    constexpr trackpad_preferences_t resolve_trackpad_preferences(
+      std::optional<bool> builtin_three_finger_drag,
+      std::optional<bool> bluetooth_three_finger_drag,
+      std::optional<bool> natural_scroll
+    ) {
+      return {
+        .three_finger_drag = builtin_three_finger_drag.value_or(false) || bluetooth_three_finger_drag.value_or(false),
+        .natural_scroll = natural_scroll.value_or(true),
+      };
+    }
+
+    /**
+     * @brief Read the current user's macOS trackpad preferences from CoreFoundation defaults.
+     *
+     * @return Effective three-finger drag and natural scroll flags for the macOS host.
+     */
+    trackpad_preferences_t read_trackpad_preferences();
+  }  // namespace macos
 }  // namespace platf
 
 namespace dyn {
