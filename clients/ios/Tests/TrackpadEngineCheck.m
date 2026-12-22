@@ -287,7 +287,7 @@ static void TestLongPressDragDeadzoneAndDoubleTapHoldDrag(void) {
     [engine handleTouchesEndedWithRemainingPoints:NULL count:0 liftedCount:1 viewSize:viewSize timestamp:11.1];
     Require(EventsOfKind(delegate, @"click").count == 0, @"Confirmed move must not emit tap click on lift");
 
-    // 3. Double-tap-and-hold drag within 280ms engages immediately with haptic and releases on lift.
+    // 3. Double-tap-and-hold drag within 280ms defers haptic until movement or hold threshold and releases on lift.
     [delegate reset];
     p = CGPointMake(250.0, 180.0);
     [engine handleTouchesBeganWithActivePoints:&p count:1 viewSize:viewSize timestamp:12.0];
@@ -295,28 +295,53 @@ static void TestLongPressDragDeadzoneAndDoubleTapHoldDrag(void) {
     Require(EventsOfKind(delegate, @"click").count == 1 && EventsOfKind(delegate, @"click")[0].button == SLTrackpadMouseButtonLeft,
             @"First tap must send left click");
 
-    // Second tap down 150ms later within 36pt -> immediate drag engage!
+    // Second tap down 150ms later within 36pt -> drag button engaged, haptic deferred until move/hold!
     CGPoint p2 = CGPointMake(256.0, 184.0);
     [engine handleTouchesBeganWithActivePoints:&p2 count:1 viewSize:viewSize timestamp:12.21];
     Require(engine.isLeftButtonDragging, @"Second tap within 280ms must immediately engage double-tap-and-hold drag");
     Require(delegate.releasePendingClickCalls >= 1 && delegate.pendingClickButton == 0,
             @"Double-tap drag engage must release pending first-tap click first");
-    Require(EventsOfKind(delegate, @"haptic").count == 1, @"Double-tap drag engage must trigger haptic feedback");
+    Require(EventsOfKind(delegate, @"haptic").count == 0,
+            @"Double-tap down must defer drag haptic so normal double-clicks do not buzz");
+    Require(delegate.longPressTimerScheduled, @"Double-tap down must arm deferred hold-haptic timer");
 
     p2 = CGPointMake(310.0, 220.0);
     [engine handleTouchesMovedWithActivePoints:&p2 count:1 viewSize:viewSize timestamp:12.26];
     Require(EventsOfKind(delegate, @"move").count >= 1, @"Double-tap drag must send cursor motion while button is held");
+    Require(EventsOfKind(delegate, @"haptic").count == 1, @"Double-tap drag motion must trigger haptic feedback once");
 
     [engine handleTouchesEndedWithRemainingPoints:NULL count:0 liftedCount:1 viewSize:viewSize timestamp:12.40];
     Require(!engine.isLeftButtonDragging && [delegate allButtonsBalanced],
             @"Double-tap drag lift must cleanly release BUTTON_LEFT");
 
+    // 3b. Quick normal double-click must NOT buzz with drag haptics.
+    [delegate reset];
+    p = CGPointMake(250.0, 180.0);
+    [engine handleTouchesBeganWithActivePoints:&p count:1 viewSize:viewSize timestamp:12.60];
+    [engine handleTouchesEndedWithRemainingPoints:NULL count:0 liftedCount:1 viewSize:viewSize timestamp:12.65];
+    [engine handleTouchesBeganWithActivePoints:&p count:1 viewSize:viewSize timestamp:12.75];
+    [engine handleTouchesEndedWithRemainingPoints:NULL count:0 liftedCount:1 viewSize:viewSize timestamp:12.80];
+    Require(EventsOfKind(delegate, @"haptic").count == 0, @"Normal double-click must emit zero drag haptics");
+    Require([delegate allButtonsBalanced], @"Normal double-click must leave buttons balanced");
+
+    // 3c. Double-tap stationary hold past hold threshold triggers deferred drag haptic once.
+    [delegate reset];
+    p = CGPointMake(250.0, 180.0);
+    [engine handleTouchesBeganWithActivePoints:&p count:1 viewSize:viewSize timestamp:12.90];
+    [engine handleTouchesEndedWithRemainingPoints:NULL count:0 liftedCount:1 viewSize:viewSize timestamp:12.94];
+    [engine handleTouchesBeganWithActivePoints:&p count:1 viewSize:viewSize timestamp:13.05];
+    Require(EventsOfKind(delegate, @"haptic").count == 0, @"No haptic before hold threshold");
+    [engine handleLongPressDragTimerFiredAtTimestamp:13.17];
+    Require(EventsOfKind(delegate, @"haptic").count == 1, @"Stationary double-tap hold must trigger deferred drag haptic");
+    [engine handleTouchesEndedWithRemainingPoints:NULL count:0 liftedCount:1 viewSize:viewSize timestamp:13.25];
+    Require([delegate allButtonsBalanced], @"Double-tap hold lift must leave buttons balanced");
+
     // 4. Clean cancel mid-double-tap-drag releases BUTTON_LEFT without leaving stuck button.
     [delegate reset];
     p = CGPointMake(200.0, 200.0);
-    [engine handleTouchesBeganWithActivePoints:&p count:1 viewSize:viewSize timestamp:13.0];
-    [engine handleTouchesEndedWithRemainingPoints:NULL count:0 liftedCount:1 viewSize:viewSize timestamp:13.05];
-    [engine handleTouchesBeganWithActivePoints:&p count:1 viewSize:viewSize timestamp:13.20];
+    [engine handleTouchesBeganWithActivePoints:&p count:1 viewSize:viewSize timestamp:14.0];
+    [engine handleTouchesEndedWithRemainingPoints:NULL count:0 liftedCount:1 viewSize:viewSize timestamp:14.05];
+    [engine handleTouchesBeganWithActivePoints:&p count:1 viewSize:viewSize timestamp:14.20];
     Require(engine.isLeftButtonDragging, @"Expected drag engaged before cancel");
     [engine cancelAllInput];
     Require(!engine.isLeftButtonDragging && [delegate allButtonsBalanced],
@@ -325,9 +350,9 @@ static void TestLongPressDragDeadzoneAndDoubleTapHoldDrag(void) {
     // 5. Second tap outside 280ms window does NOT engage double-tap drag.
     [delegate reset];
     p = CGPointMake(200.0, 200.0);
-    [engine handleTouchesBeganWithActivePoints:&p count:1 viewSize:viewSize timestamp:14.0];
-    [engine handleTouchesEndedWithRemainingPoints:NULL count:0 liftedCount:1 viewSize:viewSize timestamp:14.05];
-    [engine handleTouchesBeganWithActivePoints:&p count:1 viewSize:viewSize timestamp:14.40];
+    [engine handleTouchesBeganWithActivePoints:&p count:1 viewSize:viewSize timestamp:15.0];
+    [engine handleTouchesEndedWithRemainingPoints:NULL count:0 liftedCount:1 viewSize:viewSize timestamp:15.05];
+    [engine handleTouchesBeganWithActivePoints:&p count:1 viewSize:viewSize timestamp:15.40];
     Require(!engine.isLeftButtonDragging && delegate.longPressTimerScheduled,
             @"Second tap after 280ms must not engage double-tap drag");
     [engine cancelAllInput];
@@ -716,6 +741,148 @@ static void TestHostPreferenceResolutionAndMacOSNativeFallback(void) {
     }
 }
 
+static void TestStaggeredLiftSuppressionAndTwoFingerReset(void) {
+    CGSize viewSize = CGSizeMake(844.0, 390.0);
+    SLMockTrackpadDelegate *delegate = [SLMockTrackpadDelegate new];
+
+    // 1. Simultaneous 3-finger landing -> 25pt aborted swipe -> staggered 3->2->1->0 lift:
+    //    must produce zero scroll jump, zero inertia, zero click, and zero cursor move.
+    SLTrackpadConfiguration *macSystemConfig = [SLTrackpadConfiguration configurationWithHostPlatform:@"macos"
+                                                                                  hostThreeFingerDrag:@NO
+                                                                                    hostNaturalScroll:@YES
+                                                                                             defaults:nil];
+    macSystemConfig.threeFingerGesturePreference = SLTrackpadThreeFingerGestureFollowHost;
+    SLTrackpadEngine *engine = [[SLTrackpadEngine alloc] initWithConfiguration:macSystemConfig];
+    engine.delegate = delegate;
+
+    CGPoint pts3[3] = { CGPointMake(300, 200), CGPointMake(340, 200), CGPointMake(380, 200) };
+    [engine handleTouchesBeganWithActivePoints:pts3 count:3 viewSize:viewSize timestamp:100.0];
+    for (int i = 0; i < 3; i++) {
+        pts3[i].x += 25.0; // > 16pt tap slop, < 45pt swipe threshold (aborted swipe)
+    }
+    [engine handleTouchesMovedWithActivePoints:pts3 count:3 viewSize:viewSize timestamp:100.04];
+
+    // Lift 1st finger (3 -> 2), then wiggle remaining 2 fingers.
+    [engine handleTouchesEndedWithRemainingPoints:&pts3[1] count:2 liftedCount:1 viewSize:viewSize timestamp:100.06];
+    CGPoint rem2[2] = { CGPointMake(pts3[1].x + 20.0, pts3[1].y + 20.0), CGPointMake(pts3[2].x + 20.0, pts3[2].y + 20.0) };
+    [engine handleTouchesMovedWithActivePoints:rem2 count:2 viewSize:viewSize timestamp:100.08];
+
+    // Lift 2nd finger (2 -> 1), then wiggle remaining 1 finger, then lift last finger (1 -> 0).
+    [engine handleTouchesEndedWithRemainingPoints:&rem2[1] count:1 liftedCount:1 viewSize:viewSize timestamp:100.10];
+    CGPoint rem1 = CGPointMake(rem2[1].x + 25.0, rem2[1].y + 15.0);
+    [engine handleTouchesMovedWithActivePoints:&rem1 count:1 viewSize:viewSize timestamp:100.12];
+    [engine handleTouchesEndedWithRemainingPoints:NULL count:0 liftedCount:1 viewSize:viewSize timestamp:100.14];
+
+    Require(EventsOfKind(delegate, @"vscroll").count == 0 && EventsOfKind(delegate, @"hscroll").count == 0,
+            @"Aborted 3-finger swipe staggered 3->2->1 lift must emit zero scroll events");
+    Require(!engine.isInertiaActive && !delegate.inertiaActive,
+            @"Aborted 3-finger swipe staggered lift must never start inertia");
+    Require(EventsOfKind(delegate, @"click").count == 0,
+            @"Aborted 3-finger swipe staggered lift must emit zero clicks");
+    Require(EventsOfKind(delegate, @"move").count == 0,
+            @"Aborted 3-finger swipe staggered lift must emit zero cursor moves");
+
+    // 2. Simultaneous 4-finger landing -> staggered 4->3->2->1->0 lift in 3-finger drag mode:
+    //    must never trigger spurious 3-finger drag, scroll, cursor move, or click.
+    SLTrackpadConfiguration *macDragConfig = [SLTrackpadConfiguration configurationWithHostPlatform:@"macos"
+                                                                                hostThreeFingerDrag:@YES
+                                                                                  hostNaturalScroll:@YES
+                                                                                           defaults:nil];
+    macDragConfig.threeFingerGesturePreference = SLTrackpadThreeFingerGestureFollowHost;
+    engine.configuration = macDragConfig;
+    [delegate reset];
+
+    CGPoint pts4[4] = {
+        CGPointMake(200, 200), CGPointMake(240, 200),
+        CGPointMake(280, 200), CGPointMake(320, 200)
+    };
+    [engine handleTouchesBeganWithActivePoints:pts4 count:4 viewSize:viewSize timestamp:110.0];
+    // Lift 4 -> 3, move remaining 3 fingers past 3-finger drag threshold
+    [engine handleTouchesEndedWithRemainingPoints:&pts4[1] count:3 liftedCount:1 viewSize:viewSize timestamp:110.03];
+    CGPoint rem3[3] = {
+        CGPointMake(pts4[1].x + 25.0, pts4[1].y + 15.0),
+        CGPointMake(pts4[2].x + 25.0, pts4[2].y + 15.0),
+        CGPointMake(pts4[3].x + 25.0, pts4[3].y + 15.0)
+    };
+    [engine handleTouchesMovedWithActivePoints:rem3 count:3 viewSize:viewSize timestamp:110.05];
+    // Lift 3 -> 2, move remaining 2 fingers
+    [engine handleTouchesEndedWithRemainingPoints:&rem3[1] count:2 liftedCount:1 viewSize:viewSize timestamp:110.07];
+    CGPoint rem4_2[2] = {
+        CGPointMake(rem3[1].x + 20.0, rem3[1].y + 20.0),
+        CGPointMake(rem3[2].x + 20.0, rem3[2].y + 20.0)
+    };
+    [engine handleTouchesMovedWithActivePoints:rem4_2 count:2 viewSize:viewSize timestamp:110.09];
+    // Lift 2 -> 1 -> 0
+    [engine handleTouchesEndedWithRemainingPoints:&rem4_2[1] count:1 liftedCount:1 viewSize:viewSize timestamp:110.11];
+    CGPoint rem4_1 = CGPointMake(rem4_2[1].x + 20.0, rem4_2[1].y + 10.0);
+    [engine handleTouchesMovedWithActivePoints:&rem4_1 count:1 viewSize:viewSize timestamp:110.13];
+    [engine handleTouchesEndedWithRemainingPoints:NULL count:0 liftedCount:1 viewSize:viewSize timestamp:110.15];
+
+    Require(!engine.isThreeFingerDragging && !engine.isLeftButtonDragging,
+            @"4->3->2->1 staggered lift must never engage 3-finger drag");
+    Require(EventsOfKind(delegate, @"button").count == 0,
+            @"4->3->2->1 staggered lift must emit zero button events");
+    Require(EventsOfKind(delegate, @"vscroll").count == 0 && EventsOfKind(delegate, @"hscroll").count == 0,
+            @"4->3->2->1 staggered lift must emit zero scroll events");
+    Require(EventsOfKind(delegate, @"move").count == 0 && EventsOfKind(delegate, @"click").count == 0,
+            @"4->3->2->1 staggered lift must emit zero cursor moves or clicks");
+
+    // 3. 2-finger pinch -> staggered 2->1->0 lift:
+    //    must never emit spurious 1-finger cursor move or click.
+    [delegate reset];
+    CGPoint pinchPts[2] = { CGPointMake(300, 200), CGPointMake(360, 200) };
+    [engine handleTouchesBeganWithActivePoints:pinchPts count:2 viewSize:viewSize timestamp:120.0];
+    pinchPts[0] = CGPointMake(280, 200);
+    pinchPts[1] = CGPointMake(380, 200);
+    [engine handleTouchesMovedWithActivePoints:pinchPts count:2 viewSize:viewSize timestamp:120.04];
+    Require(EventsOfKind(delegate, @"key").count >= 4, @"Pinch should emit zoom shortcut");
+
+    [engine handleTouchesEndedWithRemainingPoints:&pinchPts[1] count:1 liftedCount:1 viewSize:viewSize timestamp:120.06];
+    CGPoint afterPinch1 = CGPointMake(pinchPts[1].x + 35.0, pinchPts[1].y + 20.0);
+    [engine handleTouchesMovedWithActivePoints:&afterPinch1 count:1 viewSize:viewSize timestamp:120.08];
+    [engine handleTouchesEndedWithRemainingPoints:NULL count:0 liftedCount:1 viewSize:viewSize timestamp:120.10];
+
+    Require(EventsOfKind(delegate, @"move").count == 0,
+            @"2-finger pinch staggered 2->1->0 lift must emit zero 1-finger cursor moves");
+    Require(EventsOfKind(delegate, @"click").count == 0,
+            @"2-finger pinch staggered 2->1->0 lift must emit zero clicks");
+    Require(!engine.isInertiaActive && [delegate allKeysBalanced],
+            @"2-finger pinch staggered lift must leave zero inertia and balanced keys");
+
+    // 4. 2-finger scroll -> 3rd finger lands -> lift within 100ms:
+    //    must reset 2-finger velocity/state and produce zero inertia and zero spurious clicks.
+    [delegate reset];
+    CGPoint scrollPts[2] = { CGPointMake(200, 200), CGPointMake(260, 200) };
+    [engine handleTouchesBeganWithActivePoints:scrollPts count:2 viewSize:viewSize timestamp:130.0];
+    for (int i = 1; i <= 4; i++) {
+        scrollPts[0].y += 14.0;
+        scrollPts[1].y += 14.0;
+        [engine handleTouchesMovedWithActivePoints:scrollPts count:2 viewSize:viewSize timestamp:130.0 + i * 0.016];
+    }
+    Require(EventsOfKind(delegate, @"vscroll").count > 0, @"Expected active 2-finger scroll before 3rd finger lands");
+
+    // 3rd finger lands 16ms later, then all fingers lift within 50ms (< 100ms freshness window).
+    CGPoint threePts[3] = { scrollPts[0], scrollPts[1], CGPointMake(320, scrollPts[0].y) };
+    [engine handleTouchesBeganWithActivePoints:threePts count:3 viewSize:viewSize timestamp:130.08];
+    [engine handleTouchesEndedWithRemainingPoints:&threePts[1] count:2 liftedCount:1 viewSize:viewSize timestamp:130.10];
+    [engine handleTouchesEndedWithRemainingPoints:NULL count:0 liftedCount:2 viewSize:viewSize timestamp:130.12];
+
+    Require(!engine.isInertiaActive && !delegate.inertiaActive,
+            @"2-finger scroll -> 3rd finger down -> lift within 100ms must NOT start inertia");
+    Require(EventsOfKind(delegate, @"click").count == 0,
+            @"2-finger scroll interrupted by 3rd finger must NOT emit spurious tap click");
+
+    // 5. Uninitialized 2-finger moved event (without prior 2-finger began) must anchor cleanly with zero jump.
+    [delegate reset];
+    CGPoint singlePt = CGPointMake(400, 250);
+    [engine handleTouchesBeganWithActivePoints:&singlePt count:1 viewSize:viewSize timestamp:140.0];
+    CGPoint directTwoPts[2] = { CGPointMake(400, 250), CGPointMake(460, 250) };
+    [engine handleTouchesMovedWithActivePoints:directTwoPts count:2 viewSize:viewSize timestamp:140.02];
+    Require(EventsOfKind(delegate, @"vscroll").count == 0 && EventsOfKind(delegate, @"hscroll").count == 0,
+            @"First uninitialized 2-finger move must anchor without emitting a jump scroll from (0,0)");
+    [engine cancelAllInput];
+}
+
 int main(void) {
     @autoreleasepool {
         @try {
@@ -724,7 +891,8 @@ int main(void) {
             TestTwoFingerScrollInertiaAndPinch();
             TestThreeAndFourFingerGestures();
             TestHostPreferenceResolutionAndMacOSNativeFallback();
-            puts("Trackpad engine checks passed: acceleration, fractional accumulator, deadzone, long-press & double-tap drag, 2-finger H+V scroll/inertia/pinch, 3-finger tap/drag/swipes, 4-finger swipes, host preference resolution, and macOS Native Multi-Touch fallback.");
+            TestStaggeredLiftSuppressionAndTwoFingerReset();
+            puts("Trackpad engine checks passed: acceleration, fractional accumulator, deadzone, long-press & double-tap drag, 2-finger H+V scroll/inertia/pinch, 3-finger tap/drag/swipes, 4-finger swipes, staggered lift suppression, 2->3 inertia reset, host preference resolution, and macOS Native Multi-Touch fallback.");
             return 0;
         } @catch (NSException *exception) {
             fprintf(stderr, "TrackpadEngineCheck failed: %s\n", exception.reason.UTF8String);

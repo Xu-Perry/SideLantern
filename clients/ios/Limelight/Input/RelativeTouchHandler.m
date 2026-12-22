@@ -11,6 +11,7 @@
 #if !TARGET_OS_TV
 #import "SLTrackpadEngine.h"
 #import <QuartzCore/QuartzCore.h>
+#include <stdatomic.h>
 #endif
 
 #include <Limelight.h>
@@ -23,6 +24,47 @@ static const int REFERENCE_HEIGHT = 720;
 
 #if !TARGET_OS_TV
 @interface RelativeTouchHandler () <SLTrackpadEngineDelegate>
+- (void)onInertiaDisplayLink:(CADisplayLink *)displayLink;
+@end
+
+@interface SLTrackpadDisplayLinkProxy : NSObject
+@property (nonatomic, weak) RelativeTouchHandler *target;
+@end
+
+@implementation SLTrackpadDisplayLinkProxy
+- (void)onDisplayLink:(CADisplayLink *)displayLink {
+    RelativeTouchHandler *strongTarget = self.target;
+    if (strongTarget != nil) {
+        [strongTarget onInertiaDisplayLink:displayLink];
+    } else {
+        [displayLink invalidate];
+    }
+}
+@end
+
+@interface SLKeyChordCancellationToken : NSObject {
+    _Atomic uint64_t _generation;
+}
+- (uint64_t)currentGeneration;
+- (void)invalidate;
+@end
+
+@implementation SLKeyChordCancellationToken
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        atomic_init(&_generation, 0);
+    }
+    return self;
+}
+
+- (uint64_t)currentGeneration {
+    return atomic_load_explicit(&_generation, memory_order_acquire);
+}
+
+- (void)invalidate {
+    atomic_fetch_add_explicit(&_generation, 1, memory_order_acq_rel);
+}
 @end
 #endif
 
@@ -45,6 +87,7 @@ static const int REFERENCE_HEIGHT = 720;
     CFTimeInterval _lastInertiaTimestamp;
     UIImpactFeedbackGenerator *_hapticGenerator;
     dispatch_queue_t _keyChordQueue;
+    SLKeyChordCancellationToken *_keyChordToken;
 #endif
 
     __weak StreamView* view;
@@ -77,6 +120,7 @@ static const int REFERENCE_HEIGHT = 720;
         self->view = view;
         _host = host;
         _keyChordQueue = dispatch_queue_create("com.sidelantern.trackpad-shortcuts", DISPATCH_QUEUE_SERIAL);
+        _keyChordToken = [[SLKeyChordCancellationToken alloc] init];
         _hapticGenerator = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleLight];
         SLTrackpadConfiguration *config = [SLTrackpadConfiguration configurationWithHostPlatform:host.hostPlatform
                                                                            hostThreeFingerDrag:host.hostTrackpadThreeFingerDrag
@@ -89,6 +133,7 @@ static const int REFERENCE_HEIGHT = 720;
 }
 
 - (void)dealloc {
+    [_keyChordToken invalidate];
     [_inertiaDisplayLink invalidate];
     _inertiaDisplayLink = nil;
     [dragTimer invalidate];
@@ -169,7 +214,10 @@ static const int REFERENCE_HEIGHT = 720;
 }
 
 - (void)cancelTouches {
+    [_keyChordToken invalidate];
     [self stopInertiaDisplayLink];
+    [dragTimer invalidate];
+    dragTimer = nil;
     [_engine cancelAllInput];
     isDragging = _engine.isLeftButtonDragging;
 }
@@ -358,7 +406,12 @@ static const int REFERENCE_HEIGHT = 720;
   sendKeyChordWithKeyCode:(uint16_t)virtualKeyCode
                 modifiers:(SLTrackpadModifierFlags)modifiers {
     (void)engine;
+    SLKeyChordCancellationToken *token = _keyChordToken;
+    uint64_t expectedGeneration = [token currentGeneration];
     dispatch_async(_keyChordQueue, ^{
+        if ([token currentGeneration] != expectedGeneration) {
+            return;
+        }
         static const struct {
             SLTrackpadModifierFlags flag;
             uint16_t vk;
@@ -390,7 +443,12 @@ static const int REFERENCE_HEIGHT = 720;
 
 - (void)trackpadEngine:(SLTrackpadEngine *)engine sendCtrlHighResVerticalScroll:(int16_t)scrollAmount {
     (void)engine;
+    SLKeyChordCancellationToken *token = _keyChordToken;
+    uint64_t expectedGeneration = [token currentGeneration];
     dispatch_async(_keyChordQueue, ^{
+        if ([token currentGeneration] != expectedGeneration) {
+            return;
+        }
         LiSendKeyboardEvent((short)(0x8000 | SLTrackpadVKLeftControl), KEY_ACTION_DOWN, (char)SLTrackpadModifierCtrl);
         LiSendHighResScrollEvent(scrollAmount);
         usleep(20 * 1000);
@@ -408,11 +466,15 @@ static const int REFERENCE_HEIGHT = 720;
 - (void)trackpadEngine:(SLTrackpadEngine *)engine scheduleLongPressDragAfter:(NSTimeInterval)delay {
     (void)engine;
     [dragTimer invalidate];
+    __weak typeof(self) weakSelf = self;
     dragTimer = [NSTimer scheduledTimerWithTimeInterval:delay
-                                                 target:self
-                                               selector:@selector(onDragStart:)
-                                               userInfo:nil
-                                                repeats:NO];
+                                                repeats:NO
+                                                  block:^(NSTimer * _Nonnull timer) {
+        RelativeTouchHandler *strongSelf = weakSelf;
+        if (strongSelf != nil) {
+            [strongSelf onDragStart:timer];
+        }
+    }];
 }
 
 - (void)trackpadEngineCancelLongPressDragTimer:(SLTrackpadEngine *)engine {
@@ -429,7 +491,9 @@ static const int REFERENCE_HEIGHT = 720;
     }
     if (_inertiaDisplayLink == nil) {
         _lastInertiaTimestamp = 0.0;
-        _inertiaDisplayLink = [CADisplayLink displayLinkWithTarget:self selector:@selector(onInertiaDisplayLink:)];
+        SLTrackpadDisplayLinkProxy *proxy = [[SLTrackpadDisplayLinkProxy alloc] init];
+        proxy.target = self;
+        _inertiaDisplayLink = [CADisplayLink displayLinkWithTarget:proxy selector:@selector(onDisplayLink:)];
         [_inertiaDisplayLink addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
     }
 }
@@ -437,6 +501,20 @@ static const int REFERENCE_HEIGHT = 720;
 #else
 
 #pragma mark - tvOS Siri Remote Handling
+
+- (void)dealloc {
+    [dragTimer invalidate];
+    dragTimer = nil;
+    if (isDragging) {
+        isDragging = NO;
+        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+    }
+    if (pendingClickButton != 0) {
+        uint8_t button = pendingClickButton;
+        pendingClickButton = 0;
+        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, button);
+    }
+}
 
 - (BOOL)isConfirmedMove:(CGPoint)currentPoint from:(CGPoint)originalPoint {
     return hypotf(originalPoint.x - currentPoint.x, originalPoint.y - currentPoint.y) >= 5;
@@ -479,11 +557,15 @@ static const int REFERENCE_HEIGHT = 720;
         UITouch *touch = [allTouches anyObject];
         originalLocation = touchLocation = [touch locationInView:view];
         if (!isDragging) {
+            __weak typeof(self) weakSelf = self;
             dragTimer = [NSTimer scheduledTimerWithTimeInterval:0.650
-                                                         target:self
-                                                       selector:@selector(onDragStart:)
-                                                       userInfo:nil
-                                                        repeats:NO];
+                                                        repeats:NO
+                                                          block:^(NSTimer * _Nonnull timer) {
+                RelativeTouchHandler *strongSelf = weakSelf;
+                if (strongSelf != nil) {
+                    [strongSelf onDragStart:timer];
+                }
+            }];
         }
     }
     else if (peakTouchCount == 2) {

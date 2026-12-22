@@ -191,8 +191,6 @@ public class TrackpadGestureEngineTest {
         c.density = DENSITY;
         c.viewWidth = 1920;
         c.viewHeight = 1080;
-        c.referenceWidth = 1280;
-        c.referenceHeight = 720;
         c.macOsHost = macOs;
         c.naturalScroll = naturalScroll;
         c.threeFingerDrag = threeFingerDrag;
@@ -700,5 +698,139 @@ public class TrackpadGestureEngineTest {
         assertTrue("OSC multi-touch suppression must block 2-finger scrolling", oscSink.vScrolls.isEmpty());
         assertTrue("Primary finger movement still works while OSC suppresses multi-touch",
                 oscSink.totalMouseMoveY() > 0);
+    }
+
+    @Test
+    public void pendingTapReleaseIsFlushedBeforeThreeFingerDragSoButtonStaysHeld() {
+        RecordingSink sink = new RecordingSink();
+        VirtualScheduler sched = new VirtualScheduler();
+        TrackpadGestureEngine engine = new TrackpadGestureEngine(sink, sched, defaultConfig(true, true, true));
+
+        // 1-finger tap leaves a 50ms pending tapReleaseRunnable (due at t=70ms)
+        engine.onTouchEvent(Action.DOWN, 0, ptrs(p(0, 100, 100)), 1, 0);
+        engine.onTouchEvent(Action.UP, 0, ptrs(p(0, 100, 100)), 1, 20);
+        sched.nowMs = 20;
+        assertEquals(Integer.valueOf(1), sink.buttonBalance.get(MouseButtonPacket.BUTTON_LEFT));
+
+        // 20ms later (t=40ms), start a 3-finger drag before the 50ms tap release fires
+        engine.onTouchEvent(Action.DOWN, 0, ptrs(p(0, 100, 100)), 1, 40);
+        engine.onTouchEvent(Action.POINTER_DOWN, 1, ptrs(p(0, 100, 100), p(1, 130, 100)), 2, 44);
+        engine.onTouchEvent(Action.POINTER_DOWN, 2, ptrs(p(0, 100, 100), p(1, 130, 100), p(2, 160, 100)), 3, 48);
+        engine.onTouchEvent(Action.MOVE, 0, ptrs(p(0, 120, 100), p(1, 150, 100), p(2, 180, 100)), 3, 55);
+        sched.nowMs = 55;
+
+        // Pending tap UP must have flushed before drag DOWN; advancing 60ms must NOT release drag early!
+        sched.advanceBy(60);
+        assertTrue("3-finger drag must remain held after 50ms tap-release window passes", engine.hasHeldInput());
+        assertEquals("BUTTON_LEFT must remain held (balance == 1) mid-drag",
+                Integer.valueOf(1), sink.buttonBalance.get(MouseButtonPacket.BUTTON_LEFT));
+
+        // Lifting fingers releases drag cleanly with balanced DOWN/UP count (2 DOWNs, 2 UPs)
+        engine.onTouchEvent(Action.POINTER_UP, 2, ptrs(p(0, 120, 100), p(1, 150, 100), p(2, 180, 100)), 3, 125);
+        engine.onTouchEvent(Action.POINTER_UP, 1, ptrs(p(0, 120, 100), p(1, 150, 100)), 2, 130);
+        engine.onTouchEvent(Action.UP, 0, ptrs(p(0, 120, 100)), 1, 135);
+        assertFalse(engine.hasHeldInput());
+        sink.assertAllButtonsAndKeysReleased();
+        long downs = sink.events.stream().filter(e -> e.equals("BTN_DOWN:" + MouseButtonPacket.BUTTON_LEFT)).count();
+        long ups = sink.events.stream().filter(e -> e.equals("BTN_UP:" + MouseButtonPacket.BUTTON_LEFT)).count();
+        assertEquals(2L, downs);
+        assertEquals(2L, ups);
+    }
+
+    @Test
+    public void midGestureOscSuppressionCancelsActiveMultiFingerScrollPinchDragAndSwipeCleanly() {
+        // 1. Active 2-finger scroll cancelled mid-gesture by OSC suppression -> no further scroll, no inertia
+        RecordingSink scrollSink = new RecordingSink();
+        VirtualScheduler scrollSched = new VirtualScheduler();
+        TrackpadGestureEngine scrollEngine = new TrackpadGestureEngine(scrollSink, scrollSched, defaultConfig(true, true, false));
+
+        scrollEngine.onTouchEvent(Action.DOWN, 0, ptrs(p(0, 100, 100)), 1, 0);
+        scrollEngine.onTouchEvent(Action.POINTER_DOWN, 1, ptrs(p(0, 100, 100), p(1, 140, 100)), 2, 10);
+        scrollEngine.onTouchEvent(Action.MOVE, 0, ptrs(p(0, 100, 130), p(1, 140, 130)), 2, 26);
+        int scrollCountBeforeSuppress = scrollSink.vScrolls.size();
+        assertTrue(scrollCountBeforeSuppress > 0);
+
+        scrollEngine.setSuppressMultiTouch(true);
+        scrollEngine.onTouchEvent(Action.MOVE, 0, ptrs(p(0, 100, 170), p(1, 140, 170)), 2, 42);
+        scrollEngine.onTouchEvent(Action.POINTER_UP, 1, ptrs(p(0, 100, 170), p(1, 140, 170)), 2, 50);
+        scrollEngine.onTouchEvent(Action.UP, 0, ptrs(p(0, 100, 170)), 1, 58);
+
+        assertEquals("Suppressed 2-finger scroll must emit no further scroll events",
+                scrollCountBeforeSuppress, scrollSink.vScrolls.size());
+        assertFalse("Suppressed 2-finger scroll must not start inertia", scrollEngine.isInertiaActive());
+        scrollSink.assertAllButtonsAndKeysReleased();
+
+        // 2. Active 2-finger pinch cancelled mid-gesture -> held modifier released immediately
+        RecordingSink pinchSink = new RecordingSink();
+        VirtualScheduler pinchSched = new VirtualScheduler();
+        TrackpadGestureEngine pinchEngine = new TrackpadGestureEngine(pinchSink, pinchSched, defaultConfig(false, false, false));
+
+        pinchEngine.onTouchEvent(Action.DOWN, 0, ptrs(p(0, 100, 100)), 1, 0);
+        pinchEngine.onTouchEvent(Action.POINTER_DOWN, 1, ptrs(p(0, 100, 100), p(1, 150, 100)), 2, 10);
+        pinchEngine.onTouchEvent(Action.MOVE, 0, ptrs(p(0, 88, 100), p(1, 162, 100)), 2, 30);
+        assertTrue("Expected Ctrl held during Windows pinch", pinchEngine.hasHeldInput());
+
+        pinchEngine.setSuppressMultiTouch(true);
+        assertFalse("Mid-gesture OSC suppression must release held pinch modifier immediately", pinchEngine.hasHeldInput());
+        pinchSink.assertAllButtonsAndKeysReleased();
+        int scrollsAfterSuppress = pinchSink.vScrolls.size();
+        pinchEngine.onTouchEvent(Action.MOVE, 0, ptrs(p(0, 60, 100), p(1, 190, 100)), 2, 50);
+        assertEquals("Suppressed pinch must emit no further zoom events", scrollsAfterSuppress, pinchSink.vScrolls.size());
+
+        // 3. Active 3-finger drag cancelled mid-gesture -> BUTTON_LEFT released immediately
+        RecordingSink dragSink = new RecordingSink();
+        VirtualScheduler dragSched = new VirtualScheduler();
+        TrackpadGestureEngine dragEngine = new TrackpadGestureEngine(dragSink, dragSched, defaultConfig(true, true, true));
+
+        dragEngine.onTouchEvent(Action.DOWN, 0, ptrs(p(0, 100, 100)), 1, 0);
+        dragEngine.onTouchEvent(Action.POINTER_DOWN, 1, ptrs(p(0, 100, 100), p(1, 130, 100)), 2, 10);
+        dragEngine.onTouchEvent(Action.POINTER_DOWN, 2, ptrs(p(0, 100, 100), p(1, 130, 100), p(2, 160, 100)), 3, 20);
+        dragEngine.onTouchEvent(Action.MOVE, 0, ptrs(p(0, 120, 100), p(1, 150, 100), p(2, 180, 100)), 3, 40);
+        assertTrue("Expected BUTTON_LEFT held during 3-finger drag", dragEngine.hasHeldInput());
+
+        dragEngine.setSuppressMultiTouch(true);
+        assertFalse("Mid-gesture OSC suppression must release 3-finger drag BUTTON_LEFT immediately", dragEngine.hasHeldInput());
+        dragSink.assertAllButtonsAndKeysReleased();
+        int movesAfterSuppress = dragSink.mouseMoves.size();
+        dragEngine.onTouchEvent(Action.MOVE, 0, ptrs(p(0, 160, 100), p(1, 190, 100), p(2, 220, 100)), 3, 60);
+        assertEquals("Suppressed 3-finger drag must emit no further cursor moves", movesAfterSuppress, dragSink.mouseMoves.size());
+
+        // 4. Undecided 3-finger swipe cancelled mid-gesture via updateConfig -> never fires shortcut
+        RecordingSink swipeSink = new RecordingSink();
+        VirtualScheduler swipeSched = new VirtualScheduler();
+        Config swipeCfg = defaultConfig(true, true, false);
+        TrackpadGestureEngine swipeEngine = new TrackpadGestureEngine(swipeSink, swipeSched, swipeCfg);
+
+        swipeEngine.onTouchEvent(Action.DOWN, 0, ptrs(p(0, 100, 100)), 1, 0);
+        swipeEngine.onTouchEvent(Action.POINTER_DOWN, 1, ptrs(p(0, 100, 100), p(1, 130, 100)), 2, 10);
+        swipeEngine.onTouchEvent(Action.POINTER_DOWN, 2, ptrs(p(0, 100, 100), p(1, 130, 100), p(2, 160, 100)), 3, 20);
+        swipeCfg.suppressMultiTouch = true;
+        swipeEngine.updateConfig(swipeCfg);
+        swipeEngine.onTouchEvent(Action.MOVE, 0, ptrs(p(0, 170, 100), p(1, 200, 100), p(2, 230, 100)), 3, 50);
+        assertTrue("Suppressed 3-finger swipe must not emit system gesture keys", swipeSink.events.isEmpty());
+        swipeSink.assertAllButtonsAndKeysReleased();
+    }
+
+    @Test
+    public void subSlopJitterBeforeLongPressDragDoesNotCauseInitialCursorJump() {
+        RecordingSink sink = new RecordingSink();
+        VirtualScheduler sched = new VirtualScheduler();
+        TrackpadGestureEngine engine = new TrackpadGestureEngine(sink, sched, defaultConfig(false, false, false));
+
+        engine.onTouchEvent(Action.DOWN, 0, ptrs(p(0, 100, 100)), 1, 0);
+        // Sub-slop drift of +8dp (inside 10dp deadzone)
+        engine.onTouchEvent(Action.MOVE, 0, ptrs(p(0, 108, 100)), 1, 100);
+        sched.nowMs = 100;
+        // Cross 380ms long-press drag threshold
+        sched.advanceTo(390);
+        assertTrue(sink.events.contains("BTN_DOWN:" + MouseButtonPacket.BUTTON_LEFT));
+
+        // First move after drag engages is only +1dp (from 108 -> 109), NOT +9dp from downX=100!
+        engine.onTouchEvent(Action.MOVE, 0, ptrs(p(0, 109, 100)), 1, 410);
+        assertTrue("Initial drag move must reflect only the 1dp incremental delta (got " + sink.totalMouseMoveX() + ")",
+                sink.totalMouseMoveX() <= 3);
+
+        engine.onTouchEvent(Action.UP, 0, ptrs(p(0, 109, 100)), 1, 430);
+        sink.assertAllButtonsAndKeysReleased();
     }
 }

@@ -27,6 +27,8 @@ const CGFloat kSLTrackpadSystemSwipeThresholdPt = 45.0;
 
 static const CGFloat kSLTrackpadScrollMultiplier = 10.0;
 static const CGFloat kSLTrackpadTwoFingerScrollEngagePt = 8.0;
+static const NSTimeInterval kSLTrackpadDoubleTapHoldHapticDelay = 0.12;
+static const CGFloat kSLTrackpadDoubleTapDragHapticMovePt = 3.0;
 static const CGFloat kSLTrackpadInertiaMinStartVelocity = 180.0;
 static const CGFloat kSLTrackpadInertiaStopVelocity = 25.0;
 static const CGFloat kSLTrackpadInertiaDecayRate = 5.0;
@@ -268,9 +270,11 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
     BOOL _hasLastSingleTap;
     NSTimeInterval _lastSingleTapTimestamp;
     CGPoint _lastSingleTapLocation;
+    BOOL _pendingDoubleTapDragHaptic;
 
     // Two-finger scroll & pinch disambiguation
     SLTwoFingerMode _twoFingerMode;
+    BOOL _twoFingerInitialized;
     CGPoint _twoFingerStartCentroid;
     CGPoint _twoFingerLastCentroid;
     CGFloat _twoFingerStartDistance;
@@ -365,6 +369,7 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
 }
 
 - (void)releaseLeftDragIfNeeded {
+    _pendingDoubleTapDragHaptic = NO;
     if (_isLeftButtonDragging) {
         _isLeftButtonDragging = NO;
         _isThreeFingerDragging = NO;
@@ -584,6 +589,10 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
         _systemGestureFired = NO;
         _multiFingerActiveCount = 0;
         _twoFingerMode = SLTwoFingerModeUndecided;
+        _twoFingerInitialized = NO;
+        _pinchAccumulator = 0.0;
+        _lastScrollMoveTimestamp = 0.0;
+        _pendingDoubleTapDragHaptic = NO;
         [self resetAccumulators];
 
         CGPoint p = points[0];
@@ -602,8 +611,9 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
             [self.delegate trackpadEngineReleasePendingClick:self];
             _isLeftButtonDragging = YES;
             _isThreeFingerDragging = NO;
+            _pendingDoubleTapDragHaptic = YES;
             [self.delegate trackpadEngine:self sendMouseButton:SLTrackpadMouseButtonLeft pressed:YES];
-            [self.delegate trackpadEngine:self triggerHapticFeedback:SLTrackpadHapticDragEngage];
+            [self.delegate trackpadEngine:self scheduleLongPressDragAfter:kSLTrackpadDoubleTapHoldHapticDelay];
         } else if (!_isLeftButtonDragging) {
             [self.delegate trackpadEngine:self scheduleLongPressDragAfter:kSLTrackpadLongPressDragDelay];
         }
@@ -620,11 +630,14 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
             return;
         }
         _twoFingerMode = SLTwoFingerModeUndecided;
+        _twoFingerInitialized = YES;
         _pinchAccumulator = 0.0;
         _scrollAccumV = 0.0;
         _scrollAccumH = 0.0;
         _scrollVelocityV = 0.0;
         _scrollVelocityH = 0.0;
+        _lastScrollMoveTimestamp = 0.0;
+        _pendingDoubleTapDragHaptic = NO;
         _twoFingerStartCentroid = ComputeCentroid(points, 2);
         _twoFingerLastCentroid = _twoFingerStartCentroid;
         _twoFingerStartDistance = PointDistance(points[0], points[1]);
@@ -644,13 +657,21 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
         if (_isLeftButtonDragging && !_isThreeFingerDragging) {
             [self releaseLeftDragIfNeeded];
         }
+        BOOL wasTwoFingerCommitted = (_twoFingerMode != SLTwoFingerModeUndecided);
+        _twoFingerMode = SLTwoFingerModeUndecided;
+        _twoFingerInitialized = NO;
+        _pinchAccumulator = 0.0;
+        _scrollVelocityV = 0.0;
+        _scrollVelocityH = 0.0;
+        _lastScrollMoveTimestamp = 0.0;
+        _pendingDoubleTapDragHaptic = NO;
         _multiFingerActiveCount = count;
         _multiFingerStartCentroid = ComputeCentroid(points, count);
         _multiFingerLastCentroid = _multiFingerStartCentroid;
         _multiFingerStartTimestamp = timestamp;
         _lastMoveTimestamp = timestamp;
         _systemGestureFired = NO;
-        _touchMoved = NO;
+        _touchMoved = wasTwoFingerCommitted;
         [self resetAccumulators];
     }
 }
@@ -677,6 +698,13 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
 
         [self emitPointerDeltaX:dx deltaY:dy dt:dt viewSize:viewSize];
 
+        if (_pendingDoubleTapDragHaptic && _isLeftButtonDragging && !_isThreeFingerDragging &&
+            PointDistance(current, _originalLocation) >= kSLTrackpadDoubleTapDragHapticMovePt) {
+            _pendingDoubleTapDragHaptic = NO;
+            [self.delegate trackpadEngineCancelLongPressDragTimer:self];
+            [self.delegate trackpadEngine:self triggerHapticFeedback:SLTrackpadHapticDragEngage];
+        }
+
         if (!_touchMoved && PointDistance(current, _originalLocation) >= kSLTrackpadMoveDeadzonePt) {
             _touchMoved = YES;
             if (!_isLeftButtonDragging) {
@@ -692,6 +720,18 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
         }
         CGPoint centroid = ComputeCentroid(points, 2);
         CGFloat distance = PointDistance(points[0], points[1]);
+        if (!_twoFingerInitialized) {
+            _twoFingerInitialized = YES;
+            _twoFingerMode = SLTwoFingerModeUndecided;
+            _pinchAccumulator = 0.0;
+            _twoFingerStartCentroid = centroid;
+            _twoFingerLastCentroid = centroid;
+            _twoFingerStartDistance = distance;
+            _twoFingerLastDistance = distance;
+            _lastLocation = centroid;
+            _lastMoveTimestamp = timestamp;
+            return;
+        }
 
         CGFloat dCentroidX = centroid.x - _twoFingerLastCentroid.x;
         CGFloat dCentroidY = centroid.y - _twoFingerLastCentroid.y;
@@ -746,6 +786,12 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
     if (count == 3) {
         CGPoint centroid = ComputeCentroid(points, 3);
         if (_multiFingerActiveCount != 3) {
+            _twoFingerMode = SLTwoFingerModeUndecided;
+            _twoFingerInitialized = NO;
+            _pinchAccumulator = 0.0;
+            _scrollVelocityV = 0.0;
+            _scrollVelocityH = 0.0;
+            _lastScrollMoveTimestamp = 0.0;
             _multiFingerActiveCount = 3;
             _multiFingerStartCentroid = centroid;
             _multiFingerLastCentroid = centroid;
@@ -794,6 +840,12 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
         }
         CGPoint centroid = ComputeCentroid(points, count);
         if (_multiFingerActiveCount != count) {
+            _twoFingerMode = SLTwoFingerModeUndecided;
+            _twoFingerInitialized = NO;
+            _pinchAccumulator = 0.0;
+            _scrollVelocityV = 0.0;
+            _scrollVelocityH = 0.0;
+            _lastScrollMoveTimestamp = 0.0;
             _multiFingerActiveCount = count;
             _multiFingerStartCentroid = centroid;
             _multiFingerLastCentroid = centroid;
@@ -841,6 +893,9 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
     // If 3-finger drag was active and fingers dropped below 3, release drag cleanly
     // and suppress remaining staggered finger lifts from causing jumps or clicks.
     if (_isThreeFingerDragging && remainingCount < 3) {
+        _twoFingerMode = SLTwoFingerModeUndecided;
+        _twoFingerInitialized = NO;
+        _pinchAccumulator = 0.0;
         [self releaseLeftDragIfNeeded];
         _suppressUntilAllUp = (remainingCount > 0);
         if (remainingCount == 0) {
@@ -861,16 +916,22 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
                     [self.delegate trackpadEngine:self sendClickButton:SLTrackpadMouseButtonMiddle];
                 }
                 _touchMoved = YES;
+                _twoFingerInitialized = NO;
                 _suppressUntilAllUp = (remainingCount > 0);
             } else if (_peakTouchCount == 2) {
                 [self.delegate trackpadEngine:self sendClickButton:SLTrackpadMouseButtonRight];
                 _touchMoved = YES;
+                _twoFingerInitialized = NO;
                 _suppressUntilAllUp = (remainingCount > 0);
             } else if (_peakTouchCount == 1 && remainingCount == 0) {
                 _hasLastSingleTap = YES;
                 _lastSingleTapTimestamp = timestamp;
                 _lastSingleTapLocation = _lastLocation;
                 [self.delegate trackpadEngine:self sendClickButton:SLTrackpadMouseButtonLeft];
+            } else if (_peakTouchCount >= 4) {
+                _touchMoved = YES;
+                _twoFingerInitialized = NO;
+                _suppressUntilAllUp = (remainingCount > 0);
             }
         } else if (_twoFingerMode == SLTwoFingerModeScroll && remainingCount < 2) {
             // Engage scroll inertia if fingers lifted while moving fast enough.
@@ -883,6 +944,18 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
                 [self.delegate trackpadEngine:self setInertiaActive:YES];
             }
             _twoFingerMode = SLTwoFingerModeUndecided;
+            _twoFingerInitialized = NO;
+            _suppressUntilAllUp = (remainingCount > 0);
+        } else if (_twoFingerMode == SLTwoFingerModePinch && remainingCount < 2) {
+            _twoFingerMode = SLTwoFingerModeUndecided;
+            _twoFingerInitialized = NO;
+            _pinchAccumulator = 0.0;
+            _suppressUntilAllUp = (remainingCount > 0);
+        } else if ((_peakTouchCount >= 3 && remainingCount < _peakTouchCount) ||
+                   (_peakTouchCount == 2 && remainingCount < 2)) {
+            _twoFingerMode = SLTwoFingerModeUndecided;
+            _twoFingerInitialized = NO;
+            _pinchAccumulator = 0.0;
             _suppressUntilAllUp = (remainingCount > 0);
         }
     }
@@ -904,17 +977,25 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
     _systemGestureFired = NO;
     _multiFingerActiveCount = 0;
     _twoFingerMode = SLTwoFingerModeUndecided;
+    _twoFingerInitialized = NO;
     _pinchAccumulator = 0.0;
+    _pendingDoubleTapDragHaptic = NO;
     _pointerAccumX = 0.0;
     _pointerAccumY = 0.0;
     if (!_isInertiaActive) {
         _scrollAccumV = 0.0;
         _scrollAccumH = 0.0;
+        _lastScrollMoveTimestamp = 0.0;
     }
 }
 
 - (void)handleLongPressDragTimerFiredAtTimestamp:(NSTimeInterval)timestamp {
     (void)timestamp;
+    if (_pendingDoubleTapDragHaptic && _isLeftButtonDragging && !_isThreeFingerDragging && !_suppressUntilAllUp) {
+        _pendingDoubleTapDragHaptic = NO;
+        [self.delegate trackpadEngine:self triggerHapticFeedback:SLTrackpadHapticDragEngage];
+        return;
+    }
     if (_peakTouchCount == 1 && !_touchMoved && !_isLeftButtonDragging && !_suppressUntilAllUp) {
         [self.delegate trackpadEngineReleasePendingClick:self];
         _isLeftButtonDragging = YES;
@@ -973,13 +1054,16 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
     [self releaseAllHeldModifiers];
     [self resetAccumulators];
     _hasLastSingleTap = NO;
+    _pendingDoubleTapDragHaptic = NO;
     _peakTouchCount = 0;
     _touchMoved = YES;
     _suppressUntilAllUp = NO;
     _systemGestureFired = NO;
     _multiFingerActiveCount = 0;
     _twoFingerMode = SLTwoFingerModeUndecided;
+    _twoFingerInitialized = NO;
     _pinchAccumulator = 0.0;
+    _lastScrollMoveTimestamp = 0.0;
 }
 
 @end

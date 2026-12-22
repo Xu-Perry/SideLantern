@@ -17,7 +17,6 @@ public final class StreamTouchGestureStateMachine {
     public enum Route {
         CONSUMED,
         CANCEL_ALL,
-        TRIGGER_KEYBOARD,
         TWO_FINGER_GESTURE,
         NATIVE_TOUCH,
         TOUCH_CONTEXT
@@ -53,7 +52,6 @@ public final class StreamTouchGestureStateMachine {
     private final ScaleStepResult reusableScaleResult = new ScaleStepResult();
 
     private boolean threeFingerGestureActive = false;
-    private long threeFingerDownTime = 0L;
 
     private boolean twoFingerGestureActive = false;
     private boolean twoFingerHasTwoPointers = false;
@@ -113,8 +111,7 @@ public final class StreamTouchGestureStateMachine {
             boolean oscHasActiveTouches,
             boolean touchscreenMode,
             boolean nativeTouchMode,
-            int unswallowedPointerCount,
-            long threeFingerTapThresholdMs) {
+            int unswallowedPointerCount) {
         // 1. ACTION_CANCEL: reset all state, cancel ScaleGestureDetector, never re-arm 2-finger.
         if (actionMasked == MotionEvent.ACTION_CANCEL) {
             resetAll();
@@ -127,7 +124,6 @@ public final class StreamTouchGestureStateMachine {
             if (isActionPointerInOscZone) {
                 swallowedOscPointerIds.add(actionPointerId);
                 boolean cancelScale = resetTwoFingerState();
-                threeFingerDownTime = 0L;
                 reusableStepResult.set(Route.CONSUMED, cancelScale, false, false);
                 return reusableStepResult;
             }
@@ -141,7 +137,6 @@ public final class StreamTouchGestureStateMachine {
                 if (actionMasked == MotionEvent.ACTION_UP) {
                     cancelScale = resetTwoFingerState();
                     threeFingerGestureActive = false;
-                    threeFingerDownTime = 0L;
                     clearTouchSlots();
                 }
                 reusableStepResult.set(Route.CONSUMED, cancelScale, false, false);
@@ -160,7 +155,6 @@ public final class StreamTouchGestureStateMachine {
         boolean cancelScale = false;
         if (suppressMultiTouch) {
             cancelScale = resetTwoFingerState();
-            threeFingerDownTime = 0L;
         }
 
         // 3. Native Multi-Touch mode (caller may call continueAfterNativeTouchFallback if unsupported)
@@ -177,7 +171,6 @@ public final class StreamTouchGestureStateMachine {
                 oscHasActiveTouches,
                 touchscreenMode,
                 unswallowedPointerCount,
-                threeFingerTapThresholdMs,
                 cancelScale);
     }
 
@@ -192,7 +185,6 @@ public final class StreamTouchGestureStateMachine {
             boolean oscHasActiveTouches,
             boolean touchscreenMode,
             int unswallowedPointerCount,
-            long threeFingerTapThresholdMs,
             boolean priorCancelScale) {
         boolean hasSwallowed = !swallowedOscPointerIds.isEmpty();
         boolean suppressMultiTouch = StreamGestureGuard.shouldSuppressMultiTouchGestures(
@@ -202,14 +194,8 @@ public final class StreamTouchGestureStateMachine {
         // 4. Ongoing 3-finger gesture sequence: must take precedence over 2-finger pinch so
         //    lifting fingers (3 -> 2 -> 1) never re-arms twoFingerGestureActive in Touchscreen mode.
         if (threeFingerGestureActive) {
-            if (actionMasked == MotionEvent.ACTION_POINTER_DOWN || suppressMultiTouch) {
-                threeFingerDownTime = 0L;
-            }
             if (actionMasked == MotionEvent.ACTION_UP && pointerCount == 1) {
-                // Stock Moonlight's 3-finger tap keyboard toggle is disabled across all touch modes
-                // (keyboard is summoned via the Settings/sidebar UI to avoid multi-finger conflicts).
                 threeFingerGestureActive = false;
-                threeFingerDownTime = 0L;
                 clearTouchSlots();
                 reusableStepResult.set(
                         Route.CONSUMED,
@@ -226,12 +212,10 @@ public final class StreamTouchGestureStateMachine {
         if (actionMasked == MotionEvent.ACTION_POINTER_DOWN && unswallowedPointerCount == 3) {
             if (StreamGestureGuard.shouldAllowThreeFingerKeyboardTrigger(oscHasActiveTouches, hasSwallowed)) {
                 threeFingerGestureActive = true;
-                threeFingerDownTime = eventTime;
                 cancelScale |= resetTwoFingerState();
                 clearTouchSlots();
                 reusableStepResult.set(Route.CONSUMED, cancelScale, true, false);
             } else {
-                threeFingerDownTime = 0L;
                 reusableStepResult.set(Route.CONSUMED, cancelScale, false, false);
             }
             return reusableStepResult;
@@ -459,7 +443,6 @@ public final class StreamTouchGestureStateMachine {
         swallowedOscPointerIds.clear();
         clearTouchSlots();
         threeFingerGestureActive = false;
-        threeFingerDownTime = 0L;
         return wasTwoFingerActive;
     }
 

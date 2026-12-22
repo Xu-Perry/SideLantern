@@ -162,8 +162,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private static final int STYLUS_UP_DEAD_ZONE_DELAY = 150;
     private static final int STYLUS_UP_DEAD_ZONE_RADIUS = 50;
 
-    private static final int THREE_FINGER_TAP_THRESHOLD = 300;
-
     private ControllerHandler controllerHandler;
     private KeyboardTranslator keyboardTranslator;
     private VirtualController virtualController;
@@ -1280,6 +1278,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 isRemoteRoute, prefConfig.bitrate, prefConfig.remoteBitrate));
         rebuildTouchContexts();
         syncTrackpadEngineConfig(false);
+        if (!isEffectiveTrackpadMode()) {
+            if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
+                gamepadLayoutEditorOverlay.cancelAndClose();
+            }
+            if (virtualController != null) {
+                virtualController.hide();
+            }
+        } else if (prefConfig.onscreenController && !isHidingOverlays) {
+            ensureVirtualControllerVisible();
+        }
         if (sidebarOverlay != null) {
             sidebarOverlay.setHostPlatform(hostPlatform);
             sidebarOverlay.updateControlState(
@@ -2469,7 +2477,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             nativeTouchFallbackToTrackpad = true;
             rebuildTouchContexts();
             syncTrackpadEngineConfig(false);
-            if (prefConfig.onscreenController) {
+            if (prefConfig.onscreenController && !isHidingOverlays) {
                 ensureVirtualControllerVisible();
             }
             if (sidebarOverlay != null) {
@@ -2478,10 +2486,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         prefConfig.onscreenController,
                         prefConfig.enablePerfOverlay);
             }
-            int msgRes = KeyboardShortcut.isMacOsHost(hostPlatform)
-                    ? R.string.sl_touch_native_macos_fallback
-                    : R.string.sl_touch_native_unsupported;
-            Toast.makeText(this, msgRes, Toast.LENGTH_LONG).show();
+            if (KeyboardShortcut.isMacOsHost(hostPlatform)) {
+                if (!macOsNativeTouchFallbackToastShown) {
+                    macOsNativeTouchFallbackToastShown = true;
+                    Toast.makeText(this, R.string.sl_touch_native_macos_fallback, Toast.LENGTH_LONG).show();
+                }
+            } else {
+                macOsNativeTouchFallbackToastShown = true;
+                Toast.makeText(this, R.string.sl_touch_native_unsupported, Toast.LENGTH_LONG).show();
+            }
         }
         return false;
     }
@@ -2783,8 +2796,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         oscHasActiveTouches,
                         isEffectiveTouchscreenMode(),
                         nativeTouchMode,
-                        unswallowedPointerCount,
-                        THREE_FINGER_TAP_THRESHOLD);
+                        unswallowedPointerCount);
 
                 if (step.shouldCancelScaleDetector) {
                     cancelScaleGestureDetector(masked == MotionEvent.ACTION_CANCEL ? event : null);
@@ -2809,11 +2821,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 }
 
                 if (step.route == StreamTouchGestureStateMachine.Route.CONSUMED) {
-                    return true;
-                }
-
-                if (step.route == StreamTouchGestureStateMachine.Route.TRIGGER_KEYBOARD) {
-                    toggleKeyboard();
                     return true;
                 }
 
@@ -3355,10 +3362,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                 refreshHostMetadataFromConnection();
 
-                if (virtualController != null && prefConfig.onscreenController
+                if (prefConfig.onscreenController
                         && isEffectiveTrackpadMode() && !isHidingOverlays) {
-                    virtualController.show();
-                    bringSideLanternOverlaysToFront();
+                    ensureVirtualControllerVisible();
                 }
 
                 // Hide the mouse cursor now after a short delay.
@@ -4322,7 +4328,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             if (getEffectiveTouchMode() != prevEffectiveMode) {
                 cancelAllTouches();
                 rebuildTouchContexts();
-                if (isEffectiveTrackpadMode() && prefConfig.onscreenController) {
+                if (isEffectiveTrackpadMode() && prefConfig.onscreenController && !isHidingOverlays) {
                     ensureVirtualControllerVisible();
                 }
             }
@@ -4433,8 +4439,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         cfg.viewWidth = vw;
         cfg.viewHeight = vh;
-        cfg.referenceWidth = REFERENCE_HORIZ_RES;
-        cfg.referenceHeight = REFERENCE_VERT_RES;
         cfg.absoluteMouseMode = prefConfig != null && prefConfig.absoluteMouseMode;
         cfg.macOsHost = KeyboardShortcut.isMacOsHost(hostPlatform);
         cfg.naturalScroll = TrackpadPreferences.resolveNaturalScroll(
@@ -4471,7 +4475,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         boolean suppressMultiTouch = StreamGestureGuard.shouldSuppressMultiTouchGestures(
                 oscHasActiveTouches, touchGestureStateMachine.hasSwallowedPointers());
-        syncTrackpadEngineConfig(suppressMultiTouch);
+        if (streamView != null) {
+            trackpadGestureEngine.setViewSize(streamView.getWidth(), streamView.getHeight());
+        }
+        trackpadGestureEngine.setSuppressMultiTouch(suppressMultiTouch);
 
         // Replay historical samples on MOVE for smooth velocity estimation and sub-pixel tracking
         if (masked == MotionEvent.ACTION_MOVE) {
@@ -5981,10 +5988,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (controllerHandler != null) {
             controllerHandler.enableSensors();
         }
-        if (virtualController != null && prefConfig.onscreenController
+        if (prefConfig.onscreenController
                 && isEffectiveTrackpadMode() && !isHidingOverlays) {
-            virtualController.show();
-            bringSideLanternOverlaysToFront();
+            ensureVirtualControllerVisible();
         }
 
         boolean resumed = decoderRenderer != null && decoderRenderer.resumeWithRenderTarget(holder);

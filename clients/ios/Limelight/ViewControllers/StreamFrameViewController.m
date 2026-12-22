@@ -2074,6 +2074,9 @@ static BOOL StreamHasTextResponder(UIView *view) {
 
 - (void)teardownLiveStreamHelpers {
     _connectionStarted = NO;
+#if !TARGET_OS_TV
+    [_streamView cancelTouchInput];
+#endif
     [_streamView cancelPendingTextInput];
     [_manualVideoController cancel];
     _manualVideoController = nil;

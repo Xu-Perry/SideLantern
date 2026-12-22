@@ -59,8 +59,6 @@ public final class TrackpadGestureEngine {
         public float density = 3.0f;
         public int viewWidth = 1920;
         public int viewHeight = 1080;
-        public int referenceWidth = 1280;
-        public int referenceHeight = 720;
         public boolean absoluteMouseMode = false;
         public boolean macOsHost = false;
         public boolean naturalScroll = false;
@@ -72,8 +70,6 @@ public final class TrackpadGestureEngine {
             c.density = density;
             c.viewWidth = viewWidth;
             c.viewHeight = viewHeight;
-            c.referenceWidth = referenceWidth;
-            c.referenceHeight = referenceHeight;
             c.absoluteMouseMode = absoluteMouseMode;
             c.macOsHost = macOsHost;
             c.naturalScroll = naturalScroll;
@@ -282,7 +278,50 @@ public final class TrackpadGestureEngine {
         if (newConfig == null) {
             return;
         }
+        boolean wasSuppressed = this.config.suppressMultiTouch;
         this.config = newConfig.copy();
+        if (!wasSuppressed && this.config.suppressMultiTouch) {
+            cancelMultiFingerStateOnSuppression();
+        }
+    }
+
+    public void setSuppressMultiTouch(boolean suppressMultiTouch) {
+        boolean wasSuppressed = this.config.suppressMultiTouch;
+        this.config.suppressMultiTouch = suppressMultiTouch;
+        if (!wasSuppressed && suppressMultiTouch) {
+            cancelMultiFingerStateOnSuppression();
+        }
+    }
+
+    public void setViewSize(int viewWidth, int viewHeight) {
+        if (viewWidth > 0 && viewHeight > 0) {
+            this.config.viewWidth = viewWidth;
+            this.config.viewHeight = viewHeight;
+        }
+    }
+
+    private static boolean isMultiFingerState(State s) {
+        return s == State.TWO_FINGER_UNDECIDED
+                || s == State.TWO_FINGER_SCROLL
+                || s == State.TWO_FINGER_PINCH
+                || s == State.THREE_FINGER_UNDECIDED
+                || s == State.THREE_FINGER_DRAG
+                || s == State.FOUR_FINGER_UNDECIDED
+                || s == State.MULTI_FINGER_TAP_FINISHING;
+    }
+
+    private void cancelMultiFingerStateOnSuppression() {
+        stopInertia();
+        if (isMultiFingerState(state)) {
+            releasePinchModifier();
+            if (state == State.THREE_FINGER_DRAG) {
+                releaseDragButtonIfHeld();
+            }
+            multiFingerTapEligible = false;
+            pendingMultiFingerTapCount = 0;
+            resetTransientAccumulators();
+            state = State.CONSUMED_UNTIL_ALL_UP;
+        }
     }
 
     public Config getConfigSnapshot() {
@@ -512,10 +551,10 @@ public final class TrackpadGestureEngine {
                     lastSingleTapUpTime = 0L;
                     state = State.ONE_FINGER_MOVE;
                     emitAcceleratedPointerMove(cur.x - p.lastX, cur.y - p.lastY, eventTime - lastMoveTime);
-                    p.lastX = cur.x;
-                    p.lastY = cur.y;
-                    lastMoveTime = eventTime;
                 }
+                p.lastX = cur.x;
+                p.lastY = cur.y;
+                lastMoveTime = eventTime;
                 break;
             }
             case DOUBLE_TAP_CANDIDATE: {
@@ -640,6 +679,7 @@ public final class TrackpadGestureEngine {
                 if (config.threeFingerDrag) {
                     if (dispDp >= THREE_FINGER_DRAG_COMMIT_DP) {
                         multiFingerTapEligible = false;
+                        flushPendingTapRelease();
                         state = State.THREE_FINGER_DRAG;
                         heldMouseButton = MouseButtonPacket.BUTTON_LEFT;
                         sink.sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
@@ -874,6 +914,7 @@ public final class TrackpadGestureEngine {
 
     private void engageOneFingerDrag() {
         cancelDragTimers();
+        flushPendingTapRelease();
         lastSingleTapUpTime = 0L;
         state = State.ONE_FINGER_DRAG;
         heldMouseButton = MouseButtonPacket.BUTTON_LEFT;

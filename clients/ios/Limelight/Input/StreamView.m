@@ -75,6 +75,15 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 }
 
 - (void)dealloc {
+    [interactionTimer invalidate];
+    interactionTimer = nil;
+#if !TARGET_OS_TV
+    [self cancelTouchInput];
+#else
+    if ([touchHandler isKindOfClass:RelativeTouchHandler.class]) {
+        [(RelativeTouchHandler *)touchHandler cancelTouches];
+    }
+#endif
     [NSNotificationCenter.defaultCenter removeObserver:self];
     [_textInputSender cancelPending];
 }
@@ -195,11 +204,15 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     
     // Start/restart the timer
     [interactionTimer invalidate];
+    __weak typeof(self) weakSelf = self;
     interactionTimer = [NSTimer scheduledTimerWithTimeInterval:2.0
-                        target:self
-                        selector:@selector(interactionTimerExpired:)
-                        userInfo:nil
-                        repeats:NO];
+                                                       repeats:NO
+                                                         block:^(NSTimer * _Nonnull timer) {
+        StreamView *strongSelf = weakSelf;
+        if (strongSelf != nil) {
+            [strongSelf interactionTimerExpired:timer];
+        }
+    }];
     
     // Notify the delegate if this was a new user interaction
     if (!timerAlreadyRunning) {
