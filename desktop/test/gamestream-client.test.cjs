@@ -808,4 +808,46 @@ test('startOrResumeStreamSession: does not mask non-race 503 encoder failure or 
     /Missing a required launch parameter/
   );
   assert.deepEqual(calls, ['launch']);
+
+  // Verify cancelTimeoutMs default >= 15000ms and /cancel returning cancelled:false fails cleanly.
+  let observedCancelTimeout = 0;
+  await assert.rejects(
+    () => startOrResumeStreamSession(endpoint, identity, {
+      serverInfo: { currentGame: 155578360 },
+      appId: 881448767,
+      appTitle: 'Desktop',
+      deps: {
+        cancelApp: async (_ep, _id, opts) => {
+          observedCancelTimeout = opts.timeoutMs;
+          return { cancelled: false };
+        },
+        launchApp: async () => { throw new Error('should not launch when cancel returned false'); }
+      }
+    }),
+    /cancel|结束|failed|无法/i
+  );
+  assert.ok(observedCancelTimeout >= 15000, `Expected cancelTimeoutMs >= 15000, got ${observedCancelTimeout}`);
+
+  // Verify 400 recovery re-fetches over HTTPS and rethrows original error if refreshed currentGame === 0.
+  let observedRequireHttps = false;
+  const alreadyRunning400 = Object.assign(
+    new Error('An app is already running on this host'),
+    { statusCode: 400 }
+  );
+  await assert.rejects(
+    () => startOrResumeStreamSession(endpoint, identity, {
+      serverInfo: { currentGame: 0 },
+      apps: [{ id: 881448767, title: 'Desktop' }],
+      deps: {
+        launchApp: async () => { throw alreadyRunning400; },
+        fetchServerInfo: async (_ep, _id, opts) => {
+          observedRequireHttps = Boolean(opts.requireHttps);
+          return { currentGame: 0 };
+        },
+        resumeApp: async () => { throw new Error('should not resume when refreshed currentGame is 0'); }
+      }
+    }),
+    /already running/i
+  );
+  assert.equal(observedRequireHttps, true);
 });

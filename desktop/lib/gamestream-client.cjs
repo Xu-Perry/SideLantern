@@ -882,7 +882,7 @@ async function startOrResumeStreamSession(endpoint, identity, options = {}) {
     appTitle: rawAppTitle,
     serverInfoTimeoutMs = 6000,
     appListTimeoutMs = 8000,
-    cancelTimeoutMs = 6000,
+    cancelTimeoutMs = 15000,
     deps: _deps,
     ...streamOptions
   } = options;
@@ -970,6 +970,7 @@ async function startOrResumeStreamSession(endpoint, identity, options = {}) {
       if (!isAppAlreadyRunningError(error)) throw error;
       const refreshed = await deps.fetchServerInfo(endpoint, identity, {
         timeoutMs: serverInfoTimeoutMs,
+        requireHttps: true,
         signal: options.signal
       });
       const runningGame = Number(refreshed?.currentGame || 0) || 0;
