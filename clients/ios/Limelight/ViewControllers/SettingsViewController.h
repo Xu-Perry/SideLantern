@@ -41,6 +41,7 @@
 
 - (void) saveSettings;
 @property (nonatomic) BOOL streaming;
+@property (nonatomic, copy) NSString *hostPlatform;
 @property (nonatomic) BOOL remoteRoute;
 @property (nonatomic) BOOL onScreenControlsAvailable;
 @property (nonatomic) BOOL usesFullBounds;

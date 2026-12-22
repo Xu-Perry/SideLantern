@@ -19,6 +19,7 @@
 #import "KeyboardShortcutBar.h"
 #import "NativeTouchHandler.h"
 #import "SLComposeInputBar.h"
+#import "SLTrackpadEngine.h"
 #endif
 
 static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
@@ -65,6 +66,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     KeyboardShortcutBar *_keyboardToolbar;
     BOOL _composeModeEnabled;
     BOOL _isSwitchingKeyboardMode;
+    TemporaryHost *_settingsHost;
     NSString *_hostPlatform;
     NSMutableSet *_activeTouchInput;
     NSMutableSet *_cancelledTouchInput;
@@ -83,6 +85,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     self->interactionDelegate = interactionDelegate;
     self->streamAspectRatio = (float)streamConfig.width / (float)streamConfig.height;
 #if !TARGET_OS_TV
+    _settingsHost = streamConfig.settingsHost;
     _hostPlatform = [streamConfig.settingsHost.hostPlatform copy];
 #endif
     
@@ -125,13 +128,14 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     _activeTouchInput = [NSMutableSet set];
     _cancelledTouchInput = [NSMutableSet set];
     _lastTouchBounds = self.bounds;
-    [self applyTouchMode:settings.touchMode];
-    
+    TouchMode effectiveTouchMode = (TouchMode)SLEffectiveTouchModeValueForHostPlatform(settings.touchMode, _hostPlatform, NULL);
+    [self applyTouchMode:effectiveTouchMode];
+
     onScreenControls = [[OnScreenControls alloc] initWithView:self controllerSup:controllerSupport streamConfig:streamConfig];
     _controlsSupport = controllerSupport;
     OnScreenControlsLevel level = (OnScreenControlsLevel)[settings.onscreenControls integerValue];
-    if (settings.touchMode != TouchModeRelative) {
-        Log(LOG_I, @"On-screen controls disabled in non-relative touch mode (%ld)", (long)settings.touchMode);
+    if (effectiveTouchMode != TouchModeRelative) {
+        Log(LOG_I, @"On-screen controls disabled in non-relative touch mode (%ld)", (long)effectiveTouchMode);
         [onScreenControls setLevel:OnScreenControlsLevelOff];
     }
     else if (level == OnScreenControlsLevelAuto) {
@@ -340,10 +344,15 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 }
 
 - (void)applyTouchMode:(TouchMode)touchMode {
-    if (touchHandler != nil && _touchMode == touchMode) return;
+    NSString *platform = _settingsHost.hostPlatform ?: _hostPlatform;
+    TouchMode resolvedMode = (TouchMode)SLEffectiveTouchModeValueForHostPlatform(touchMode, platform, NULL);
+    if (touchHandler != nil && _touchMode == resolvedMode) {
+        [self refreshTrackpadConfiguration];
+        return;
+    }
     [self cancelTouchInput];
-    _touchMode = touchMode;
-    switch (touchMode) {
+    _touchMode = resolvedMode;
+    switch (resolvedMode) {
         case TouchModeNative:
             touchHandler = [[NativeTouchHandler alloc] initWithView:self];
             break;
@@ -352,8 +361,17 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
             break;
         case TouchModeRelative:
         default:
-            touchHandler = [[RelativeTouchHandler alloc] initWithView:self];
+            touchHandler = [[RelativeTouchHandler alloc] initWithView:self host:_settingsHost];
             break;
+    }
+}
+
+- (void)refreshTrackpadConfiguration {
+    if (_settingsHost.hostPlatform.length > 0) {
+        _hostPlatform = [_settingsHost.hostPlatform copy];
+    }
+    if ([touchHandler isKindOfClass:RelativeTouchHandler.class]) {
+        [(RelativeTouchHandler *)touchHandler configureWithHost:_settingsHost];
     }
 }
 
@@ -594,7 +612,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
         // is triggered.
         NSSet<UITouch *> *nonControlAllTouches = [self nonControlTouchesFromEvent:event];
         NSUInteger nonControlCount = nonControlAllTouches.count;
-        if (_touchMode == TouchModeNative || nonControlCount < 3) {
+        if (_touchMode != TouchModeAbsolute || nonControlCount < 3) {
             UITouch *touch = [streamTouches anyObject];
             if (touch != nil) {
                 _lastInteractionPoint = [touch locationInView:self];
@@ -604,7 +622,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
         [_activeTouchInput unionSet:streamTouches];
         [touchHandler touchesBegan:streamTouches withEvent:event];
 
-        if (_touchMode != TouchModeNative && nonControlCount == 3) {
+        if (_touchMode == TouchModeAbsolute && nonControlCount == 3) {
             if (self.keyboardVisible) [self hideKeyboard]; else [self showKeyboard];
         }
     }

@@ -18,6 +18,8 @@
 @property (atomic) unsigned short httpsPort;
 @property (atomic) BOOL isNvidiaServerSoftware;
 @property (atomic, nullable, copy) NSString * hostPlatform;
+@property (atomic, nullable, strong) NSNumber * hostTrackpadThreeFingerDrag;
+@property (atomic, nullable, strong) NSNumber * hostNaturalScroll;
 
 @property (atomic, nullable, retain) NSData *serverCert;
 @property (atomic, nullable, retain) NSString *address;

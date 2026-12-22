@@ -51,6 +51,7 @@
 - (void)cancelControlTouches;
 - (void)cancelTouchInput;
 - (void)applyTouchMode:(TouchMode)touchMode;
+- (void)refreshTrackpadConfiguration;
 @property (nonatomic, readonly) TouchMode touchMode;
 - (void)applyAbsoluteTouchMode:(BOOL)absoluteTouchMode;
 @property (nonatomic, readonly) BOOL absoluteTouchMode;

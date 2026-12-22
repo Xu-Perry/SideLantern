@@ -168,3 +168,12 @@
 "mic.status.permission_denied" = "Microphone access denied. Allow access in iOS Settings.";
 "mic.status.capture_failed" = "Could not start local microphone capture.";
 "mic.toast.first_auto" = "Host app requested microphone — forwarding audio";
+"touch.macos_native_fallback_toast" = "Native Multi-Touch is not supported on macOS; switched to Trackpad mode.";
+"settings.touch.native_hint" = "Native Multi-Touch is for Windows hosts and automatically switches to Trackpad mode on macOS.";
+"trackpad.follow_host" = "Follow Host";
+"trackpad.three_finger.title" = "Three-Finger Gesture";
+"trackpad.three_finger.drag" = "Three-Finger Drag";
+"trackpad.three_finger.system_gestures" = "System Gestures";
+"trackpad.scroll_direction.title" = "Scroll Direction";
+"trackpad.scroll_direction.natural" = "Natural";
+"trackpad.scroll_direction.traditional" = "Traditional";

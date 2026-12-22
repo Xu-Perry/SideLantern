@@ -27,6 +27,7 @@
 #import "SLMicForwarder.h"
 #import "OnScreenControlsEditorView.h"
 #import "SLNetworkRouter.h"
+#import "SLTrackpadEngine.h"
 #import "TailscaleState.h"
 #import "TailscaleManager.h"
 #import "SLEasyTierManager.h"
@@ -234,6 +235,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     SLMicHudButton *_micHudButton;
     SLMicStatusSnapshot *_lastMicSnapshot;
     BOOL _shownFirstAutoMicBanner;
+    BOOL _shownMacOSNativeTouchFallbackToast;
     TailscaleRelayUpgradeController *_relayUpgradeController;
     BOOL _observingNetworkRouteForUpgrade;
     UIView *_streamNoticeBanner;
@@ -572,7 +574,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
     [self.view addSubview:_tipLabel];
 #if !TARGET_OS_TV
     _settingsSidebar = [[SettingsSidebar alloc] initWithParent:_workspace.operationsController overlayParent:self];
-    _settingsSidebar.onScreenControlsAvailable = (_settings.touchMode == TouchModeRelative);
+    TouchMode initialEffectiveTouchMode = (TouchMode)SLEffectiveTouchModeValueForHostPlatform(_settings.touchMode, self.streamConfig.settingsHost.hostPlatform, NULL);
+    _settingsSidebar.onScreenControlsAvailable = (initialEffectiveTouchMode == TouchModeRelative);
     _settingsSidebar.remoteRoute = self.streamConfig.remoteRoute;
     __weak typeof(self) weakSelf = self;
     _workspace.layoutChanged = ^{
@@ -1156,18 +1159,28 @@ static BOOL StreamHasTextResponder(UIView *view) {
 
 - (void)applyLiveSettings {
     TemporarySettings *settings = [[[DataManager alloc] init] getSettings];
-    if (_streamView.touchMode != settings.touchMode) {
-        [_streamView applyTouchMode:settings.touchMode];
+    BOOL didFallbackToTrackpad = NO;
+    TouchMode effectiveTouchMode = (TouchMode)SLEffectiveTouchModeValueForHostPlatform(settings.touchMode,
+                                                                                       self.streamConfig.settingsHost.hostPlatform,
+                                                                                       &didFallbackToTrackpad);
+    if (_streamView.touchMode != effectiveTouchMode) {
+        [_streamView applyTouchMode:effectiveTouchMode];
         [_scrollView setZoomScale:1 animated:NO];
         _scrollView.contentOffset = CGPointZero;
         [self.view setNeedsLayout];
+    } else {
+        [_streamView refreshTrackpadConfiguration];
     }
-    _settings.touchMode = settings.touchMode;
-    _settings.absoluteTouchMode = settings.absoluteTouchMode;
-    _settingsSidebar.onScreenControlsAvailable = (settings.touchMode == TouchModeRelative);
-    [_streamView applyOnScreenControlsLevel:(settings.touchMode != TouchModeRelative) ? OnScreenControlsLevelOff :
+    _settings.touchMode = effectiveTouchMode;
+    _settings.absoluteTouchMode = (effectiveTouchMode == TouchModeAbsolute);
+    _settingsSidebar.onScreenControlsAvailable = (effectiveTouchMode == TouchModeRelative);
+    [_streamView applyOnScreenControlsLevel:(effectiveTouchMode != TouchModeRelative) ? OnScreenControlsLevelOff :
         (OnScreenControlsLevel)settings.onscreenControls.integerValue];
     [self updateScrollViewGestureState];
+    if (didFallbackToTrackpad && !_shownMacOSNativeTouchFallbackToast) {
+        _shownMacOSNativeTouchFallbackToast = YES;
+        [self showStreamNoticeToast:NSLocalizedStringFromTable(@"touch.macos_native_fallback_toast", @"StreamTarget", nil)];
+    }
     if (_connectionStarted && settings.statsOverlay && _statsUpdateTimer == nil) {
         _statsUpdateTimer = [NSTimer scheduledTimerWithTimeInterval:1 target:self
             selector:@selector(updateStatsOverlay) userInfo:nil repeats:YES];
