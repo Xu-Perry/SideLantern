@@ -1,5 +1,7 @@
 package com.limelight;
 
+import android.content.SharedPreferences;
+
 import com.limelight.binding.input.touch.TrackpadPreferences;
 import com.limelight.nvstream.http.ComputerDetails;
 import com.limelight.nvstream.http.LimelightCryptoProvider;
@@ -12,6 +14,9 @@ import org.junit.Test;
 
 import java.security.PrivateKey;
 import java.security.cert.X509Certificate;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Set;
 
 import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
@@ -177,8 +182,109 @@ public class TrackpadPreferencesAndPolicyTest {
     @Test
     public void androidTvRemovesTrackpadPreferenceKeysCleanly() {
         assertTrue(StreamSettings.NON_TOUCHSCREEN_REMOVED_KEYS.contains(
+                PreferenceConfiguration.TRACKPAD_POINTER_SPEED_PERCENT_PREF_STRING));
+        assertTrue(StreamSettings.NON_TOUCHSCREEN_REMOVED_KEYS.contains(
                 PreferenceConfiguration.TRACKPAD_SCROLL_DIRECTION_PREF_STRING));
         assertTrue(StreamSettings.NON_TOUCHSCREEN_REMOVED_KEYS.contains(
                 PreferenceConfiguration.TRACKPAD_THREE_FINGER_MODE_PREF_STRING));
+    }
+
+    private static final class InMemorySharedPreferences implements SharedPreferences {
+        final Map<String, Object> values = new HashMap<>();
+
+        @Override public Map<String, ?> getAll() { return new HashMap<>(values); }
+        @Override public String getString(String key, String defValue) {
+            Object v = values.get(key);
+            return v instanceof String ? (String) v : defValue;
+        }
+        @Override public Set<String> getStringSet(String key, Set<String> defValues) { return defValues; }
+        @Override public int getInt(String key, int defValue) {
+            Object v = values.get(key);
+            return v instanceof Integer ? (Integer) v : defValue;
+        }
+        @Override public long getLong(String key, long defValue) {
+            Object v = values.get(key);
+            return v instanceof Long ? (Long) v : defValue;
+        }
+        @Override public float getFloat(String key, float defValue) {
+            Object v = values.get(key);
+            return v instanceof Float ? (Float) v : defValue;
+        }
+        @Override public boolean getBoolean(String key, boolean defValue) {
+            Object v = values.get(key);
+            return v instanceof Boolean ? (Boolean) v : defValue;
+        }
+        @Override public boolean contains(String key) { return values.containsKey(key); }
+        @Override public void registerOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener listener) {}
+        @Override public void unregisterOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener listener) {}
+        @Override public Editor edit() {
+            return new Editor() {
+                private final Map<String, Object> staged = new HashMap<>();
+                private boolean cleared = false;
+
+                @Override public Editor putString(String key, String value) { staged.put(key, value); return this; }
+                @Override public Editor putStringSet(String key, Set<String> v) { staged.put(key, v); return this; }
+                @Override public Editor putInt(String key, int value) { staged.put(key, value); return this; }
+                @Override public Editor putLong(String key, long value) { staged.put(key, value); return this; }
+                @Override public Editor putFloat(String key, float value) { staged.put(key, value); return this; }
+                @Override public Editor putBoolean(String key, boolean value) { staged.put(key, value); return this; }
+                @Override public Editor remove(String key) { staged.put(key, null); return this; }
+                @Override public Editor clear() { cleared = true; return this; }
+                @Override public boolean commit() { apply(); return true; }
+                @Override public void apply() {
+                    if (cleared) values.clear();
+                    for (Map.Entry<String, Object> e : staged.entrySet()) {
+                        if (e.getValue() == null) values.remove(e.getKey());
+                        else values.put(e.getKey(), e.getValue());
+                    }
+                }
+            };
+        }
+    }
+
+    @Test
+    public void pointerSpeedClampingQuantizationAndPreferenceRoundTrip() {
+        assertEquals(1.0f, TrackpadPreferences.POINTER_SPEED_DEFAULT, 1e-6f);
+        assertEquals(0.5f, TrackpadPreferences.clampPointerSpeed(0.1f), 1e-6f);
+        assertEquals(0.5f, TrackpadPreferences.clampPointerSpeed(-3.0f), 1e-6f);
+        assertEquals(2.5f, TrackpadPreferences.clampPointerSpeed(5.0f), 1e-6f);
+        assertEquals(1.0f, TrackpadPreferences.clampPointerSpeed(Float.NaN), 1e-6f);
+        assertEquals(1.0f, TrackpadPreferences.clampPointerSpeed(Float.POSITIVE_INFINITY), 1e-6f);
+        assertEquals(1.6f, TrackpadPreferences.clampPointerSpeed(1.6f), 1e-6f);
+
+        assertEquals(50, TrackpadPreferences.clampPointerSpeedPercent(10));
+        assertEquals(250, TrackpadPreferences.clampPointerSpeedPercent(400));
+        assertEquals(120, TrackpadPreferences.quantizePointerSpeedPercent(124));
+        assertEquals(130, TrackpadPreferences.quantizePointerSpeedPercent(126));
+
+        // SeekBar progress <-> percent mapping (0..20 <-> 50..250)
+        assertEquals(50, TrackpadPreferences.pointerSpeedProgressToPercent(0));
+        assertEquals(100, TrackpadPreferences.pointerSpeedProgressToPercent(5));
+        assertEquals(250, TrackpadPreferences.pointerSpeedProgressToPercent(20));
+        assertEquals(0, TrackpadPreferences.pointerSpeedPercentToProgress(50));
+        assertEquals(5, TrackpadPreferences.pointerSpeedPercentToProgress(100));
+        assertEquals(20, TrackpadPreferences.pointerSpeedPercentToProgress(250));
+
+        // SharedPreferences round-trip + unset default + clamping
+        InMemorySharedPreferences prefs = new InMemorySharedPreferences();
+        assertEquals(1.0f, PreferenceConfiguration.readTrackpadPointerSpeed(prefs), 1e-6f);
+
+        PreferenceConfiguration.saveTrackpadPointerSpeed(prefs, 0.1f);
+        assertEquals(0.5f, PreferenceConfiguration.readTrackpadPointerSpeed(prefs), 1e-6f);
+        assertEquals(50, prefs.getInt(PreferenceConfiguration.TRACKPAD_POINTER_SPEED_PERCENT_PREF_STRING, -1));
+
+        PreferenceConfiguration.saveTrackpadPointerSpeed(prefs, 5.0f);
+        assertEquals(2.5f, PreferenceConfiguration.readTrackpadPointerSpeed(prefs), 1e-6f);
+        assertEquals(250, prefs.getInt(PreferenceConfiguration.TRACKPAD_POINTER_SPEED_PERCENT_PREF_STRING, -1));
+
+        PreferenceConfiguration.saveTrackpadPointerSpeed(prefs, 1.8f);
+        assertEquals(1.8f, PreferenceConfiguration.readTrackpadPointerSpeed(prefs), 1e-6f);
+        assertEquals(180, prefs.getInt(PreferenceConfiguration.TRACKPAD_POINTER_SPEED_PERCENT_PREF_STRING, -1));
+
+        // Out-of-range raw persisted int clamps on read
+        prefs.edit().putInt(PreferenceConfiguration.TRACKPAD_POINTER_SPEED_PERCENT_PREF_STRING, 999).apply();
+        assertEquals(2.5f, PreferenceConfiguration.readTrackpadPointerSpeed(prefs), 1e-6f);
+        prefs.edit().putInt(PreferenceConfiguration.TRACKPAD_POINTER_SPEED_PERCENT_PREF_STRING, 5).apply();
+        assertEquals(0.5f, PreferenceConfiguration.readTrackpadPointerSpeed(prefs), 1e-6f);
     }
 }

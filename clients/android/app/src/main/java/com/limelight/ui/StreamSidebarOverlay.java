@@ -60,6 +60,7 @@ public class StreamSidebarOverlay extends FrameLayout {
         default void onBitrateTouchStarted() {}
         void onBitrateCommitted(int bitrateBudgetKbps);
         void onTouchModeChanged(int touchMode);
+        default void onTrackpadPointerSpeedChanged(float pointerSpeed) {}
         default void onTrackpadScrollDirectionChanged(String scrollDirection) {}
         default void onTrackpadThreeFingerModeChanged(String threeFingerMode) {}
         void onOnScreenControlsChanged(boolean enabled);
@@ -138,6 +139,8 @@ public class StreamSidebarOverlay extends FrameLayout {
     private final TextView touchModeHeader;
     private final LinearLayout touchModeRow;
     private final LinearLayout trackpadOptionsGroup;
+    private final TextView trackpadPointerSpeedLabel;
+    private final SeekBar trackpadPointerSpeedSeekBar;
     private final LinearLayout trackpadScrollRow;
     private final LinearLayout trackpadThreeFingerRow;
     private final LinearLayout oscGroup;
@@ -158,12 +161,14 @@ public class StreamSidebarOverlay extends FrameLayout {
     private int currentBitrateBudgetKbps = 20000;
     private boolean remoteRoute = false;
     private int touchMode = PreferenceConfiguration.TOUCH_MODE_TRACKPAD;
+    private float trackpadPointerSpeed = TrackpadPreferences.POINTER_SPEED_DEFAULT;
     private String trackpadScrollDirection = TrackpadPreferences.SCROLL_FOLLOW_HOST;
     private String trackpadThreeFingerMode = TrackpadPreferences.THREE_FINGER_FOLLOW_HOST;
     private boolean oscEnabled = false;
     private boolean statsEnabled = false;
     private StatusSnapshot micSnapshot = null;
     private boolean updatingSeekBar = false;
+    private boolean updatingTrackpadSpeedSeekBar = false;
     private String lastErrorNoticeKey = null;
     private int navBottomInset = 0;
     private int imeBottomInset = 0;
@@ -513,10 +518,75 @@ public class StreamSidebarOverlay extends FrameLayout {
             touchModeRow.setVisibility(GONE);
         }
 
-        // Trackpad gesture & scroll preferences (Touchpad mode only, hidden on TV)
+        // Trackpad gesture, pointer speed & scroll preferences (Touchpad mode only, hidden on TV)
         trackpadOptionsGroup = new LinearLayout(context);
         trackpadOptionsGroup.setOrientation(LinearLayout.VERTICAL);
         TvFocusHelper.allowChildFocusOverflow(trackpadOptionsGroup);
+
+        trackpadPointerSpeedLabel = makeSectionLabel(formatTrackpadPointerSpeedLabel(trackpadPointerSpeed));
+        trackpadOptionsGroup.addView(trackpadPointerSpeedLabel);
+
+        trackpadPointerSpeedSeekBar = new SeekBar(context);
+        trackpadPointerSpeedSeekBar.setMax(TrackpadPreferences.POINTER_SPEED_SEEKBAR_MAX);
+        trackpadPointerSpeedSeekBar.setProgress(TrackpadPreferences.pointerSpeedPercentToProgress(
+                TrackpadPreferences.pointerSpeedMultiplierToPercent(trackpadPointerSpeed)));
+        trackpadPointerSpeedSeekBar.setProgressTintList(accentTint);
+        trackpadPointerSpeedSeekBar.setThumbTintList(accentTint);
+        trackpadPointerSpeedSeekBar.setPadding(dp(12), dp(8), dp(12), dp(8));
+        TvFocusHelper.applyFocusRing(trackpadPointerSpeedSeekBar, 8f);
+        TvFocusHelper.setFocusKey(trackpadPointerSpeedSeekBar, "sidebar:trackpad:pointer_speed");
+        trackpadPointerSpeedSeekBar.setOnTouchListener((v, event) -> {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                if (v.getParent() != null) {
+                    v.getParent().requestDisallowInterceptTouchEvent(true);
+                }
+            } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                if (v.getParent() != null) {
+                    v.getParent().requestDisallowInterceptTouchEvent(false);
+                }
+            }
+            return false;
+        });
+        trackpadPointerSpeedSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                if (updatingTrackpadSpeedSeekBar) {
+                    return;
+                }
+                int percent = TrackpadPreferences.pointerSpeedProgressToPercent(progress);
+                float speed = TrackpadPreferences.pointerSpeedPercentToMultiplier(percent);
+                trackpadPointerSpeedLabel.setText(formatTrackpadPointerSpeedLabel(speed));
+                if (fromUser && Math.abs(speed - trackpadPointerSpeed) > 0.001f) {
+                    trackpadPointerSpeed = speed;
+                    if (callbacks != null) {
+                        callbacks.onTrackpadPointerSpeedChanged(speed);
+                    }
+                }
+            }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) {}
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) {
+                if (seekBar.getParent() != null) {
+                    seekBar.getParent().requestDisallowInterceptTouchEvent(false);
+                }
+                int percent = TrackpadPreferences.pointerSpeedProgressToPercent(seekBar.getProgress());
+                float speed = TrackpadPreferences.pointerSpeedPercentToMultiplier(percent);
+                trackpadPointerSpeed = speed;
+                trackpadPointerSpeedLabel.setText(formatTrackpadPointerSpeedLabel(speed));
+                if (callbacks != null) {
+                    callbacks.onTrackpadPointerSpeedChanged(speed);
+                }
+            }
+        });
+        LinearLayout.LayoutParams speedSeekLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        speedSeekLp.bottomMargin = dp(4);
+        trackpadOptionsGroup.addView(trackpadPointerSpeedSeekBar, speedSeekLp);
+
         trackpadOptionsGroup.addView(makeSectionLabel(context.getString(R.string.sl_settings_trackpad_scroll_title)));
         trackpadScrollRow = new LinearLayout(context);
         trackpadScrollRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -742,6 +812,9 @@ public class StreamSidebarOverlay extends FrameLayout {
         bitrateCommitter.cancel();
         if (bitrateSeekBar.getParent() != null) {
             bitrateSeekBar.getParent().requestDisallowInterceptTouchEvent(false);
+        }
+        if (trackpadPointerSpeedSeekBar.getParent() != null) {
+            trackpadPointerSpeedSeekBar.getParent().requestDisallowInterceptTouchEvent(false);
         }
         if (getVisibility() != GONE) {
             setVisibility(GONE);
@@ -1035,8 +1108,18 @@ public class StreamSidebarOverlay extends FrameLayout {
     }
 
     public void updateTrackpadSettings(String scrollDirection, String threeFingerMode) {
+        updateTrackpadSettings(scrollDirection, threeFingerMode, this.trackpadPointerSpeed);
+    }
+
+    public void updateTrackpadSettings(String scrollDirection, String threeFingerMode, float pointerSpeed) {
         this.trackpadScrollDirection = TrackpadPreferences.normalizeScrollDirection(scrollDirection);
         this.trackpadThreeFingerMode = TrackpadPreferences.normalizeThreeFingerMode(threeFingerMode);
+        this.trackpadPointerSpeed = TrackpadPreferences.clampPointerSpeed(pointerSpeed);
+        updatingTrackpadSpeedSeekBar = true;
+        trackpadPointerSpeedSeekBar.setProgress(TrackpadPreferences.pointerSpeedPercentToProgress(
+                TrackpadPreferences.pointerSpeedMultiplierToPercent(this.trackpadPointerSpeed)));
+        trackpadPointerSpeedLabel.setText(formatTrackpadPointerSpeedLabel(this.trackpadPointerSpeed));
+        updatingTrackpadSpeedSeekBar = false;
         rebuildControlToggles();
     }
 
@@ -1525,6 +1608,11 @@ public class StreamSidebarOverlay extends FrameLayout {
         TvFocusHelper.applyFocusRing(tv, 8f, selected);
         TvFocusHelper.setFocusKey(tv, focusKey);
         return tv;
+    }
+
+    private String formatTrackpadPointerSpeedLabel(float speed) {
+        float clamped = TrackpadPreferences.clampPointerSpeed(speed);
+        return getContext().getString(R.string.sl_settings_trackpad_pointer_speed_format, clamped);
     }
 
     private String formatBitrateLabel(int kbps) {

@@ -1296,7 +1296,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     prefConfig.enablePerfOverlay);
             sidebarOverlay.updateTrackpadSettings(
                     prefConfig.trackpadScrollDirection,
-                    prefConfig.trackpadThreeFingerMode);
+                    prefConfig.trackpadThreeFingerMode,
+                    prefConfig.trackpadPointerSpeed);
         }
         maybeNotifyMacOsNativeTouchFallback();
         updatePipAutoEnter();
@@ -3997,7 +3998,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 prefConfig.enablePerfOverlay);
         sidebarOverlay.updateTrackpadSettings(
                 prefConfig.trackpadScrollDirection,
-                prefConfig.trackpadThreeFingerMode);
+                prefConfig.trackpadThreeFingerMode,
+                prefConfig.trackpadPointerSpeed);
         sidebarOverlay.setCallbacks(new StreamSidebarOverlay.Callbacks() {
             @Override
             public void onDismissed() {
@@ -4079,6 +4081,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             @Override
             public void onTouchModeChanged(int touchMode) {
                 applyTouchMode(touchMode);
+            }
+
+            @Override
+            public void onTrackpadPointerSpeedChanged(float pointerSpeed) {
+                applyTrackpadPointerSpeed(pointerSpeed);
             }
 
             @Override
@@ -4340,7 +4347,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         prefConfig.enablePerfOverlay);
                 sidebarOverlay.updateTrackpadSettings(
                         prefConfig.trackpadScrollDirection,
-                        prefConfig.trackpadThreeFingerMode);
+                        prefConfig.trackpadThreeFingerMode,
+                        prefConfig.trackpadPointerSpeed);
             }
             maybeNotifyMacOsNativeTouchFallback();
         }
@@ -4449,6 +4457,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 prefConfig != null ? prefConfig.trackpadThreeFingerMode : TrackpadPreferences.THREE_FINGER_FOLLOW_HOST,
                 hostPlatform,
                 hostTrackpadThreeFingerDrag);
+        cfg.pointerSpeed = prefConfig != null
+                ? TrackpadPreferences.clampPointerSpeed(prefConfig.trackpadPointerSpeed)
+                : TrackpadPreferences.POINTER_SPEED_DEFAULT;
         cfg.suppressMultiTouch = suppressMultiTouch;
         return cfg;
     }
@@ -4552,6 +4563,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         return out;
     }
 
+    private void applyTrackpadPointerSpeed(float pointerSpeed) {
+        prefConfig.trackpadPointerSpeed = TrackpadPreferences.clampPointerSpeed(pointerSpeed);
+        PreferenceConfiguration.saveTrackpadPointerSpeed(this, prefConfig.trackpadPointerSpeed);
+        syncTrackpadEngineConfig(false);
+    }
+
     private void applyTrackpadScrollDirection(String scrollDirection) {
         prefConfig.trackpadScrollDirection = TrackpadPreferences.normalizeScrollDirection(scrollDirection);
         PreferenceConfiguration.saveTrackpadPreferences(this, prefConfig.trackpadScrollDirection, null);
@@ -4559,7 +4576,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (sidebarOverlay != null) {
             sidebarOverlay.updateTrackpadSettings(
                     prefConfig.trackpadScrollDirection,
-                    prefConfig.trackpadThreeFingerMode);
+                    prefConfig.trackpadThreeFingerMode,
+                    prefConfig.trackpadPointerSpeed);
         }
     }
 
@@ -4570,7 +4588,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (sidebarOverlay != null) {
             sidebarOverlay.updateTrackpadSettings(
                     prefConfig.trackpadScrollDirection,
-                    prefConfig.trackpadThreeFingerMode);
+                    prefConfig.trackpadThreeFingerMode,
+                    prefConfig.trackpadPointerSpeed);
         }
     }
 
@@ -4709,7 +4728,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     prefConfig.enablePerfOverlay);
             sidebarOverlay.updateTrackpadSettings(
                     prefConfig.trackpadScrollDirection,
-                    prefConfig.trackpadThreeFingerMode);
+                    prefConfig.trackpadThreeFingerMode,
+                    prefConfig.trackpadPointerSpeed);
             if (streamView != null) {
                 streamView.setFocusable(false);
                 streamView.setFocusableInTouchMode(false);

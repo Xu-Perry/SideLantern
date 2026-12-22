@@ -85,6 +85,14 @@ typedef NS_ENUM(NSInteger, SLTrackpadHapticType) {
 FOUNDATION_EXPORT NSString * const kSideLanternTrackpadThreeFingerGestureKey;
 /// NSUserDefaults key storing SLTrackpadScrollDirectionMode.
 FOUNDATION_EXPORT NSString * const kSideLanternTrackpadScrollDirectionKey;
+/// NSUserDefaults key storing trackpad pointer speed multiplier (CGFloat in [0.5, 2.5]).
+FOUNDATION_EXPORT NSString * const kSideLanternTrackpadPointerSpeedKey;
+
+/// Trackpad pointer speed bounds and quantization step.
+FOUNDATION_EXPORT const CGFloat kSLTrackpadPointerSpeedMin;
+FOUNDATION_EXPORT const CGFloat kSLTrackpadPointerSpeedMax;
+FOUNDATION_EXPORT const CGFloat kSLTrackpadPointerSpeedStep;
+FOUNDATION_EXPORT const CGFloat kSLTrackpadPointerSpeedDefault;
 
 /// Tunable gesture thresholds exposed for tests.
 FOUNDATION_EXPORT const CGFloat kSLTrackpadMoveDeadzonePt;
@@ -143,6 +151,39 @@ FOUNDATION_EXPORT void SLTrackpadSaveScrollDirectionPreference(SLTrackpadScrollD
                                                                NSUserDefaults * _Nullable defaults);
 
 /**
+ * @brief Clamp a pointer speed multiplier into [kSLTrackpadPointerSpeedMin, kSLTrackpadPointerSpeedMax].
+ *
+ * @param speed Raw speed multiplier; NaN/infinite values fall back to kSLTrackpadPointerSpeedDefault.
+ * @return Clamped speed multiplier in [0.5, 2.5].
+ */
+FOUNDATION_EXPORT CGFloat SLTrackpadClampPointerSpeed(CGFloat speed);
+
+/**
+ * @brief Clamp and quantize a pointer speed multiplier to the nearest 0.1x step.
+ *
+ * @param speed Raw speed multiplier.
+ * @return Quantized speed multiplier in [0.5, 2.5] on a 0.1 grid.
+ */
+FOUNDATION_EXPORT CGFloat SLTrackpadQuantizePointerSpeed(CGFloat speed);
+
+/**
+ * @brief Load the user's saved trackpad pointer speed multiplier from NSUserDefaults.
+ *
+ * @param defaults Optional NSUserDefaults suite; nil uses standardUserDefaults.
+ * @return Clamped pointer speed multiplier in [0.5, 2.5] (defaults to 1.0 when unset).
+ */
+FOUNDATION_EXPORT CGFloat SLTrackpadLoadPointerSpeedPreference(NSUserDefaults * _Nullable defaults);
+
+/**
+ * @brief Save the user's trackpad pointer speed multiplier to NSUserDefaults.
+ *
+ * @param speed Pointer speed multiplier (clamped into [0.5, 2.5] before saving).
+ * @param defaults Optional NSUserDefaults suite; nil uses standardUserDefaults.
+ */
+FOUNDATION_EXPORT void SLTrackpadSavePointerSpeedPreference(CGFloat speed,
+                                                            NSUserDefaults * _Nullable defaults);
+
+/**
  * @brief Parse an optional XML boolean string tag ("1"/"0"/"true"/"false") into a nullable NSNumber.
  */
 FOUNDATION_EXPORT NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValue);
@@ -157,6 +198,7 @@ FOUNDATION_EXPORT NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString *
 @property (nonatomic, strong, nullable) NSNumber *hostNaturalScroll;
 @property (nonatomic) SLTrackpadThreeFingerGestureMode threeFingerGesturePreference;
 @property (nonatomic) SLTrackpadScrollDirectionMode scrollDirectionPreference;
+@property (nonatomic) CGFloat pointerSpeed; ///< Pointer delta multiplier clamped to [0.5, 2.5] (default 1.0).
 
 @property (nonatomic, readonly) BOOL effectiveNaturalScroll;
 @property (nonatomic, readonly) SLTrackpadEffectiveThreeFingerMode effectiveThreeFingerMode;

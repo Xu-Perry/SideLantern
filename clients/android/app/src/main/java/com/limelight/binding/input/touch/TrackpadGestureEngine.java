@@ -64,6 +64,7 @@ public final class TrackpadGestureEngine {
         public boolean naturalScroll = false;
         public boolean threeFingerDrag = false;
         public boolean suppressMultiTouch = false;
+        public float pointerSpeed = TrackpadPreferences.POINTER_SPEED_DEFAULT;
 
         public Config copy() {
             Config c = new Config();
@@ -75,6 +76,7 @@ public final class TrackpadGestureEngine {
             c.naturalScroll = naturalScroll;
             c.threeFingerDrag = threeFingerDrag;
             c.suppressMultiTouch = suppressMultiTouch;
+            c.pointerSpeed = TrackpadPreferences.clampPointerSpeed(pointerSpeed);
             return c;
         }
     }
@@ -956,7 +958,8 @@ public final class TrackpadGestureEngine {
         }
         double clampedDtMs = dtMs <= 0L ? 16.0 : Math.max(4.0, Math.min(50.0, (double) dtMs));
         double speedDpPerSec = (distDp / clampedDtMs) * 1000.0;
-        double gain = BASE_POINTER_UNITS_PER_DP * computeAccelerationMultiplier(speedDpPerSec);
+        double pointerSpeed = TrackpadPreferences.clampPointerSpeed(config.pointerSpeed);
+        double gain = BASE_POINTER_UNITS_PER_DP * computeAccelerationMultiplier(speedDpPerSec) * pointerSpeed;
 
         pointerFracX += dxDp * gain;
         pointerFracY += dyDp * gain;

@@ -83,6 +83,10 @@
     <string name="sl_settings_touch_summary">选择屏幕触控控制远程电脑的方式（连接 macOS 主机时，原生多点触控将自动切换为触控板模式）。</string>
     <string name="sl_touch_native_unsupported">当前主机不支持原生多点触控，已自动切换为触控板模式。</string>
     <string name="sl_touch_native_macos_fallback">macOS 主机不支持原生多点触控，已自动切换为触控板模式</string>
+    <string name="sl_settings_trackpad_pointer_speed_title">触控板指针速度</string>
+    <string name="sl_settings_trackpad_pointer_speed_summary">调节触控板模式下的指针移动与拖拽速度（0.5x – 2.5x），不影响滚动速度。</string>
+    <string name="sl_settings_trackpad_pointer_speed_format">指针速度 · %1$.1fx</string>
+    <string name="sl_suffix_trackpad_pointer_speed">x</string>
     <string name="sl_settings_trackpad_scroll_title">触控板滚动方向</string>
     <string name="sl_settings_trackpad_scroll_summary">默认跟随主机自然滚动设置，也可手动指定双指滚动方向。</string>
     <string name="sl_settings_trackpad_three_finger_title">三指手势模式</string>

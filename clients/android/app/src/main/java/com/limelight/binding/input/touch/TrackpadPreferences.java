@@ -15,7 +15,67 @@ public final class TrackpadPreferences {
     public static final String THREE_FINGER_DRAG = "three_finger_drag";
     public static final String THREE_FINGER_SYSTEM_GESTURES = "system_gestures";
 
+    public static final float POINTER_SPEED_MIN = 0.5f;
+    public static final float POINTER_SPEED_MAX = 2.5f;
+    public static final float POINTER_SPEED_STEP = 0.1f;
+    public static final float POINTER_SPEED_DEFAULT = 1.0f;
+
+    public static final int POINTER_SPEED_MIN_PERCENT = 50;
+    public static final int POINTER_SPEED_MAX_PERCENT = 250;
+    public static final int POINTER_SPEED_STEP_PERCENT = 10;
+    public static final int POINTER_SPEED_DEFAULT_PERCENT = 100;
+    public static final int POINTER_SPEED_SEEKBAR_MAX =
+            (POINTER_SPEED_MAX_PERCENT - POINTER_SPEED_MIN_PERCENT) / POINTER_SPEED_STEP_PERCENT;
+
     private TrackpadPreferences() {
+    }
+
+    public static float clampPointerSpeed(float speed) {
+        if (Float.isNaN(speed) || Float.isInfinite(speed)) {
+            return POINTER_SPEED_DEFAULT;
+        }
+        if (speed < POINTER_SPEED_MIN) {
+            return POINTER_SPEED_MIN;
+        }
+        if (speed > POINTER_SPEED_MAX) {
+            return POINTER_SPEED_MAX;
+        }
+        return speed;
+    }
+
+    public static int clampPointerSpeedPercent(int percent) {
+        if (percent < POINTER_SPEED_MIN_PERCENT) {
+            return POINTER_SPEED_MIN_PERCENT;
+        }
+        if (percent > POINTER_SPEED_MAX_PERCENT) {
+            return POINTER_SPEED_MAX_PERCENT;
+        }
+        return percent;
+    }
+
+    public static int quantizePointerSpeedPercent(int percent) {
+        int clamped = clampPointerSpeedPercent(percent);
+        int rounded = ((clamped + (POINTER_SPEED_STEP_PERCENT / 2)) / POINTER_SPEED_STEP_PERCENT)
+                * POINTER_SPEED_STEP_PERCENT;
+        return clampPointerSpeedPercent(rounded);
+    }
+
+    public static float pointerSpeedPercentToMultiplier(int percent) {
+        return clampPointerSpeedPercent(percent) / 100.0f;
+    }
+
+    public static int pointerSpeedMultiplierToPercent(float speed) {
+        return quantizePointerSpeedPercent(Math.round(clampPointerSpeed(speed) * 100.0f));
+    }
+
+    public static int pointerSpeedProgressToPercent(int progress) {
+        int clampedProgress = Math.max(0, Math.min(POINTER_SPEED_SEEKBAR_MAX, progress));
+        return POINTER_SPEED_MIN_PERCENT + clampedProgress * POINTER_SPEED_STEP_PERCENT;
+    }
+
+    public static int pointerSpeedPercentToProgress(int percent) {
+        int quantized = quantizePointerSpeedPercent(percent);
+        return (quantized - POINTER_SPEED_MIN_PERCENT) / POINTER_SPEED_STEP_PERCENT;
     }
 
     public static String normalizeScrollDirection(String value) {

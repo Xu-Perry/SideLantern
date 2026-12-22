@@ -177,3 +177,4 @@
 "trackpad.scroll_direction.title" = "Scroll Direction";
 "trackpad.scroll_direction.natural" = "Natural";
 "trackpad.scroll_direction.traditional" = "Traditional";
+"trackpad.pointer_speed.format" = "Pointer Speed · %.1fx";

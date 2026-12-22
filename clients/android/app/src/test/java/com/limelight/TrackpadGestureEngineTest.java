@@ -833,4 +833,94 @@ public class TrackpadGestureEngineTest {
         engine.onTouchEvent(Action.UP, 0, ptrs(p(0, 109, 100)), 1, 430);
         sink.assertAllButtonsAndKeysReleased();
     }
+
+    private static int measureSingleFingerMoveTravelX(float pointerSpeed) {
+        RecordingSink sink = new RecordingSink();
+        VirtualScheduler sched = new VirtualScheduler();
+        Config cfg = defaultConfig(true, true, true);
+        cfg.pointerSpeed = pointerSpeed;
+        TrackpadGestureEngine engine = new TrackpadGestureEngine(sink, sched, cfg);
+
+        engine.onTouchEvent(Action.DOWN, 0, ptrs(p(0, 100, 100)), 1, 0);
+        float x = 100f;
+        long t = 0L;
+        for (int i = 1; i <= 10; i++) {
+            x += 8f;
+            t += 16L;
+            engine.onTouchEvent(Action.MOVE, 0, ptrs(p(0, x, 100)), 1, t);
+        }
+        engine.onTouchEvent(Action.UP, 0, ptrs(p(0, x, 100)), 1, t + 16L);
+        sink.assertAllButtonsAndKeysReleased();
+        return sink.totalMouseMoveX();
+    }
+
+    private static int measureThreeFingerDragTravelX(float pointerSpeed) {
+        RecordingSink sink = new RecordingSink();
+        VirtualScheduler sched = new VirtualScheduler();
+        Config cfg = defaultConfig(true, true, true);
+        cfg.pointerSpeed = pointerSpeed;
+        TrackpadGestureEngine engine = new TrackpadGestureEngine(sink, sched, cfg);
+
+        engine.onTouchEvent(Action.DOWN, 0, ptrs(p(0, 100, 100)), 1, 0);
+        engine.onTouchEvent(Action.POINTER_DOWN, 1, ptrs(p(0, 100, 100), p(1, 130, 100)), 2, 10);
+        engine.onTouchEvent(Action.POINTER_DOWN, 2, ptrs(p(0, 100, 100), p(1, 130, 100), p(2, 160, 100)), 3, 20);
+        float dx = 0f;
+        long t = 20L;
+        for (int i = 1; i <= 6; i++) {
+            dx += 10f;
+            t += 16L;
+            engine.onTouchEvent(Action.MOVE, 0,
+                    ptrs(p(0, 100 + dx, 100), p(1, 130 + dx, 100), p(2, 160 + dx, 100)),
+                    3, t);
+        }
+        engine.cancel();
+        sink.assertAllButtonsAndKeysReleased();
+        return sink.totalMouseMoveX();
+    }
+
+    private static int measureTwoFingerScrollTotalV(float pointerSpeed) {
+        RecordingSink sink = new RecordingSink();
+        VirtualScheduler sched = new VirtualScheduler();
+        Config cfg = defaultConfig(true, true, true);
+        cfg.pointerSpeed = pointerSpeed;
+        TrackpadGestureEngine engine = new TrackpadGestureEngine(sink, sched, cfg);
+
+        engine.onTouchEvent(Action.DOWN, 0, ptrs(p(0, 100, 100)), 1, 0);
+        engine.onTouchEvent(Action.POINTER_DOWN, 1, ptrs(p(0, 100, 100), p(1, 140, 100)), 2, 10);
+        float dy = 0f;
+        long t = 10L;
+        for (int i = 1; i <= 5; i++) {
+            dy += 12f;
+            t += 16L;
+            engine.onTouchEvent(Action.MOVE, 0, ptrs(p(0, 100, 100 + dy), p(1, 140, 100 + dy)), 2, t);
+        }
+        engine.cancel();
+        return sink.totalVScroll();
+    }
+
+    @Test
+    public void pointerSpeedScalesSingleFingerAndThreeFingerDragDisplacementWithoutAffectingScroll() {
+        int move1x = measureSingleFingerMoveTravelX(1.0f);
+        int move2x = measureSingleFingerMoveTravelX(2.0f);
+        int moveHalf = measureSingleFingerMoveTravelX(0.5f);
+
+        assertTrue("1.0x move should emit substantial displacement", move1x > 50);
+        assertEquals(2.0, (double) move2x / (double) move1x, 0.08);
+        assertEquals(0.5, (double) moveHalf / (double) move1x, 0.08);
+
+        int drag1x = measureThreeFingerDragTravelX(1.0f);
+        int drag2x = measureThreeFingerDragTravelX(2.0f);
+        int dragHalf = measureThreeFingerDragTravelX(0.5f);
+
+        assertTrue("1.0x 3-finger drag should emit substantial displacement", drag1x > 30);
+        assertEquals(2.0, (double) drag2x / (double) drag1x, 0.08);
+        assertEquals(0.5, (double) dragHalf / (double) drag1x, 0.08);
+
+        int scroll1x = measureTwoFingerScrollTotalV(1.0f);
+        int scroll2x = measureTwoFingerScrollTotalV(2.0f);
+        int scrollHalf = measureTwoFingerScrollTotalV(0.5f);
+        assertTrue("Expected non-zero 2-finger scroll", scroll1x != 0);
+        assertEquals("2.0x pointer speed must not affect scroll speed", scroll1x, scroll2x);
+        assertEquals("0.5x pointer speed must not affect scroll speed", scroll1x, scrollHalf);
+    }
 }

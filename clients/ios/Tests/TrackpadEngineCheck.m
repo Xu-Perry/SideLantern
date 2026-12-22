@@ -920,6 +920,173 @@ static void TestStaggeredLiftSuppressionAndTwoFingerReset(void) {
     [engine cancelAllInput];
 }
 
+static NSInteger MeasureSingleFingerSwipeTravelX(SLTrackpadEngine *engine,
+                                                 SLMockTrackpadDelegate *delegate,
+                                                 CGSize viewSize,
+                                                 NSTimeInterval baseTime) {
+    [delegate reset];
+    CGPoint p = CGPointMake(100.0, 200.0);
+    [engine handleTouchesBeganWithActivePoints:&p count:1 viewSize:viewSize timestamp:baseTime];
+    // Move past landing grace first, then sweep 10 steps of +8pt at 500 pt/s.
+    for (int i = 1; i <= 10; i++) {
+        p.x += 8.0;
+        [engine handleTouchesMovedWithActivePoints:&p count:1 viewSize:viewSize timestamp:baseTime + i * 0.016];
+    }
+    NSInteger totalX = 0;
+    for (SLRecordedTrackpadEvent *e in EventsOfKind(delegate, @"move")) {
+        totalX += e.dx;
+    }
+    [engine handleTouchesEndedWithRemainingPoints:NULL count:0 liftedCount:1 viewSize:viewSize timestamp:baseTime + 0.25];
+    return totalX;
+}
+
+static NSInteger MeasureTwoFingerScrollTotalV(SLTrackpadEngine *engine,
+                                              SLMockTrackpadDelegate *delegate,
+                                              CGSize viewSize,
+                                              NSTimeInterval baseTime) {
+    [delegate reset];
+    CGPoint pts[2] = { CGPointMake(200.0, 200.0), CGPointMake(260.0, 200.0) };
+    [engine handleTouchesBeganWithActivePoints:pts count:2 viewSize:viewSize timestamp:baseTime];
+    for (int i = 1; i <= 5; i++) {
+        pts[0].y += 10.0;
+        pts[1].y += 10.0;
+        [engine handleTouchesMovedWithActivePoints:pts count:2 viewSize:viewSize timestamp:baseTime + i * 0.016];
+    }
+    NSInteger totalV = 0;
+    for (SLRecordedTrackpadEvent *e in EventsOfKind(delegate, @"vscroll")) {
+        totalV += e.dy;
+    }
+    [engine cancelAllInput];
+    return totalV;
+}
+
+static void TestPointerSpeedPersistenceClampingAndScaling(void) {
+    // 1. Clamping & quantization checks
+    Require(fabs((double)(SLTrackpadClampPointerSpeed(0.1) - 0.5)) < 1e-6, @"0.1 must clamp to 0.5");
+    Require(fabs((double)(SLTrackpadClampPointerSpeed(-2.0) - 0.5)) < 1e-6, @"Negative speed must clamp to 0.5");
+    Require(fabs((double)(SLTrackpadClampPointerSpeed(5.0) - 2.5)) < 1e-6, @"5.0 must clamp to 2.5");
+    Require(fabs((double)(SLTrackpadClampPointerSpeed(NAN) - 1.0)) < 1e-6, @"NaN must fall back to 1.0");
+    Require(fabs((double)(SLTrackpadClampPointerSpeed(INFINITY) - 1.0)) < 1e-6, @"Infinity must fall back to 1.0");
+    Require(fabs((double)(SLTrackpadQuantizePointerSpeed(1.24) - 1.2)) < 1e-6, @"1.24 must quantize to 1.2");
+    Require(fabs((double)(SLTrackpadQuantizePointerSpeed(1.26) - 1.3)) < 1e-6, @"1.26 must quantize to 1.3");
+    Require(fabs((double)(SLTrackpadQuantizePointerSpeed(0.1) - 0.5)) < 1e-6, @"Quantized 0.1 must clamp to 0.5");
+    Require(fabs((double)(SLTrackpadQuantizePointerSpeed(5.0) - 2.5)) < 1e-6, @"Quantized 5.0 must clamp to 2.5");
+
+    // 2. Persistence in isolated NSUserDefaults suite
+    NSString *suiteName = [NSString stringWithFormat:@"com.sidelantern.trackpad.speed.test.%@", NSUUID.UUID.UUIDString];
+    NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suiteName];
+    @try {
+        Require(fabs((double)(SLTrackpadLoadPointerSpeedPreference(defaults) - 1.0)) < 1e-6,
+                @"Unset pointer speed preference must default to 1.0");
+
+        SLTrackpadSavePointerSpeedPreference(0.1, defaults);
+        Require(fabs((double)(SLTrackpadLoadPointerSpeedPreference(defaults) - 0.5)) < 1e-6,
+                @"Saving 0.1 must persist clamped 0.5");
+
+        SLTrackpadSavePointerSpeedPreference(5.0, defaults);
+        Require(fabs((double)(SLTrackpadLoadPointerSpeedPreference(defaults) - 2.5)) < 1e-6,
+                @"Saving 5.0 must persist clamped 2.5");
+
+        SLTrackpadSavePointerSpeedPreference(1.7, defaults);
+        Require(fabs((double)(SLTrackpadLoadPointerSpeedPreference(defaults) - 1.7)) < 1e-6,
+                @"Saving 1.7 must round-trip cleanly");
+
+        // Verify raw out-of-range NSUserDefaults value is clamped on load.
+        [defaults setDouble:9.9 forKey:kSideLanternTrackpadPointerSpeedKey];
+        Require(fabs((double)(SLTrackpadLoadPointerSpeedPreference(defaults) - 2.5)) < 1e-6,
+                @"Out-of-range stored double 9.9 must clamp to 2.5 on load");
+        [defaults setDouble:0.05 forKey:kSideLanternTrackpadPointerSpeedKey];
+        Require(fabs((double)(SLTrackpadLoadPointerSpeedPreference(defaults) - 0.5)) < 1e-6,
+                @"Out-of-range stored double 0.05 must clamp to 0.5 on load");
+
+        [defaults setDouble:1.8 forKey:kSideLanternTrackpadPointerSpeedKey];
+        SLTrackpadConfiguration *loaded = [SLTrackpadConfiguration configurationWithHostPlatform:@"macos"
+                                                                             hostThreeFingerDrag:@YES
+                                                                               hostNaturalScroll:@YES
+                                                                                        defaults:defaults];
+        Require(fabs((double)(loaded.pointerSpeed - 1.8)) < 1e-6,
+                @"SLTrackpadConfiguration must load saved pointerSpeed from defaults");
+        SLTrackpadConfiguration *copied = [loaded copy];
+        Require(fabs((double)(copied.pointerSpeed - 1.8)) < 1e-6,
+                @"SLTrackpadConfiguration copy must preserve pointerSpeed");
+    } @finally {
+        [defaults removePersistentDomainForName:suiteName];
+    }
+
+    // 3. Scaling verification: 2.0x produces ~2x travel and 0.5x produces ~0.5x travel,
+    //    3-finger drag scales identically, and 2-finger scroll remains completely unaffected.
+    CGSize viewSize = CGSizeMake(844.0, 390.0);
+    SLMockTrackpadDelegate *delegate = [SLMockTrackpadDelegate new];
+    SLTrackpadConfiguration *cfg = [SLTrackpadConfiguration configurationWithHostPlatform:@"macos"
+                                                                      hostThreeFingerDrag:@YES
+                                                                        hostNaturalScroll:@YES
+                                                                                 defaults:nil];
+    cfg.threeFingerGesturePreference = SLTrackpadThreeFingerGestureDrag;
+    cfg.scrollDirectionPreference = SLTrackpadScrollDirectionNatural;
+    cfg.pointerSpeed = 1.0;
+
+    SLTrackpadEngine *engine = [[SLTrackpadEngine alloc] initWithConfiguration:cfg];
+    engine.delegate = delegate;
+
+    NSInteger travel1x = MeasureSingleFingerSwipeTravelX(engine, delegate, viewSize, 200.0);
+    NSInteger scroll1x = MeasureTwoFingerScrollTotalV(engine, delegate, viewSize, 205.0);
+
+    cfg.pointerSpeed = 2.0;
+    engine.configuration = [cfg copy];
+    NSInteger travel2x = MeasureSingleFingerSwipeTravelX(engine, delegate, viewSize, 210.0);
+    NSInteger scroll2x = MeasureTwoFingerScrollTotalV(engine, delegate, viewSize, 215.0);
+
+    cfg.pointerSpeed = 0.5;
+    engine.configuration = [cfg copy];
+    NSInteger travelHalf = MeasureSingleFingerSwipeTravelX(engine, delegate, viewSize, 220.0);
+    NSInteger scrollHalf = MeasureTwoFingerScrollTotalV(engine, delegate, viewSize, 225.0);
+
+    Require(travel1x > 50, @"1.0x swipe should produce substantial pointer travel");
+    double ratio2x = (double)travel2x / (double)travel1x;
+    double ratioHalf = (double)travelHalf / (double)travel1x;
+    Require(fabs(ratio2x - 2.0) < 0.08,
+            [NSString stringWithFormat:@"2.0x pointer speed must produce ~2x travel (got %ld vs %ld, ratio=%.3f)",
+             (long)travel2x, (long)travel1x, ratio2x]);
+    Require(fabs(ratioHalf - 0.5) < 0.08,
+            [NSString stringWithFormat:@"0.5x pointer speed must produce ~0.5x travel (got %ld vs %ld, ratio=%.3f)",
+             (long)travelHalf, (long)travel1x, ratioHalf]);
+    Require(scroll2x == scroll1x && scrollHalf == scroll1x,
+            [NSString stringWithFormat:@"Pointer speed must NOT affect 2-finger scroll (1x=%ld, 2x=%ld, 0.5x=%ld)",
+             (long)scroll1x, (long)scroll2x, (long)scrollHalf]);
+
+    // Verify 3-finger drag movement also scales with pointerSpeed.
+    cfg.pointerSpeed = 1.0;
+    engine.configuration = [cfg copy];
+    [delegate reset];
+    CGPoint drag1[3] = { CGPointMake(200, 200), CGPointMake(240, 200), CGPointMake(280, 200) };
+    [engine handleTouchesBeganWithActivePoints:drag1 count:3 viewSize:viewSize timestamp:230.0];
+    for (int i = 1; i <= 5; i++) {
+        for (int f = 0; f < 3; f++) { drag1[f].x += 12.0; }
+        [engine handleTouchesMovedWithActivePoints:drag1 count:3 viewSize:viewSize timestamp:230.0 + i * 0.016];
+    }
+    NSInteger dragTravel1x = 0;
+    for (SLRecordedTrackpadEvent *e in EventsOfKind(delegate, @"move")) { dragTravel1x += e.dx; }
+    [engine cancelAllInput];
+
+    cfg.pointerSpeed = 2.0;
+    engine.configuration = [cfg copy];
+    [delegate reset];
+    CGPoint drag2[3] = { CGPointMake(200, 200), CGPointMake(240, 200), CGPointMake(280, 200) };
+    [engine handleTouchesBeganWithActivePoints:drag2 count:3 viewSize:viewSize timestamp:235.0];
+    for (int i = 1; i <= 5; i++) {
+        for (int f = 0; f < 3; f++) { drag2[f].x += 12.0; }
+        [engine handleTouchesMovedWithActivePoints:drag2 count:3 viewSize:viewSize timestamp:235.0 + i * 0.016];
+    }
+    NSInteger dragTravel2x = 0;
+    for (SLRecordedTrackpadEvent *e in EventsOfKind(delegate, @"move")) { dragTravel2x += e.dx; }
+    [engine cancelAllInput];
+
+    double dragRatio2x = (double)dragTravel2x / (double)dragTravel1x;
+    Require(dragTravel1x > 30 && fabs(dragRatio2x - 2.0) < 0.08,
+            [NSString stringWithFormat:@"3-finger drag at 2.0x must produce ~2x travel (got %ld vs %ld, ratio=%.3f)",
+             (long)dragTravel2x, (long)dragTravel1x, dragRatio2x]);
+}
+
 int main(void) {
     @autoreleasepool {
         @try {
@@ -929,7 +1096,8 @@ int main(void) {
             TestThreeAndFourFingerGestures();
             TestHostPreferenceResolutionAndMacOSNativeFallback();
             TestStaggeredLiftSuppressionAndTwoFingerReset();
-            puts("Trackpad engine checks passed: acceleration, fractional accumulator, deadzone, long-press & double-tap drag, 2-finger H+V scroll/inertia/pinch, 3-finger tap/drag/swipes, 4-finger swipes, staggered lift suppression, 2->3 inertia reset, host preference resolution, and macOS Native Multi-Touch fallback.");
+            TestPointerSpeedPersistenceClampingAndScaling();
+            puts("Trackpad engine checks passed: acceleration, pointer speed scaling/clamping/persistence, fractional accumulator, deadzone, long-press & double-tap drag, 2-finger H+V scroll/inertia/pinch, 3-finger tap/drag/swipes, 4-finger swipes, staggered lift suppression, 2->3 inertia reset, host preference resolution, and macOS Native Multi-Touch fallback.");
             return 0;
         } @catch (NSException *exception) {
             fprintf(stderr, "TrackpadEngineCheck failed: %s\n", exception.reason.UTF8String);

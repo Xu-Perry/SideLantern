@@ -84,10 +84,11 @@ macOS does not expose a native multi-touch digitizer equivalent to Windows `Poin
 
 All gestures operate over standard Moonlight input packets (`LiSendMouseMoveEvent`, `LiSendMouseButtonEvent`, `LiSendHighResScrollEvent`, `LiSendHighResHScrollEvent`, `LiSendKeyboardEvent`) with zero custom host-side input packets required.
 
-### 4.1 Pointer Acceleration Curve
+### 4.1 Pointer Acceleration Curve & Pointer Speed
 
 - **Low-speed precision**: Slow micro-movements apply a dampened sub-linear gain (`< 1.0x`) so users can accurately target small UI elements, window edges, and text cursors on high-DPI desktops without jitter.
 - **Fast-swipe boost**: High-velocity finger movements smoothly ramp through a super-linear boost curve so a single thumb or index-finger flick crosses a 2K/4K desktop cleanly.
+- **Configurable pointer speed (`pointer_speed`)**: The user-configured multiplier (`0.5` .. `2.5`, step `0.1`, default `1.0`) is multiplied directly into the trackpad pointer delta scaling after velocity-adaptive acceleration and before sub-pixel fractional accumulation. It scales both single-finger cursor moves and drag movements (including long-press drag, double-tap-and-hold drag, and 3-finger drag) while keeping two-finger scroll speed and inertia unaffected.
 - **Sub-pixel accumulation**: Fractional `dx`/`dy` remainders are accumulated across frames before rounding to `int16_t` relative mouse deltas, preventing slow drags from stalling at `0`. Remainders reset when the gesture ends or pointer direction reverses abruptly.
 
 ### 4.2 Complete Gesture Table
@@ -150,9 +151,20 @@ Moonlight protocol keycodes (Windows Virtual-Key codes) and mouse buttons used b
 
 ## 5. Mobile Trackpad Settings
 
-Both iOS and Android expose two persisted user preferences (accessible in Global Settings and/or Trackpad settings):
+Both iOS and Android expose three persisted user preferences (accessible in Global Settings and live in the in-stream settings sidebar while in Trackpad mode):
 
-### 5.1 Three-Finger Gesture Mode (`three_finger_gesture_mode`)
+### 5.1 Pointer Speed (`pointer_speed`)
+
+| Property | Specification |
+| --- | --- |
+| **Range** | `0.5` .. `2.5` (clamped on load, save, and engine application) |
+| **Step** | `0.1` (`0.5x`, `0.6x`, …, `1.0x`, …, `2.5x`) |
+| **Default** | `1.0` (`1.0x`) |
+| **Scope** | Multiplied into trackpad pointer delta scaling for single-finger cursor movement and all drag movements (long-press drag, double-tap-and-hold drag, and 3-finger drag). Two-finger scrolling and scroll inertia are unaffected. |
+| **Persistence** | iOS: `NSUserDefaults` key `SideLantern.trackpadPointerSpeed` (double). Android: `SharedPreferences` key `seekbar_trackpad_pointer_speed_percent` (int `50..250`, default `100`). |
+| **Live updates** | Changing the slider mid-stream updates the active trackpad engine immediately without restarting the stream. |
+
+### 5.2 Three-Finger Gesture Mode (`three_finger_gesture_mode`)
 
 | Value | Label | Behavior |
 | --- | --- | --- |
@@ -160,7 +172,7 @@ Both iOS and Android expose two persisted user preferences (accessible in Global
 | `three_finger_drag` | Three-Finger Drag | Always uses 3-finger move for left-button drag and 4-finger swipes for system gestures. |
 | `system_gestures` | System Gestures | Always uses 3-finger swipes for system gestures. |
 
-### 5.2 Natural Scroll (`natural_scroll_mode`)
+### 5.3 Natural Scroll (`natural_scroll_mode`)
 
 | Value | Label | Behavior |
 | --- | --- | --- |
@@ -168,7 +180,7 @@ Both iOS and Android expose two persisted user preferences (accessible in Global
 | `natural` | Natural | Always uses natural scroll polarity. |
 | `traditional` | Traditional | Always uses traditional scroll polarity. |
 
-### 5.3 Removal of 3-Finger Keyboard Toggle
+### 5.4 Removal of 3-Finger Keyboard Toggle
 
 - Stock Moonlight's 3-finger tap to toggle the soft keyboard is removed across **all** touch modes (Trackpad, Touchscreen, and Native Multi-Touch) on both iOS and Android so it never conflicts with multi-finger trackpad or touch gestures.
 - The soft keyboard is summoned solely via the Settings/sidebar UI (with a long-press radial quick menu on the floating Settings button planned as a follow-up).

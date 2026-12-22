@@ -13,6 +13,12 @@
 
 NSString * const kSideLanternTrackpadThreeFingerGestureKey = @"SideLantern.TrackpadThreeFingerGesture";
 NSString * const kSideLanternTrackpadScrollDirectionKey = @"SideLantern.TrackpadScrollDirection";
+NSString * const kSideLanternTrackpadPointerSpeedKey = @"SideLantern.trackpadPointerSpeed";
+
+const CGFloat kSLTrackpadPointerSpeedMin = 0.5;
+const CGFloat kSLTrackpadPointerSpeedMax = 2.5;
+const CGFloat kSLTrackpadPointerSpeedStep = 0.1;
+const CGFloat kSLTrackpadPointerSpeedDefault = 1.0;
 
 const CGFloat kSLTrackpadMoveDeadzonePt = 10.0;
 const NSTimeInterval kSLTrackpadLongPressDragDelay = 0.38;
@@ -172,6 +178,42 @@ void SLTrackpadSaveScrollDirectionPreference(SLTrackpadScrollDirectionMode mode,
     [store setInteger:clamped forKey:kSideLanternTrackpadScrollDirectionKey];
 }
 
+CGFloat SLTrackpadClampPointerSpeed(CGFloat speed) {
+    double value = (double)speed;
+    if (isnan(value) || isinf(value)) {
+        return kSLTrackpadPointerSpeedDefault;
+    }
+    if (value < (double)kSLTrackpadPointerSpeedMin) {
+        return kSLTrackpadPointerSpeedMin;
+    }
+    if (value > (double)kSLTrackpadPointerSpeedMax) {
+        return kSLTrackpadPointerSpeedMax;
+    }
+    return (CGFloat)value;
+}
+
+CGFloat SLTrackpadQuantizePointerSpeed(CGFloat speed) {
+    double clamped = (double)SLTrackpadClampPointerSpeed(speed);
+    double steps = round(clamped / (double)kSLTrackpadPointerSpeedStep);
+    return SLTrackpadClampPointerSpeed((CGFloat)(steps * (double)kSLTrackpadPointerSpeedStep));
+}
+
+CGFloat SLTrackpadLoadPointerSpeedPreference(NSUserDefaults * _Nullable defaults) {
+    NSUserDefaults *store = defaults ?: NSUserDefaults.standardUserDefaults;
+    id raw = [store objectForKey:kSideLanternTrackpadPointerSpeedKey];
+    if ([raw isKindOfClass:[NSNumber class]]) {
+        return SLTrackpadClampPointerSpeed((CGFloat)[(NSNumber *)raw doubleValue]);
+    }
+    return kSLTrackpadPointerSpeedDefault;
+}
+
+void SLTrackpadSavePointerSpeedPreference(CGFloat speed,
+                                          NSUserDefaults * _Nullable defaults) {
+    NSUserDefaults *store = defaults ?: NSUserDefaults.standardUserDefaults;
+    CGFloat clamped = SLTrackpadClampPointerSpeed(speed);
+    [store setDouble:(double)clamped forKey:kSideLanternTrackpadPointerSpeedKey];
+}
+
 NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValue) {
     if (rawValue == nil) {
         return nil;
@@ -191,6 +233,18 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
 
 @implementation SLTrackpadConfiguration
 
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _pointerSpeed = kSLTrackpadPointerSpeedDefault;
+    }
+    return self;
+}
+
+- (void)setPointerSpeed:(CGFloat)pointerSpeed {
+    _pointerSpeed = SLTrackpadClampPointerSpeed(pointerSpeed);
+}
+
 + (instancetype)configurationWithHostPlatform:(nullable NSString *)hostPlatform
                           hostThreeFingerDrag:(nullable NSNumber *)hostThreeFingerDrag
                             hostNaturalScroll:(nullable NSNumber *)hostNaturalScroll
@@ -201,6 +255,7 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
     config.hostNaturalScroll = hostNaturalScroll;
     config.threeFingerGesturePreference = SLTrackpadLoadThreeFingerGesturePreference(defaults);
     config.scrollDirectionPreference = SLTrackpadLoadScrollDirectionPreference(defaults);
+    config.pointerSpeed = SLTrackpadLoadPointerSpeedPreference(defaults);
     return config;
 }
 
@@ -211,6 +266,7 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
     copy.hostNaturalScroll = self.hostNaturalScroll;
     copy.threeFingerGesturePreference = self.threeFingerGesturePreference;
     copy.scrollDirectionPreference = self.scrollDirectionPreference;
+    copy.pointerSpeed = self.pointerSpeed;
     return copy;
 }
 
@@ -425,9 +481,10 @@ NSNumber * _Nullable SLTrackpadParseOptionalBoolTag(NSString * _Nullable rawValu
     CGFloat speed = (CGFloat)(dist / clampedDt);
     CGFloat gain = [SLTrackpadEngine pointerAccelerationGainForSpeed:speed];
     CGFloat baseScale = BasePointerScaleForViewSize(viewSize);
+    CGFloat pointerSpeed = SLTrackpadClampPointerSpeed(self.configuration ? self.configuration.pointerSpeed : kSLTrackpadPointerSpeedDefault);
 
-    _pointerAccumX += (double)dx * (double)baseScale * (double)gain;
-    _pointerAccumY += (double)dy * (double)baseScale * (double)gain;
+    _pointerAccumX += (double)dx * (double)baseScale * (double)gain * (double)pointerSpeed;
+    _pointerAccumY += (double)dy * (double)baseScale * (double)gain * (double)pointerSpeed;
 
     int16_t emitX = ClampInt16(_pointerAccumX);
     int16_t emitY = ClampInt16(_pointerAccumY);

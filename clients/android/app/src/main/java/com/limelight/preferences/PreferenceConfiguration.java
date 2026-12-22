@@ -69,6 +69,7 @@ public class PreferenceConfiguration {
     static final String TOUCH_MODE_PREF_STRING = "list_touch_mode";
     public static final String TRACKPAD_SCROLL_DIRECTION_PREF_STRING = "list_trackpad_scroll_direction";
     public static final String TRACKPAD_THREE_FINGER_MODE_PREF_STRING = "list_trackpad_three_finger_mode";
+    public static final String TRACKPAD_POINTER_SPEED_PERCENT_PREF_STRING = "seekbar_trackpad_pointer_speed_percent";
 
     public static final int TOUCH_MODE_TRACKPAD = 0;
     public static final int TOUCH_MODE_TOUCHSCREEN = 1;
@@ -168,6 +169,7 @@ public class PreferenceConfiguration {
     public int touchMode;
     public String trackpadScrollDirection;
     public String trackpadThreeFingerMode;
+    public float trackpadPointerSpeed = TrackpadPreferences.POINTER_SPEED_DEFAULT;
     public MoonBridge.AudioConfiguration audioConfiguration;
     public int framePacing;
     public boolean absoluteMouseMode;
@@ -668,6 +670,7 @@ public class PreferenceConfiguration {
                 prefs.getString(TRACKPAD_SCROLL_DIRECTION_PREF_STRING, TrackpadPreferences.SCROLL_FOLLOW_HOST));
         config.trackpadThreeFingerMode = TrackpadPreferences.normalizeThreeFingerMode(
                 prefs.getString(TRACKPAD_THREE_FINGER_MODE_PREF_STRING, TrackpadPreferences.THREE_FINGER_FOLLOW_HOST));
+        config.trackpadPointerSpeed = readTrackpadPointerSpeed(prefs);
         config.enableLatencyToast = prefs.getBoolean(LATENCY_TOAST_PREF_STRING, DEFAULT_LATENCY_TOAST);
         config.absoluteMouseMode = prefs.getBoolean(ABSOLUTE_MOUSE_MODE_PREF_STRING, DEFAULT_ABSOLUTE_MOUSE_MODE);
         config.enableAudioFx = prefs.getBoolean(ENABLE_AUDIO_FX_PREF_STRING, DEFAULT_ENABLE_AUDIO_FX);
@@ -778,5 +781,29 @@ public class PreferenceConfiguration {
                     TrackpadPreferences.normalizeThreeFingerMode(threeFingerMode));
         }
         editor.apply();
+    }
+
+    public static float readTrackpadPointerSpeed(SharedPreferences prefs) {
+        if (prefs == null) {
+            return TrackpadPreferences.POINTER_SPEED_DEFAULT;
+        }
+        int stored = prefs.getInt(TRACKPAD_POINTER_SPEED_PERCENT_PREF_STRING,
+                TrackpadPreferences.POINTER_SPEED_DEFAULT_PERCENT);
+        return TrackpadPreferences.pointerSpeedPercentToMultiplier(stored);
+    }
+
+    public static void saveTrackpadPointerSpeed(Context context, float pointerSpeed) {
+        if (context == null) {
+            return;
+        }
+        saveTrackpadPointerSpeed(PreferenceManager.getDefaultSharedPreferences(context), pointerSpeed);
+    }
+
+    public static void saveTrackpadPointerSpeed(SharedPreferences prefs, float pointerSpeed) {
+        if (prefs == null) {
+            return;
+        }
+        int percent = TrackpadPreferences.pointerSpeedMultiplierToPercent(pointerSpeed);
+        prefs.edit().putInt(TRACKPAD_POINTER_SPEED_PERCENT_PREF_STRING, percent).apply();
     }
 }

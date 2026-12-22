@@ -177,3 +177,4 @@
 "trackpad.scroll_direction.title" = "滚动方向";
 "trackpad.scroll_direction.natural" = "自然";
 "trackpad.scroll_direction.traditional" = "传统";
+"trackpad.pointer_speed.format" = "指针速度 · %.1fx";

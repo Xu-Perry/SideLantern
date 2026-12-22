@@ -83,6 +83,10 @@
     <string name="sl_settings_touch_summary">Choose how screen touches control the remote computer. macOS hosts automatically fall back from Native Multi-Touch to Trackpad.</string>
     <string name="sl_touch_native_unsupported">This host does not support native multi-touch. Switched to Trackpad mode.</string>
     <string name="sl_touch_native_macos_fallback">Native Multi-Touch is not supported on macOS; switched to Trackpad mode.</string>
+    <string name="sl_settings_trackpad_pointer_speed_title">Trackpad Pointer Speed</string>
+    <string name="sl_settings_trackpad_pointer_speed_summary">Adjust cursor and drag movement speed in Trackpad mode (0.5x – 2.5x). Scrolling is unaffected.</string>
+    <string name="sl_settings_trackpad_pointer_speed_format">Pointer Speed · %1$.1fx</string>
+    <string name="sl_suffix_trackpad_pointer_speed">x</string>
     <string name="sl_settings_trackpad_scroll_title">Trackpad Scroll Direction</string>
     <string name="sl_settings_trackpad_scroll_summary">Follow the host\'s natural scroll preference or override it for two-finger scrolling.</string>
     <string name="sl_settings_trackpad_three_finger_title">Three-Finger Gesture</string>
