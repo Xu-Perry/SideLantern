@@ -10,11 +10,14 @@
 
 // standard includes
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // local includes
@@ -94,6 +97,7 @@ namespace platf::macos::virtual_display {
       dispatch_queue_t queue {nullptr};  ///< Dedicated serial queue for WindowServer callbacks.
       std::uint32_t display_id {0};  ///< CoreGraphics ID of the active virtual display.
       std::optional<mode_t> current_mode;  ///< Last applied mode for fallback reporting.
+      std::vector<mode_t> registered_settings_modes;  ///< Logical modes currently applied on `display`.
       std::uint64_t generation {0};  ///< Monotonic generation protecting stale termination callbacks.
     };
 
@@ -111,6 +115,14 @@ namespace platf::macos::virtual_display {
       };
     }
 
+    /** @brief Active CoreGraphics mode metadata including both physical backing pixels and logical points. */
+    struct active_cg_mode_t {
+      mode_t physical_mode;  ///< Physical backing pixel dimensions and refresh rate.
+      unsigned int logical_width {0};  ///< Logical desktop width in points.
+      unsigned int logical_height {0};  ///< Logical desktop height in points.
+      bool is_hidpi {false};  ///< True when backing pixels exceed logical dimensions.
+    };
+
     bool valid_mode(const mode_t &mode) {
       return mode.width >= MIN_VIRTUAL_WIDTH && mode.width <= MAX_VIRTUAL_WIDTH &&
              mode.height >= MIN_VIRTUAL_HEIGHT && mode.height <= MAX_VIRTUAL_HEIGHT &&
@@ -118,39 +130,79 @@ namespace platf::macos::virtual_display {
              mode.refresh_rate >= MIN_VIRTUAL_REFRESH && mode.refresh_rate <= MAX_VIRTUAL_REFRESH;
     }
 
-    std::optional<mode_t> read_active_cg_mode(std::uint32_t display_id, std::optional<unsigned int> fallback_refresh = std::nullopt) {
+    std::optional<active_cg_mode_t> read_active_cg_mode(
+      std::uint32_t display_id,
+      std::optional<unsigned int> fallback_refresh = std::nullopt,
+      std::optional<mode_t> expected_physical = std::nullopt
+    ) {
       if (display_id == 0 || !CGDisplayIsActive(display_id)) {
         return std::nullopt;
       }
       CGDisplayModeRef cg_mode = CGDisplayCopyDisplayMode(display_id);
       if (!cg_mode) {
         // While mirrored on macOS 27.2.1+, CGDisplayCopyDisplayMode can return nullptr even though
-        // CGDisplayPixelsWide/High report the exact virtual resolution.
-        const auto width = static_cast<unsigned int>(CGDisplayPixelsWide(display_id));
-        const auto height = static_cast<unsigned int>(CGDisplayPixelsHigh(display_id));
-        if (width == 0 || height == 0) {
+        // CGDisplayPixelsWide/High report the active logical dimensions.
+        const auto logical_w = static_cast<unsigned int>(CGDisplayPixelsWide(display_id));
+        const auto logical_h = static_cast<unsigned int>(CGDisplayPixelsHigh(display_id));
+        if (logical_w == 0 || logical_h == 0) {
           return std::nullopt;
         }
-        return mode_t {width, height, fallback_refresh.value_or(DEFAULT_MODE.refresh_rate)};
+        const unsigned int refresh = fallback_refresh.value_or(
+          expected_physical ? expected_physical->refresh_rate : DEFAULT_MODE.refresh_rate
+        );
+        if (expected_physical && prefer_hidpi_for_mode(*expected_physical) &&
+            logical_w * 2U == expected_physical->width && logical_h * 2U == expected_physical->height) {
+          return active_cg_mode_t {
+            .physical_mode = mode_t {expected_physical->width, expected_physical->height, refresh},
+            .logical_width = logical_w,
+            .logical_height = logical_h,
+            .is_hidpi = true,
+          };
+        }
+        return active_cg_mode_t {
+          .physical_mode = mode_t {logical_w, logical_h, refresh},
+          .logical_width = logical_w,
+          .logical_height = logical_h,
+          .is_hidpi = false,
+        };
       }
-      auto width = static_cast<unsigned int>(CGDisplayModeGetPixelWidth(cg_mode));
-      auto height = static_cast<unsigned int>(CGDisplayModeGetPixelHeight(cg_mode));
-      if (width == 0 || height == 0) {
-        width = static_cast<unsigned int>(CGDisplayModeGetWidth(cg_mode));
-        height = static_cast<unsigned int>(CGDisplayModeGetHeight(cg_mode));
+      const auto logical_w = static_cast<unsigned int>(CGDisplayModeGetWidth(cg_mode));
+      const auto logical_h = static_cast<unsigned int>(CGDisplayModeGetHeight(cg_mode));
+      auto pixel_w = static_cast<unsigned int>(CGDisplayModeGetPixelWidth(cg_mode));
+      auto pixel_h = static_cast<unsigned int>(CGDisplayModeGetPixelHeight(cg_mode));
+      if (pixel_w == 0 || pixel_h == 0) {
+        pixel_w = logical_w;
+        pixel_h = logical_h;
       }
       const double raw_rate = CGDisplayModeGetRefreshRate(cg_mode);
       CGDisplayModeRelease(cg_mode);
-      if (width == 0 || height == 0) {
+      if (pixel_w == 0 || pixel_h == 0) {
         return std::nullopt;
       }
-      const auto refresh = raw_rate > 1.0 ? static_cast<unsigned int>(std::llround(raw_rate)) : fallback_refresh.value_or(DEFAULT_MODE.refresh_rate);
-      return mode_t {width, height, refresh};
+      const auto refresh = raw_rate > 1.0 ?
+                             static_cast<unsigned int>(std::llround(raw_rate)) :
+                             fallback_refresh.value_or(expected_physical ? expected_physical->refresh_rate : DEFAULT_MODE.refresh_rate);
+      const bool is_hidpi = (logical_w > 0 && pixel_w > logical_w) || (logical_h > 0 && pixel_h > logical_h);
+      return active_cg_mode_t {
+        .physical_mode = mode_t {pixel_w, pixel_h, refresh},
+        .logical_width = logical_w > 0 ? logical_w : pixel_w,
+        .logical_height = logical_h > 0 ? logical_h : pixel_h,
+        .is_hidpi = is_hidpi,
+      };
     }
 
-    CGVirtualDisplaySettings *build_settings(const runtime_classes_t &classes, const mode_t &primary_mode) {
+    bool settings_modes_already_registered(
+      const std::vector<mode_t> &registered,
+      const std::vector<mode_t> &required
+    ) {
+      return std::ranges::all_of(required, [&](const mode_t &mode) {
+        return std::ranges::find(registered, mode) != registered.end();
+      });
+    }
+
+    CGVirtualDisplaySettings *build_settings(const runtime_classes_t &classes, const std::vector<mode_t> &logical_modes) {
       NSMutableArray<CGVirtualDisplayMode *> *mode_list = [[NSMutableArray alloc] init];
-      for (const auto &candidate : ordered_modes_for_primary(primary_mode)) {
+      for (const auto &candidate : logical_modes) {
         CGVirtualDisplayMode *item = [[classes.mode alloc]
           initWithWidth:candidate.width
                  height:candidate.height
@@ -162,10 +214,10 @@ namespace platf::macos::virtual_display {
       }
 
       CGVirtualDisplaySettings *settings = [[classes.settings alloc] init];
-      // Keep hiDPI disabled so CGVirtualDisplayMode dimensions map 1:1 to physical pixels
-      // (up to maxPixelsWide x maxPixelsHigh) and ScreenCaptureKit captures crisp full-res frames
-      // for 4K, ultrawide (3440x1440), and 16:10 (2560x1600) modes without half-res downscaling.
-      settings.hiDPI = 0;
+      // Enable native macOS Retina HiDPI scaling so CGVirtualDisplayMode logical entries expose
+      // crisp 2x backing modes (up to DESCRIPTOR_MAX_PIXELS_WIDE x DESCRIPTOR_MAX_PIXELS_HIGH)
+      // alongside 1x LoDPI modes in CoreGraphics and System Settings -> Displays.
+      settings.hiDPI = 1;
       settings.modes = mode_list;
       [mode_list release];
       return settings;
@@ -201,48 +253,97 @@ namespace platf::macos::virtual_display {
       return CGDisplayIsActive(display_id) != 0;
     }
 
-    bool apply_cg_display_mode(std::uint32_t display_id, const mode_t &target) {
-      if (const auto current = read_active_cg_mode(display_id); current && *current == target) {
-        return true;
+    bool apply_cg_display_mode(std::uint32_t display_id, const mode_t &target, bool after_settings_change = false) {
+      const bool prefer_hidpi = prefer_hidpi_for_mode(target);
+      if (!after_settings_change) {
+        if (const auto current = read_active_cg_mode(display_id, target.refresh_rate, target);
+            current && current->physical_mode == target && current->is_hidpi == prefer_hidpi) {
+          return true;
+        }
       }
 
-      const auto deadline = std::chrono::steady_clock::now() + 1s;
+      const void *option_keys[] = {kCGDisplayShowDuplicateLowResolutionModes};
+      const void *option_values[] = {kCFBooleanTrue};
+      CFDictionaryRef mode_options = CFDictionaryCreate(
+        kCFAllocatorDefault,
+        option_keys,
+        option_values,
+        1,
+        &kCFTypeDictionaryKeyCallBacks,
+        &kCFTypeDictionaryValueCallBacks
+      );
+
+      const auto deadline = std::chrono::steady_clock::now() + 2s;
       while (std::chrono::steady_clock::now() < deadline) {
-        CFArrayRef modes_ref = CGDisplayCopyAllDisplayModes(display_id, nullptr);
+        CFArrayRef modes_ref = CGDisplayCopyAllDisplayModes(display_id, mode_options);
         if (modes_ref) {
-          CGDisplayModeRef match = nullptr;
           const CFIndex count = CFArrayGetCount(modes_ref);
+          std::vector<cg_mode_candidate_t> candidates;
+          candidates.reserve(static_cast<std::size_t>(count));
           for (CFIndex i = 0; i < count; ++i) {
             auto candidate = static_cast<CGDisplayModeRef>(const_cast<void *>(CFArrayGetValueAtIndex(modes_ref, i)));
             if (!candidate) {
+              candidates.push_back({});
               continue;
             }
-            auto w = static_cast<unsigned int>(CGDisplayModeGetPixelWidth(candidate));
-            auto h = static_cast<unsigned int>(CGDisplayModeGetPixelHeight(candidate));
-            if (w == 0 || h == 0) {
-              w = static_cast<unsigned int>(CGDisplayModeGetWidth(candidate));
-              h = static_cast<unsigned int>(CGDisplayModeGetHeight(candidate));
+            const auto lw = static_cast<unsigned int>(CGDisplayModeGetWidth(candidate));
+            const auto lh = static_cast<unsigned int>(CGDisplayModeGetHeight(candidate));
+            auto pw = static_cast<unsigned int>(CGDisplayModeGetPixelWidth(candidate));
+            auto ph = static_cast<unsigned int>(CGDisplayModeGetPixelHeight(candidate));
+            if (pw == 0 || ph == 0) {
+              pw = lw;
+              ph = lh;
             }
             const double raw_rate = CGDisplayModeGetRefreshRate(candidate);
-            const auto refresh = raw_rate > 1.0 ? static_cast<unsigned int>(std::llround(raw_rate)) : 60U;
-            if (w == target.width && h == target.height && refresh == target.refresh_rate) {
-              match = candidate;
-              break;
-            }
+            const auto refresh = raw_rate > 1.0 ? static_cast<unsigned int>(std::llround(raw_rate)) : DEFAULT_MODE.refresh_rate;
+            candidates.push_back(cg_mode_candidate_t {
+              .logical_width = lw > 0 ? lw : pw,
+              .logical_height = lh > 0 ? lh : ph,
+              .pixel_width = pw,
+              .pixel_height = ph,
+              .refresh_rate = refresh,
+              .usable_for_desktop_gui = CGDisplayModeIsUsableForDesktopGUI(candidate),
+            });
           }
-          if (match) {
-            const CGError err = CGDisplaySetDisplayMode(display_id, match, nullptr);
+
+          if (const auto match_index = select_matching_cg_mode(candidates, target, prefer_hidpi)) {
+            auto match = static_cast<CGDisplayModeRef>(const_cast<void *>(CFArrayGetValueAtIndex(modes_ref, static_cast<CFIndex>(*match_index))));
+            const bool matched_is_hidpi = candidates[*match_index].is_hidpi();
+            const CGError err = match ? CGDisplaySetDisplayMode(display_id, match, nullptr) : kCGErrorFailure;
             CFRelease(modes_ref);
             if (err == kCGErrorSuccess) {
-              // Wait briefly for CoreGraphics to publish the switched mode on macOS 27.2.1+.
-              const auto confirm_deadline = std::chrono::steady_clock::now() + 500ms;
+              // Wait for CoreGraphics to publish the switched mode and, after an async applySettings:
+              // rebuild, verify WindowServer does not snap the display back to its default mode.
+              const auto confirm_deadline = std::min(deadline, std::chrono::steady_clock::now() + 300ms);
+              bool confirmed = false;
               while (std::chrono::steady_clock::now() < confirm_deadline) {
-                if (const auto active = read_active_cg_mode(display_id, target.refresh_rate); active && active->width == target.width && active->height == target.height) {
-                  return true;
+                if (const auto active = read_active_cg_mode(display_id, target.refresh_rate, target);
+                    active && active->physical_mode.width == target.width &&
+                    active->physical_mode.height == target.height &&
+                    active->is_hidpi == matched_is_hidpi) {
+                  confirmed = true;
+                  break;
                 }
                 std::this_thread::sleep_for(25ms);
               }
-              return true;
+              if (confirmed && after_settings_change) {
+                std::this_thread::sleep_for(150ms);
+                const auto settled = read_active_cg_mode(display_id, target.refresh_rate, target);
+                confirmed = settled && settled->physical_mode.width == target.width &&
+                            settled->physical_mode.height == target.height &&
+                            settled->is_hidpi == matched_is_hidpi;
+              }
+              if (confirmed) {
+                if (mode_options) {
+                  CFRelease(mode_options);
+                }
+                return true;
+              }
+              // WindowServer may have just finished applying applySettings: and reset the mode; retry.
+              continue;
+            }
+            if (mode_options) {
+              CFRelease(mode_options);
             }
             BOOST_LOG(warning) << "CGDisplaySetDisplayMode failed for virtual display "sv << display_id << ": "sv << err;
             return false;
@@ -251,14 +352,19 @@ namespace platf::macos::virtual_display {
         }
         std::this_thread::sleep_for(50ms);
       }
+      if (mode_options) {
+        CFRelease(mode_options);
+      }
       // While mirrored, CGDisplayCopyDisplayMode/AllDisplayModes may be unavailable even though
-      // CoreGraphics reports the exact pixel dimensions on the active virtual display.
+      // CoreGraphics reports the active logical dimensions via CGDisplayPixelsWide/High.
       if (CGDisplayIsActive(display_id) && CGDisplayIsInMirrorSet(display_id)) {
         const auto width = static_cast<unsigned int>(CGDisplayPixelsWide(display_id));
         const auto height = static_cast<unsigned int>(CGDisplayPixelsHigh(display_id));
-        if (width == target.width && height == target.height) {
+        if (mirrored_logical_size_matches_target(width, height, target, prefer_hidpi)) {
           BOOST_LOG(debug) << "Mirrored virtual display "sv << display_id
-                           << " reports matching pixel dimensions "sv << width << 'x' << height
+                           << " reports matching logical dimensions "sv << width << 'x' << height
+                           << " for target "sv << target.width << 'x' << target.height
+                           << (prefer_hidpi ? " (HiDPI 2x)"sv : " (1x)"sv)
                            << " without explicit CGDisplayMode switch."sv;
           return true;
         }
@@ -285,6 +391,7 @@ namespace platf::macos::virtual_display {
           state().display = nil;
           state().display_id = 0;
           state().current_mode.reset();
+          state().registered_settings_modes.clear();
         }
       }
 
@@ -407,6 +514,154 @@ namespace platf::macos::virtual_display {
     return ordered;
   }
 
+  bool prefer_hidpi_for_mode(const mode_t &mode) {
+    return mode.width >= HIDPI_MIN_PHYSICAL_WIDTH &&
+           mode.height >= 2U &&
+           (mode.width % 2U) == 0U &&
+           (mode.height % 2U) == 0U;
+  }
+
+  std::vector<mode_t> hidpi_settings_modes_for_primary(const mode_t &primary_mode) {
+    std::vector<mode_t> logical_modes;
+    const auto append_unique = [&](const mode_t &candidate) {
+      if (candidate.width == 0 || candidate.height == 0 ||
+          candidate.width > DESCRIPTOR_MAX_PIXELS_WIDE ||
+          candidate.height > DESCRIPTOR_MAX_PIXELS_HIGH ||
+          candidate.refresh_rate < MIN_VIRTUAL_REFRESH ||
+          candidate.refresh_rate > MAX_VIRTUAL_REFRESH) {
+        return;
+      }
+      if (std::ranges::find(logical_modes, candidate) == logical_modes.end()) {
+        logical_modes.push_back(candidate);
+      }
+    };
+
+    const bool primary_hidpi = prefer_hidpi_for_mode(primary_mode);
+    if (primary_hidpi) {
+      append_unique(mode_t {primary_mode.width / 2U, primary_mode.height / 2U, primary_mode.refresh_rate});
+    } else {
+      append_unique(primary_mode);
+    }
+
+    // Register aspect-matched native scaled HiDPI logical presets at the primary refresh rate so
+    // macOS System Settings -> Displays exposes familiar Retina scaling options.
+    if (primary_mode.width > 0 && primary_mode.height > 0) {
+      const double ratio = static_cast<double>(primary_mode.width) / static_cast<double>(primary_mode.height);
+      const unsigned int refresh = primary_mode.refresh_rate;
+      if (std::abs(ratio - (16.0 / 9.0)) < 0.03) {
+        constexpr std::array<std::pair<unsigned int, unsigned int>, 8> presets_16_9 {{
+          {1280, 720},
+          {1504, 846},
+          {1600, 900},
+          {1920, 1080},
+          {2304, 1296},
+          {2560, 1440},
+          {3008, 1692},
+          {3840, 2160},
+        }};
+        for (const auto &[w, h] : presets_16_9) {
+          append_unique(mode_t {w, h, refresh});
+        }
+      } else if (std::abs(ratio - (16.0 / 10.0)) < 0.03) {
+        constexpr std::array<std::pair<unsigned int, unsigned int>, 5> presets_16_10 {{
+          {1280, 800},
+          {1440, 900},
+          {1680, 1050},
+          {1920, 1200},
+          {2560, 1600},
+        }};
+        for (const auto &[w, h] : presets_16_10) {
+          append_unique(mode_t {w, h, refresh});
+        }
+      } else if (ratio >= 2.25 && ratio <= 2.45) {
+        constexpr std::array<std::pair<unsigned int, unsigned int>, 4> presets_21_9 {{
+          {1720, 720},
+          {2048, 858},
+          {2580, 1080},
+          {3440, 1440},
+        }};
+        for (const auto &[w, h] : presets_21_9) {
+          append_unique(mode_t {w, h, refresh});
+        }
+      } else if (std::abs(ratio - (4.0 / 3.0)) < 0.04) {
+        constexpr std::array<std::pair<unsigned int, unsigned int>, 4> presets_4_3 {{
+          {1366, 1024},
+          {1600, 1200},
+          {2048, 1536},
+          {2732, 2048},
+        }};
+        for (const auto &[w, h] : presets_4_3) {
+          append_unique(mode_t {w, h, refresh});
+        }
+      } else if (primary_hidpi) {
+        constexpr std::array<double, 2> custom_factors {1.2, 4.0 / 3.0};
+        for (const double factor : custom_factors) {
+          const auto scaled_w = static_cast<unsigned int>(std::llround((static_cast<double>(primary_mode.width) * 0.5) * factor)) & ~1U;
+          const auto scaled_h = static_cast<unsigned int>(std::llround((static_cast<double>(primary_mode.height) * 0.5) * factor)) & ~1U;
+          if (scaled_w >= MIN_VIRTUAL_WIDTH / 2U && scaled_h >= MIN_VIRTUAL_HEIGHT / 2U &&
+              scaled_w * 2U <= DESCRIPTOR_MAX_PIXELS_WIDE && scaled_h * 2U <= DESCRIPTOR_MAX_PIXELS_HIGH) {
+            append_unique(mode_t {scaled_w, scaled_h, refresh});
+          }
+        }
+      }
+    }
+
+    if (primary_hidpi) {
+      append_unique(primary_mode);
+    }
+
+    for (const auto &preset : ordered_modes_for_primary(primary_mode)) {
+      if (prefer_hidpi_for_mode(preset)) {
+        append_unique(mode_t {preset.width / 2U, preset.height / 2U, preset.refresh_rate});
+      }
+      append_unique(preset);
+    }
+
+    return logical_modes;
+  }
+
+  std::optional<std::size_t> select_matching_cg_mode(
+    const std::vector<cg_mode_candidate_t> &candidates,
+    const mode_t &target,
+    bool prefer_hidpi
+  ) {
+    std::optional<std::size_t> best_index;
+    unsigned int best_tier = 4U;
+    for (std::size_t i = 0; i < candidates.size(); ++i) {
+      const auto &candidate = candidates[i];
+      if (candidate.pixel_width != target.width ||
+          candidate.pixel_height != target.height ||
+          candidate.refresh_rate != target.refresh_rate) {
+        continue;
+      }
+      const bool hidpi_match = candidate.is_hidpi() == prefer_hidpi;
+      const unsigned int tier = (hidpi_match ? 0U : 2U) + (candidate.usable_for_desktop_gui ? 0U : 1U);
+      if (tier < best_tier) {
+        best_tier = tier;
+        best_index = i;
+        if (best_tier == 0U) {
+          break;
+        }
+      }
+    }
+    return best_index;
+  }
+
+  bool mirrored_logical_size_matches_target(
+    unsigned int logical_width,
+    unsigned int logical_height,
+    const mode_t &target,
+    bool prefer_hidpi
+  ) {
+    if (logical_width == 0 || logical_height == 0) {
+      return false;
+    }
+    if (prefer_hidpi && logical_width * 2U == target.width && logical_height * 2U == target.height) {
+      return true;
+    }
+    return logical_width == target.width && logical_height == target.height;
+  }
+
   status_t status() {
     status_t result;
     result.available = is_available();
@@ -417,9 +672,11 @@ namespace platf::macos::virtual_display {
       result.enabled = true;
       result.display_id = state().display_id;
       const auto fallback_refresh = state().current_mode ? std::optional {state().current_mode->refresh_rate} : std::nullopt;
-      result.current_mode = read_active_cg_mode(state().display_id, fallback_refresh).or_else([&] {
-        return state().current_mode;
-      });
+      if (const auto active = read_active_cg_mode(state().display_id, fallback_refresh, state().current_mode)) {
+        result.current_mode = active->physical_mode;
+      } else {
+        result.current_mode = state().current_mode;
+      }
     }
     return result;
   }
@@ -430,6 +687,21 @@ namespace platf::macos::virtual_display {
       return std::nullopt;
     }
     return state().display_id;
+  }
+
+  std::optional<mode_t> active_mode_for_display(std::uint32_t display_id) {
+    if (display_id == 0) {
+      return std::nullopt;
+    }
+    std::lock_guard lock {state().mutex};
+    if (!state().display || state().display_id != display_id) {
+      return std::nullopt;
+    }
+    const auto fallback_refresh = state().current_mode ? std::optional {state().current_mode->refresh_rate} : std::nullopt;
+    if (const auto active = read_active_cg_mode(display_id, fallback_refresh, state().current_mode)) {
+      return active->physical_mode;
+    }
+    return state().current_mode;
   }
 
   bool enable(std::optional<mode_t> requested_mode) {
@@ -448,24 +720,34 @@ namespace platf::macos::virtual_display {
 
       std::lock_guard op_lock {state().op_mutex};
       std::uint32_t display_id {0};
+      bool applied_settings = false;
       CGVirtualDisplay *failed_display = nil;
       {
         std::lock_guard lock {state().mutex};
-        CGVirtualDisplaySettings *settings = build_settings(classes, mode);
-        if (!settings) {
-          return false;
-        }
+        const auto required_modes = hidpi_settings_modes_for_primary(mode);
 
         if (state().display) {
-          const BOOL applied = [state().display applySettings:settings];
-          [settings release];
-          if (!applied) {
-            BOOST_LOG(error) << "Failed to update macOS virtual display settings."sv;
-            return false;
+          if (!settings_modes_already_registered(state().registered_settings_modes, required_modes)) {
+            CGVirtualDisplaySettings *settings = build_settings(classes, required_modes);
+            if (!settings) {
+              return false;
+            }
+            const BOOL applied = [state().display applySettings:settings];
+            [settings release];
+            if (!applied) {
+              BOOST_LOG(error) << "Failed to update macOS virtual display settings."sv;
+              return false;
+            }
+            state().registered_settings_modes = required_modes;
+            applied_settings = true;
           }
           state().current_mode = mode;
           display_id = state().display_id;
         } else {
+          CGVirtualDisplaySettings *settings = build_settings(classes, required_modes);
+          if (!settings) {
+            return false;
+          }
           if (!state().queue) {
             state().queue = dispatch_queue_create("com.sidelantern.virtual-display", DISPATCH_QUEUE_SERIAL);
           }
@@ -473,8 +755,8 @@ namespace platf::macos::virtual_display {
 
           CGVirtualDisplayDescriptor *descriptor = [[classes.descriptor alloc] init];
           descriptor.name = @"SideLantern Virtual Display";
-          descriptor.maxPixelsWide = MAX_VIRTUAL_WIDTH;
-          descriptor.maxPixelsHigh = MAX_VIRTUAL_HEIGHT;
+          descriptor.maxPixelsWide = DESCRIPTOR_MAX_PIXELS_WIDE;
+          descriptor.maxPixelsHigh = DESCRIPTOR_MAX_PIXELS_HIGH;
           descriptor.sizeInMillimeters = CGSizeMake(597.0, 336.0);
           descriptor.serialNum = SERIAL_NUM;
           descriptor.productID = PRODUCT_ID;
@@ -495,6 +777,7 @@ namespace platf::macos::virtual_display {
                 state().display = nil;
                 state().display_id = 0;
                 state().current_mode.reset();
+                state().registered_settings_modes.clear();
               }
             }
             if (terminated_display) {
@@ -521,7 +804,9 @@ namespace platf::macos::virtual_display {
             state().display = created;
             state().display_id = created.displayID;
             state().current_mode = mode;
+            state().registered_settings_modes = required_modes;
             display_id = created.displayID;
+            applied_settings = true;
           }
         }
       }
@@ -536,13 +821,14 @@ namespace platf::macos::virtual_display {
         return false;
       }
 
-      if (!apply_cg_display_mode(display_id, mode)) {
+      if (!apply_cg_display_mode(display_id, mode, applied_settings)) {
         BOOST_LOG(warning) << "Could not switch macOS virtual display "sv << display_id << " to "sv
                            << mode.width << 'x' << mode.height << '@' << mode.refresh_rate << "Hz."sv;
       }
 
       BOOST_LOG(info) << "macOS virtual display active (CGDirectDisplayID="sv << display_id << ", "sv
-                      << mode.width << 'x' << mode.height << '@' << mode.refresh_rate << "Hz)"sv;
+                      << mode.width << 'x' << mode.height << '@' << mode.refresh_rate << "Hz"sv
+                      << (prefer_hidpi_for_mode(mode) ? ", HiDPI 2x)"sv : ", 1x)"sv);
       return true;
     }
   }
@@ -562,20 +848,26 @@ namespace platf::macos::virtual_display {
 
       std::lock_guard op_lock {state().op_mutex};
       std::uint32_t display_id {0};
+      bool applied_settings = false;
       {
         std::lock_guard lock {state().mutex};
         if (!state().display || state().display_id == 0) {
           return false;
         }
-        CGVirtualDisplaySettings *settings = build_settings(classes, requested_mode);
-        if (!settings) {
-          return false;
-        }
-        const BOOL applied = [state().display applySettings:settings];
-        [settings release];
-        if (!applied) {
-          BOOST_LOG(warning) << "Failed to update active macOS virtual display settings."sv;
-          return false;
+        const auto required_modes = hidpi_settings_modes_for_primary(requested_mode);
+        if (!settings_modes_already_registered(state().registered_settings_modes, required_modes)) {
+          CGVirtualDisplaySettings *settings = build_settings(classes, required_modes);
+          if (!settings) {
+            return false;
+          }
+          const BOOL applied = [state().display applySettings:settings];
+          [settings release];
+          if (!applied) {
+            BOOST_LOG(warning) << "Failed to update active macOS virtual display settings."sv;
+            return false;
+          }
+          state().registered_settings_modes = required_modes;
+          applied_settings = true;
         }
         state().current_mode = requested_mode;
         display_id = state().display_id;
@@ -587,13 +879,14 @@ namespace platf::macos::virtual_display {
         return false;
       }
 
-      if (!apply_cg_display_mode(display_id, requested_mode)) {
+      if (!apply_cg_display_mode(display_id, requested_mode, applied_settings)) {
         BOOST_LOG(warning) << "Could not switch macOS virtual display "sv << display_id << " to "sv
                            << requested_mode.width << 'x' << requested_mode.height << '@' << requested_mode.refresh_rate << "Hz."sv;
       }
 
       BOOST_LOG(info) << "Updated macOS virtual display mode (CGDirectDisplayID="sv << display_id << ", "sv
-                      << requested_mode.width << 'x' << requested_mode.height << '@' << requested_mode.refresh_rate << "Hz)"sv;
+                      << requested_mode.width << 'x' << requested_mode.height << '@' << requested_mode.refresh_rate << "Hz"sv
+                      << (prefer_hidpi_for_mode(requested_mode) ? ", HiDPI 2x)"sv : ", 1x)"sv);
       return true;
     }
   }

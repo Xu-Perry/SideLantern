@@ -22,9 +22,11 @@
   // local includes
   #include "src/config.h"
   #include "src/display_device.h"
+  #include "src/platform/macos/display_helpers.h"
   #include "src/platform/macos/misc.h"
   #include "src/platform/macos/virtual_display.h"
   #include "src/thread_safe.h"
+  #include "src/video.h"
 
 namespace {
   /**
@@ -37,7 +39,7 @@ namespace {
   };
 
   /**
-   * @brief Verify that CoreGraphics has published the active display's actual mode.
+   * @brief Verify that CoreGraphics has published the active display's expected physical and logical mode.
    * @param display_id The display assigned by CoreGraphics.
    * @param expected The expected physical mode.
    */
@@ -46,6 +48,9 @@ namespace {
     ASSERT_NE(mode, nullptr);
     EXPECT_EQ(CGDisplayModeGetPixelWidth(mode), expected.width);
     EXPECT_EQ(CGDisplayModeGetPixelHeight(mode), expected.height);
+    const bool expect_hidpi = platf::macos::virtual_display::prefer_hidpi_for_mode(expected);
+    EXPECT_EQ(CGDisplayModeGetWidth(mode), expect_hidpi ? expected.width / 2U : expected.width);
+    EXPECT_EQ(CGDisplayModeGetHeight(mode), expect_hidpi ? expected.height / 2U : expected.height);
     CGDisplayModeRelease(mode);
   }
 }  // namespace
@@ -123,6 +128,297 @@ TEST(MacosVirtualDisplayTest, OrderedModesPlacesPrimaryFirstWithoutDuplicates) {
   EXPECT_EQ(custom_ordered.front(), custom_primary);
   EXPECT_EQ(std::ranges::count(custom_ordered, custom_primary), 1);
   EXPECT_EQ(custom_ordered.size(), supported_modes().size() + 1);
+}
+
+TEST(MacosVirtualDisplayTest, PreferHidpiPolicyAppliesThresholdAndEvenness) {
+  using platf::macos::virtual_display::mode_t;
+  using platf::macos::virtual_display::prefer_hidpi_for_mode;
+  using platf::macos::virtual_display::sanitize_requested_mode;
+
+  // High-resolution even modes >= 2560px wide default to HiDPI 2x.
+  EXPECT_TRUE(prefer_hidpi_for_mode({3840, 2160, 60}));
+  EXPECT_TRUE(prefer_hidpi_for_mode({3840, 2160, 120}));
+  EXPECT_TRUE(prefer_hidpi_for_mode({2560, 1600, 60}));
+  EXPECT_TRUE(prefer_hidpi_for_mode({2560, 1440, 60}));
+  EXPECT_TRUE(prefer_hidpi_for_mode({3440, 1440, 60}));
+  EXPECT_TRUE(prefer_hidpi_for_mode({2732, 2048, 60}));
+
+  // Modes narrower than 2560px default to 1x LoDPI so 1080p/720p are not enlarged.
+  EXPECT_FALSE(prefer_hidpi_for_mode({1920, 1080, 60}));
+  EXPECT_FALSE(prefer_hidpi_for_mode({1280, 720, 60}));
+  EXPECT_FALSE(prefer_hidpi_for_mode({1920, 1200, 60}));
+  EXPECT_FALSE(prefer_hidpi_for_mode({2388, 1668, 60}));
+
+  // Odd dimensions where exact 2x is unavailable gracefully fall back to 1x.
+  EXPECT_FALSE(prefer_hidpi_for_mode({2556, 1179, 60}));
+  const auto sanitized_phone = sanitize_requested_mode(2556, 1179, 60);
+  ASSERT_TRUE(sanitized_phone.has_value());
+  EXPECT_EQ(*sanitized_phone, (mode_t {2556, 1178, 60}));
+  EXPECT_FALSE(prefer_hidpi_for_mode(*sanitized_phone));
+  EXPECT_FALSE(prefer_hidpi_for_mode({2561, 1440, 60}));
+  EXPECT_FALSE(prefer_hidpi_for_mode({2560, 1441, 60}));
+  EXPECT_FALSE(prefer_hidpi_for_mode({2560, 0, 60}));
+}
+
+TEST(MacosVirtualDisplayTest, HidpiSettingsModesIncludeNativeScaledPresetsWithoutDuplicates) {
+  using platf::macos::virtual_display::DESCRIPTOR_MAX_PIXELS_HIGH;
+  using platf::macos::virtual_display::DESCRIPTOR_MAX_PIXELS_WIDE;
+  using platf::macos::virtual_display::hidpi_settings_modes_for_primary;
+  using platf::macos::virtual_display::mode_t;
+
+  const auto expect_unique_and_in_bounds = [](const std::vector<mode_t> &modes) {
+    ASSERT_FALSE(modes.empty());
+    for (std::size_t i = 0; i < modes.size(); ++i) {
+      EXPECT_GT(modes[i].width, 0U);
+      EXPECT_GT(modes[i].height, 0U);
+      EXPECT_LE(modes[i].width, DESCRIPTOR_MAX_PIXELS_WIDE);
+      EXPECT_LE(modes[i].height, DESCRIPTOR_MAX_PIXELS_HIGH);
+      for (std::size_t j = i + 1; j < modes.size(); ++j) {
+        EXPECT_NE(modes[i], modes[j]) << "Duplicate mode at indices " << i << " and " << j;
+      }
+    }
+  };
+
+  // 16:9 4K exposes 1920x1080@2x first plus Apple-native 4K/5K/6K scaled presets and 1x 4K.
+  const auto modes_4k = hidpi_settings_modes_for_primary({3840, 2160, 60});
+  expect_unique_and_in_bounds(modes_4k);
+  EXPECT_EQ(modes_4k.front(), (mode_t {1920, 1080, 60}));
+  EXPECT_NE(std::ranges::find(modes_4k, mode_t {2304, 1296, 60}), modes_4k.end());
+  EXPECT_NE(std::ranges::find(modes_4k, mode_t {2560, 1440, 60}), modes_4k.end());
+  EXPECT_NE(std::ranges::find(modes_4k, mode_t {3008, 1692, 60}), modes_4k.end());
+  EXPECT_NE(std::ranges::find(modes_4k, mode_t {3840, 2160, 60}), modes_4k.end());
+
+  // 16:10 exposes 1280x800@2x first plus scaled 16:10 HiDPI presets.
+  const auto modes_16_10 = hidpi_settings_modes_for_primary({2560, 1600, 60});
+  expect_unique_and_in_bounds(modes_16_10);
+  EXPECT_EQ(modes_16_10.front(), (mode_t {1280, 800, 60}));
+  EXPECT_NE(std::ranges::find(modes_16_10, mode_t {1440, 900, 60}), modes_16_10.end());
+  EXPECT_NE(std::ranges::find(modes_16_10, mode_t {1680, 1050, 60}), modes_16_10.end());
+  EXPECT_NE(std::ranges::find(modes_16_10, mode_t {1920, 1200, 60}), modes_16_10.end());
+  EXPECT_NE(std::ranges::find(modes_16_10, mode_t {2560, 1600, 60}), modes_16_10.end());
+
+  // 21:9 ultrawide exposes 1720x720@2x first plus ultrawide scaled HiDPI presets and 1x 3440x1440.
+  const auto modes_21_9 = hidpi_settings_modes_for_primary({3440, 1440, 60});
+  expect_unique_and_in_bounds(modes_21_9);
+  EXPECT_EQ(modes_21_9.front(), (mode_t {1720, 720, 60}));
+  EXPECT_NE(std::ranges::find(modes_21_9, mode_t {2048, 858, 60}), modes_21_9.end());
+  EXPECT_NE(std::ranges::find(modes_21_9, mode_t {2580, 1080, 60}), modes_21_9.end());
+  EXPECT_NE(std::ranges::find(modes_21_9, mode_t {3440, 1440, 60}), modes_21_9.end());
+
+  // 4:3 iPad exposes 1366x1024@2x first plus scaled 4:3 presets.
+  const auto modes_4_3 = hidpi_settings_modes_for_primary({2732, 2048, 60});
+  expect_unique_and_in_bounds(modes_4_3);
+  EXPECT_EQ(modes_4_3.front(), (mode_t {1366, 1024, 60}));
+  EXPECT_NE(std::ranges::find(modes_4_3, mode_t {1600, 1200, 60}), modes_4_3.end());
+  EXPECT_NE(std::ranges::find(modes_4_3, mode_t {2048, 1536, 60}), modes_4_3.end());
+  EXPECT_NE(std::ranges::find(modes_4_3, mode_t {2732, 2048, 60}), modes_4_3.end());
+
+  // Custom aspect ratio (3:2) generates proportional scaled HiDPI presets within descriptor bounds.
+  const auto modes_custom = hidpi_settings_modes_for_primary({3000, 2000, 60});
+  expect_unique_and_in_bounds(modes_custom);
+  EXPECT_EQ(modes_custom.front(), (mode_t {1500, 1000, 60}));
+  EXPECT_NE(std::ranges::find(modes_custom, mode_t {1800, 1200, 60}), modes_custom.end());
+  EXPECT_NE(std::ranges::find(modes_custom, mode_t {2000, 1332, 60}), modes_custom.end());
+  EXPECT_NE(std::ranges::find(modes_custom, mode_t {3000, 2000, 60}), modes_custom.end());
+
+  // 1080p LoDPI keeps 1920x1080 first.
+  const auto modes_1080p = hidpi_settings_modes_for_primary({1920, 1080, 60});
+  expect_unique_and_in_bounds(modes_1080p);
+  EXPECT_EQ(modes_1080p.front(), (mode_t {1920, 1080, 60}));
+}
+
+TEST(MacosVirtualDisplayTest, SelectMatchingCgModeRespectsHidpiPreferenceUsabilityAndFallback) {
+  using platf::macos::virtual_display::cg_mode_candidate_t;
+  using platf::macos::virtual_display::mode_t;
+  using platf::macos::virtual_display::select_matching_cg_mode;
+
+  const std::vector<cg_mode_candidate_t> candidates {
+    {3840, 2160, 3840, 2160, 60, true},  // 0: 4K 1x usable
+    {1920, 1080, 3840, 2160, 60, false},  // 1: 4K 2x non-usable
+    {1920, 1080, 3840, 2160, 60, true},  // 2: 4K 2x usable
+    {960, 540, 1920, 1080, 60, true},  // 3: 1080p 2x usable
+    {1920, 1080, 1920, 1080, 60, true},  // 4: 1080p 1x usable
+    {1280, 720, 2560, 1440, 60, false},  // 5: 1440p 2x non-usable only
+    {2560, 1440, 2560, 1440, 60, true},  // 6: 1440p 1x usable
+    {2560, 1600, 2560, 1600, 60, true},  // 7: 1600p 1x only
+  };
+
+  EXPECT_EQ(select_matching_cg_mode(candidates, mode_t {3840, 2160, 60}, true), 2U);
+  EXPECT_EQ(select_matching_cg_mode(candidates, mode_t {3840, 2160, 60}, false), 0U);
+  EXPECT_EQ(select_matching_cg_mode(candidates, mode_t {1920, 1080, 60}, false), 4U);
+  EXPECT_EQ(select_matching_cg_mode(candidates, mode_t {1920, 1080, 60}, true), 3U);
+
+  // Matching HiDPI preference beats usability when only a non-usable HiDPI entry exists.
+  EXPECT_EQ(select_matching_cg_mode(candidates, mode_t {2560, 1440, 60}, true), 5U);
+  // Falls back gracefully to 1x when no HiDPI variant exists for the target pixel size.
+  EXPECT_EQ(select_matching_cg_mode(candidates, mode_t {2560, 1600, 60}, true), 7U);
+  // No match when refresh rate or dimensions are absent.
+  EXPECT_EQ(select_matching_cg_mode(candidates, mode_t {3840, 2160, 120}, true), std::nullopt);
+  EXPECT_EQ(select_matching_cg_mode(candidates, mode_t {1280, 720, 60}, false), std::nullopt);
+}
+
+TEST(MacosVirtualDisplayTest, MirroredLogicalSizeMatchesTargetRecognizesHidpiHalfAndOneX) {
+  using platf::macos::virtual_display::mirrored_logical_size_matches_target;
+  using platf::macos::virtual_display::mode_t;
+
+  const mode_t mode_4k {3840, 2160, 60};
+  EXPECT_TRUE(mirrored_logical_size_matches_target(1920, 1080, mode_4k, true));
+  EXPECT_TRUE(mirrored_logical_size_matches_target(3840, 2160, mode_4k, true));
+  EXPECT_FALSE(mirrored_logical_size_matches_target(1920, 1080, mode_4k, false));
+  EXPECT_TRUE(mirrored_logical_size_matches_target(3840, 2160, mode_4k, false));
+
+  const mode_t mode_1080p {1920, 1080, 60};
+  EXPECT_TRUE(mirrored_logical_size_matches_target(1920, 1080, mode_1080p, false));
+  EXPECT_FALSE(mirrored_logical_size_matches_target(960, 540, mode_1080p, false));
+  EXPECT_FALSE(mirrored_logical_size_matches_target(0, 0, mode_1080p, false));
+}
+
+TEST(MacosVirtualDisplayTest, HidpiDisplayGeometryAndTouchPortMappingHaveZeroOffset) {
+  struct dummy_display_t final: public platf::display_t {
+    platf::capture_e capture(const push_captured_image_cb_t &, const pull_free_image_cb_t &, bool *) override {
+      return platf::capture_e::ok;
+    }
+
+    std::shared_ptr<platf::img_t> alloc_img() override {
+      return nullptr;
+    }
+
+    int dummy_img(platf::img_t *) override {
+      return 0;
+    }
+  };
+
+  // Extended 4K HiDPI 2x virtual display placed to the right of a 1920x1080 logical primary display.
+  dummy_display_t display;
+  display.width = 3840;
+  display.height = 2160;
+  platf::display_helpers::apply_display_geometry(
+    display,
+    CGRectMake(1920.0, 0.0, 1920.0, 1080.0),
+    CGRectMake(0.0, 0.0, 3840.0, 1080.0)
+  );
+
+  video::config_t config {};
+  config.width = 3840;
+  config.height = 2160;
+  const auto port = video::make_port(&display, config);
+  EXPECT_EQ(port.offset_x, 1920);
+  EXPECT_EQ(port.offset_y, 0);
+  EXPECT_EQ(port.logical_width, 1920);
+  EXPECT_EQ(port.logical_height, 1080);
+  EXPECT_EQ(port.env_logical_width, 3840);
+  EXPECT_EQ(port.env_logical_height, 1080);
+  EXPECT_FLOAT_EQ(port.client_offsetX, 0.0f);
+  EXPECT_FLOAT_EQ(port.client_offsetY, 0.0f);
+  EXPECT_FLOAT_EQ(port.scalar_inv, 1.0f);
+  EXPECT_FLOAT_EQ(port.scalar_tpcoords, 2.0f);
+
+  // Verify corner and center client coordinates map cleanly to [1920..3840] x [0..1080] logical points.
+  const auto map_point = [&](float client_x, float client_y) -> std::pair<float, float> {
+    const float x = (client_x - port.client_offsetX) * port.scalar_inv;
+    const float y = (client_y - port.client_offsetY) * port.scalar_inv;
+    return {
+      (x + static_cast<float>(port.offset_x) * port.scalar_tpcoords) / port.scalar_tpcoords,
+      (y + static_cast<float>(port.offset_y) * port.scalar_tpcoords) / port.scalar_tpcoords,
+    };
+  };
+  EXPECT_EQ(map_point(0.0f, 0.0f), (std::pair {1920.0f, 0.0f}));
+  EXPECT_EQ(map_point(1920.0f, 1080.0f), (std::pair {2880.0f, 540.0f}));
+  EXPECT_EQ(map_point(3840.0f, 2160.0f), (std::pair {3840.0f, 1080.0f}));
+}
+
+TEST(MacosVirtualDisplayTest, HidpiActivates2xFor4kAnd1xFor1080pAndSwitchesCleanly) {
+  if (!platf::macos::virtual_display::is_available()) {
+    GTEST_SKIP() << "CGVirtualDisplay is unavailable in this environment.";
+  }
+
+  auto main_mode = CGDisplayCopyDisplayMode(CGMainDisplayID());
+  ASSERT_NE(main_mode, nullptr);
+  CGDisplayModeRelease(main_mode);
+  platf::init_background_application();
+
+  safe::event_t<bool> finished;
+  const std::jthread request {[&] {
+    auto signal_finished = util::fail_guard([&] {
+      finished.raise(true);
+    });
+    [[maybe_unused]] const virtual_display_guard_t guard;
+
+    // 4K activates at Retina HiDPI 2x (logical 1920x1080, backing pixels 3840x2160).
+    const platf::macos::virtual_display::mode_t mode_4k {3840, 2160, 60};
+    ASSERT_TRUE(platf::macos::virtual_display::enable(mode_4k));
+    const auto display_id = platf::macos::virtual_display::active_display_id();
+    ASSERT_TRUE(display_id.has_value());
+    expect_active_mode(*display_id, mode_4k);
+    EXPECT_EQ(platf::macos::virtual_display::active_mode_for_display(*display_id), mode_4k);
+    EXPECT_EQ(platf::macos::virtual_display::active_mode_for_display(0), std::nullopt);
+    EXPECT_EQ(platf::macos::virtual_display::active_mode_for_display(CGMainDisplayID()), std::nullopt);
+
+    // Verify CoreGraphics exposes native scaled 4K HiDPI presets alongside 1x 4K.
+    const void *option_keys[] = {kCGDisplayShowDuplicateLowResolutionModes};
+    const void *option_values[] = {kCFBooleanTrue};
+    CFDictionaryRef mode_options = CFDictionaryCreate(
+      kCFAllocatorDefault,
+      option_keys,
+      option_values,
+      1,
+      &kCFTypeDictionaryKeyCallBacks,
+      &kCFTypeDictionaryValueCallBacks
+    );
+    CFArrayRef all_modes = CGDisplayCopyAllDisplayModes(*display_id, mode_options);
+    if (mode_options) {
+      CFRelease(mode_options);
+    }
+    ASSERT_NE(all_modes, nullptr);
+    bool has_1920_2x = false;
+    bool has_2304_2x = false;
+    bool has_2560_2x = false;
+    bool has_3008_2x = false;
+    bool has_3840_1x = false;
+    const CFIndex count = CFArrayGetCount(all_modes);
+    for (CFIndex i = 0; i < count; ++i) {
+      auto m = static_cast<CGDisplayModeRef>(const_cast<void *>(CFArrayGetValueAtIndex(all_modes, i)));
+      if (!m) {
+        continue;
+      }
+      const auto lw = CGDisplayModeGetWidth(m);
+      const auto lh = CGDisplayModeGetHeight(m);
+      const auto pw = CGDisplayModeGetPixelWidth(m);
+      const auto ph = CGDisplayModeGetPixelHeight(m);
+      has_1920_2x = has_1920_2x || (lw == 1920 && lh == 1080 && pw == 3840 && ph == 2160);
+      has_2304_2x = has_2304_2x || (lw == 2304 && lh == 1296 && pw == 4608 && ph == 2592);
+      has_2560_2x = has_2560_2x || (lw == 2560 && lh == 1440 && pw == 5120 && ph == 2880);
+      has_3008_2x = has_3008_2x || (lw == 3008 && lh == 1692 && pw == 6016 && ph == 3384);
+      has_3840_1x = has_3840_1x || (lw == 3840 && lh == 2160 && pw == 3840 && ph == 2160);
+    }
+    CFRelease(all_modes);
+    EXPECT_TRUE(has_1920_2x);
+    EXPECT_TRUE(has_2304_2x);
+    EXPECT_TRUE(has_2560_2x);
+    EXPECT_TRUE(has_3008_2x);
+    EXPECT_TRUE(has_3840_1x);
+
+    // Switching to 1080p activates at 1x LoDPI (logical 1920x1080, pixel 1920x1080).
+    const platf::macos::virtual_display::mode_t mode_1080p {1920, 1080, 60};
+    ASSERT_TRUE(platf::macos::virtual_display::update_mode(mode_1080p));
+    EXPECT_EQ(platf::macos::virtual_display::active_display_id(), display_id);
+    expect_active_mode(*display_id, mode_1080p);
+
+    // Switching to 2560x1600 activates at HiDPI 2x (logical 1280x800, pixel 2560x1600).
+    const platf::macos::virtual_display::mode_t mode_1600p {2560, 1600, 60};
+    ASSERT_TRUE(platf::macos::virtual_display::update_mode(mode_1600p));
+    EXPECT_EQ(platf::macos::virtual_display::active_display_id(), display_id);
+    expect_active_mode(*display_id, mode_1600p);
+
+    // Switching back to 4K restores HiDPI 2x cleanly without recreating the display.
+    ASSERT_TRUE(platf::macos::virtual_display::update_mode(mode_4k));
+    EXPECT_EQ(platf::macos::virtual_display::active_display_id(), display_id);
+    expect_active_mode(*display_id, mode_4k);
+
+    EXPECT_TRUE(platf::macos::virtual_display::disable());
+    EXPECT_EQ(platf::macos::virtual_display::active_mode_for_display(*display_id), std::nullopt);
+  }};
+  platf::run_background_event_loop(finished);
 }
 
 TEST(MacosVirtualDisplayTest, TraylessHostPublishesAndUpdatesVirtualDisplayMode) {

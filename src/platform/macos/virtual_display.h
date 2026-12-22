@@ -5,6 +5,7 @@
 #pragma once
 
 // standard includes
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -14,6 +15,15 @@ namespace platf::macos::virtual_display {
   /** @brief Stable SideLantern device identifier assigned to the macOS virtual display. */
   inline constexpr std::string_view VIRTUAL_DISPLAY_ID = "macos-virtual-sidelantern";
 
+  /** @brief Minimum physical pixel width at which HiDPI 2x scaling is preferred by default. */
+  inline constexpr unsigned int HIDPI_MIN_PHYSICAL_WIDTH = 2560;
+
+  /** @brief Maximum horizontal backing pixel width advertised to `CGVirtualDisplayDescriptor`. */
+  inline constexpr unsigned int DESCRIPTOR_MAX_PIXELS_WIDE = 6016;
+
+  /** @brief Maximum vertical backing pixel height advertised to `CGVirtualDisplayDescriptor`. */
+  inline constexpr unsigned int DESCRIPTOR_MAX_PIXELS_HIGH = 3384;
+
   /** @brief Display resolution and refresh rate mode for the virtual display. */
   struct mode_t {
     unsigned int width {0};  ///< Pixel width of the virtual display mode.
@@ -22,6 +32,24 @@ namespace platf::macos::virtual_display {
 
     /** @brief Compare two modes by dimensions and refresh rate. */
     bool operator==(const mode_t &) const = default;
+  };
+
+  /** @brief CoreGraphics display mode metadata used for pure HiDPI/LoDPI mode matching. */
+  struct cg_mode_candidate_t {
+    unsigned int logical_width {0};  ///< Logical desktop width in points (`CGDisplayModeGetWidth`).
+    unsigned int logical_height {0};  ///< Logical desktop height in points (`CGDisplayModeGetHeight`).
+    unsigned int pixel_width {0};  ///< Backing framebuffer width in pixels (`CGDisplayModeGetPixelWidth`).
+    unsigned int pixel_height {0};  ///< Backing framebuffer height in pixels (`CGDisplayModeGetPixelHeight`).
+    unsigned int refresh_rate {60};  ///< Rounded refresh rate in Hz.
+    bool usable_for_desktop_gui {true};  ///< Whether CoreGraphics marks the mode usable for desktop GUI.
+
+    /**
+     * @brief Report whether this candidate uses a HiDPI backing store larger than its logical bounds.
+     * @return True when backing pixel width or height exceeds logical width or height.
+     */
+    [[nodiscard]] bool is_hidpi() const {
+      return pixel_width > logical_width || pixel_height > logical_height;
+    }
   };
 
   /** @brief Current availability, attachment state, and supported modes of the macOS virtual display. */
@@ -89,6 +117,69 @@ namespace platf::macos::virtual_display {
   [[nodiscard]] std::vector<mode_t> ordered_modes_for_primary(const mode_t &primary_mode);
 
   /**
+   * @brief Determine whether a target physical display mode should default to HiDPI 2x scaling.
+   *
+   * Modes with even dimensions and physical width >= `HIDPI_MIN_PHYSICAL_WIDTH` (2560px) prefer
+   * HiDPI 2x (`logical = target / 2`, `pixel = target`). Smaller modes (such as 1920x1080 or
+   * 1280x720) and odd dimensions where exact 2x is unavailable default to 1x LoDPI.
+   *
+   * @param mode Target physical pixel dimensions and refresh rate.
+   * @return True when HiDPI 2x scaling should be preferred for `mode`.
+   */
+  [[nodiscard]] bool prefer_hidpi_for_mode(const mode_t &mode);
+
+  /**
+   * @brief Build the deduplicated logical mode list passed to `CGVirtualDisplaySettings` with `hiDPI = 1`.
+   *
+   * Places the primary mode's target logical entry first, appends aspect-matched native scaled
+   * HiDPI presets (for 16:9, 16:10, 21:9, 4:3, or custom aspect ratios) at the primary refresh
+   * rate, and includes logical entries for all remaining presets from `supported_modes()`. Every
+   * returned entry fits within `DESCRIPTOR_MAX_PIXELS_WIDE x DESCRIPTOR_MAX_PIXELS_HIGH`.
+   *
+   * @param primary_mode Target physical mode to prioritize.
+   * @return Deduplicated list of logical `CGVirtualDisplayMode` entries.
+   */
+  [[nodiscard]] std::vector<mode_t> hidpi_settings_modes_for_primary(const mode_t &primary_mode);
+
+  /**
+   * @brief Select the best CoreGraphics display mode candidate matching a target physical mode.
+   *
+   * Filters candidates to exact `(pixel_width, pixel_height, refresh_rate)` matches, preferring
+   * `is_hidpi() == prefer_hidpi` and desktop-GUI-usable modes first, with graceful fallback to
+   * the opposite HiDPI variant if only one variant is published.
+   *
+   * @param candidates Enumerated CoreGraphics mode candidates.
+   * @param target Desired physical pixel dimensions and refresh rate.
+   * @param prefer_hidpi Whether a HiDPI 2x mode is preferred over 1x LoDPI.
+   * @return Index into `candidates` for the best match, or `std::nullopt` if none match.
+   */
+  [[nodiscard]] std::optional<std::size_t> select_matching_cg_mode(
+    const std::vector<cg_mode_candidate_t> &candidates,
+    const mode_t &target,
+    bool prefer_hidpi
+  );
+
+  /**
+   * @brief Check whether a mirrored display's logical dimensions match a target physical mode.
+   *
+   * While mirrored on macOS 27.2.1+, `CGDisplayPixelsWide/High` reports logical points rather
+   * than backing pixels. This helper accepts exact 2x logical dimensions (`target / 2`) when
+   * HiDPI is preferred as well as exact 1x dimensions.
+   *
+   * @param logical_width Logical display width reported by `CGDisplayPixelsWide`.
+   * @param logical_height Logical display height reported by `CGDisplayPixelsHigh`.
+   * @param target Target physical display mode.
+   * @param prefer_hidpi Whether HiDPI 2x scaling is preferred for `target`.
+   * @return True when the logical dimensions match the target mode.
+   */
+  [[nodiscard]] bool mirrored_logical_size_matches_target(
+    unsigned int logical_width,
+    unsigned int logical_height,
+    const mode_t &target,
+    bool prefer_hidpi
+  );
+
+  /**
    * @brief Read the current virtual display status and supported modes.
    * @return Snapshot of availability, attachment state, active ID, and modes.
    */
@@ -99,6 +190,17 @@ namespace platf::macos::virtual_display {
    * @return Active `CGDirectDisplayID`, or `std::nullopt` when disabled.
    */
   [[nodiscard]] std::optional<std::uint32_t> active_display_id();
+
+  /**
+   * @brief Return the active physical pixel mode if `display_id` is the SideLantern virtual display.
+   *
+   * Provides a HiDPI-aware physical pixel fallback for capture backends when
+   * `CGDisplayCopyDisplayMode` returns null while the virtual display is mirrored.
+   *
+   * @param display_id CoreGraphics display identifier to query.
+   * @return Physical pixel mode of the active virtual display, or `std::nullopt` if `display_id` is not it.
+   */
+  [[nodiscard]] std::optional<mode_t> active_mode_for_display(std::uint32_t display_id);
 
   /**
    * @brief Create or update the SideLantern virtual display with the requested mode.

@@ -25,6 +25,7 @@
 #include "src/platform/macos/misc.h"
 #import "src/platform/macos/sc_capture.h"
 #include "src/platform/macos/sc_capture_loop.h"
+#include "src/platform/macos/virtual_display.h"
 #include "src/platform/macos/vt_encoder.h"
 #include "src/utility.h"
 
@@ -250,6 +251,7 @@ namespace platf {
       SCCapture *capture;  ///< Borrowed capture controller.
       dispatch_semaphore_t frame_signal {};  ///< Frame-arrival semaphore, retained while the stream runs.
     };
+
     /**
      * @brief Refresh a macOS display's pixel and logical geometry from CoreGraphics after a mode switch.
      *
@@ -273,6 +275,9 @@ namespace platf {
           display.width = pixel_width;
           display.height = pixel_height;
         }
+      } else if (const auto virtual_mode = platf::macos::virtual_display::active_mode_for_display(display_id)) {
+        display.width = static_cast<int>(virtual_mode->width);
+        display.height = static_cast<int>(virtual_mode->height);
       } else {
         const auto pixel_width = static_cast<int>(CGDisplayPixelsWide(display_id));
         const auto pixel_height = static_cast<int>(CGDisplayPixelsHigh(display_id));
