@@ -16,13 +16,13 @@ namespace platf::macos::virtual_display {
   inline constexpr std::string_view VIRTUAL_DISPLAY_ID = "macos-virtual-sidelantern";
 
   /** @brief Minimum physical pixel width at which HiDPI 2x scaling is preferred by default. */
-  inline constexpr unsigned int HIDPI_MIN_PHYSICAL_WIDTH = 2560;
+  inline constexpr unsigned int HIDPI_MIN_PHYSICAL_WIDTH = 2200;
 
   /** @brief Maximum horizontal backing pixel width advertised to `CGVirtualDisplayDescriptor`. */
-  inline constexpr unsigned int DESCRIPTOR_MAX_PIXELS_WIDE = 6016;
+  inline constexpr unsigned int DESCRIPTOR_MAX_PIXELS_WIDE = 7680;
 
   /** @brief Maximum vertical backing pixel height advertised to `CGVirtualDisplayDescriptor`. */
-  inline constexpr unsigned int DESCRIPTOR_MAX_PIXELS_HIGH = 3384;
+  inline constexpr unsigned int DESCRIPTOR_MAX_PIXELS_HIGH = 4320;
 
   /** @brief Display resolution and refresh rate mode for the virtual display. */
   struct mode_t {
@@ -32,6 +32,17 @@ namespace platf::macos::virtual_display {
 
     /** @brief Compare two modes by dimensions and refresh rate. */
     bool operator==(const mode_t &) const = default;
+  };
+
+  /** @brief Aspect-matched `CGVirtualDisplayDescriptor` pixel ceiling and physical panel size. */
+  struct descriptor_profile_t {
+    unsigned int max_pixels_wide {6016};  ///< Maximum horizontal backing pixel width for `CGVirtualDisplayDescriptor`.
+    unsigned int max_pixels_high {3384};  ///< Maximum vertical backing pixel height for `CGVirtualDisplayDescriptor`.
+    double size_mm_width {597.0};  ///< Reported physical panel width in millimeters.
+    double size_mm_height {336.0};  ///< Reported physical panel height in millimeters.
+
+    /** @brief Compare two descriptor profiles for equality. */
+    bool operator==(const descriptor_profile_t &) const = default;
   };
 
   /** @brief CoreGraphics display mode metadata used for pure HiDPI/LoDPI mode matching. */
@@ -128,7 +139,7 @@ namespace platf::macos::virtual_display {
   /**
    * @brief Determine whether a target physical display mode should default to HiDPI 2x scaling.
    *
-   * Modes with even dimensions and physical width >= `HIDPI_MIN_PHYSICAL_WIDTH` (2560px) prefer
+   * Modes with even dimensions and physical width >= `HIDPI_MIN_PHYSICAL_WIDTH` (2200px) prefer
    * HiDPI 2x (`logical = target / 2`, `pixel = target`). Smaller modes (such as 1920x1080 or
    * 1280x720) and odd dimensions where exact 2x is unavailable default to 1x LoDPI.
    *
@@ -138,15 +149,49 @@ namespace platf::macos::virtual_display {
   [[nodiscard]] bool prefer_hidpi_for_mode(const mode_t &mode);
 
   /**
-   * @brief Build the deduplicated logical mode list passed to `CGVirtualDisplaySettings` with `hiDPI = 1`.
+   * @brief Compute the aspect-matched `CGVirtualDisplayDescriptor` geometry for a target display mode.
    *
-   * Places the primary mode's target logical entry first, appends aspect-matched native scaled
-   * HiDPI presets (for 16:9, 16:10, 21:9, 4:3, or custom aspect ratios) at the primary refresh
-   * rate, and includes logical entries for all remaining presets from `supported_modes()`. Every
-   * returned entry fits within `DESCRIPTOR_MAX_PIXELS_WIDE x DESCRIPTOR_MAX_PIXELS_HIGH`.
+   * Standard 16:9 modes up to 6K share the canonical Apple 4K/6K `6016x3384` (`597x336mm`) profile
+   * so in-place switches between 1080p, 1440p, 4K, and 5K/6K scaled modes do not recreate the
+   * virtual display. Non-16:9 HiDPI modes receive an exact-aspect backing ceiling `>= 3840x2160`
+   * (capped at `DESCRIPTOR_MAX_PIXELS_WIDE x DESCRIPTOR_MAX_PIXELS_HIGH`) and Retina physical
+   * density (`~218 PPI`) so macOS System Settings -> Displays exposes native visual scaling tiles.
+   *
+   * @param primary_mode Target physical pixel mode.
+   * @return Aspect-matched descriptor pixel ceiling and physical panel dimensions.
+   */
+  [[nodiscard]] descriptor_profile_t descriptor_profile_for_mode(const mode_t &primary_mode);
+
+  /**
+   * @brief Determine whether changing from `current_profile` to `target_mode` requires recreating the virtual display.
+   *
+   * Returns true only when the display is not mirrored and `descriptor_profile_for_mode(target_mode)`
+   * differs from `current_profile` (for example, switching between 16:9 and 19.5:9 mobile aspect
+   * ratios). Same-aspect switches (such as `1920x1080 <-> 3840x2160` or `60Hz <-> 120Hz`) return
+   * false so they stay in-place via `applySettings:`.
+   *
+   * @param current_profile Descriptor profile currently attached to the active virtual display.
+   * @param target_mode Target physical display mode.
+   * @param is_mirrored True when `CGDisplayIsInMirrorSet` reports the display is mirrored.
+   * @return True when the `CGVirtualDisplay` should be torn down and recreated with a new descriptor.
+   */
+  [[nodiscard]] bool should_recreate_descriptor(
+    const descriptor_profile_t &current_profile,
+    const mode_t &target_mode,
+    bool is_mirrored
+  );
+
+  /**
+   * @brief Build the deduplicated same-aspect logical mode list passed to `CGVirtualDisplaySettings` with `hiDPI = 1`.
+   *
+   * Places the primary mode's target logical entry first and registers a clean same-aspect HiDPI
+   * scaling ladder without mixing foreign aspect ratios into `settings.modes`, so macOS System
+   * Settings -> Displays renders native visual scaling tiles ("Larger Text ... More Space"). Every
+   * returned entry fits within `descriptor_profile_for_mode(primary_mode)` and
+   * `DESCRIPTOR_MAX_PIXELS_WIDE x DESCRIPTOR_MAX_PIXELS_HIGH`.
    *
    * @param primary_mode Target physical mode to prioritize.
-   * @return Deduplicated list of logical `CGVirtualDisplayMode` entries.
+   * @return Deduplicated list of same-aspect logical `CGVirtualDisplayMode` entries.
    */
   [[nodiscard]] std::vector<mode_t> hidpi_settings_modes_for_primary(const mode_t &primary_mode);
 
@@ -171,9 +216,9 @@ namespace platf::macos::virtual_display {
   /**
    * @brief Check whether a mode has valid backing pixel dimensions and refresh rate for `CGVirtualDisplay`.
    *
-   * Accepts even dimensions from `640x480` up to the `6016x3384` descriptor backing ceiling
+   * Accepts even dimensions from `640x480` up to the `7680x4320` descriptor backing ceiling
    * (`DESCRIPTOR_MAX_PIXELS_WIDE x DESCRIPTOR_MAX_PIXELS_HIGH`) and refresh rates within `[30, 120]`,
-   * so user-selected System Settings 5K/6K scaled HiDPI presets can be preserved and restored.
+   * so user-selected System Settings scaled HiDPI presets can be preserved and restored.
    *
    * @param mode Candidate physical backing pixel mode.
    * @return True when `mode` is valid for `CGVirtualDisplay`.

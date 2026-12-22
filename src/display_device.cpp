@@ -3804,6 +3804,25 @@ namespace display_device {
                                  std::nullopt;
       auto active_id = platf::macos::virtual_display::active_display_id();
       claim->virtual_display_was_active = active_id.has_value();
+      const auto wait_for_virtual_display_visible = [&](std::uint32_t display_id) -> bool {
+        if (!DD_DATA.sm_instance) {
+          return true;
+        }
+        const auto expected_name = std::to_string(display_id);
+        for (int attempt = 0; attempt < 40; ++attempt) {
+          const auto current_devices = DD_DATA.sm_instance->execute([](auto &settings_iface) {
+            return settings_iface.enumAvailableDevices();
+          });
+          const bool visible = std::ranges::any_of(current_devices, [&](const auto &device) {
+            return device.m_info.has_value() && device.m_display_name == expected_name;
+          });
+          if (visible) {
+            return true;
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds {50});
+        }
+        return false;
+      };
       if (!active_id) {
         std::optional<platf::macos::virtual_display::mode_t> preferred_mode;
         if (!DD_DATA.virtual_resolution_file.empty()) {
@@ -3835,32 +3854,27 @@ namespace display_device {
         if (!active_id) {
           return {};
         }
-        if (DD_DATA.sm_instance) {
-          const auto expected_name = std::to_string(*active_id);
-          bool visible = false;
-          for (int attempt = 0; attempt < 40; ++attempt) {
-            const auto current_devices = DD_DATA.sm_instance->execute([](auto &settings_iface) {
-              return settings_iface.enumAvailableDevices();
-            });
-            visible = std::ranges::any_of(current_devices, [&](const auto &device) {
-              return device.m_info.has_value() && device.m_display_name == expected_name;
-            });
-            if (visible) {
-              break;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds {50});
-          }
-          if (!visible) {
-            platf::macos::virtual_display::disable();
-            return {};
-          }
+        if (!wait_for_virtual_display_visible(*active_id)) {
+          platf::macos::virtual_display::disable();
+          return {};
         }
         claim->destroy_macos_virtual_display = true;
       } else if (client_mode) {
+        const auto previous_id = *active_id;
         const auto previous_mode = platf::macos::virtual_display::status().current_mode;
         if (!previous_mode || *previous_mode != *client_mode) {
           if (platf::macos::virtual_display::enable(*client_mode)) {
             claim->restore_macos_virtual_display_mode = previous_mode;
+            active_id = platf::macos::virtual_display::active_display_id();
+            if (!active_id) {
+              return {};
+            }
+            if (*active_id != previous_id && !wait_for_virtual_display_visible(*active_id)) {
+              if (previous_mode) {
+                (void) platf::macos::virtual_display::enable(*previous_mode);
+              }
+              return {};
+            }
           } else {
             BOOST_LOG(warning) << "Could not resize active macOS virtual display to client mode "
                                << client_mode->width << 'x' << client_mode->height << '@'

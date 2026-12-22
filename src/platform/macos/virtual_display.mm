@@ -73,9 +73,25 @@ namespace platf::macos::virtual_display {
     constexpr unsigned int MAX_STREAM_HEIGHT = 2160;
     constexpr unsigned int MIN_VIRTUAL_REFRESH = 30;
     constexpr unsigned int MAX_VIRTUAL_REFRESH = 120;
+    constexpr unsigned int DEFAULT_16_9_MAX_PIXELS_WIDE = 6016;
+    constexpr unsigned int DEFAULT_16_9_MAX_PIXELS_HIGH = 3384;
+    constexpr double DEFAULT_16_9_MM_WIDTH = 597.0;
+    constexpr double DEFAULT_16_9_MM_HEIGHT = 336.0;
+    constexpr double RETINA_TARGET_PPI = 218.0;
+    constexpr double MM_PER_INCH = 25.4;
+    constexpr double MIN_4K_CHICLET_WIDTH = 3840.0;
+    constexpr double MIN_4K_CHICLET_HEIGHT = 2160.0;
     constexpr std::uint32_t VENDOR_ID = 0x534C;
     constexpr std::uint32_t PRODUCT_ID = 0x0001;
     constexpr std::uint32_t SERIAL_NUM = 0x0001;
+
+    bool is_16_9_aspect(unsigned int width, unsigned int height) {
+      if (width == 0 || height == 0) {
+        return false;
+      }
+      const double ratio = static_cast<double>(width) / static_cast<double>(height);
+      return std::abs(ratio - (16.0 / 9.0)) < 0.03;
+    }
 
     /** @brief Resolved private CoreGraphics classes, or nil if unavailable. */
     struct runtime_classes_t {
@@ -98,6 +114,7 @@ namespace platf::macos::virtual_display {
       dispatch_queue_t queue {nullptr};  ///< Dedicated serial queue for WindowServer callbacks.
       std::uint32_t display_id {0};  ///< CoreGraphics ID of the active virtual display.
       std::optional<mode_t> current_mode;  ///< Last applied mode for fallback reporting.
+      descriptor_profile_t descriptor_profile {};  ///< Descriptor profile currently attached to `display`.
       std::vector<mode_t> registered_settings_modes;  ///< Logical modes currently applied on `display`.
       bool registered_settings_hidpi {false};  ///< Whether currently applied settings enabled `hiDPI`.
       std::uint64_t generation {0};  ///< Monotonic generation protecting stale termination callbacks.
@@ -281,6 +298,7 @@ namespace platf::macos::virtual_display {
       CGVirtualDisplay *display = nil;
       std::uint32_t display_id = 0;
       std::uint64_t expected_generation = 0;
+      descriptor_profile_t active_profile {};
       std::vector<mode_t> registered_modes;
       bool registered_hidpi = false;
       {
@@ -291,6 +309,7 @@ namespace platf::macos::virtual_display {
         display = [state().display retain];
         display_id = state().display_id;
         expected_generation = state().generation;
+        active_profile = state().descriptor_profile;
         registered_modes = state().registered_settings_modes;
         registered_hidpi = state().registered_settings_hidpi;
       }
@@ -303,9 +322,21 @@ namespace platf::macos::virtual_display {
       const bool is_mirrored = CGDisplayIsInMirrorSet(display_id) != 0;
       const bool cg_modes_enumerable = has_enumerable_cg_modes(display_id);
       const bool desired_hidpi = (is_mirrored || !cg_modes_enumerable) ? prefer_hidpi_for_mode(target_mode) : true;
-      const auto required_modes = desired_hidpi ?
-                                    hidpi_settings_modes_for_primary(target_mode) :
-                                    ordered_modes_for_primary(target_mode);
+      auto required_modes = desired_hidpi ?
+                              hidpi_settings_modes_for_primary(target_mode) :
+                              ordered_modes_for_primary(target_mode);
+      std::erase_if(required_modes, [&](const mode_t &candidate) {
+        return candidate.width > active_profile.max_pixels_wide || candidate.height > active_profile.max_pixels_high;
+      });
+      if (required_modes.empty()) {
+        const mode_t fallback_primary = (desired_hidpi && prefer_hidpi_for_mode(target_mode)) ?
+                                          mode_t {target_mode.width / 2U, target_mode.height / 2U, target_mode.refresh_rate} :
+                                          target_mode;
+        if (fallback_primary.width <= active_profile.max_pixels_wide &&
+            fallback_primary.height <= active_profile.max_pixels_high) {
+          required_modes.push_back(fallback_primary);
+        }
+      }
 
       bool applied_settings = false;
       if (should_reapply_settings(
@@ -519,6 +550,7 @@ namespace platf::macos::virtual_display {
           state().display = nil;
           state().display_id = 0;
           state().current_mode.reset();
+          state().descriptor_profile = {};
           state().registered_settings_modes.clear();
           state().registered_settings_hidpi = false;
         }
@@ -650,10 +682,92 @@ namespace platf::macos::virtual_display {
            (mode.height % 2U) == 0U;
   }
 
+  descriptor_profile_t descriptor_profile_for_mode(const mode_t &primary_mode) {
+    if (primary_mode.width == 0 || primary_mode.height == 0) {
+      return {
+        .max_pixels_wide = DEFAULT_16_9_MAX_PIXELS_WIDE,
+        .max_pixels_high = DEFAULT_16_9_MAX_PIXELS_HIGH,
+        .size_mm_width = DEFAULT_16_9_MM_WIDTH,
+        .size_mm_height = DEFAULT_16_9_MM_HEIGHT,
+      };
+    }
+
+    if (is_16_9_aspect(primary_mode.width, primary_mode.height)) {
+      if (primary_mode.width <= DEFAULT_16_9_MAX_PIXELS_WIDE &&
+          primary_mode.height <= DEFAULT_16_9_MAX_PIXELS_HIGH) {
+        return {
+          .max_pixels_wide = DEFAULT_16_9_MAX_PIXELS_WIDE,
+          .max_pixels_high = DEFAULT_16_9_MAX_PIXELS_HIGH,
+          .size_mm_width = DEFAULT_16_9_MM_WIDTH,
+          .size_mm_height = DEFAULT_16_9_MM_HEIGHT,
+        };
+      }
+      return {
+        .max_pixels_wide = std::min(primary_mode.width, DESCRIPTOR_MAX_PIXELS_WIDE) & ~3U,
+        .max_pixels_high = std::min(primary_mode.height, DESCRIPTOR_MAX_PIXELS_HIGH) & ~3U,
+        .size_mm_width = DEFAULT_16_9_MM_WIDTH,
+        .size_mm_height = DEFAULT_16_9_MM_HEIGHT,
+      };
+    }
+
+    const double w = static_cast<double>(primary_mode.width);
+    const double h = static_cast<double>(primary_mode.height);
+    const double max_fit = std::min(
+      static_cast<double>(DESCRIPTOR_MAX_PIXELS_WIDE) / w,
+      static_cast<double>(DESCRIPTOR_MAX_PIXELS_HIGH) / h
+    );
+    const double needed_4k = std::max(MIN_4K_CHICLET_WIDTH / w, MIN_4K_CHICLET_HEIGHT / h);
+    // macOS MonitorPanel requires native panel backing pixels >= 3840x2160 (`is4K`) and Retina
+    // physical DPI (`isHiDPI`) to render visual scaling tiles ("Larger Text ... More Space")
+    // instead of a resolution list in System Settings -> Displays.
+    const double desc_scale = std::min(max_fit, std::max(2.0, needed_4k));
+    const unsigned int max_w = std::clamp(
+      static_cast<unsigned int>(std::floor(w * desc_scale)) & ~3U,
+      primary_mode.width,
+      DESCRIPTOR_MAX_PIXELS_WIDE
+    );
+    const unsigned int max_h = std::clamp(
+      static_cast<unsigned int>(std::floor(h * desc_scale)) & ~3U,
+      primary_mode.height,
+      DESCRIPTOR_MAX_PIXELS_HIGH
+    );
+
+    if (prefer_hidpi_for_mode(primary_mode)) {
+      return {
+        .max_pixels_wide = max_w,
+        .max_pixels_high = max_h,
+        .size_mm_width = (w / RETINA_TARGET_PPI) * MM_PER_INCH,
+        .size_mm_height = (h / RETINA_TARGET_PPI) * MM_PER_INCH,
+      };
+    }
+
+    const double ratio = w / h;
+    return {
+      .max_pixels_wide = max_w,
+      .max_pixels_high = max_h,
+      .size_mm_width = DEFAULT_16_9_MM_WIDTH,
+      .size_mm_height = DEFAULT_16_9_MM_WIDTH / ratio,
+    };
+  }
+
+  bool should_recreate_descriptor(
+    const descriptor_profile_t &current_profile,
+    const mode_t &target_mode,
+    bool is_mirrored
+  ) {
+    if (is_mirrored) {
+      return false;
+    }
+    return current_profile != descriptor_profile_for_mode(target_mode);
+  }
+
   std::vector<mode_t> hidpi_settings_modes_for_primary(const mode_t &primary_mode) {
     std::vector<mode_t> logical_modes;
+    const auto profile = descriptor_profile_for_mode(primary_mode);
     const auto append_unique = [&](const mode_t &candidate) {
       if (candidate.width == 0 || candidate.height == 0 ||
+          candidate.width > profile.max_pixels_wide ||
+          candidate.height > profile.max_pixels_high ||
           candidate.width > DESCRIPTOR_MAX_PIXELS_WIDE ||
           candidate.height > DESCRIPTOR_MAX_PIXELS_HIGH ||
           candidate.refresh_rate < MIN_VIRTUAL_REFRESH ||
@@ -672,78 +786,96 @@ namespace platf::macos::virtual_display {
       append_unique(primary_mode);
     }
 
-    // Register aspect-matched native scaled HiDPI logical presets at the primary refresh rate so
-    // macOS System Settings -> Displays exposes familiar Retina scaling options.
-    if (primary_mode.width > 0 && primary_mode.height > 0) {
-      const double ratio = static_cast<double>(primary_mode.width) / static_cast<double>(primary_mode.height);
-      const unsigned int refresh = primary_mode.refresh_rate;
-      if (std::abs(ratio - (16.0 / 9.0)) < 0.03) {
-        constexpr std::array<std::pair<unsigned int, unsigned int>, 8> presets_16_9 {{
-          {1280, 720},
-          {1504, 846},
-          {1600, 900},
-          {1920, 1080},
-          {2304, 1296},
-          {2560, 1440},
-          {3008, 1692},
-          {3840, 2160},
-        }};
+    if (primary_mode.width == 0 || primary_mode.height == 0) {
+      return logical_modes;
+    }
+
+    // Include companion standard refresh rates (60Hz / 120Hz) so refresh-rate transitions stay
+    // in-place without rebuilding CGVirtualDisplaySettings.
+    std::vector<unsigned int> refresh_rates;
+    refresh_rates.push_back(primary_mode.refresh_rate);
+    if (primary_mode.refresh_rate != 60U) {
+      refresh_rates.push_back(60U);
+    }
+    if (primary_mode.refresh_rate != 120U) {
+      refresh_rates.push_back(120U);
+    }
+
+    if (is_16_9_aspect(primary_mode.width, primary_mode.height)) {
+      // Apple-native 16:9 4K/5K/6K scaling ladder without foreign aspect ratios.
+      constexpr std::array<std::pair<unsigned int, unsigned int>, 8> presets_16_9 {{
+        {1280, 720},
+        {1504, 846},
+        {1600, 900},
+        {1920, 1080},
+        {2304, 1296},
+        {2560, 1440},
+        {3008, 1692},
+        {3840, 2160},
+      }};
+      for (const unsigned int refresh : refresh_rates) {
         for (const auto &[w, h] : presets_16_9) {
           append_unique(mode_t {w, h, refresh});
         }
-      } else if (std::abs(ratio - (16.0 / 10.0)) < 0.03) {
-        constexpr std::array<std::pair<unsigned int, unsigned int>, 5> presets_16_10 {{
-          {1280, 800},
-          {1440, 900},
-          {1680, 1050},
-          {1920, 1200},
-          {2560, 1600},
-        }};
-        for (const auto &[w, h] : presets_16_10) {
-          append_unique(mode_t {w, h, refresh});
+      }
+      return logical_modes;
+    }
+
+    // Build a clean 5-tier same-aspect HiDPI ladder spanning [base .. top] where `top = maxPixels / 2`
+    // so every visual scaling tile in System Settings -> Displays is crisp 2x HiDPI and matches the
+    // active client's aspect ratio without foreign-aspect pollution.
+    const unsigned int top_w = profile.max_pixels_wide / 2U;
+    const unsigned int top_h = profile.max_pixels_high / 2U;
+    if (primary_hidpi) {
+      const unsigned int base_w = primary_mode.width / 2U;
+      const unsigned int base_h = primary_mode.height / 2U;
+      std::vector<std::pair<unsigned int, unsigned int>> tiers;
+      const auto append_tier = [&](unsigned int lw, unsigned int lh) {
+        if (lw == 0 || lh == 0 || lw * 2U > profile.max_pixels_wide || lh * 2U > profile.max_pixels_high) {
+          return;
         }
-      } else if (ratio >= 2.25 && ratio <= 2.45) {
-        constexpr std::array<std::pair<unsigned int, unsigned int>, 4> presets_21_9 {{
-          {1720, 720},
-          {2048, 858},
-          {2580, 1080},
-          {3440, 1440},
-        }};
-        for (const auto &[w, h] : presets_21_9) {
-          append_unique(mode_t {w, h, refresh});
+        if (std::ranges::find(tiers, std::pair {lw, lh}) == tiers.end()) {
+          tiers.emplace_back(lw, lh);
         }
-      } else if (std::abs(ratio - (4.0 / 3.0)) < 0.04) {
-        constexpr std::array<std::pair<unsigned int, unsigned int>, 4> presets_4_3 {{
-          {1366, 1024},
-          {1600, 1200},
-          {2048, 1536},
-          {2732, 2048},
-        }};
-        for (const auto &[w, h] : presets_4_3) {
-          append_unique(mode_t {w, h, refresh});
+      };
+
+      append_tier(base_w, base_h);
+      const double span = base_w > 0 ? static_cast<double>(top_w) / static_cast<double>(base_w) : 1.0;
+      if (span >= 1.9) {
+        constexpr std::array<double, 3> tier_factors {1.15, 4.0 / 3.0, 1.56};
+        for (const double factor : tier_factors) {
+          const auto lw = static_cast<unsigned int>(std::llround(static_cast<double>(base_w) * factor)) & ~1U;
+          const auto lh = static_cast<unsigned int>(std::llround(static_cast<double>(base_h) * factor)) & ~1U;
+          if (lw > base_w && lw < top_w && lh > base_h && lh < top_h) {
+            append_tier(lw, lh);
+          }
         }
-      } else if (primary_hidpi) {
-        constexpr std::array<double, 2> custom_factors {1.2, 4.0 / 3.0};
-        for (const double factor : custom_factors) {
-          const auto scaled_w = static_cast<unsigned int>(std::llround((static_cast<double>(primary_mode.width) * 0.5) * factor)) & ~1U;
-          const auto scaled_h = static_cast<unsigned int>(std::llround((static_cast<double>(primary_mode.height) * 0.5) * factor)) & ~1U;
-          if (scaled_w >= MIN_VIRTUAL_WIDTH / 2U && scaled_h >= MIN_VIRTUAL_HEIGHT / 2U &&
-              scaled_w * 2U <= DESCRIPTOR_MAX_PIXELS_WIDE && scaled_h * 2U <= DESCRIPTOR_MAX_PIXELS_HIGH) {
-            append_unique(mode_t {scaled_w, scaled_h, refresh});
+      } else if (span > 1.05) {
+        for (int k = 1; k <= 3; ++k) {
+          const double factor = std::pow(span, static_cast<double>(k) / 4.0);
+          const auto lw = static_cast<unsigned int>(std::llround(static_cast<double>(base_w) * factor)) & ~1U;
+          const auto lh = static_cast<unsigned int>(std::llround(static_cast<double>(base_h) * factor)) & ~1U;
+          if (lw > base_w && lw < top_w && lh > base_h && lh < top_h) {
+            append_tier(lw, lh);
           }
         }
       }
-    }
+      append_tier(top_w, top_h);
 
-    if (primary_hidpi) {
-      append_unique(primary_mode);
-    }
-
-    for (const auto &preset : ordered_modes_for_primary(primary_mode)) {
-      if (prefer_hidpi_for_mode(preset)) {
-        append_unique(mode_t {preset.width / 2U, preset.height / 2U, preset.refresh_rate});
+      for (const unsigned int refresh : refresh_rates) {
+        for (const auto &[w, h] : tiers) {
+          append_unique(mode_t {w, h, refresh});
+        }
       }
-      append_unique(preset);
+      return logical_modes;
+    }
+
+    // Non-16:9 LoDPI mode (e.g. 1920x1200): register primary and same-aspect scaled entries.
+    for (const unsigned int refresh : refresh_rates) {
+      append_unique(mode_t {primary_mode.width, primary_mode.height, refresh});
+      if (top_w != primary_mode.width || top_h != primary_mode.height) {
+        append_unique(mode_t {top_w, top_h, refresh});
+      }
     }
 
     return logical_modes;
@@ -898,9 +1030,25 @@ namespace platf::macos::virtual_display {
       std::uint32_t display_id {0};
       bool applied_settings = false;
       bool has_existing_display = false;
+      descriptor_profile_t existing_profile {};
       {
         std::lock_guard lock {state().mutex};
-        has_existing_display = state().display != nil && state().display_id != 0;
+        if (state().display != nil && state().display_id != 0) {
+          has_existing_display = true;
+          display_id = state().display_id;
+          existing_profile = state().descriptor_profile;
+        }
+      }
+
+      if (has_existing_display) {
+        const bool is_mirrored = CGDisplayIsInMirrorSet(display_id) != 0;
+        if (should_recreate_descriptor(existing_profile, mode, is_mirrored)) {
+          BOOST_LOG(info) << "Recreating macOS virtual display descriptor for aspect-matched mode "sv
+                          << mode.width << 'x' << mode.height << '@' << mode.refresh_rate << "Hz."sv;
+          disable_locked();
+          has_existing_display = false;
+          display_id = 0;
+        }
       }
 
       if (has_existing_display) {
@@ -911,6 +1059,7 @@ namespace platf::macos::virtual_display {
         display_id = updated.display_id;
         applied_settings = updated.applied_settings;
       } else {
+        const auto profile = descriptor_profile_for_mode(mode);
         const auto required_modes = hidpi_settings_modes_for_primary(mode);
         CGVirtualDisplaySettings *settings = build_settings(classes, required_modes, true);
         if (!settings) {
@@ -933,9 +1082,9 @@ namespace platf::macos::virtual_display {
 
         CGVirtualDisplayDescriptor *descriptor = [[classes.descriptor alloc] init];
         descriptor.name = @"SideLantern Virtual Display";
-        descriptor.maxPixelsWide = DESCRIPTOR_MAX_PIXELS_WIDE;
-        descriptor.maxPixelsHigh = DESCRIPTOR_MAX_PIXELS_HIGH;
-        descriptor.sizeInMillimeters = CGSizeMake(597.0, 336.0);
+        descriptor.maxPixelsWide = profile.max_pixels_wide;
+        descriptor.maxPixelsHigh = profile.max_pixels_high;
+        descriptor.sizeInMillimeters = CGSizeMake(profile.size_mm_width, profile.size_mm_height);
         descriptor.serialNum = SERIAL_NUM;
         descriptor.productID = PRODUCT_ID;
         descriptor.vendorID = VENDOR_ID;
@@ -957,6 +1106,7 @@ namespace platf::macos::virtual_display {
                 state().display = nil;
                 state().display_id = 0;
                 state().current_mode.reset();
+                state().descriptor_profile = {};
                 state().registered_settings_modes.clear();
                 state().registered_settings_hidpi = false;
               }
@@ -990,6 +1140,7 @@ namespace platf::macos::virtual_display {
             state().display = created;
             state().display_id = created.displayID;
             state().current_mode = mode;
+            state().descriptor_profile = profile;
             state().registered_settings_modes = required_modes;
             state().registered_settings_hidpi = true;
             display_id = created.displayID;
