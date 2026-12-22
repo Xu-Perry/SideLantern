@@ -6,6 +6,7 @@
 
 // local includes
 #include "src/logging.h"
+#include "src/platform/macos/virtual_display.h"
 
 using namespace std::literals;
 
@@ -94,9 +95,18 @@ API_AVAILABLE(macos(14.0))
     self.pixelFormat = kCVPixelFormatType_32BGRA;
 
     if (mode) {
-      self.frameWidth = (int) CGDisplayModeGetPixelWidth(mode);
-      self.frameHeight = (int) CGDisplayModeGetPixelHeight(mode);
+      int pixel_width = (int) CGDisplayModeGetPixelWidth(mode);
+      int pixel_height = (int) CGDisplayModeGetPixelHeight(mode);
+      if (pixel_width <= 0 || pixel_height <= 0) {
+        pixel_width = (int) CGDisplayModeGetWidth(mode);
+        pixel_height = (int) CGDisplayModeGetHeight(mode);
+      }
+      self.frameWidth = pixel_width;
+      self.frameHeight = pixel_height;
       CFRelease(mode);
+    } else if (const auto virtual_mode = platf::macos::virtual_display::active_mode_for_display(displayID)) {
+      self.frameWidth = (int) virtual_mode->width;
+      self.frameHeight = (int) virtual_mode->height;
     } else {
       self.frameWidth = (int) CGDisplayPixelsWide(displayID);
       self.frameHeight = (int) CGDisplayPixelsHigh(displayID);
