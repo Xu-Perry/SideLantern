@@ -832,6 +832,218 @@ async function cancelApp(endpoint, identity, options = {}) {
   return { cancelled: root.tags.cancel === '1' };
 }
 
+function isNoRunningAppError(error) {
+  if (!error || error.reason) return false;
+  return Number(error.statusCode || 0) === 503 && /no running app/i.test(String(error.message || ''));
+}
+
+function isAppAlreadyRunningError(error) {
+  if (!error || error.reason) return false;
+  return Number(error.statusCode || 0) === 400 && /already running/i.test(String(error.message || ''));
+}
+
+function pickDefaultDesktopApp(apps) {
+  if (!Array.isArray(apps) || !apps.length) return null;
+  return apps.find(a => /desktop/i.test(a.title)) || apps[0];
+}
+
+function findAppTitle(apps, appId) {
+  if (!Array.isArray(apps) || !apps.length) return '';
+  const match = apps.find(a => Number(a.id) === Number(appId));
+  return match?.title ? String(match.title).trim() : '';
+}
+
+/**
+ * Orchestrates GameStream /launch, /resume, and /cancel for starting or resuming a stream:
+ * - Default connect (no explicit appId):
+ *   - If host already has currentGame > 0, resumes that running app (falling back to launching
+ *     the default Desktop app if the running app stops before /resume arrives).
+ *   - If host is idle (currentGame === 0), launches the default Desktop app (re-fetching
+ *     serverInfo and resuming if a concurrent launch races ahead with HTTP 400).
+ * - Explicit app requested (positive integer appId):
+ *   - If currentGame === appId, resumes it (falling back to /launch if 503 no running app).
+ *   - If currentGame > 0 && currentGame !== appId, cancels the running app first, then launches.
+ *   - If currentGame === 0, launches the requested app directly.
+ */
+async function startOrResumeStreamSession(endpoint, identity, options = {}) {
+  const deps = {
+    fetchServerInfo,
+    fetchAppList,
+    launchApp,
+    resumeApp,
+    cancelApp,
+    ...(options.deps || {})
+  };
+
+  const {
+    serverInfo: initialServerInfo,
+    apps: initialApps,
+    appId: rawAppId,
+    appTitle: rawAppTitle,
+    serverInfoTimeoutMs = 6000,
+    appListTimeoutMs = 8000,
+    cancelTimeoutMs = 6000,
+    deps: _deps,
+    ...streamOptions
+  } = options;
+
+  const serverInfo = initialServerInfo || await deps.fetchServerInfo(endpoint, identity, {
+    timeoutMs: serverInfoTimeoutMs,
+    signal: options.signal
+  });
+  const currentGame = Number(serverInfo?.currentGame || 0) || 0;
+  const requestedAppId = Number(rawAppId || 0);
+  const explicitAppRequested = Number.isInteger(requestedAppId) && requestedAppId > 0;
+  const requestedAppTitle = String(rawAppTitle || '').trim();
+
+  let cachedApps = Array.isArray(initialApps) ? initialApps : null;
+  const ensureApps = async ({ bestEffort = false } = {}) => {
+    if (cachedApps !== null) return cachedApps;
+    try {
+      cachedApps = await deps.fetchAppList(endpoint, identity, {
+        timeoutMs: appListTimeoutMs,
+        signal: options.signal
+      });
+      return cachedApps;
+    } catch (error) {
+      if (bestEffort) return null;
+      throw error;
+    }
+  };
+
+  const resolveDefaultDesktopApp = async () => {
+    const apps = await ensureApps();
+    const desktopApp = pickDefaultDesktopApp(apps);
+    if (!desktopApp) {
+      throw new Error('远端主机没有可用的串流应用。');
+    }
+    return desktopApp;
+  };
+
+  if (!explicitAppRequested) {
+    if (currentGame > 0) {
+      const apps = await ensureApps({ bestEffort: true });
+      const runningTitle = findAppTitle(apps, currentGame) || requestedAppTitle;
+      try {
+        const session = await deps.resumeApp(endpoint, identity, {
+          ...streamOptions,
+          appId: currentGame
+        });
+        return {
+          session,
+          appId: currentGame,
+          appTitle: runningTitle,
+          action: 'resume',
+          cancelledPrevious: false
+        };
+      } catch (error) {
+        if (!isNoRunningAppError(error)) throw error;
+        const desktopApp = await resolveDefaultDesktopApp();
+        const session = await deps.launchApp(endpoint, identity, {
+          ...streamOptions,
+          appId: desktopApp.id
+        });
+        return {
+          session,
+          appId: desktopApp.id,
+          appTitle: desktopApp.title,
+          action: 'launch',
+          cancelledPrevious: false
+        };
+      }
+    }
+
+    const desktopApp = await resolveDefaultDesktopApp();
+    try {
+      const session = await deps.launchApp(endpoint, identity, {
+        ...streamOptions,
+        appId: desktopApp.id
+      });
+      return {
+        session,
+        appId: desktopApp.id,
+        appTitle: desktopApp.title,
+        action: 'launch',
+        cancelledPrevious: false
+      };
+    } catch (error) {
+      if (!isAppAlreadyRunningError(error)) throw error;
+      const refreshed = await deps.fetchServerInfo(endpoint, identity, {
+        timeoutMs: serverInfoTimeoutMs,
+        signal: options.signal
+      });
+      const runningGame = Number(refreshed?.currentGame || 0) || 0;
+      if (!(runningGame > 0)) throw error;
+      const runningTitle = findAppTitle(cachedApps, runningGame) || requestedAppTitle;
+      const session = await deps.resumeApp(endpoint, identity, {
+        ...streamOptions,
+        appId: runningGame
+      });
+      return {
+        session,
+        appId: runningGame,
+        appTitle: runningTitle,
+        action: 'resume',
+        cancelledPrevious: false
+      };
+    }
+  }
+
+  const explicitTitle = requestedAppTitle || findAppTitle(cachedApps, requestedAppId);
+  if (currentGame === requestedAppId) {
+    try {
+      const session = await deps.resumeApp(endpoint, identity, {
+        ...streamOptions,
+        appId: requestedAppId
+      });
+      return {
+        session,
+        appId: requestedAppId,
+        appTitle: explicitTitle,
+        action: 'resume',
+        cancelledPrevious: false
+      };
+    } catch (error) {
+      if (!isNoRunningAppError(error)) throw error;
+      const session = await deps.launchApp(endpoint, identity, {
+        ...streamOptions,
+        appId: requestedAppId
+      });
+      return {
+        session,
+        appId: requestedAppId,
+        appTitle: explicitTitle,
+        action: 'launch',
+        cancelledPrevious: false
+      };
+    }
+  }
+
+  let cancelledPrevious = false;
+  if (currentGame > 0 && currentGame !== requestedAppId) {
+    const cancelRes = await deps.cancelApp(endpoint, identity, {
+      timeoutMs: cancelTimeoutMs,
+      signal: options.signal
+    });
+    if (cancelRes && cancelRes.cancelled === false) {
+      throw new Error('Failed to stop the currently running app on the remote host.');
+    }
+    cancelledPrevious = true;
+  }
+
+  const session = await deps.launchApp(endpoint, identity, {
+    ...streamOptions,
+    appId: requestedAppId
+  });
+  return {
+    session,
+    appId: requestedAppId,
+    appTitle: explicitTitle,
+    action: 'launch',
+    cancelledPrevious
+  };
+}
+
 module.exports = {
   DEFAULT_PAIR_PIN_TIMEOUT_MS,
   aes128EcbDecrypt,
@@ -847,5 +1059,6 @@ module.exports = {
   parseRootXml,
   pushClipboard,
   resumeApp,
+  startOrResumeStreamSession,
   unpairHost
 };

@@ -1235,21 +1235,18 @@ function registerIpc() {
           ? {...endpoint, httpsPort: serverInfo.httpsPort}
           : endpoint;
 
-        let appId = Number(value?.appId || 0);
-        let appTitle = String(value?.appTitle || '').trim();
-        if (!appId) {
-          const apps = await gamestream.fetchAppList(activeEndpoint, identity, {timeoutMs: 8000});
-          const desktopApp = apps.find(a => /desktop/i.test(a.title)) || apps[0];
-          if (!desktopApp) throw new Error('远端主机没有可用的串流应用。');
-          appId = desktopApp.id;
-          appTitle = desktopApp.title;
-        }
-
         const modes = await gamestream.fetchStreamModes(activeEndpoint, identity, {timeoutMs: 4000});
         const displayMode = value?.displayMode || clientSettings.displayMode || 'primary';
-        const launchFn = serverInfo.currentGame === appId ? gamestream.resumeApp : gamestream.launchApp;
-        const session = await launchFn(activeEndpoint, identity, {
+        const {
+          session,
           appId,
+          appTitle,
+          action,
+          cancelledPrevious
+        } = await gamestream.startOrResumeStreamSession(activeEndpoint, identity, {
+          serverInfo,
+          appId: value?.appId,
+          appTitle: value?.appTitle,
           width,
           height,
           fps: clientSettings.fps,
@@ -1260,6 +1257,10 @@ function registerIpc() {
           useSideLanternMode: modes.supported,
           manualVideo: modes.manualVideoVersion > 0
         });
+        logDesktop(
+          `remote stream session ready action=${action} appId=${appId}${appTitle ? ` app="${appTitle}"` : ''}` +
+          `${cancelledPrevious ? ' cancelledPrevious=true' : ''} currentGame=${serverInfo.currentGame}`
+        );
 
         const rtspSessionUrl = endpoint.isOverlay && endpoint.localPorts
           ? rewriteRtspForLoopback(session.sessionUrl, endpoint.localPorts.rtsp)
@@ -1288,6 +1289,8 @@ function registerIpc() {
         activeRemoteSession = {
           hostId: savedHost.id,
           hostName: device.name,
+          appId,
+          appTitle,
           targetIp: device.address,
           basePort: device.port,
           endpoint: activeEndpoint,

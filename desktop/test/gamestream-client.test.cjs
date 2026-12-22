@@ -16,6 +16,7 @@ const {
   launchApp,
   pairHost,
   resumeApp,
+  startOrResumeStreamSession,
   unpairHost
 } = require('../lib/gamestream-client.cjs');
 
@@ -473,4 +474,338 @@ test('fetchServerInfo with requireHttps: true rejects on cert mismatch or HTTPS 
 
 test('DEFAULT_PAIR_PIN_TIMEOUT_MS matches host 5-minute pairing session timeout', () => {
   assert.equal(DEFAULT_PAIR_PIN_TIMEOUT_MS, 300000);
+});
+
+/**
+ * Creates a minimal stateful mock Sunshine mTLS HTTPS host enforcing src/nvhttp.cpp's
+ * /launch (400 if busy), /resume (503 if idle), and /cancel (clears running app) semantics.
+ */
+async function startStatefulMockHost({ initialCurrentGame = 0, apps } = {}) {
+  const serverId = generateSelfSignedIdentity({ commonName: 'Stateful Sunshine Host' });
+  const appList = apps || [
+    { id: 881448767, title: 'Desktop', isHdrSupported: true },
+    { id: 155578360, title: 'Orca', isHdrSupported: false },
+    { id: 111222, title: 'Steam Big Picture', isHdrSupported: true }
+  ];
+  let currentGame = initialCurrentGame;
+  const requests = [];
+
+  const httpsServer = https.createServer({
+    cert: serverId.certPem,
+    key: serverId.keyPem,
+    requestCert: true,
+    rejectUnauthorized: false
+  }, (req, res) => {
+    const url = new URL(req.url, 'https://127.0.0.1');
+    const q = Object.fromEntries(url.searchParams.entries());
+    requests.push({ path: url.pathname, query: q });
+
+    if (url.pathname === '/serverinfo') {
+      res.writeHead(200, { 'Content-Type': 'application/xml' });
+      res.end(`<root status_code="200">
+        <hostname>MAC-HOST</hostname>
+        <appversion>7.1.431.-1</appversion>
+        <uniqueid>mac-host-uuid</uniqueid>
+        <HttpsPort>${httpsPort}</HttpsPort>
+        <PairStatus>1</PairStatus>
+        <currentgame>${currentGame}</currentgame>
+        <state>${currentGame > 0 ? 'SUNSHINE_SERVER_BUSY' : 'SUNSHINE_SERVER_FREE'}</state>
+        <HostPlatform>macos</HostPlatform>
+      </root>`);
+      return;
+    }
+
+    if (url.pathname === '/applist') {
+      const body = appList
+        .map(a => `<App><IsHdrSupported>${a.isHdrSupported ? 1 : 0}</IsHdrSupported><AppTitle>${a.title}</AppTitle><ID>${a.id}</ID></App>`)
+        .join('');
+      res.writeHead(200, { 'Content-Type': 'application/xml' });
+      res.end(`<root status_code="200">${body}</root>`);
+      return;
+    }
+
+    if (url.pathname === '/launch') {
+      if (currentGame > 0) {
+        res.writeHead(200, { 'Content-Type': 'application/xml' });
+        res.end('<root status_code="400" status_message="An app is already running on this host"><resume>0</resume></root>');
+        return;
+      }
+      currentGame = Number(q.appid || 0);
+      res.writeHead(200, { 'Content-Type': 'application/xml' });
+      res.end('<root status_code="200"><sessionUrl0>rtspenc://127.0.0.1:48010</sessionUrl0><gamesession>1</gamesession></root>');
+      return;
+    }
+
+    if (url.pathname === '/resume') {
+      if (currentGame === 0) {
+        res.writeHead(200, { 'Content-Type': 'application/xml' });
+        res.end('<root status_code="503" status_message="No running app to resume"><resume>0</resume></root>');
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/xml' });
+      res.end('<root status_code="200"><sessionUrl0>rtspenc://127.0.0.1:48010</sessionUrl0><resume>1</resume></root>');
+      return;
+    }
+
+    if (url.pathname === '/cancel') {
+      currentGame = 0;
+      res.writeHead(200, { 'Content-Type': 'application/xml' });
+      res.end('<root status_code="200"><cancel>1</cancel></root>');
+      return;
+    }
+
+    res.writeHead(404);
+    res.end('<root status_code="404"/>');
+  });
+
+  await new Promise((r) => httpsServer.listen(0, '127.0.0.1', r));
+  const httpsPort = httpsServer.address().port;
+
+  return {
+    endpoint: {
+      host: '127.0.0.1',
+      httpPort: httpsPort + 5,
+      httpsPort,
+      serverCertPem: serverId.certPem
+    },
+    requests,
+    getCurrentGame: () => currentGame,
+    setCurrentGame: (id) => { currentGame = id; },
+    async close() {
+      await new Promise((r) => httpsServer.close(r));
+    }
+  };
+}
+
+test('startOrResumeStreamSession: idle host (currentGame=0) calls /launch for default Desktop and explicit app', async (t) => {
+  const host = await startStatefulMockHost({ initialCurrentGame: 0 });
+  t.after(() => host.close());
+  const clientId = generateSelfSignedIdentity();
+
+  const defaultResult = await startOrResumeStreamSession(host.endpoint, clientId, {
+    serverInfo: { currentGame: 0 },
+    width: 1920,
+    height: 1080,
+    fps: 60,
+    bitrateKbps: 20000,
+    displayMode: 'extend',
+    useSideLanternMode: true,
+    manualVideo: true
+  });
+  assert.equal(defaultResult.action, 'launch');
+  assert.equal(defaultResult.cancelledPrevious, false);
+  assert.equal(defaultResult.appId, 881448767);
+  assert.equal(defaultResult.appTitle, 'Desktop');
+  assert.equal(defaultResult.session.sessionUrl, 'rtspenc://127.0.0.1:48010');
+  assert.deepEqual(host.requests.map(r => r.path), ['/applist', '/launch']);
+  assert.equal(host.requests[1].query.appid, '881448767');
+  assert.equal(host.requests[1].query.sidelantern_mode, 'extend');
+  assert.equal(host.requests[1].query.sidelantern_manual_video, '1');
+
+  host.setCurrentGame(0);
+  host.requests.length = 0;
+
+  const explicitResult = await startOrResumeStreamSession(host.endpoint, clientId, {
+    serverInfo: { currentGame: 0 },
+    appId: 111222,
+    appTitle: 'Steam Big Picture',
+    width: 2560,
+    height: 1440,
+    fps: 120,
+    bitrateKbps: 40000,
+    displayMode: 'primary',
+    useSideLanternMode: true,
+    manualVideo: false
+  });
+  assert.equal(explicitResult.action, 'launch');
+  assert.equal(explicitResult.cancelledPrevious, false);
+  assert.equal(explicitResult.appId, 111222);
+  assert.equal(explicitResult.appTitle, 'Steam Big Picture');
+  assert.deepEqual(host.requests.map(r => r.path), ['/launch']);
+  assert.equal(host.requests[0].query.appid, '111222');
+});
+
+test('startOrResumeStreamSession: same app running (currentGame === appId) calls /resume', async (t) => {
+  const host = await startStatefulMockHost({ initialCurrentGame: 155578360 });
+  t.after(() => host.close());
+  const clientId = generateSelfSignedIdentity();
+
+  const res = await startOrResumeStreamSession(host.endpoint, clientId, {
+    serverInfo: { currentGame: 155578360 },
+    appId: 155578360,
+    appTitle: 'Orca',
+    width: 1920,
+    height: 1080,
+    fps: 60,
+    displayMode: 'primary',
+    useSideLanternMode: true
+  });
+  assert.equal(res.action, 'resume');
+  assert.equal(res.cancelledPrevious, false);
+  assert.equal(res.appId, 155578360);
+  assert.equal(res.appTitle, 'Orca');
+  assert.deepEqual(host.requests.map(r => r.path), ['/resume']);
+  assert.equal(host.requests[0].query.appid, '155578360');
+});
+
+test('startOrResumeStreamSession: default connect while another app (Orca) is running calls /resume with 155578360 (no /cancel, no /launch)', async (t) => {
+  const host = await startStatefulMockHost({ initialCurrentGame: 155578360 });
+  t.after(() => host.close());
+  const clientId = generateSelfSignedIdentity();
+
+  const res = await startOrResumeStreamSession(host.endpoint, clientId, {
+    serverInfo: { currentGame: 155578360 },
+    width: 1920,
+    height: 1080,
+    fps: 60,
+    bitrateKbps: 25000,
+    displayMode: 'primary',
+    useSideLanternMode: true,
+    manualVideo: true
+  });
+  assert.equal(res.action, 'resume');
+  assert.equal(res.cancelledPrevious, false);
+  assert.equal(res.appId, 155578360);
+  assert.equal(res.appTitle, 'Orca');
+  assert.equal(host.getCurrentGame(), 155578360);
+  assert.deepEqual(host.requests.map(r => r.path), ['/applist', '/resume']);
+  assert.equal(host.requests[1].query.appid, '155578360');
+  assert.equal(host.requests[1].query.sidelantern_mode, 'primary');
+  assert.equal(host.requests[1].query.sidelantern_manual_video, '1');
+});
+
+test('startOrResumeStreamSession: explicit different app while Orca is running calls /cancel then /launch', async (t) => {
+  const host = await startStatefulMockHost({ initialCurrentGame: 155578360 });
+  t.after(() => host.close());
+  const clientId = generateSelfSignedIdentity();
+
+  const res = await startOrResumeStreamSession(host.endpoint, clientId, {
+    serverInfo: { currentGame: 155578360 },
+    appId: 881448767,
+    appTitle: 'Desktop',
+    width: 1920,
+    height: 1080,
+    fps: 60,
+    displayMode: 'secondary',
+    useSideLanternMode: true
+  });
+  assert.equal(res.action, 'launch');
+  assert.equal(res.cancelledPrevious, true);
+  assert.equal(res.appId, 881448767);
+  assert.equal(res.appTitle, 'Desktop');
+  assert.equal(host.getCurrentGame(), 881448767);
+  assert.deepEqual(host.requests.map(r => r.path), ['/cancel', '/launch']);
+  assert.equal(host.requests[1].query.appid, '881448767');
+  assert.equal(host.requests[1].query.sidelantern_mode, 'secondary');
+});
+
+test('startOrResumeStreamSession: race where currentGame > 0 stops before /resume (503) falls back cleanly to /launch', async (t) => {
+  const host = await startStatefulMockHost({ initialCurrentGame: 0 });
+  t.after(() => host.close());
+  const clientId = generateSelfSignedIdentity();
+
+  // Default connect saw stale serverInfo.currentGame=155578360, but host is already idle -> 503 -> fallback /launch Desktop
+  const defaultRes = await startOrResumeStreamSession(host.endpoint, clientId, {
+    serverInfo: { currentGame: 155578360 },
+    width: 1920,
+    height: 1080,
+    fps: 60,
+    displayMode: 'primary',
+    useSideLanternMode: true
+  });
+  assert.equal(defaultRes.action, 'launch');
+  assert.equal(defaultRes.cancelledPrevious, false);
+  assert.equal(defaultRes.appId, 881448767);
+  assert.equal(defaultRes.appTitle, 'Desktop');
+  assert.deepEqual(host.requests.map(r => r.path), ['/applist', '/resume', '/launch']);
+  assert.equal(host.requests[1].query.appid, '155578360');
+  assert.equal(host.requests[2].query.appid, '881448767');
+
+  // Explicit same-app request saw stale currentGame=155578360, host is idle -> 503 -> fallback /launch 155578360
+  host.setCurrentGame(0);
+  host.requests.length = 0;
+
+  const explicitRes = await startOrResumeStreamSession(host.endpoint, clientId, {
+    serverInfo: { currentGame: 155578360 },
+    appId: 155578360,
+    appTitle: 'Orca',
+    width: 1920,
+    height: 1080,
+    fps: 60
+  });
+  assert.equal(explicitRes.action, 'launch');
+  assert.equal(explicitRes.cancelledPrevious, false);
+  assert.equal(explicitRes.appId, 155578360);
+  assert.equal(explicitRes.appTitle, 'Orca');
+  assert.deepEqual(host.requests.map(r => r.path), ['/resume', '/launch']);
+  assert.equal(host.requests[0].query.appid, '155578360');
+  assert.equal(host.requests[1].query.appid, '155578360');
+});
+
+test('startOrResumeStreamSession: race where /launch hits 400 already running on default connect re-fetches serverInfo and calls /resume', async (t) => {
+  const host = await startStatefulMockHost({ initialCurrentGame: 155578360 });
+  t.after(() => host.close());
+  const clientId = generateSelfSignedIdentity();
+
+  // Default connect saw stale serverInfo.currentGame=0, while host already has Orca (155578360) running.
+  const res = await startOrResumeStreamSession(host.endpoint, clientId, {
+    serverInfo: { currentGame: 0 },
+    width: 1920,
+    height: 1080,
+    fps: 60,
+    displayMode: 'extend',
+    useSideLanternMode: true,
+    manualVideo: true
+  });
+  assert.equal(res.action, 'resume');
+  assert.equal(res.cancelledPrevious, false);
+  assert.equal(res.appId, 155578360);
+  assert.equal(res.appTitle, 'Orca');
+  assert.deepEqual(host.requests.map(r => r.path), ['/applist', '/launch', '/serverinfo', '/resume']);
+  assert.equal(host.requests[1].query.appid, '881448767');
+  assert.equal(host.requests[3].query.appid, '155578360');
+  assert.equal(host.requests[3].query.sidelantern_mode, 'extend');
+  assert.equal(host.requests[3].query.sidelantern_manual_video, '1');
+});
+
+test('startOrResumeStreamSession: does not mask non-race 503 encoder failure or non-race 400 launch error', async () => {
+  const calls = [];
+  const endpoint = { host: '127.0.0.1', httpPort: 47989, httpsPort: 47984 };
+  const identity = { uniqueId: 'test-client' };
+
+  const encoder503 = Object.assign(
+    new Error('Failed to initialize video capture/encoding. Is a display connected and turned on?'),
+    { statusCode: 503 }
+  );
+  await assert.rejects(
+    () => startOrResumeStreamSession(endpoint, identity, {
+      serverInfo: { currentGame: 155578360 },
+      apps: [{ id: 881448767, title: 'Desktop' }, { id: 155578360, title: 'Orca' }],
+      deps: {
+        resumeApp: async () => { calls.push('resume'); throw encoder503; },
+        launchApp: async () => { calls.push('launch'); return { sessionUrl: 'rtsp://x' }; }
+      }
+    }),
+    /Failed to initialize video capture/
+  );
+  assert.deepEqual(calls, ['resume']);
+
+  calls.length = 0;
+  const missingParam400 = Object.assign(
+    new Error('Missing a required launch parameter'),
+    { statusCode: 400 }
+  );
+  await assert.rejects(
+    () => startOrResumeStreamSession(endpoint, identity, {
+      serverInfo: { currentGame: 0 },
+      apps: [{ id: 881448767, title: 'Desktop' }],
+      deps: {
+        launchApp: async () => { calls.push('launch'); throw missingParam400; },
+        fetchServerInfo: async () => { calls.push('serverinfo'); return { currentGame: 155578360 }; },
+        resumeApp: async () => { calls.push('resume'); return { sessionUrl: 'rtsp://x' }; }
+      }
+    }),
+    /Missing a required launch parameter/
+  );
+  assert.deepEqual(calls, ['launch']);
 });
