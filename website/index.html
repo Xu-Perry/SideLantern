@@ -11,7 +11,7 @@
   <meta property="og:url" content="https://sidelantern.com/">
   <link rel="canonical" href="https://sidelantern.com/">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
-  <link rel="stylesheet" href="./styles.css?v=5">
+  <link rel="stylesheet" href="./styles.css?v=6">
   <script src="./releases.js?v=11" defer></script>
   <script src="./app.js?v=5" defer></script>
 </head>
@@ -130,32 +130,189 @@
         </div>
         <div class="features-grid">
           <article class="feature-card">
-            <div class="feature-icon"><svg class="icon"><use href="#i-monitor"/></svg></div>
+            <div class="feature-stage vignette-vdisplay" aria-hidden="true">
+              <div class="vd-scene">
+                <div class="vd-laptop">
+                  <div class="vd-laptop-screen">
+                    <div class="vd-topbar"><span></span><span></span></div>
+                    <div class="vd-dim-overlay"></div>
+                    <span class="vd-backlight-bar"></span>
+                  </div>
+                  <div class="vd-laptop-base"></div>
+                </div>
+                <span class="vd-arrow">
+                  <svg viewBox="0 0 24 12" width="24" height="12"><path d="M2 6h18m0 0-4-4m4 4-4 4"/></svg>
+                </span>
+                <div class="vd-ipad">
+                  <span class="vd-ipad-cam"></span>
+                  <div class="vd-ipad-screen">
+                    <span class="vd-hidpi">2x</span>
+                  </div>
+                </div>
+                <div class="vd-window">
+                  <div class="vd-win-head"><i></i><i></i><i></i></div>
+                  <div class="vd-win-body">
+                    <span class="vd-win-accent"></span>
+                    <span class="vd-win-line"></span>
+                    <span class="vd-win-line short"></span>
+                  </div>
+                </div>
+              </div>
+            </div>
             <h3 data-i18n="f1Title"></h3>
             <p data-i18n="f1Desc"></p>
           </article>
+
           <article class="feature-card">
-            <div class="feature-icon"><svg class="icon"><use href="#i-globe"/></svg></div>
+            <div class="feature-stage vignette-p2p" aria-hidden="true">
+              <div class="p2p-scene">
+                <div class="p2p-bridge-row">
+                  <div class="p2p-node">
+                    <svg viewBox="0 0 20 20" width="14" height="14"><rect x="2.5" y="3.5" width="15" height="10" rx="1.8"/><path d="M7 16.5h6M10 13.5v3"/></svg>
+                    <span>Host</span>
+                  </div>
+                  <div class="p2p-span">
+                    <span class="p2p-nat-label">NAT</span>
+                    <span class="p2p-nat-line"></span>
+                    <span class="p2p-nat-ring"></span>
+                    <span class="p2p-track"></span>
+                    <span class="p2p-link-glow"></span>
+                    <span class="p2p-packet"></span>
+                  </div>
+                  <div class="p2p-node">
+                    <svg viewBox="0 0 20 20" width="14" height="14"><rect x="5" y="2.5" width="10" height="15" rx="2"/><path d="M8.5 14.8h3"/></svg>
+                    <span>Client</span>
+                  </div>
+                </div>
+                <div class="p2p-direct-pill">
+                  <span class="p2p-direct-dot"></span>
+                  <span>Direct</span>
+                </div>
+              </div>
+            </div>
             <h3 data-i18n="f2Title"></h3>
             <p data-i18n="f2Desc"></p>
           </article>
+
           <article class="feature-card">
-            <div class="feature-icon"><svg class="icon"><use href="#i-zap"/></svg></div>
+            <div class="feature-stage vignette-player" aria-hidden="true">
+              <div class="pl-scene">
+                <div class="pl-monitor">
+                  <div class="pl-screen">
+                    <div class="pl-canvas-art">
+                      <span class="pl-glow-sweep"></span>
+                      <span class="pl-pane pl-pane-a"></span>
+                      <span class="pl-pane pl-pane-b"></span>
+                    </div>
+                    <div class="pl-hud">
+                      <span class="pl-hud-dot"></span>
+                      <span>4K 120 · HDR10 · AV1</span>
+                    </div>
+                    <div class="pl-pacing">
+                      <div class="pl-bars-viewport">
+                        <span class="pl-target-line"></span>
+                        <div class="pl-bars-track">
+                          <i style="--h:56%"></i><i style="--h:62%"></i><i style="--h:54%"></i><i style="--h:60%"></i><i style="--h:58%"></i><i style="--h:64%"></i><i style="--h:55%"></i><i style="--h:59%"></i><i style="--h:62%"></i><i style="--h:56%"></i><i style="--h:60%"></i><i style="--h:54%"></i><i style="--h:63%"></i><i style="--h:57%"></i><i style="--h:59%"></i><i style="--h:61%"></i><i style="--h:55%"></i><i style="--h:60%"></i>
+                          <i style="--h:56%"></i><i style="--h:62%"></i><i style="--h:54%"></i><i style="--h:60%"></i><i style="--h:58%"></i><i style="--h:64%"></i><i style="--h:55%"></i><i style="--h:59%"></i><i style="--h:62%"></i><i style="--h:56%"></i><i style="--h:60%"></i><i style="--h:54%"></i><i style="--h:63%"></i><i style="--h:57%"></i><i style="--h:59%"></i><i style="--h:61%"></i><i style="--h:55%"></i><i style="--h:60%"></i>
+                        </div>
+                      </div>
+                      <span class="pl-ms">8.3ms</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="pl-stand"></div>
+              </div>
+            </div>
             <h3 data-i18n="f3Title"></h3>
             <p data-i18n="f3Desc"></p>
           </article>
+
           <article class="feature-card">
-            <div class="feature-icon"><svg class="icon"><use href="#i-mic"/></svg></div>
+            <div class="feature-stage vignette-mic" aria-hidden="true">
+              <div class="mic-scene">
+                <div class="mic-pill">
+                  <span class="mic-chip mic-chip-a2dp">
+                    <span class="mic-chip-dot"></span>
+                    <span>A2DP</span>
+                  </span>
+                  <div class="mic-wave">
+                    <span class="mic-bar b1"></span>
+                    <span class="mic-bar b2"></span>
+                    <span class="mic-bar b3"></span>
+                    <span class="mic-bar b4"></span>
+                    <span class="mic-bar b5"></span>
+                  </div>
+                  <span class="mic-chip mic-chip-rec">
+                    <svg viewBox="0 0 16 16" width="10" height="10"><rect x="5.5" y="1.8" width="5" height="7.4" rx="2.5"/><path d="M3.5 7.4a4.5 4.5 0 0 0 9 0M8 11.9v2.3M5.8 14.2h4.4"/></svg>
+                    <span>Mic</span>
+                  </span>
+                </div>
+                <div class="mic-sub">Opus 48kHz · mTLS</div>
+              </div>
+            </div>
             <h3 data-i18n="f4Title"></h3>
             <p data-i18n="f4Desc"></p>
           </article>
+
           <article class="feature-card">
-            <div class="feature-icon"><svg class="icon"><use href="#i-tv"/></svg></div>
+            <div class="feature-stage vignette-trackpad" aria-hidden="true">
+              <div class="tp-scene">
+                <div class="tp-pad">
+                  <span class="tp-trail"></span>
+                  <div class="tp-fingers">
+                    <span class="tp-dot d1"></span>
+                    <span class="tp-dot d2"></span>
+                    <span class="tp-dot d3"></span>
+                  </div>
+                  <span class="tp-pad-bar"></span>
+                </div>
+                <span class="tp-sync-dots"><i></i><i></i><i></i></span>
+                <div class="tp-display">
+                  <div class="tp-display-bar"><i></i><i></i><i></i></div>
+                  <div class="tp-viewport">
+                    <div class="tp-spaces">
+                      <div class="tp-space tp-space-1">
+                        <div class="tp-mini-win">
+                          <span class="tp-mw-side"></span>
+                          <span class="tp-mw-main"><i></i><i class="short"></i></span>
+                        </div>
+                      </div>
+                      <div class="tp-space tp-space-2">
+                        <div class="tp-tv-cards">
+                          <span class="tp-tv-card active"></span>
+                          <span class="tp-tv-card"></span>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="tp-pager"><i class="p1"></i><i class="p2"></i></div>
+                </div>
+              </div>
+            </div>
             <h3 data-i18n="f5Title"></h3>
             <p data-i18n="f5Desc"></p>
           </article>
+
           <article class="feature-card">
-            <div class="feature-icon"><svg class="icon"><use href="#i-plug"/></svg></div>
+            <div class="feature-stage vignette-compat" aria-hidden="true">
+              <div class="cm-scene">
+                <div class="cm-ports">
+                  <span class="cm-port cm-port-base"><i></i>47989</span>
+                  <span class="cm-port cm-port-custom"><i></i>48989</span>
+                </div>
+                <svg class="cm-wires" viewBox="0 0 74 58" width="74" height="58">
+                  <path class="cm-track" d="M 0 12 C 30 12, 38 29, 70 29"/>
+                  <path class="cm-track" d="M 0 46 C 30 46, 38 29, 70 29"/>
+                  <path class="cm-pulse cm-pulse-top" pathLength="100" d="M 0 12 C 30 12, 38 29, 70 29"/>
+                  <path class="cm-pulse cm-pulse-bot" pathLength="100" d="M 0 46 C 30 46, 38 29, 70 29"/>
+                  <circle class="cm-join" cx="70" cy="29" r="2.6"/>
+                </svg>
+                <div class="cm-client">
+                  <svg viewBox="0 0 16 16" width="12" height="12"><path d="M12.9 9.7A5.4 5.4 0 1 1 6.3 3.1a4.3 4.3 0 0 0 6.6 6.6Z"/></svg>
+                  <span>Moonlight</span>
+                </div>
+              </div>
+            </div>
             <h3 data-i18n="f6Title"></h3>
             <p data-i18n="f6Desc"></p>
           </article>
