@@ -655,12 +655,31 @@ namespace video {
      *
      * Encoders on WAN/overlay routes may apply recovery IDR burst-size caps and intra QP floors
      * strictly to this frame before restoring normal steady-state encoding on subsequent P-frames.
+     * Requests arriving during the WAN anti-storm cooldown are coalesced and deferred rather than dropped.
      *
-     * @return True when a recovery IDR was scheduled; false when suppressed by WAN anti-storm cooldown.
+     * @return True when a recovery IDR was scheduled immediately; false when deferred for cooldown expiry.
      */
     virtual bool request_recovery_idr_frame() {
       request_idr_frame();
       return true;
+    }
+
+    /**
+     * @brief Promote a coalesced deferred recovery IDR once the WAN anti-storm cooldown expires.
+     *
+     * @return True when a deferred recovery IDR was promoted and scheduled for the next frame.
+     */
+    virtual bool promote_deferred_recovery_idr() {
+      return false;
+    }
+
+    /**
+     * @brief Report the remaining wait before a pending deferred recovery IDR becomes ready.
+     *
+     * @return Remaining cooldown duration if a deferred recovery IDR is pending, or `std::nullopt` otherwise.
+     */
+    virtual std::optional<std::chrono::milliseconds> deferred_recovery_idr_wait() const {
+      return std::nullopt;
     }
 
     /**

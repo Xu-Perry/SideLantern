@@ -747,6 +747,56 @@ namespace NVENC_NAMESPACE {
     active_enc_config = {};
   }
 
+  bool nvenc_base::restore_steady_rate_control() {
+    if (!encoder || !nvenc || !nvenc->nvEncReconfigureEncoder || active_init_params.version == 0) {
+      encoder_state.recovery_rc_restore_pending = false;
+      return true;
+    }
+
+    NVENCSTATUS last_status = NV_ENC_SUCCESS;
+    const auto restore_result = ::nvenc::restore_nvenc_steady_rc_with_fallback(
+      active_enc_config.rcParams.enableMinQP != 0,
+      [&](bool keep_min_qp_zeroed) -> NVENCSTATUS {
+        NV_ENC_CONFIG steady_enc_config = active_enc_config;
+        steady_enc_config.version = NV_ENC_CONFIG_VER;
+        if (keep_min_qp_zeroed) {
+          steady_enc_config.rcParams.enableMinQP = 1;
+          steady_enc_config.rcParams.minQP = {0, 0, 0};
+        }
+        NV_ENC_RECONFIGURE_PARAMS restore_params = {.version = NV_ENC_RECONFIGURE_PARAMS_VER};
+        restore_params.reInitEncodeParams = active_init_params;
+        restore_params.reInitEncodeParams.version = NV_ENC_INITIALIZE_PARAMS_VER;
+        restore_params.reInitEncodeParams.encodeConfig = &steady_enc_config;
+        restore_params.forceIDR = 0;
+        restore_params.resetEncoder = 0;
+        last_status = nvenc->nvEncReconfigureEncoder(encoder, &restore_params);
+        return last_status;
+      },
+      [](NVENCSTATUS status) {
+        return status == NV_ENC_SUCCESS;
+      },
+      [](NVENCSTATUS status) {
+        return status == NV_ENC_ERR_INVALID_PARAM || status == NV_ENC_ERR_UNSUPPORTED_PARAM;
+      }
+    );
+
+    if (restore_result == ::nvenc::nvenc_restore_result_e::restored_with_zero_min_qp) {
+      active_enc_config.rcParams.enableMinQP = 1;
+      active_enc_config.rcParams.minQP = {0, 0, 0};
+      encoder_state.recovery_rc_restore_pending = false;
+      return true;
+    }
+    if (restore_result == ::nvenc::nvenc_restore_result_e::restored) {
+      encoder_state.recovery_rc_restore_pending = false;
+      return true;
+    }
+
+    (void) nvenc_failed(last_status);
+    encoder_state.recovery_rc_restore_pending = true;
+    BOOST_LOG(warning) << "NvEnc: failed to restore steady-state RC after recovery IDR: " << last_nvenc_error_string;
+    return false;
+  }
+
   ::nvenc::nvenc_encoded_frame nvenc_base::encode_frame(uint64_t frame_index, bool force_idr, bool recovery_idr) {
     if (!encoder) {
       return {};
@@ -758,6 +808,10 @@ namespace NVENC_NAMESPACE {
     if (!synchronize_input_buffer()) {
       BOOST_LOG(error) << "NvEnc: failed to synchronize input buffer";
       return {};
+    }
+
+    if (encoder_state.recovery_rc_restore_pending) {
+      restore_steady_rate_control();
     }
 
     const auto recovery_policy = video::compute_recovery_idr_policy(
@@ -820,20 +874,10 @@ namespace NVENC_NAMESPACE {
     }
 
     auto restore_recovery_rc = util::fail_guard([&] {
-      if (!recovery_override_applied || !encoder || !nvenc || !nvenc->nvEncReconfigureEncoder || active_init_params.version == 0) {
+      if (!recovery_override_applied) {
         return;
       }
-      NV_ENC_CONFIG steady_enc_config = active_enc_config;
-      steady_enc_config.version = NV_ENC_CONFIG_VER;
-      NV_ENC_RECONFIGURE_PARAMS restore_params = {.version = NV_ENC_RECONFIGURE_PARAMS_VER};
-      restore_params.reInitEncodeParams = active_init_params;
-      restore_params.reInitEncodeParams.version = NV_ENC_INITIALIZE_PARAMS_VER;
-      restore_params.reInitEncodeParams.encodeConfig = &steady_enc_config;
-      restore_params.forceIDR = 0;
-      restore_params.resetEncoder = 0;
-      if (nvenc_failed(nvenc->nvEncReconfigureEncoder(encoder, &restore_params))) {
-        BOOST_LOG(warning) << "NvEnc: failed to restore steady-state RC after recovery IDR: " << last_nvenc_error_string;
-      }
+      restore_steady_rate_control();
     });
 
     NV_ENC_MAP_INPUT_RESOURCE mapped_input_buffer = {.version = NV_ENC_MAP_INPUT_RESOURCE_VER};
@@ -998,6 +1042,7 @@ namespace NVENC_NAMESPACE {
     active_enc_config = updated_enc_config;
     active_init_params.encodeConfig = &active_enc_config;
     encoder_params.active_bitrate_kbps = rc.effective_bitrate_kbps;
+    encoder_state.recovery_rc_restore_pending = false;
     BOOST_LOG(info) << "NvEnc: reconfigured bitrate in place to " << rc.effective_bitrate_kbps << " kbps";
     return true;
   }

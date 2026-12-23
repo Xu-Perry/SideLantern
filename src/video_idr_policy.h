@@ -236,6 +236,77 @@ namespace video {
     }
 
     /**
+     * @brief Evaluate a recovery IDR request, coalescing and deferring it when inside the WAN cooldown window.
+     *
+     * When the cooldown allows immediate emission (or the session is direct LAN), clears any pending
+     * deferred flag and returns `true`. When inside the WAN/overlay cooldown window, records
+     * `deferred_pending_ = true` instead of dropping the request so one coalesced recovery IDR fires
+     * automatically once the cooldown expires.
+     *
+     * @param is_wan_or_overlay True for WAN/overlay sessions; false for direct LAN (always allowed).
+     * @param now Current monotonic timestamp.
+     * @return True to emit the recovery IDR now; false when coalesced into a deferred request.
+     */
+    [[nodiscard]] bool request_recovery_idr(bool is_wan_or_overlay, time_point now = clock_t::now()) {
+      if (should_allow_recovery_idr(is_wan_or_overlay, now)) {
+        deferred_pending_ = false;
+        return true;
+      }
+      deferred_pending_ = true;
+      return false;
+    }
+
+    /**
+     * @brief Report whether a coalesced recovery IDR request is currently deferred waiting for cooldown expiry.
+     *
+     * @return True when a deferred recovery IDR is pending.
+     */
+    [[nodiscard]] bool has_deferred() const {
+      return deferred_pending_;
+    }
+
+    /**
+     * @brief Return the remaining cooldown time before a deferred recovery IDR may fire.
+     *
+     * Rounds sub-millisecond remainders up to at least `1ms` so callers bounding a timed wait
+     * do not busy-spin right before cooldown expiry.
+     *
+     * @param now Current monotonic timestamp.
+     * @return Remaining cooldown duration, or `0ms` when no cooldown is active or it has elapsed.
+     */
+    [[nodiscard]] std::chrono::milliseconds remaining_cooldown(time_point now = clock_t::now()) const {
+      if (!last_emitted_time_ || now < *last_emitted_time_) {
+        return std::chrono::milliseconds::zero();
+      }
+      const auto elapsed = now - *last_emitted_time_;
+      if (elapsed >= cooldown_) {
+        return std::chrono::milliseconds::zero();
+      }
+      return std::chrono::ceil<std::chrono::milliseconds>(cooldown_ - elapsed);
+    }
+
+    /**
+     * @brief Consume a pending deferred recovery IDR if the cooldown window has elapsed.
+     *
+     * @param now Current monotonic timestamp.
+     * @return True when a deferred recovery IDR was pending and is now ready to emit.
+     */
+    [[nodiscard]] bool consume_deferred_if_ready(time_point now = clock_t::now()) {
+      if (!deferred_pending_ || !should_allow_recovery_idr(true, now)) {
+        return false;
+      }
+      deferred_pending_ = false;
+      return true;
+    }
+
+    /**
+     * @brief Clear any pending deferred recovery IDR (for example when a full IDR is scheduled or encoder rebuilds).
+     */
+    void clear_deferred() {
+      deferred_pending_ = false;
+    }
+
+    /**
      * @brief Return the number of consecutive recovery IDRs emitted within the active storm window.
      *
      * @param now Current monotonic timestamp.
@@ -260,20 +331,23 @@ namespace video {
         consecutive_recovery_idrs_ = 1;
       }
       last_emitted_time_ = now;
+      deferred_pending_ = false;
     }
 
     /**
-     * @brief Reset cooldown and storm-escalation history (for example after an encoder rebuild).
+     * @brief Reset cooldown, deferred request, and storm-escalation history (for example after an encoder rebuild).
      */
     void reset() {
       last_emitted_time_.reset();
       consecutive_recovery_idrs_ = 0;
+      deferred_pending_ = false;
     }
 
   private:
     std::chrono::milliseconds cooldown_ {DEFAULT_COOLDOWN};  ///< Cooldown interval between WAN/overlay recovery IDRs.
     std::optional<time_point> last_emitted_time_;  ///< Timestamp of the most recently emitted recovery IDR.
     int consecutive_recovery_idrs_ = 0;  ///< Count of recovery IDRs emitted within `STORM_WINDOW`.
+    bool deferred_pending_ = false;  ///< True when one or more recovery IDR requests arrived during cooldown and are deferred.
   };
 
 }  // namespace video

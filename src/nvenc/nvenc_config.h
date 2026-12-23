@@ -323,4 +323,50 @@ namespace nvenc {
     };
   }
 
+  /**
+   * @brief Outcome of attempting to restore steady-state NVENC rate control after a recovery IDR override.
+   */
+  enum class nvenc_restore_result_e {
+    restored,  ///< Steady-state RC was restored directly.
+    restored_with_zero_min_qp,  ///< Driver rejected clearing `enableMinQP`; restored with `enableMinQP = 1, minQP = {0, 0, 0}`.
+    failed,  ///< Restoration failed and must be retried on subsequent frames.
+  };
+
+  /**
+   * @brief Execute steady-state NVENC rate-control restoration with zero-`minQP` fallback when needed.
+   *
+   * Invokes `attempt_fn(false)` first to restore the original steady-state configuration. If steady-state
+   * `enableMinQP` was false and the driver rejected clearing it with an invalid or unsupported parameter
+   * error, immediately retries with `attempt_fn(true)` (keeping `enableMinQP = 1` and `minQP = {0, 0, 0}`
+   * alongside the steady-state bitrate and VBV).
+   *
+   * @tparam AttemptFn Callable taking `(bool keep_min_qp_zeroed)` and returning an NVENC-style status code.
+   * @tparam IsSuccessFn Callable taking a status code and returning true on success.
+   * @tparam IsParamErrorFn Callable taking a status code and returning true on invalid/unsupported param errors.
+   * @param steady_enable_min_qp Whether steady-state encoding originally enabled `enableMinQP`.
+   * @param attempt_fn Reconfigure callback (`keep_min_qp_zeroed == true` forces `enableMinQP = 1, minQP = {0, 0, 0}`).
+   * @param is_success_fn Predicate returning true when the status code indicates success.
+   * @param is_param_error_fn Predicate returning true when the status code indicates invalid or unsupported params.
+   * @return Restoration outcome indicating direct restore, zero-`minQP` fallback restore, or retryable failure.
+   */
+  template<typename AttemptFn, typename IsSuccessFn, typename IsParamErrorFn>
+  nvenc_restore_result_e restore_nvenc_steady_rc_with_fallback(
+    bool steady_enable_min_qp,
+    AttemptFn &&attempt_fn,
+    IsSuccessFn &&is_success_fn,
+    IsParamErrorFn &&is_param_error_fn
+  ) {
+    const auto first_status = attempt_fn(false);
+    if (is_success_fn(first_status)) {
+      return nvenc_restore_result_e::restored;
+    }
+    if (!steady_enable_min_qp && is_param_error_fn(first_status)) {
+      const auto fallback_status = attempt_fn(true);
+      if (is_success_fn(fallback_status)) {
+        return nvenc_restore_result_e::restored_with_zero_min_qp;
+      }
+    }
+    return nvenc_restore_result_e::failed;
+  }
+
 }  // namespace nvenc

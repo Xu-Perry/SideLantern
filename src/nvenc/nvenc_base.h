@@ -360,6 +360,18 @@ namespace NVENC_NAMESPACE {
       NV_ENC_BUFFER_FORMAT buffer_format
     ) const;
 
+    /**
+     * @brief Restore steady-state NVENC rate-control parameters after a recovery IDR override.
+     *
+     * Retries with `enableMinQP = 1` and `minQP = {0, 0, 0}` if steady-state `enableMinQP` was `0`
+     * and the driver rejects clearing it with `NV_ENC_ERR_INVALID_PARAM` or
+     * `NV_ENC_ERR_UNSUPPORTED_PARAM`. Sets `encoder_state.recovery_rc_restore_pending` when
+     * restoration still fails so subsequent `encode_frame()` calls retry until it succeeds.
+     *
+     * @return `true` when steady-state rate control is restored, `false` if a retry remains pending.
+     */
+    bool restore_steady_rate_control();
+
     NV_ENC_OUTPUT_PTR output_bitstream = nullptr;
     NV_ENC_INITIALIZE_PARAMS active_init_params = {};  ///< Cached initialization parameters for in-place reconfiguration.
     NV_ENC_CONFIG active_enc_config = {};  ///< Cached encoder configuration for in-place reconfiguration.
@@ -369,6 +381,7 @@ namespace NVENC_NAMESPACE {
       bool rfi_needs_confirmation = false;
       std::pair<uint64_t, uint64_t> last_rfi_range;
       video::recovery_idr_guard_t recovery_idr_guard {};  ///< Tracks recent WAN/overlay recovery IDRs for storm escalation.
+      bool recovery_rc_restore_pending = false;  ///< True when restoring steady-state RC after a recovery IDR failed and must be retried.
       logging::min_max_avg_periodic_logger<double> frame_size_logger = {debug, "NvEnc: encoded frame sizes in kB", ""};
     } encoder_state;
   };

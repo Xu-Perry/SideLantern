@@ -15,6 +15,7 @@
   #include <limits>
   #include <tuple>
   #include <utility>
+  #include <vector>
 
   // local includes
   #include "src/config.h"
@@ -274,8 +275,11 @@ namespace {
     int reconfig_calls = 0;  ///< Number of NvEncReconfigureEncoder() invocations.
     NVENCSTATUS first_reconfig_status = NV_ENC_SUCCESS;  ///< Status returned by the first reconfigure attempt.
     NVENCSTATUS retry_reconfig_status = NV_ENC_SUCCESS;  ///< Status returned by subsequent reconfigure attempts.
+    std::vector<NVENCSTATUS> scripted_reconfig_statuses {};  ///< Optional per-call status sequence overriding first/retry statuses.
     std::uint32_t last_enable_min_qp = 0;  ///< enableMinQP flag passed to the last NvEncReconfigureEncoder().
     std::uint32_t last_min_qp_intra = 0;  ///< minQP.qpIntra value passed to the last NvEncReconfigureEncoder().
+    std::uint32_t last_min_qp_inter_p = 0;  ///< minQP.qpInterP value passed to the last NvEncReconfigureEncoder().
+    std::uint32_t last_min_qp_inter_b = 0;  ///< minQP.qpInterB value passed to the last NvEncReconfigureEncoder().
     std::uint32_t encode_avg_bitrate = 0;  ///< Active averageBitRate observed when NvEncEncodePicture() ran.
     std::uint32_t encode_enable_min_qp = 0;  ///< Active enableMinQP observed when NvEncEncodePicture() ran.
     std::uint32_t encode_min_qp_intra = 0;  ///< Active minQP.qpIntra observed when NvEncEncodePicture() ran.
@@ -356,13 +360,21 @@ namespace {
         return NV_ENC_SUCCESS;
       };
       nvenc->nvEncReconfigureEncoder = [](void *, NV_ENC_RECONFIGURE_PARAMS *params) {
+        const auto call_index = static_cast<std::size_t>(reconfig_driver.reconfig_calls);
         ++reconfig_driver.reconfig_calls;
         reconfig_driver.reconfig_avg_bitrate = params->reInitEncodeParams.encodeConfig->rcParams.averageBitRate;
         reconfig_driver.reconfig_vbv_size = params->reInitEncodeParams.encodeConfig->rcParams.vbvBufferSize;
         reconfig_driver.last_enable_min_qp = params->reInitEncodeParams.encodeConfig->rcParams.enableMinQP;
         reconfig_driver.last_min_qp_intra = params->reInitEncodeParams.encodeConfig->rcParams.minQP.qpIntra;
+        reconfig_driver.last_min_qp_inter_p = params->reInitEncodeParams.encodeConfig->rcParams.minQP.qpInterP;
+        reconfig_driver.last_min_qp_inter_b = params->reInitEncodeParams.encodeConfig->rcParams.minQP.qpInterB;
         reconfig_driver.last_force_idr = params->forceIDR;
         reconfig_driver.last_reset_encoder = params->resetEncoder;
+        if (!reconfig_driver.scripted_reconfig_statuses.empty()) {
+          return call_index < reconfig_driver.scripted_reconfig_statuses.size() ?
+                   reconfig_driver.scripted_reconfig_statuses[call_index] :
+                   NV_ENC_SUCCESS;
+        }
         return reconfig_driver.reconfig_calls == 1 ? reconfig_driver.first_reconfig_status : reconfig_driver.retry_reconfig_status;
       };
       nvenc->nvEncMapInputResource = [](void *, NV_ENC_MAP_INPUT_RESOURCE *params) {
@@ -590,6 +602,97 @@ TEST(NvencBitrateReconfigureTest, RecoveryIdrAppliesTemporaryCapOnWanAndRestores
     EXPECT_LT(reconfig_driver.encode_avg_bitrate, 15000000U);
     EXPECT_EQ(reconfig_driver.reconfig_avg_bitrate, 15000000U);
     EXPECT_EQ(reconfig_driver.last_reset_encoder, 0U);
+  }
+}
+
+/**
+ * @brief Verify NVENC recovery RC restoration falls back to zeroed minQP on param rejection and retries transient errors on subsequent frames.
+ */
+TEST(NvencBitrateReconfigureTest, RecoveryIdrRestoreFallsBackToZeroMinQpAndRetriesTransientFailure) {
+  using namespace nvenc_1301;
+  const int saved_max_bitrate = config::video.max_bitrate;
+  auto restore_max_bitrate = util::fail_guard([&] {
+    config::video.max_bitrate = saved_max_bitrate;
+  });
+  config::video.max_bitrate = 0;
+
+  video::config_t wan_cfg {};
+  wan_cfg.width = 1920;
+  wan_cfg.height = 1080;
+  wan_cfg.framerate = 60;
+  wan_cfg.bitrate = 15000;
+  wan_cfg.videoFormat = 0;
+  wan_cfg.is_wan_or_overlay = true;
+  const auto colorspace = video::colorspace_from_client_config(wan_cfg, false);
+
+  // 1. Driver rejects clearing enableMinQP back to 0: immediately retries with enableMinQP=1, minQP={0,0,0}.
+  reconfig_driver = {};
+  {
+    fake_reconfigure_encoder_t wan_encoder;
+    nvenc::nvenc_config nv_config {};
+    nv_config.vbv_percentage_increase = 0;
+    nv_config.vbv_percentage_increase_explicit = true;
+    ASSERT_TRUE(wan_encoder.create_encoder(nv_config, wan_cfg, colorspace, platf::pix_fmt_e::nv12));
+
+    reconfig_driver.scripted_reconfig_statuses = {
+      NV_ENC_SUCCESS,  // apply recovery RC
+      NV_ENC_ERR_INVALID_PARAM,  // reject clearing enableMinQP=0
+      NV_ENC_SUCCESS,  // accept enableMinQP=1, minQP={0,0,0}
+    };
+    const auto rec_idr = wan_encoder.encode_frame(1, true, true);
+    EXPECT_TRUE(rec_idr.idr);
+    EXPECT_EQ(reconfig_driver.reconfig_calls, 3);
+    EXPECT_EQ(reconfig_driver.reconfig_avg_bitrate, 15000000U);
+    EXPECT_EQ(reconfig_driver.reconfig_vbv_size, 250000U);
+    EXPECT_EQ(reconfig_driver.last_enable_min_qp, 1U);
+    EXPECT_EQ(reconfig_driver.last_min_qp_intra, 0U);
+    EXPECT_EQ(reconfig_driver.last_min_qp_inter_p, 0U);
+    EXPECT_EQ(reconfig_driver.last_min_qp_inter_b, 0U);
+    EXPECT_EQ(reconfig_driver.last_force_idr, 0U);
+    EXPECT_EQ(reconfig_driver.last_reset_encoder, 0U);
+
+    // Subsequent P-frame requires no extra restore reconfigure call.
+    const auto next_p = wan_encoder.encode_frame(2, false, false);
+    EXPECT_FALSE(next_p.idr);
+    EXPECT_EQ(reconfig_driver.reconfig_calls, 3);
+  }
+
+  // 2. Transient restore failure sets recovery_rc_restore_pending and retries on subsequent encode_frame() calls until success.
+  reconfig_driver = {};
+  {
+    fake_reconfigure_encoder_t wan_encoder;
+    nvenc::nvenc_config nv_config {};
+    nv_config.vbv_percentage_increase = 0;
+    nv_config.vbv_percentage_increase_explicit = true;
+    ASSERT_TRUE(wan_encoder.create_encoder(nv_config, wan_cfg, colorspace, platf::pix_fmt_e::nv12));
+
+    reconfig_driver.scripted_reconfig_statuses = {
+      NV_ENC_SUCCESS,  // frame 1: apply recovery RC
+      NV_ENC_ERR_ENCODER_BUSY,  // frame 1: restore fails transiently
+      NV_ENC_ERR_ENCODER_BUSY,  // frame 2: start-of-frame retry still busy
+      NV_ENC_SUCCESS,  // frame 3: start-of-frame retry succeeds
+    };
+
+    const auto rec_idr = wan_encoder.encode_frame(1, true, true);
+    EXPECT_TRUE(rec_idr.idr);
+    EXPECT_EQ(reconfig_driver.reconfig_calls, 2);
+
+    const auto p_still_busy = wan_encoder.encode_frame(2, false, false);
+    EXPECT_FALSE(p_still_busy.idr);
+    EXPECT_EQ(reconfig_driver.reconfig_calls, 3);
+
+    const auto p_restored = wan_encoder.encode_frame(3, false, false);
+    EXPECT_FALSE(p_restored.idr);
+    EXPECT_EQ(reconfig_driver.reconfig_calls, 4);
+    EXPECT_EQ(reconfig_driver.encode_avg_bitrate, 15000000U);
+    EXPECT_EQ(reconfig_driver.encode_enable_min_qp, 0U);
+    EXPECT_EQ(reconfig_driver.reconfig_avg_bitrate, 15000000U);
+    EXPECT_EQ(reconfig_driver.reconfig_vbv_size, 250000U);
+
+    // Once restored, subsequent normal frames perform zero reconfigure calls.
+    const auto p_steady = wan_encoder.encode_frame(4, false, false);
+    EXPECT_FALSE(p_steady.idr);
+    EXPECT_EQ(reconfig_driver.reconfig_calls, 4);
   }
 }
 #endif

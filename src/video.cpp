@@ -432,6 +432,7 @@ namespace video {
      * @param avcodec_ctx Open FFmpeg codec context for the selected encoder.
      * @param encode_device Platform encode device that supplies frames to FFmpeg.
      * @param inject Whether SPS/VPS replacement data should be injected.
+     * @param wan_or_overlay True when this session traverses WAN or an encrypted mesh overlay.
      */
     avcodec_encode_session_t(avcodec_ctx_t &&avcodec_ctx, std::unique_ptr<platf::avcodec_encode_device_t> encode_device, int inject, bool wan_or_overlay = false):
         avcodec_ctx {std::move(avcodec_ctx)},
@@ -500,6 +501,7 @@ namespace video {
      */
     void request_idr_frame() override {
       pending_recovery_idr = false;
+      recovery_idr_guard.clear_deferred();
       if (device && device->frame) {
         auto &frame = device->frame;
         frame->pict_type = AV_PICTURE_TYPE_I;
@@ -510,15 +512,41 @@ namespace video {
     /**
      * @brief Mark the next frame as a mid-stream packet-loss recovery IDR frame.
      *
-     * @return True when scheduled; false when suppressed by WAN anti-storm cooldown.
+     * @return True when scheduled immediately; false when coalesced and deferred for cooldown expiry.
      */
     bool request_recovery_idr_frame() override {
-      if (!recovery_idr_guard.should_allow_recovery_idr(is_wan_or_overlay)) {
+      if (!recovery_idr_guard.request_recovery_idr(is_wan_or_overlay)) {
         return false;
       }
       request_idr_frame();
       pending_recovery_idr = true;
       return true;
+    }
+
+    /**
+     * @brief Promote a coalesced deferred recovery IDR once the WAN anti-storm cooldown expires.
+     *
+     * @return True when a deferred recovery IDR was promoted and scheduled for the next frame.
+     */
+    bool promote_deferred_recovery_idr() override {
+      if (!recovery_idr_guard.consume_deferred_if_ready()) {
+        return false;
+      }
+      request_idr_frame();
+      pending_recovery_idr = true;
+      return true;
+    }
+
+    /**
+     * @brief Report the remaining wait before a pending deferred recovery IDR becomes ready.
+     *
+     * @return Remaining cooldown duration if a deferred recovery IDR is pending, or `std::nullopt` otherwise.
+     */
+    std::optional<std::chrono::milliseconds> deferred_recovery_idr_wait() const override {
+      if (!recovery_idr_guard.has_deferred()) {
+        return std::nullopt;
+      }
+      return recovery_idr_guard.remaining_cooldown();
     }
 
     /**
@@ -601,20 +629,47 @@ namespace video {
     void request_idr_frame() override {
       force_idr = true;
       recovery_idr = false;
+      recovery_idr_guard.clear_deferred();
     }
 
     /**
      * @brief Mark the next frame as a mid-stream packet-loss recovery IDR frame.
      *
-     * @return True when scheduled; false when suppressed by WAN anti-storm cooldown.
+     * @return True when scheduled immediately; false when coalesced and deferred for cooldown expiry.
      */
     bool request_recovery_idr_frame() override {
-      if (!recovery_idr_guard.should_allow_recovery_idr(is_wan_or_overlay)) {
+      if (!recovery_idr_guard.request_recovery_idr(is_wan_or_overlay)) {
         return false;
       }
       force_idr = true;
       recovery_idr = true;
       return true;
+    }
+
+    /**
+     * @brief Promote a coalesced deferred recovery IDR once the WAN anti-storm cooldown expires.
+     *
+     * @return True when a deferred recovery IDR was promoted and scheduled for the next frame.
+     */
+    bool promote_deferred_recovery_idr() override {
+      if (!recovery_idr_guard.consume_deferred_if_ready()) {
+        return false;
+      }
+      force_idr = true;
+      recovery_idr = true;
+      return true;
+    }
+
+    /**
+     * @brief Report the remaining wait before a pending deferred recovery IDR becomes ready.
+     *
+     * @return Remaining cooldown duration if a deferred recovery IDR is pending, or `std::nullopt` otherwise.
+     */
+    std::optional<std::chrono::milliseconds> deferred_recovery_idr_wait() const override {
+      if (!recovery_idr_guard.has_deferred()) {
+        return std::nullopt;
+      }
+      return recovery_idr_guard.remaining_cooldown();
     }
 
     /**
@@ -669,6 +724,7 @@ namespace video {
       if (force_idr_frame) {
         force_idr = true;
         recovery_idr = false;
+        recovery_idr_guard.clear_deferred();
       }
       return true;
     }
@@ -737,20 +793,47 @@ namespace video {
     void request_idr_frame() override {
       force_idr = true;
       recovery_idr = false;
+      recovery_idr_guard.clear_deferred();
     }
 
     /**
      * @brief Mark the next frame as a mid-stream packet-loss recovery IDR frame.
      *
-     * @return True when scheduled; false when suppressed by WAN anti-storm cooldown.
+     * @return True when scheduled immediately; false when coalesced and deferred for cooldown expiry.
      */
     bool request_recovery_idr_frame() override {
-      if (!recovery_idr_guard.should_allow_recovery_idr(is_wan_or_overlay)) {
+      if (!recovery_idr_guard.request_recovery_idr(is_wan_or_overlay)) {
         return false;
       }
       force_idr = true;
       recovery_idr = true;
       return true;
+    }
+
+    /**
+     * @brief Promote a coalesced deferred recovery IDR once the WAN anti-storm cooldown expires.
+     *
+     * @return True when a deferred recovery IDR was promoted and scheduled for the next frame.
+     */
+    bool promote_deferred_recovery_idr() override {
+      if (!recovery_idr_guard.consume_deferred_if_ready()) {
+        return false;
+      }
+      force_idr = true;
+      recovery_idr = true;
+      return true;
+    }
+
+    /**
+     * @brief Report the remaining wait before a pending deferred recovery IDR becomes ready.
+     *
+     * @return Remaining cooldown duration if a deferred recovery IDR is pending, or `std::nullopt` otherwise.
+     */
+    std::optional<std::chrono::milliseconds> deferred_recovery_idr_wait() const override {
+      if (!recovery_idr_guard.has_deferred()) {
+        return std::nullopt;
+      }
+      return recovery_idr_guard.remaining_cooldown();
     }
 
     /**
@@ -827,6 +910,7 @@ namespace video {
   struct sync_session_t {
     sync_session_ctx_t *ctx;  ///< Shared capture/encode synchronization context.
     std::unique_ptr<encode_session_t> session;  ///< Active encoder session used by the capture thread.
+    bool session_encoded_any_frame = false;  ///< Whether this encoder session has already encoded at least one frame.
   };
 
   /**
@@ -3072,13 +3156,21 @@ namespace video {
         session->request_idr_frame();
       } else if (requested_recovery_idr_frame) {
         immediate_idr = session->request_recovery_idr_frame();
+      } else if (session->promote_deferred_recovery_idr()) {
+        immediate_idr = true;
       }
 
       std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
 
-      // Encode at a minimum FPS to avoid image quality issues with static content
+      // Encode at a minimum FPS to avoid image quality issues with static content.
+      // When a coalesced recovery IDR is deferred inside the WAN anti-storm cooldown,
+      // bound the wait to the remaining cooldown so static desktops cannot stall recovery.
       if (!immediate_idr || images->peek()) {
-        if (auto img = images->pop(max_frametime)) {
+        auto wait_timeout = max_frametime;
+        if (const auto deferred_wait = session->deferred_recovery_idr_wait()) {
+          wait_timeout = (std::min) (wait_timeout, std::chrono::duration<double, std::milli> {*deferred_wait});
+        }
+        if (auto img = images->pop(wait_timeout)) {
           frame_timestamp = img->frame_timestamp;
           if (session->convert(*img)) {
             BOOST_LOG(error) << "Could not convert image"sv;
@@ -3087,6 +3179,9 @@ namespace video {
           last_image = std::move(img);
         } else if (!images->running()) {
           break;
+        }
+        if (!requested_idr_frame && !immediate_idr) {
+          session->promote_deferred_recovery_idr();
         }
       }
 
@@ -3413,11 +3508,13 @@ namespace video {
 
           if (ctx->idr_events->peek()) {
             ctx->idr_events->pop();
-            if (ctx->frame_nr > 1) {
+            if (pos->session_encoded_any_frame) {
               pos->session->request_recovery_idr_frame();
             } else {
               pos->session->request_idr_frame();
             }
+          } else {
+            pos->session->promote_deferred_recovery_idr();
           }
 
           if (frame_captured && pos->session->convert(*captured_image)) {
@@ -3442,6 +3539,7 @@ namespace video {
 
           if (encode_result == 0) {
             ++ctx->frame_nr;
+            pos->session_encoded_any_frame = true;
             pos->session->request_normal_frame();
           }
 

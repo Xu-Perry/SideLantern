@@ -149,7 +149,7 @@ namespace {
         // temporarily tighten AverageBitRate + DataRateLimits for this single recovery IDR.
         // Never lower AverageBitRate under low-latency rate control, where Apple Silicon
         // enforces a resolution-dependent minimum bitrate floor and drops frames below it.
-        if (!low_latency_active && recovery_policy.recovery_bitrate_kbps > 0 && recovery_policy.recovery_bitrate_kbps < steady_bitrate_kbps) {
+        if (!low_latency_active && recovery_policy.recovery_bitrate_kbps > 0 && recovery_policy.recovery_bitrate_kbps < effective_bitrate_kbps) {
           set_int_property(kVTCompressionPropertyKey_AverageBitRate, recovery_policy.recovery_bitrate_kbps * 1000, "AverageBitRate"sv);
           set_data_rate_limit(static_cast<std::int64_t>(recovery_policy.recovery_bitrate_kbps) * 1000 / 8);
           std_rc_applied = true;
@@ -167,8 +167,8 @@ namespace {
           }
         }
         if (std_rc_applied) {
-          set_int_property(kVTCompressionPropertyKey_AverageBitRate, steady_bitrate_kbps * 1000, "AverageBitRate"sv);
-          set_data_rate_limit(static_cast<std::int64_t>(steady_bitrate_kbps) * 1000 / 8);
+          set_int_property(kVTCompressionPropertyKey_AverageBitRate, effective_bitrate_kbps * 1000, "AverageBitRate"sv);
+          set_data_rate_limit(static_cast<std::int64_t>(effective_bitrate_kbps) * 1000 / 8);
         }
       });
 

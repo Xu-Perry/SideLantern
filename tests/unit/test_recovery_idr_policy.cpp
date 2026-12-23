@@ -191,6 +191,167 @@ TEST(RecoveryIdrGuardTest, EnforcesWanCooldownEscalatesStormsAndLeavesLanUntouch
 }
 
 /**
+ * @brief Verify suppressed WAN recovery IDR requests coalesce into one deferred recovery IDR instead of being dropped,
+ *        and that a full IDR (`clear_deferred`) cancels any pending deferred request.
+ */
+TEST(RecoveryIdrGuardTest, CoalescesAndDefersRequestsDuringCooldownAndClearsOnFullIdr) {
+  using video::recovery_idr_guard_t;
+
+  const auto t0 = recovery_idr_guard_t::time_point {100s};
+  recovery_idr_guard_t guard {};
+
+  // First WAN recovery IDR is allowed immediately and leaves no deferred request.
+  EXPECT_TRUE(guard.request_recovery_idr(true, t0));
+  EXPECT_FALSE(guard.has_deferred());
+  EXPECT_EQ(guard.remaining_cooldown(t0), 0ms);
+  guard.record_recovery_idr_emitted(t0);
+
+  // Multiple requests arriving inside the 200 ms cooldown coalesce into ONE deferred recovery IDR.
+  EXPECT_FALSE(guard.request_recovery_idr(true, t0 + 25ms));
+  EXPECT_TRUE(guard.has_deferred());
+  EXPECT_EQ(guard.remaining_cooldown(t0 + 25ms), 175ms);
+  EXPECT_FALSE(guard.consume_deferred_if_ready(t0 + 25ms));
+
+  EXPECT_FALSE(guard.request_recovery_idr(true, t0 + 120ms));
+  EXPECT_FALSE(guard.request_recovery_idr(true, t0 + 199ms));
+  EXPECT_TRUE(guard.has_deferred());
+  EXPECT_EQ(guard.remaining_cooldown(t0 + 199ms), 1ms);
+  // Sub-millisecond remainder rounds up to 1 ms so callers never busy-spin.
+  EXPECT_EQ(guard.remaining_cooldown(t0 + 199ms + 600us), 1ms);
+  EXPECT_FALSE(guard.consume_deferred_if_ready(t0 + 199ms + 600us));
+  EXPECT_TRUE(guard.has_deferred());
+
+  // Once the 200 ms cooldown elapses, the coalesced deferred request fires ONCE and clears.
+  EXPECT_EQ(guard.remaining_cooldown(t0 + 200ms), 0ms);
+  EXPECT_TRUE(guard.consume_deferred_if_ready(t0 + 200ms));
+  EXPECT_FALSE(guard.has_deferred());
+  EXPECT_FALSE(guard.consume_deferred_if_ready(t0 + 200ms));
+  guard.record_recovery_idr_emitted(t0 + 200ms);
+  EXPECT_EQ(guard.consecutive_count(t0 + 200ms), 2);
+
+  // A full/unconditional IDR (`clear_deferred()`) cancels any pending deferred recovery IDR.
+  EXPECT_FALSE(guard.request_recovery_idr(true, t0 + 250ms));
+  EXPECT_TRUE(guard.has_deferred());
+  guard.clear_deferred();
+  EXPECT_FALSE(guard.has_deferred());
+  EXPECT_FALSE(guard.consume_deferred_if_ready(t0 + 500ms));
+
+  // Direct LAN requests are always allowed immediately and never leave a deferred flag behind.
+  EXPECT_TRUE(guard.request_recovery_idr(false, t0 + 260ms));
+  EXPECT_FALSE(guard.has_deferred());
+}
+
+/**
+ * @brief Verify cross-platform NVENC steady-RC restoration fallback and retry classification.
+ */
+TEST(RecoveryIdrPolicyTest, NvencRestoreFallbackHandlesParamRejectionAndTransientErrors) {
+  constexpr int kOk = 0;
+  constexpr int kInvalidParam = 8;
+  constexpr int kUnsupportedParam = 12;
+  constexpr int kBusy = 18;
+
+  const auto is_ok = [](int s) {
+    return s == kOk;
+  };
+  const auto is_param_err = [](int s) {
+    return s == kInvalidParam || s == kUnsupportedParam;
+  };
+
+  // 1. Direct restore succeeds on the first call without zero-minQP fallback.
+  {
+    int calls = 0;
+    bool saw_zero_min_qp = false;
+    const auto res = nvenc::restore_nvenc_steady_rc_with_fallback(
+      false,
+      [&](bool keep_zero) {
+        ++calls;
+        saw_zero_min_qp = keep_zero;
+        return kOk;
+      },
+      is_ok,
+      is_param_err
+    );
+    EXPECT_EQ(res, nvenc::nvenc_restore_result_e::restored);
+    EXPECT_EQ(calls, 1);
+    EXPECT_FALSE(saw_zero_min_qp);
+  }
+
+  // 2. When steady enableMinQP == 0 and driver rejects clearing it with INVALID/UNSUPPORTED_PARAM,
+  //    immediately retries with keep_min_qp_zeroed == true and succeeds.
+  for (const int param_err : {kInvalidParam, kUnsupportedParam}) {
+    int calls = 0;
+    bool second_used_zero_min_qp = false;
+    const auto res = nvenc::restore_nvenc_steady_rc_with_fallback(
+      false,
+      [&](bool keep_zero) {
+        ++calls;
+        if (calls == 1) {
+          EXPECT_FALSE(keep_zero);
+          return param_err;
+        }
+        second_used_zero_min_qp = keep_zero;
+        return kOk;
+      },
+      is_ok,
+      is_param_err
+    );
+    EXPECT_EQ(res, nvenc::nvenc_restore_result_e::restored_with_zero_min_qp);
+    EXPECT_EQ(calls, 2);
+    EXPECT_TRUE(second_used_zero_min_qp);
+  }
+
+  // 3. When steady enableMinQP was already 1, never fall back to zeroing user-configured minQP.
+  {
+    int calls = 0;
+    const auto res = nvenc::restore_nvenc_steady_rc_with_fallback(
+      true,
+      [&](bool keep_zero) {
+        ++calls;
+        EXPECT_FALSE(keep_zero);
+        return kInvalidParam;
+      },
+      is_ok,
+      is_param_err
+    );
+    EXPECT_EQ(res, nvenc::nvenc_restore_result_e::failed);
+    EXPECT_EQ(calls, 1);
+  }
+
+  // 4. Transient driver errors (e.g., busy/timeout) fail without invoking zero-minQP fallback so caller retries later.
+  {
+    int calls = 0;
+    const auto res = nvenc::restore_nvenc_steady_rc_with_fallback(
+      false,
+      [&](bool keep_zero) {
+        ++calls;
+        EXPECT_FALSE(keep_zero);
+        return kBusy;
+      },
+      is_ok,
+      is_param_err
+    );
+    EXPECT_EQ(res, nvenc::nvenc_restore_result_e::failed);
+    EXPECT_EQ(calls, 1);
+  }
+
+  // 5. If both primary restore and zero-minQP fallback fail, report failed so caller marks retry pending.
+  {
+    int calls = 0;
+    const auto res = nvenc::restore_nvenc_steady_rc_with_fallback(
+      false,
+      [&](bool) {
+        ++calls;
+        return calls == 1 ? kInvalidParam : kBusy;
+      },
+      is_ok,
+      is_param_err
+    );
+    EXPECT_EQ(res, nvenc::nvenc_restore_result_e::failed);
+    EXPECT_EQ(calls, 2);
+  }
+}
+
+/**
  * @brief Verify cross-platform NVENC recovery IDR rate-control helper caps bitrate/VBV safely and preserves stricter user minQP.
  */
 TEST(RecoveryIdrPolicyTest, NvencRecoveryRcHelperCapsBitrateVbvAndRespectsStricterUserMinQp) {
