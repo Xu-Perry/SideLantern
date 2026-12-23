@@ -75,6 +75,18 @@ public class MacroButtonElement extends VirtualControllerElement {
     }
 
     @Override
+    public void setLayoutVisible(boolean visible) {
+        super.setLayoutVisible(visible);
+        if (!visible) {
+            boolean wasActive = isPressed() || macroRunning;
+            resetInputState();
+            if (wasActive && virtualController != null && macro != null) {
+                virtualController.cancelMacro(macro.id);
+            }
+        }
+    }
+
+    @Override
     public void resetInputState() {
         this.macroRunning = false;
         super.resetInputState();

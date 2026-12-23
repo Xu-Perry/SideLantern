@@ -239,6 +239,27 @@ static void TestJSONRoundTripAndBackwardCompat(void) {
     Require([blankLabel.label isEqualToString:@"Macro"], @"Blank label must fall back to Macro");
     Require(blankLabel.modifierLeadMs == 0, @"Negative modifierLeadMs must clamp to 0");
 
+    // Truncated label with trailing whitespace before cutoff must re-trim cleanly
+    VirtualGamepadMacroButton *retrimLabel = [[VirtualGamepadMacroButton alloc] initWithId:@"retrim"
+                                                                                     label:@"1234567   abc"
+                                                                                      mode:VirtualGamepadMacroModeChord
+                                                                               chordInputs:@[@"a"]
+                                                                            modifierLeadMs:0
+                                                                                     steps:nil
+                                                                           repeatWhileHeld:NO
+                                                                         hideSourceButtons:NO
+                                                                                        cx:0.5 cy:0.5 scale:1.0 opacity:nil visible:YES];
+    Require([retrimLabel.label isEqualToString:@"1234567"], @"Truncated label must re-trim trailing whitespace");
+
+    // Extreme JSON numbers must clamp without llround overflow UB
+    VirtualGamepadMacroStep *extremeStep = [VirtualGamepadMacroStep fromJSONDictionary:@{
+        @"inputs": @[@"a"],
+        @"holdMs": @(1e30),
+        @"delayAfterMs": @(-1e30),
+    }];
+    Require(extremeStep != nil && extremeStep.holdMs == 2000 && extremeStep.delayAfterMs == 0,
+            @"Extreme numeric JSON values must clamp safely before llround");
+
     // Max 12 macros per profile
     VirtualGamepadProfile *fullProfile = [VirtualGamepadLayout presetProfile:VirtualGamepadPresetDefault
                                                               forOrientation:VirtualGamepadOrientationLandscape];

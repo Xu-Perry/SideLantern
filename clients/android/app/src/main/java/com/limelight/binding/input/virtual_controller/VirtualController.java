@@ -146,6 +146,13 @@ public class VirtualController {
         macroEngine.onMacroRelease(macro.id);
     }
 
+    void cancelMacro(String macroId) {
+        if (macroId == null) {
+            return;
+        }
+        macroEngine.cancelMacro(macroId);
+    }
+
     public void cancelAllMacros() {
         if (Looper.myLooper() == Looper.getMainLooper()) {
             cancelAllMacrosInternal();
@@ -159,7 +166,7 @@ public class VirtualController {
         for (int i = 0; i < elements.size(); i++) {
             VirtualControllerElement el = elements.get(i);
             if (el instanceof MacroButtonElement) {
-                ((MacroButtonElement) el).setMacroRunning(false);
+                el.resetInputState();
             }
         }
     }
@@ -572,6 +579,11 @@ public class VirtualController {
                 macroEl.setMacro(macro, elementId);
             }
 
+            if (!macro.visible) {
+                macroEngine.cancelMacro(macro.id);
+                macroEl.resetInputState();
+            }
+
             applyElementBoundsAndStyle(
                     macroEl,
                     rect,
@@ -580,7 +592,7 @@ public class VirtualController {
                     macro.visible,
                     macro.effectiveOpacity(globalOpacity),
                     editing);
-            macroEl.setMacroRunning(!editing && macroEngine.isMacroActive(macro.id));
+            macroEl.setMacroRunning(!editing && macro.visible && macroEngine.isMacroActive(macro.id));
         }
     }
 

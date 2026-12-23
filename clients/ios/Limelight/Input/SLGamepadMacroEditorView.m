@@ -28,9 +28,9 @@ static NSString *FormatTokenSummary(NSArray<NSString *> *tokens, BOOL swapABXY) 
 
 static NSInteger NextStepDuration(NSInteger current, NSInteger direction, NSInteger minVal, NSInteger maxVal) {
     NSInteger delta = 20;
-    if (current >= 500 || (direction < 0 && current > 500)) {
+    if ((direction > 0 && current >= 500) || (direction < 0 && current > 500)) {
         delta = 100;
-    } else if (current >= 200 || (direction < 0 && current > 200)) {
+    } else if ((direction > 0 && current >= 200) || (direction < 0 && current > 200)) {
         delta = 50;
     }
     NSInteger next = current + (direction * delta);
@@ -540,6 +540,7 @@ static NSInteger NextStepDuration(NSInteger current, NSInteger direction, NSInte
     _labelField.rightViewMode = UITextFieldViewModeAlways;
     _labelField.returnKeyType = UIReturnKeyDone;
     _labelField.delegate = self;
+    [_labelField addTarget:self action:@selector(labelFieldEditingChanged:) forControlEvents:UIControlEventEditingChanged];
     _labelField.accessibilityIdentifier = @"gamepad-macro-label-field";
     [_labelField.heightAnchor constraintEqualToConstant:34.0].active = YES;
 
@@ -792,24 +793,52 @@ static NSInteger NextStepDuration(NSInteger current, NSInteger direction, NSInte
 }
 
 - (BOOL)textField:(UITextField *)textField shouldChangeCharactersInRange:(NSRange)range replacementString:(NSString *)string {
-    NSString *current = textField.text ?: @"";
-    if (range.location + range.length > current.length) {
-        return NO;
+    (void)textField;
+    (void)range;
+    (void)string;
+    // Allow CJK/IME composition freely here; clamping happens in labelFieldEditingChanged:
+    // once markedTextRange == nil, with SanitizeMacroLabel as the save backstop.
+    return YES;
+}
+
+- (void)labelFieldEditingChanged:(UITextField *)textField {
+    if (textField.markedTextRange != nil) {
+        return;
     }
-    NSString *candidate = [current stringByReplacingCharactersInRange:range withString:string];
+    NSString *text = textField.text;
+    if (text.length == 0) {
+        return;
+    }
+    NSMutableString *clamped = [NSMutableString string];
     __block NSUInteger count = 0;
-    [candidate enumerateSubstringsInRange:NSMakeRange(0, candidate.length)
-                                  options:NSStringEnumerationByComposedCharacterSequences
-                               usingBlock:^(NSString * _Nullable substring, NSRange substringRange, NSRange enclosingRange, BOOL * _Nonnull stop) {
-        (void)substring;
+    __block BOOL truncated = NO;
+    [text enumerateSubstringsInRange:NSMakeRange(0, text.length)
+                             options:NSStringEnumerationByComposedCharacterSequences
+                          usingBlock:^(NSString * _Nullable substring, NSRange substringRange, NSRange enclosingRange, BOOL * _Nonnull stop) {
         (void)substringRange;
         (void)enclosingRange;
-        count++;
-        if (count > kVirtualGamepadMaxMacroLabelLength) {
+        if (count >= kVirtualGamepadMaxMacroLabelLength) {
+            truncated = YES;
             *stop = YES;
+            return;
+        }
+        if (substring != nil) {
+            [clamped appendString:substring];
+            count++;
         }
     }];
-    return count <= kVirtualGamepadMaxMacroLabelLength;
+    if (truncated) {
+        UITextRange *selectedRange = textField.selectedTextRange;
+        NSInteger cursorOffset = selectedRange != nil
+            ? [textField offsetFromPosition:textField.beginningOfDocument toPosition:selectedRange.start]
+            : (NSInteger)clamped.length;
+        textField.text = [clamped copy];
+        NSInteger clampedOffset = MIN(cursorOffset, (NSInteger)textField.text.length);
+        UITextPosition *newPos = [textField positionFromPosition:textField.beginningOfDocument offset:clampedOffset];
+        if (newPos != nil) {
+            textField.selectedTextRange = [textField textRangeFromPosition:newPos toPosition:newPos];
+        }
+    }
 }
 
 #pragma mark - Actions

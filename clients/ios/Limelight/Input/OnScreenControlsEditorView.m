@@ -1249,7 +1249,8 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     if (_activeMacroEditorModal != nil) {
         return;
     }
-    VirtualGamepadProfile *profile = [self currentProfile];
+    VirtualGamepadOrientation targetOrientation = _activeOrientation;
+    VirtualGamepadProfile *profile = [_draftLayout profileForOrientation:targetOrientation];
     if (macro == nil && profile.macros.count >= kVirtualGamepadMaxMacrosPerProfile) {
         return;
     }
@@ -1270,7 +1271,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         [weakSelf dismissMacroEditorModal];
     };
     modal.onSave = ^(VirtualGamepadMacroButton *savedMacro) {
-        [weakSelf handleMacroEditorSaved:savedMacro];
+        [weakSelf handleMacroEditorSaved:savedMacro forOrientation:targetOrientation];
     };
 
     _activeMacroEditorModal = modal;
@@ -1283,10 +1284,11 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     _activeMacroEditorModal = nil;
 }
 
-- (void)handleMacroEditorSaved:(VirtualGamepadMacroButton *)savedMacro {
+- (void)handleMacroEditorSaved:(VirtualGamepadMacroButton *)savedMacro
+                forOrientation:(VirtualGamepadOrientation)targetOrientation {
     [self dismissMacroEditorModal];
     if (savedMacro == nil) return;
-    VirtualGamepadProfile *profile = [self currentProfile];
+    VirtualGamepadProfile *profile = [_draftLayout profileForOrientation:targetOrientation];
     if (![profile addOrUpdateMacro:savedMacro]) {
         return;
     }
@@ -1294,8 +1296,10 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         [VirtualGamepadLayout hideSourceElementsForMacro:savedMacro inProfile:profile];
     }
     profile.presetIdentifier = @"custom";
-    _selectedElementKey = nil;
-    _selectedMacroId = [savedMacro.macroId copy];
+    if (targetOrientation == _activeOrientation) {
+        _selectedElementKey = nil;
+        _selectedMacroId = [savedMacro.macroId copy];
+    }
     [self refreshControlNodes];
     [self refreshInspectorUI];
     [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
@@ -1548,7 +1552,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 
 #pragma mark - Direct Touch Selection & Dragging
 
-- (nullable NSString *)hitTestMacroIdAtPoint:(CGPoint)point {
+- (nullable NSString *)hitTestExactMacroIdAtPoint:(CGPoint)point {
     VirtualGamepadProfile *profile = [self currentProfile];
     for (NSInteger i = (NSInteger)profile.macros.count - 1; i >= 0; i--) {
         VirtualGamepadMacroButton *macro = profile.macros[i];
@@ -1557,6 +1561,11 @@ static NSString *DisplayNameForElementKey(NSString *key) {
             return macro.macroId;
         }
     }
+    return nil;
+}
+
+- (nullable NSString *)hitTestExpandedMacroIdAtPoint:(CGPoint)point distanceOut:(CGFloat *)distanceOut {
+    VirtualGamepadProfile *profile = [self currentProfile];
     NSString *closestId = nil;
     CGFloat bestDistance = CGFLOAT_MAX;
     for (VirtualGamepadMacroButton *macro in profile.macros) {
@@ -1571,10 +1580,13 @@ static NSString *DisplayNameForElementKey(NSString *key) {
             }
         }
     }
+    if (distanceOut != NULL) {
+        *distanceOut = bestDistance;
+    }
     return closestId;
 }
 
-- (nullable NSString *)hitTestControlKeyAtPoint:(CGPoint)point {
+- (nullable NSString *)hitTestExactControlKeyAtPoint:(CGPoint)point {
     NSArray<NSString *> *keys = [VirtualGamepadLayout allElementKeys];
     for (NSInteger i = (NSInteger)keys.count - 1; i >= 0; i--) {
         NSString *key = keys[i];
@@ -1583,6 +1595,11 @@ static NSString *DisplayNameForElementKey(NSString *key) {
             return key;
         }
     }
+    return nil;
+}
+
+- (nullable NSString *)hitTestExpandedControlKeyAtPoint:(CGPoint)point distanceOut:(CGFloat *)distanceOut {
+    NSArray<NSString *> *keys = [VirtualGamepadLayout allElementKeys];
     NSString *closestKey = nil;
     CGFloat bestDistance = CGFLOAT_MAX;
     for (NSString *key in keys) {
@@ -1597,6 +1614,9 @@ static NSString *DisplayNameForElementKey(NSString *key) {
             }
         }
     }
+    if (distanceOut != NULL) {
+        *distanceOut = bestDistance;
+    }
     return closestKey;
 }
 
@@ -1610,7 +1630,25 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         return;
     }
 
-    NSString *hitMacroId = [self hitTestMacroIdAtPoint:point];
+    // Hit-test priority: exact macro -> exact native control -> expanded 10pt fallback
+    // so native controls positioned near macros remain directly selectable.
+    NSString *hitMacroId = [self hitTestExactMacroIdAtPoint:point];
+    NSString *hitKey = nil;
+    if (hitMacroId == nil) {
+        hitKey = [self hitTestExactControlKeyAtPoint:point];
+    }
+    if (hitMacroId == nil && hitKey == nil) {
+        CGFloat macroDist = CGFLOAT_MAX;
+        CGFloat keyDist = CGFLOAT_MAX;
+        NSString *expandedMacroId = [self hitTestExpandedMacroIdAtPoint:point distanceOut:&macroDist];
+        NSString *expandedKey = [self hitTestExpandedControlKeyAtPoint:point distanceOut:&keyDist];
+        if (expandedMacroId != nil && (expandedKey == nil || macroDist <= keyDist)) {
+            hitMacroId = expandedMacroId;
+        } else {
+            hitKey = expandedKey;
+        }
+    }
+
     if (hitMacroId != nil) {
         EditorMacroNodeView *node = _macroNodeViews[hitMacroId];
         _activeDragTouch = touch;
@@ -1626,7 +1664,6 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         return;
     }
 
-    NSString *hitKey = [self hitTestControlKeyAtPoint:point];
     if (hitKey == nil) {
         [self selectElementKey:nil];
         return;

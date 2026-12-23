@@ -417,14 +417,18 @@ public final class VirtualGamepadMacroButton {
     }
 
     public static String displayLabelForToken(String token) {
+        return displayLabelForToken(token, false);
+    }
+
+    public static String displayLabelForToken(String token, boolean swapABXY) {
         if (token == null) {
             return "";
         }
         switch (token) {
-            case TOKEN_A: return "A";
-            case TOKEN_B: return "B";
-            case TOKEN_X: return "X";
-            case TOKEN_Y: return "Y";
+            case TOKEN_A: return swapABXY ? "B" : "A";
+            case TOKEN_B: return swapABXY ? "A" : "B";
+            case TOKEN_X: return swapABXY ? "Y" : "X";
+            case TOKEN_Y: return swapABXY ? "X" : "Y";
             case TOKEN_L1: return "LB";
             case TOKEN_R1: return "RB";
             case TOKEN_L2: return "LT";
@@ -443,6 +447,10 @@ public final class VirtualGamepadMacroButton {
     }
 
     public static String formatTokenCombo(List<String> tokens) {
+        return formatTokenCombo(tokens, false);
+    }
+
+    public static String formatTokenCombo(List<String> tokens, boolean swapABXY) {
         if (tokens == null || tokens.isEmpty()) {
             return "";
         }
@@ -451,7 +459,7 @@ public final class VirtualGamepadMacroButton {
             if (i > 0) {
                 sb.append("+");
             }
-            sb.append(displayLabelForToken(tokens.get(i)));
+            sb.append(displayLabelForToken(tokens.get(i), swapABXY));
         }
         return sb.toString();
     }
@@ -487,16 +495,18 @@ public final class VirtualGamepadMacroButton {
 
     public static String clampLabel(String label) {
         if (label == null) {
-            return "M";
+            return "Macro";
         }
         String trimmed = label.trim();
         if (trimmed.isEmpty()) {
-            return "M";
+            return "Macro";
         }
-        if (trimmed.length() > MAX_LABEL_LENGTH) {
-            return trimmed.substring(0, MAX_LABEL_LENGTH);
-        }
-        return trimmed;
+        int cpCount = trimmed.codePointCount(0, trimmed.length());
+        String clamped = cpCount > MAX_LABEL_LENGTH
+                ? trimmed.substring(0, trimmed.offsetByCodePoints(0, MAX_LABEL_LENGTH))
+                : trimmed;
+        String retrimmed = clamped.trim();
+        return retrimmed.isEmpty() ? "Macro" : retrimmed;
     }
 
     public static String sanitizeMode(String mode) {

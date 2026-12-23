@@ -22,6 +22,7 @@ import android.widget.Toast;
 
 import com.limelight.R;
 import com.limelight.binding.input.virtual_controller.VirtualGamepadMacroButton;
+import com.limelight.preferences.PreferenceConfiguration;
 
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -92,6 +93,7 @@ final class MacroButtonEditorDialog {
             final float defaultCy,
             final OnMacroSavedListener listener) {
         final boolean isEdit = existing != null;
+        final boolean swapABXY = PreferenceConfiguration.readPreferences(ctx).flipFaceButtons;
 
         final String[] modeState = new String[]{
                 isEdit ? existing.mode : VirtualGamepadMacroButton.MODE_CHORD
@@ -227,11 +229,11 @@ final class MacroButtonEditorDialog {
                 chordPreview.setText(R.string.sl_osc_macro_preview_empty);
                 chordPreview.setTextColor(TEXT_SECONDARY);
             } else {
-                chordPreview.setText(VirtualGamepadMacroButton.formatTokenCombo(new ArrayList<>(chordTokens)));
+                chordPreview.setText(VirtualGamepadMacroButton.formatTokenCombo(new ArrayList<>(chordTokens), swapABXY));
                 chordPreview.setTextColor(ACCENT);
             }
         };
-        chordPanel.addView(buildTokenGrid(ctx, chordTokens, updateChordPreview));
+        chordPanel.addView(buildTokenGrid(ctx, chordTokens, swapABXY, updateChordPreview));
         updateChordPreview.run();
         body.addView(chordPanel, chordPanelLp);
 
@@ -332,11 +334,11 @@ final class MacroButtonEditorDialog {
                         stepPreview.setText(R.string.sl_osc_macro_preview_empty);
                         stepPreview.setTextColor(TEXT_SECONDARY);
                     } else {
-                        stepPreview.setText(VirtualGamepadMacroButton.formatTokenCombo(new ArrayList<>(ds.tokens)));
+                        stepPreview.setText(VirtualGamepadMacroButton.formatTokenCombo(new ArrayList<>(ds.tokens), swapABXY));
                         stepPreview.setTextColor(ACCENT);
                     }
                 };
-                stepCard.addView(buildTokenGrid(ctx, ds.tokens, updateStepPreview));
+                stepCard.addView(buildTokenGrid(ctx, ds.tokens, swapABXY, updateStepPreview));
                 updateStepPreview.run();
 
                 // Hold ms & Delay ms row
@@ -502,7 +504,7 @@ final class MacroButtonEditorDialog {
             String rawLabel = labelInput.getText().toString().trim();
             if (rawLabel.isEmpty()) {
                 List<String> seedTokens = isSeq ? finalSteps.get(0).inputs : finalChord;
-                rawLabel = VirtualGamepadMacroButton.formatTokenCombo(seedTokens);
+                rawLabel = VirtualGamepadMacroButton.formatTokenCombo(seedTokens, swapABXY);
             }
             String finalLabel = VirtualGamepadMacroButton.clampLabel(rawLabel);
 
@@ -570,6 +572,7 @@ final class MacroButtonEditorDialog {
     private static View buildTokenGrid(
             final Context ctx,
             final Set<String> selectedSet,
+            final boolean swapABXY,
             final Runnable onSelectionChanged) {
         LinearLayout grid = new LinearLayout(ctx);
         grid.setOrientation(LinearLayout.VERTICAL);
@@ -585,7 +588,7 @@ final class MacroButtonEditorDialog {
             for (int c = 0; c < rowTokens.length; c++) {
                 final String token = rowTokens[c];
                 final TextView chip = new TextView(ctx);
-                chip.setText(VirtualGamepadMacroButton.displayLabelForToken(token));
+                chip.setText(VirtualGamepadMacroButton.displayLabelForToken(token, swapABXY));
                 chip.setTextSize(11);
                 chip.setSingleLine(true);
                 chip.setGravity(Gravity.CENTER);

@@ -388,7 +388,10 @@ static UIColor *MacroEmeraldAccentColor(void) {
 }
 
 - (void)dealloc {
+    _macroEngine.onOutputStateChanged = nil;
+    _macroEngine.onRunningMacrosChanged = nil;
     [_macroEngine cancelAll];
+    [self applyMergedGamepadOutputState:(SLGamepadOutputState){0, 0, 0}];
     [NSNotificationCenter.defaultCenter removeObserver:self];
 }
 

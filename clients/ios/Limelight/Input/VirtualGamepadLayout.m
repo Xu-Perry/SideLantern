@@ -104,6 +104,12 @@ static NSInteger ParseInt(id _Nullable raw, NSInteger minValue, NSInteger maxVal
     if (!isfinite(val)) {
         return fallback;
     }
+    if (val <= (double)minValue) {
+        return minValue;
+    }
+    if (val >= (double)maxValue) {
+        return maxValue;
+    }
     return ClampInt((NSInteger)llround(val), minValue, maxValue);
 }
 
@@ -137,7 +143,8 @@ static NSString *SanitizeMacroLabel(NSString * _Nullable raw) {
             }
         }
     }];
-    return result.length > 0 ? [result copy] : @"Macro";
+    NSString *finalLabel = [result stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return finalLabel.length > 0 ? finalLabel : @"Macro";
 }
 
 static NSUInteger ComposedCharacterCount(NSString *str) {

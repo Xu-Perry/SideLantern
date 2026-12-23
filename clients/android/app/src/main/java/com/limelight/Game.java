@@ -1330,6 +1330,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     protected void onDestroy() {
+        if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
+            gamepadLayoutEditorOverlay.cancelAndClose();
+        }
         super.onDestroy();
 
         mainHandler.removeCallbacks(graceTimeoutRunnable);
@@ -1450,6 +1453,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             SpinnerDialog.closeDialogs(this);
             Dialog.closeDialogs();
+
+            if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
+                gamepadLayoutEditorOverlay.cancelAndClose();
+            }
 
             if (virtualController != null) {
                 virtualController.hide();

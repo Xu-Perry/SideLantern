@@ -394,19 +394,8 @@ public final class VirtualGamepadMacroEngine {
     // ---- Sequence execution ----
 
     private void startSequenceMacro(VirtualGamepadMacroButton macro) {
-        List<VirtualGamepadMacroButton.Step> snapshot = new ArrayList<>();
-        for (int i = 0; i < macro.steps.size() && snapshot.size() < VirtualGamepadMacroButton.MAX_STEPS; i++) {
-            VirtualGamepadMacroButton.Step step = macro.steps.get(i);
-            if (step != null) {
-                snapshot.add(step.copy());
-            }
-        }
-        if (snapshot.isEmpty()) {
-            return;
-        }
-
-        // Re-tapping an active sequence macro interrupts the in-flight run cleanly:
-        // cancel all pending callbacks and release any currently held step tokens first.
+        // Re-tapping an active sequence macro interrupts and stops it cleanly without restarting
+        // (Spec §4.3 / iOS parity).
         ActiveRun previous = activeRuns.remove(macro.id);
         if (previous != null) {
             boolean wasActive = previous.visuallyActive;
@@ -415,6 +404,18 @@ public final class VirtualGamepadMacroEngine {
                 notifyMacroActive(macro.id, false);
             }
             emitIfChanged();
+            return;
+        }
+
+        List<VirtualGamepadMacroButton.Step> snapshot = new ArrayList<>();
+        for (int i = 0; i < macro.steps.size() && snapshot.size() < VirtualGamepadMacroButton.MAX_STEPS; i++) {
+            VirtualGamepadMacroButton.Step step = macro.steps.get(i);
+            if (step != null && step.inputs != null && !step.inputs.isEmpty()) {
+                snapshot.add(step.copy());
+            }
+        }
+        if (snapshot.isEmpty()) {
+            return;
         }
 
         int leadMs = VirtualGamepadMacroButton.clampModifierLeadMs(macro.modifierLeadMs);
@@ -503,14 +504,27 @@ public final class VirtualGamepadMacroEngine {
         if (run.cancelled) {
             return;
         }
+        if (run.repeatWhileHeld && !run.buttonHeld) {
+            completeSequenceRun(run);
+            return;
+        }
         final boolean hasNextStep = (stepIndex + 1) < run.steps.size();
         if (hasNextStep) {
             if (delayAfterMs <= 0) {
                 runSequenceStep(run, stepIndex + 1);
             } else {
+                run.waitingInDelayAfter = true;
                 run.scheduleNext(delayAfterMs, new Runnable() {
                     @Override
                     public void run() {
+                        run.waitingInDelayAfter = false;
+                        if (run.cancelled) {
+                            return;
+                        }
+                        if (run.repeatWhileHeld && !run.buttonHeld) {
+                            completeSequenceRun(run);
+                            return;
+                        }
                         runSequenceStep(run, stepIndex + 1);
                     }
                 });
@@ -520,11 +534,11 @@ public final class VirtualGamepadMacroEngine {
 
         // End of sequence
         if (run.repeatWhileHeld && run.buttonHeld) {
-            run.waitingForRepeatLoop = true;
+            run.waitingInDelayAfter = true;
             run.scheduleNext(delayAfterMs, new Runnable() {
                 @Override
                 public void run() {
-                    run.waitingForRepeatLoop = false;
+                    run.waitingInDelayAfter = false;
                     if (run.cancelled) {
                         return;
                     }
@@ -542,14 +556,15 @@ public final class VirtualGamepadMacroEngine {
 
     private void releaseSequenceRun(SequenceRun run) {
         run.buttonHeld = false;
-        if (run.waitingForRepeatLoop) {
-            run.waitingForRepeatLoop = false;
+        if (run.repeatWhileHeld && run.waitingInDelayAfter) {
+            run.waitingInDelayAfter = false;
             run.cancelTimerOnly();
             completeSequenceRun(run);
         }
     }
 
     private void completeSequenceRun(SequenceRun run) {
+        run.waitingInDelayAfter = false;
         run.cancelTimerOnly();
         run.releaseAll();
         if (activeRuns.get(run.macroId) == run) {
@@ -721,7 +736,7 @@ public final class VirtualGamepadMacroEngine {
         final List<VirtualGamepadMacroButton.Step> steps;
         final int modifierLeadMs;
         final boolean repeatWhileHeld;
-        boolean waitingForRepeatLoop = false;
+        boolean waitingInDelayAfter = false;
 
         SequenceRun(
                 String macroId,

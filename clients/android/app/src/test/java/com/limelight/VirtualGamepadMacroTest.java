@@ -452,7 +452,7 @@ public class VirtualGamepadMacroTest {
     }
 
     @Test
-    public void sequenceModeRetapInterruptsCleanlyWithoutOverlappingTimersOrStuckButtons() {
+    public void sequenceModeRetapInterruptsAndStopsWithoutRestarting() {
         FakeScheduler scheduler = new FakeScheduler();
         RecordingOutput output = new RecordingOutput(scheduler);
         VirtualGamepadMacroEngine engine = new VirtualGamepadMacroEngine(scheduler, output);
@@ -475,29 +475,156 @@ public class VirtualGamepadMacroTest {
         engine.onMacroRelease("combo_retap");
         scheduler.advanceBy(120); // mid-way through step 1 (Y held!)
         assertEquals((short) ControllerPacket.Y_FLAG, engine.getMergedInputMap());
+        assertTrue(engine.isMacroActive("combo_retap"));
 
-        // Re-tap at t=120 -> interrupts step 1 (releases Y immediately) and starts fresh step 0 (A)!
+        // Re-tap at t=120 -> interrupts step 1 (releases Y immediately) and STOPS without restarting
+        engine.onMacroPress(seq);
+        engine.onMacroRelease("combo_retap");
+        assertEquals(0, engine.getMergedInputMap());
+        assertEquals(0, engine.getTokenRefCount("y"));
+        assertEquals(0, engine.getTokenRefCount("a"));
+        assertFalse(engine.isMacroActive("combo_retap"));
+        assertFalse(engine.hasActiveMacros());
+        assertEquals(0, scheduler.pendingCount());
+
+        // Advancing time afterwards fires nothing
+        int eventsAfterStop = output.events.size();
+        scheduler.advanceBy(500);
+        assertEquals(eventsAfterStop, output.events.size());
+        assertEquals(0, engine.getMergedInputMap());
+
+        // A subsequent tap starts cleanly from step 0 (A) -> step 1 (Y)
         engine.onMacroPress(seq);
         engine.onMacroRelease("combo_retap");
         assertEquals((short) ControllerPacket.A_FLAG, engine.getMergedInputMap());
-        assertEquals(0, engine.getTokenRefCount("y"));
-        assertEquals(1, engine.getTokenRefCount("a"));
-
-        // Fresh step 0 ends at t=170 (NOT interfered with by old step 1's cancelled t=180 timer!)
-        scheduler.advanceBy(50); // t=170
+        scheduler.advanceBy(50);
         assertEquals(0, engine.getMergedInputMap());
-
-        // t=180 (old step 1 end time) -> nothing happens
-        scheduler.advanceBy(10);
-        assertEquals(0, engine.getMergedInputMap());
-
-        // Fresh step 1 (Y) runs at t=220..300
-        scheduler.advanceBy(40); // t=220
+        scheduler.advanceBy(50);
         assertEquals((short) ControllerPacket.Y_FLAG, engine.getMergedInputMap());
-        scheduler.advanceBy(80); // t=300
+        scheduler.advanceBy(80);
         assertEquals(0, engine.getMergedInputMap());
         assertFalse(engine.hasActiveMacros());
         assertEquals(0, scheduler.pendingCount());
+    }
+
+    @Test
+    public void sequenceModeRepeatWhileHeldStopsImmediatelyBetweenStepsOnRelease() {
+        FakeScheduler scheduler = new FakeScheduler();
+        RecordingOutput output = new RecordingOutput(scheduler);
+        VirtualGamepadMacroEngine engine = new VirtualGamepadMacroEngine(scheduler, output);
+
+        VirtualGamepadMacroButton seq = VirtualGamepadMacroButton.createSequence(
+                "repeat_multi",
+                "连招循环",
+                Arrays.asList(
+                        new VirtualGamepadMacroButton.Step(Collections.singletonList("a"), 50, 100),
+                        new VirtualGamepadMacroButton.Step(Collections.singletonList("b"), 50, 100)
+                ),
+                0,
+                true,
+                false,
+                0.5f,
+                0.5f);
+
+        // Case 1: release while waiting inside inter-step delayAfterMs (after step 0 finishes)
+        engine.onMacroPress(seq);
+        assertEquals((short) ControllerPacket.A_FLAG, engine.getMergedInputMap());
+        scheduler.advanceBy(50); // step 0 released, now in 100ms inter-step delay
+        assertEquals(0, engine.getMergedInputMap());
+        assertTrue(engine.isMacroActive("repeat_multi"));
+
+        scheduler.advanceBy(30); // mid-way through inter-step delay
+        engine.onMacroRelease("repeat_multi");
+        assertFalse(engine.isMacroActive("repeat_multi"));
+        assertFalse(engine.hasActiveMacros());
+        assertEquals(0, scheduler.pendingCount());
+
+        int eventsAfterCase1 = output.events.size();
+        scheduler.advanceBy(500);
+        assertEquals(eventsAfterCase1, output.events.size());
+        assertEquals(0, engine.getMergedInputMap());
+
+        // Case 2: release during step 0 hold -> step 0 finishes cleanly, step 1 MUST NOT run
+        engine.onMacroPress(seq);
+        assertEquals((short) ControllerPacket.A_FLAG, engine.getMergedInputMap());
+        scheduler.advanceBy(20);
+        engine.onMacroRelease("repeat_multi");
+        scheduler.advanceBy(30); // step 0 finishes at t+50
+        assertEquals(0, engine.getMergedInputMap());
+        assertFalse(engine.isMacroActive("repeat_multi"));
+        assertEquals(0, scheduler.pendingCount());
+
+        int eventsAfterCase2 = output.events.size();
+        scheduler.advanceBy(500);
+        assertEquals(eventsAfterCase2, output.events.size());
+        assertEquals(0, engine.getMergedInputMap());
+    }
+
+    @Test
+    public void sequenceModeFiltersEmptyStepsAndIgnoresAllEmptySequence() {
+        FakeScheduler scheduler = new FakeScheduler();
+        RecordingOutput output = new RecordingOutput(scheduler);
+        VirtualGamepadMacroEngine engine = new VirtualGamepadMacroEngine(scheduler, output);
+
+        // All-empty steps sequence -> no-op, never schedules or activates
+        VirtualGamepadMacroButton allEmpty = VirtualGamepadMacroButton.createSequence(
+                "empty_seq",
+                "Empty",
+                Collections.singletonList(new VirtualGamepadMacroButton.Step(Collections.emptyList(), 50, 0)),
+                0,
+                true,
+                false,
+                0.5f,
+                0.5f);
+        engine.onMacroPress(allEmpty);
+        assertFalse(engine.isMacroActive("empty_seq"));
+        assertFalse(engine.hasActiveMacros());
+        assertEquals(0, scheduler.pendingCount());
+        assertEquals(0, output.events.size());
+
+        // Mixed empty + valid step -> only valid step executes
+        VirtualGamepadMacroButton mixed = VirtualGamepadMacroButton.createSequence(
+                "mixed_seq",
+                "Mixed",
+                Arrays.asList(
+                        new VirtualGamepadMacroButton.Step(Collections.emptyList(), 100, 100),
+                        new VirtualGamepadMacroButton.Step(Collections.singletonList("x"), 40, 0)
+                ),
+                0,
+                false,
+                false,
+                0.5f,
+                0.5f);
+        engine.onMacroPress(mixed);
+        assertTrue(engine.isMacroActive("mixed_seq"));
+        assertEquals((short) ControllerPacket.X_FLAG, engine.getMergedInputMap());
+        scheduler.advanceBy(40);
+        assertEquals(0, engine.getMergedInputMap());
+        assertFalse(engine.isMacroActive("mixed_seq"));
+        assertEquals(0, scheduler.pendingCount());
+    }
+
+    @Test
+    public void clampLabelUsesMacroFallbackRetrimsAndPreservesSurrogatePairs() {
+        assertEquals("Macro", VirtualGamepadMacroButton.clampLabel(null));
+        assertEquals("Macro", VirtualGamepadMacroButton.clampLabel("   \n\t "));
+        assertEquals("1234567", VirtualGamepadMacroButton.clampLabel("1234567   abc"));
+        // 7 ASCII chars + 1 surrogate-pair emoji (2 UTF-16 code units) = 8 code points, intact!
+        String withEmoji = VirtualGamepadMacroButton.clampLabel("1234567\uD83D\uDD2599");
+        assertEquals("1234567\uD83D\uDD25", withEmoji);
+        assertEquals(8, withEmoji.codePointCount(0, withEmoji.length()));
+    }
+
+    @Test
+    public void displayLabelAndFormatTokenComboRespectSwapABXY() {
+        assertEquals("A", VirtualGamepadMacroButton.displayLabelForToken("a", false));
+        assertEquals("B", VirtualGamepadMacroButton.displayLabelForToken("a", true));
+        assertEquals("A", VirtualGamepadMacroButton.displayLabelForToken("b", true));
+        assertEquals("Y", VirtualGamepadMacroButton.displayLabelForToken("x", true));
+        assertEquals("X", VirtualGamepadMacroButton.displayLabelForToken("y", true));
+        assertEquals("LT+X", VirtualGamepadMacroButton.formatTokenCombo(Arrays.asList("l2", "x"), false));
+        assertEquals("LT+Y", VirtualGamepadMacroButton.formatTokenCombo(Arrays.asList("l2", "x"), true));
+        assertEquals("B+A", VirtualGamepadMacroButton.formatTokenCombo(Arrays.asList("a", "b"), true));
     }
 
     @Test

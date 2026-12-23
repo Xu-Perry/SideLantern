@@ -9,6 +9,7 @@ import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -243,6 +244,10 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         selectedSection.setOrientation(LinearLayout.VERTICAL);
         selectedSection.setVisibility(GONE);
 
+        HorizontalScrollView selectedHeaderScroll = new HorizontalScrollView(context);
+        selectedHeaderScroll.setHorizontalScrollBarEnabled(false);
+        selectedHeaderScroll.setFillViewport(true);
+
         LinearLayout selectedHeaderRow = new LinearLayout(context);
         selectedHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
         selectedHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -252,6 +257,8 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         selectedNameView.setTypeface(null, Typeface.BOLD);
         selectedNameView.setTextColor(SideLanternTheme.accent(context));
         selectedNameView.setSingleLine(true);
+        selectedNameView.setEllipsize(TextUtils.TruncateAt.END);
+        selectedNameView.setMaxWidth(dp(96));
         selectedHeaderRow.addView(selectedNameView);
 
         TextView sizeLabel = new TextView(context);
@@ -293,7 +300,9 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         hideBtn.setOnClickListener(v -> hideSelectedControl());
         addWithLeftMargin(selectedHeaderRow, hideBtn, dp(4));
 
-        selectedSection.addView(selectedHeaderRow, new LinearLayout.LayoutParams(
+        selectedHeaderScroll.addView(selectedHeaderRow, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        selectedSection.addView(selectedHeaderScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         scaleSeekBar = new SeekBar(context);
@@ -544,6 +553,15 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         closeInternal(false);
     }
 
+    @Override
+    protected void onDetachedFromWindow() {
+        if (activeMacroDialog != null) {
+            activeMacroDialog.dismiss();
+            activeMacroDialog = null;
+        }
+        super.onDetachedFromWindow();
+    }
+
     private void closeInternal(boolean saved) {
         if (activeMacroDialog != null) {
             activeMacroDialog.dismiss();
@@ -757,46 +775,54 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         if (draftDoc == null || virtualController == null) {
             return;
         }
-        final VirtualGamepadLayoutProfile profile = getActiveProfile();
+        final boolean targetPortrait = virtualController.isPortraitOrientation();
+        final VirtualGamepadLayoutProfile profile = draftDoc.getProfile(targetPortrait);
         if (profile.getMacros().size() >= VirtualGamepadMacroButton.MAX_MACROS) {
             Toast.makeText(getContext(), R.string.sl_osc_macro_error_max_macros, Toast.LENGTH_SHORT).show();
             return;
         }
-        boolean portrait = virtualController.isPortraitOrientation();
         int idx = profile.getMacros().size();
         float defaultCx = Math.min(0.85f, Math.max(0.15f, 0.36f + (idx % 4) * 0.10f));
-        float defaultCy = portrait
+        float defaultCy = targetPortrait
                 ? Math.min(0.88f, 0.62f + (idx / 4) * 0.10f)
                 : Math.min(0.80f, 0.36f + (idx / 4) * 0.14f);
 
         if (activeMacroDialog != null) {
             activeMacroDialog.dismiss();
+            activeMacroDialog = null;
         }
-        activeMacroDialog = MacroButtonEditorDialog.show(
+        final AlertDialog dialog = MacroButtonEditorDialog.show(
                 getContext(),
                 null,
                 defaultCx,
                 defaultCy,
                 savedMacro -> {
-                    activeMacroDialog = null;
                     if (draftDoc == null || virtualController == null) {
                         return;
                     }
-                    VirtualGamepadLayoutProfile curProfile = getActiveProfile();
-                    if (!curProfile.addMacro(savedMacro)) {
+                    VirtualGamepadLayoutProfile targetProfile = draftDoc.getProfile(targetPortrait);
+                    if (!targetProfile.addMacro(savedMacro)) {
                         Toast.makeText(getContext(), R.string.sl_osc_macro_error_max_macros, Toast.LENGTH_SHORT).show();
                         return;
                     }
                     if (savedMacro.hideSourceButtons) {
-                        VirtualGamepadLayoutStore.hideSourceElementsForMacro(curProfile, savedMacro);
+                        VirtualGamepadLayoutStore.hideSourceElementsForMacro(targetProfile, savedMacro);
                     }
-                    curProfile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
-                    selectedKey = VirtualGamepadMacroButton.editorKeyForId(savedMacro.id);
+                    targetProfile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
+                    if (targetPortrait == virtualController.isPortraitOrientation()) {
+                        selectedKey = VirtualGamepadMacroButton.editorKeyForId(savedMacro.id);
+                    }
                     virtualController.applyPreviewLayout(draftDoc);
                     bringToFront();
                     refreshInspectorUi();
                     invalidate();
                 });
+        activeMacroDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (activeMacroDialog == d) {
+                activeMacroDialog = null;
+            }
+        });
     }
 
     private void openEditSelectedMacroDialog() {
@@ -804,7 +830,8 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
                 || !VirtualGamepadMacroButton.isMacroEditorKey(selectedKey)) {
             return;
         }
-        final VirtualGamepadLayoutProfile profile = getActiveProfile();
+        final boolean targetPortrait = virtualController.isPortraitOrientation();
+        final VirtualGamepadLayoutProfile profile = draftDoc.getProfile(targetPortrait);
         String macroId = VirtualGamepadMacroButton.macroIdFromEditorKey(selectedKey);
         VirtualGamepadMacroButton existing = profile.getMacroById(macroId);
         if (existing == null) {
@@ -812,29 +839,37 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         }
         if (activeMacroDialog != null) {
             activeMacroDialog.dismiss();
+            activeMacroDialog = null;
         }
-        activeMacroDialog = MacroButtonEditorDialog.show(
+        final AlertDialog dialog = MacroButtonEditorDialog.show(
                 getContext(),
                 existing,
                 existing.cx,
                 existing.cy,
                 savedMacro -> {
-                    activeMacroDialog = null;
                     if (draftDoc == null || virtualController == null) {
                         return;
                     }
-                    VirtualGamepadLayoutProfile curProfile = getActiveProfile();
-                    curProfile.updateMacro(savedMacro);
+                    VirtualGamepadLayoutProfile targetProfile = draftDoc.getProfile(targetPortrait);
+                    targetProfile.updateMacro(savedMacro);
                     if (savedMacro.hideSourceButtons) {
-                        VirtualGamepadLayoutStore.hideSourceElementsForMacro(curProfile, savedMacro);
+                        VirtualGamepadLayoutStore.hideSourceElementsForMacro(targetProfile, savedMacro);
                     }
-                    curProfile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
-                    selectedKey = VirtualGamepadMacroButton.editorKeyForId(savedMacro.id);
+                    targetProfile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
+                    if (targetPortrait == virtualController.isPortraitOrientation()) {
+                        selectedKey = VirtualGamepadMacroButton.editorKeyForId(savedMacro.id);
+                    }
                     virtualController.applyPreviewLayout(draftDoc);
                     bringToFront();
                     refreshInspectorUi();
                     invalidate();
                 });
+        activeMacroDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (activeMacroDialog == d) {
+                activeMacroDialog = null;
+            }
+        });
     }
 
     private void deleteSelectedMacro() {
