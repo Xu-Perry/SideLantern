@@ -9,6 +9,9 @@
 #include <cstdint>
 #include <limits>
 
+// local includes
+#include "src/video_idr_policy.h"
+
 namespace nvenc {
 
   /**
@@ -246,6 +249,124 @@ namespace nvenc {
       );
     }
     return {effective_kbps, avg_bps, vbv_bits};
+  }
+
+  /**
+   * @brief Temporary single-frame NVENC rate-control override applied strictly to a WAN/overlay recovery IDR.
+   */
+  struct nvenc_recovery_rc_t {
+    bool active = false;  ///< True when temporary recovery IDR rate-control overrides should be applied.
+    bool apply_min_qp = false;  ///< True when `min_qp_intra` should be enforced for the recovery IDR.
+    std::uint32_t min_qp_intra = 0;  ///< Effective intra QP floor (`max(existing, policy.min_intra_qp)`).
+    std::uint32_t average_bitrate_bps = 0;  ///< Effective recovery IDR average bitrate in bits per second.
+    std::uint32_t vbv_buffer_size_bits = 0;  ///< Effective recovery IDR VBV buffer size in bits (`0` when custom VBV is disabled).
+  };
+
+  /**
+   * @brief Derive temporary NVENC rate-control and intra-QP overrides for one WAN/overlay recovery IDR.
+   *
+   * Never raises bitrate or VBV above steady-state limits and never lowers an already stricter
+   * user-configured `minQP.qpIntra`. Always returns `active == false` when `policy.active` is false.
+   *
+   * @param policy Computed cross-platform recovery IDR policy for the current frame.
+   * @param steady_avg_bitrate_bps Steady-state NVENC `averageBitRate` in bits per second.
+   * @param steady_vbv_buffer_size_bits Steady-state NVENC `vbvBufferSize` in bits.
+   * @param custom_vbv_supported Whether the GPU supports custom VBV buffer sizing.
+   * @param framerate Active stream frame rate in frames per second.
+   * @param steady_enable_min_qp Whether steady-state encoding already enabled `rcParams.enableMinQP`.
+   * @param steady_min_qp_intra Steady-state `rcParams.minQP.qpIntra` when `steady_enable_min_qp` is true.
+   * @return Computed single-frame NVENC recovery IDR override.
+   */
+  constexpr nvenc_recovery_rc_t compute_nvenc_recovery_rc(
+    const video::recovery_idr_policy_t &policy,
+    std::uint32_t steady_avg_bitrate_bps,
+    std::uint32_t steady_vbv_buffer_size_bits,
+    bool custom_vbv_supported,
+    int framerate,
+    bool steady_enable_min_qp,
+    std::uint32_t steady_min_qp_intra
+  ) {
+    if (!policy.active || steady_avg_bitrate_bps == 0) {
+      return {};
+    }
+
+    const std::uint32_t effective_min_qp = steady_enable_min_qp ?
+                                             (std::max) (steady_min_qp_intra, policy.min_intra_qp) :
+                                             policy.min_intra_qp;
+
+    const std::uint64_t policy_bps_64 = static_cast<std::uint64_t>(
+                                          (std::max) (policy.recovery_bitrate_kbps, 1)
+                                        ) *
+                                        1000ULL;
+    const auto capped_policy_bps = static_cast<std::uint32_t>(
+      (std::min<std::uint64_t>) (policy_bps_64, (std::numeric_limits<std::uint32_t>::max)())
+    );
+    const std::uint32_t recovery_avg_bps = (std::min) (steady_avg_bitrate_bps, capped_policy_bps);
+
+    std::uint32_t recovery_vbv_bits = 0;
+    if (custom_vbv_supported && steady_vbv_buffer_size_bits > 0) {
+      const std::uint64_t max_frame_bits = static_cast<std::uint64_t>(policy.max_frame_bytes) * 8ULL;
+      const std::uint64_t min_frame_bits =
+        framerate > 0 ? (static_cast<std::uint64_t>(recovery_avg_bps) / static_cast<std::uint64_t>(framerate)) : 0ULL;
+      const std::uint64_t target_vbv_bits = (std::max) (max_frame_bits, min_frame_bits);
+      recovery_vbv_bits = static_cast<std::uint32_t>(
+        (std::min<std::uint64_t>) (steady_vbv_buffer_size_bits, target_vbv_bits)
+      );
+    }
+
+    return nvenc_recovery_rc_t {
+      .active = true,
+      .apply_min_qp = effective_min_qp > 0,
+      .min_qp_intra = effective_min_qp,
+      .average_bitrate_bps = recovery_avg_bps,
+      .vbv_buffer_size_bits = recovery_vbv_bits,
+    };
+  }
+
+  /**
+   * @brief Outcome of attempting to restore steady-state NVENC rate control after a recovery IDR override.
+   */
+  enum class nvenc_restore_result_e {
+    restored,  ///< Steady-state RC was restored directly.
+    restored_with_zero_min_qp,  ///< Driver rejected clearing `enableMinQP`; restored with `enableMinQP = 1, minQP = {0, 0, 0}`.
+    failed,  ///< Restoration failed and must be retried on subsequent frames.
+  };
+
+  /**
+   * @brief Execute steady-state NVENC rate-control restoration with zero-`minQP` fallback when needed.
+   *
+   * Invokes `attempt_fn(false)` first to restore the original steady-state configuration. If steady-state
+   * `enableMinQP` was false and the driver rejected clearing it with an invalid or unsupported parameter
+   * error, immediately retries with `attempt_fn(true)` (keeping `enableMinQP = 1` and `minQP = {0, 0, 0}`
+   * alongside the steady-state bitrate and VBV).
+   *
+   * @tparam AttemptFn Callable taking `(bool keep_min_qp_zeroed)` and returning an NVENC-style status code.
+   * @tparam IsSuccessFn Callable taking a status code and returning true on success.
+   * @tparam IsParamErrorFn Callable taking a status code and returning true on invalid/unsupported param errors.
+   * @param steady_enable_min_qp Whether steady-state encoding originally enabled `enableMinQP`.
+   * @param attempt_fn Reconfigure callback (`keep_min_qp_zeroed == true` forces `enableMinQP = 1, minQP = {0, 0, 0}`).
+   * @param is_success_fn Predicate returning true when the status code indicates success.
+   * @param is_param_error_fn Predicate returning true when the status code indicates invalid or unsupported params.
+   * @return Restoration outcome indicating direct restore, zero-`minQP` fallback restore, or retryable failure.
+   */
+  template<typename AttemptFn, typename IsSuccessFn, typename IsParamErrorFn>
+  nvenc_restore_result_e restore_nvenc_steady_rc_with_fallback(
+    bool steady_enable_min_qp,
+    AttemptFn &&attempt_fn,
+    IsSuccessFn &&is_success_fn,
+    IsParamErrorFn &&is_param_error_fn
+  ) {
+    const auto first_status = attempt_fn(false);
+    if (is_success_fn(first_status)) {
+      return nvenc_restore_result_e::restored;
+    }
+    if (!steady_enable_min_qp && is_param_error_fn(first_status)) {
+      const auto fallback_status = attempt_fn(true);
+      if (is_success_fn(fallback_status)) {
+        return nvenc_restore_result_e::restored_with_zero_min_qp;
+      }
+    }
+    return nvenc_restore_result_e::failed;
   }
 
 }  // namespace nvenc

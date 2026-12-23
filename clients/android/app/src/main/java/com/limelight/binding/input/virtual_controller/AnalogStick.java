@@ -8,6 +8,7 @@ import android.content.Context;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.RectF;
 import android.view.MotionEvent;
 
 import java.util.ArrayList;
@@ -121,7 +122,24 @@ public class AnalogStick extends VirtualControllerElement {
     private float position_stick_x = 0;
     private float position_stick_y = 0;
 
-    private final Paint paint = new Paint();
+    private static final int COLOR_BASE_FILL_IDLE = 0x58101614;
+    private static final int COLOR_BASE_FILL_CLICKED = 0x78206850;
+    private static final int COLOR_BASE_RIM_ACTIVE = 0xAAFFFFFF;
+    private static final int COLOR_TICK_IDLE = 0x4CFFFFFF;
+    private static final int COLOR_DEADZONE_RING = 0x28FFFFFF;
+    private static final int COLOR_CAP_SHADOW = 0x40000000;
+    private static final int COLOR_CAP_FILL_IDLE = 0xCC1C2623;
+    private static final int COLOR_CAP_FILL_ACTIVE = 0xD41D352C;
+    private static final int COLOR_CAP_FILL_CLICKED = 0xDC206850;
+    private static final int COLOR_CAP_RIM_IDLE = 0xCCFFFFFF;
+    private static final int COLOR_CAP_RIM_ACTIVE = 0xEB34D399;
+    private static final int COLOR_CAP_BEVEL_IDLE = 0x38FFFFFF;
+    private static final int COLOR_CAP_BEVEL_ACTIVE = 0x58A7F3D0;
+
+    private final Paint fillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint strokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint highlightPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF capHighlightRect = new RectF();
 
     private STICK_STATE stick_state = STICK_STATE.NO_MOVEMENT;
     private CLICK_STATE click_state = CLICK_STATE.SINGLE;
@@ -166,6 +184,11 @@ public class AnalogStick extends VirtualControllerElement {
 
     public AnalogStick(VirtualController controller, Context context, int elementId) {
         super(controller, context, elementId);
+        fillPaint.setStyle(Paint.Style.FILL);
+        strokePaint.setStyle(Paint.Style.STROKE);
+        strokePaint.setStrokeCap(Paint.Cap.ROUND);
+        highlightPaint.setStyle(Paint.Style.STROKE);
+        highlightPaint.setStrokeCap(Paint.Cap.ROUND);
         // reset stick position
         position_stick_x = getWidth() / 2;
         position_stick_y = getHeight() / 2;
@@ -226,38 +249,119 @@ public class AnalogStick extends VirtualControllerElement {
 
     @Override
     protected void onElementDraw(Canvas canvas) {
+        int w = getWidth();
+        int h = getHeight();
+        if (w <= 0 || h <= 0 || radius_complete <= 0f) {
+            return;
+        }
+
         // set transparent background
         canvas.drawColor(Color.TRANSPARENT);
 
-        paint.setStyle(Paint.Style.STROKE);
-        paint.setStrokeWidth(getDefaultStrokeWidth());
+        float cx = w * 0.5f;
+        float cy = h * 0.5f;
+        float minDim = Math.min(w, h);
+        float outerStroke = clampStroke(dp(1.5f), minDim);
+        float capRimStroke = clampStroke(dp(1.75f), minDim);
 
-        // draw outer circle
-        if (!isPressed() || click_state == CLICK_STATE.SINGLE) {
-            paint.setColor(getDefaultColor());
+        boolean active = isPressed() || stick_state != STICK_STATE.NO_MOVEMENT;
+        boolean doubleClicked = isPressed() && click_state == CLICK_STATE.DOUBLE;
+        boolean legacyConfig = isLegacyConfigMode();
+
+        // 1. Outer base: soft translucent dark disc
+        fillPaint.setColor(applyOpacity(doubleClicked ? COLOR_BASE_FILL_CLICKED : COLOR_BASE_FILL_IDLE));
+        canvas.drawCircle(cx, cy, radius_complete, fillPaint);
+
+        // 2. Outer base hairline ring
+        strokePaint.setStrokeWidth(doubleClicked ? clampStroke(dp(2.0f), minDim) : outerStroke);
+        if (legacyConfig) {
+            strokePaint.setColor(getDefaultColor());
+        } else if (doubleClicked) {
+            strokePaint.setColor(applyOpacity(COLOR_PRESSED_RIM));
+        } else if (active) {
+            strokePaint.setColor(applyOpacity(COLOR_BASE_RIM_ACTIVE));
         } else {
-            paint.setColor(pressedColor);
+            strokePaint.setColor(applyOpacity(COLOR_IDLE_RIM));
         }
-        canvas.drawCircle(getWidth() / 2, getHeight() / 2, radius_complete, paint);
+        canvas.drawCircle(cx, cy, radius_complete, strokePaint);
 
-        paint.setColor(getDefaultColor());
-        // draw dead zone
-        canvas.drawCircle(getWidth() / 2, getHeight() / 2, radius_dead_zone, paint);
-
-        // draw stick depending on state
-        switch (stick_state) {
-            case NO_MOVEMENT: {
-                paint.setColor(getDefaultColor());
-                canvas.drawCircle(getWidth() / 2, getHeight() / 2, radius_analog_stick, paint);
-                break;
-            }
-            case MOVED_IN_DEAD_ZONE:
-            case MOVED_ACTIVE: {
-                paint.setColor(pressedColor);
-                canvas.drawCircle(position_stick_x, position_stick_y, radius_analog_stick, paint);
-                break;
-            }
+        // 3. Four subtle cardinal tick marks (N / S / E / W)
+        float tickOuter = radius_complete - outerStroke * 0.5f - dp(2.0f);
+        float tickLen = Math.max(dp(4.0f), radius_complete * 0.065f);
+        float tickInner = Math.max(radius_dead_zone + dp(2.0f), tickOuter - tickLen);
+        if (tickOuter > tickInner) {
+            strokePaint.setStrokeWidth(clampStroke(dp(1.25f), minDim));
+            strokePaint.setColor(applyOpacity(doubleClicked ? COLOR_PRESSED_RIM : COLOR_TICK_IDLE));
+            // North
+            canvas.drawLine(cx, cy - tickOuter, cx, cy - tickInner, strokePaint);
+            // South
+            canvas.drawLine(cx, cy + tickOuter, cx, cy + tickInner, strokePaint);
+            // West
+            canvas.drawLine(cx - tickOuter, cy, cx - tickInner, cy, strokePaint);
+            // East
+            canvas.drawLine(cx + tickOuter, cy, cx + tickInner, cy, strokePaint);
         }
+
+        // 4. Ultra-subtle deadzone indicator ring
+        if (radius_dead_zone > 1f) {
+            strokePaint.setStrokeWidth(clampStroke(dp(1.0f), minDim));
+            strokePaint.setColor(applyOpacity(COLOR_DEADZONE_RING));
+            canvas.drawCircle(cx, cy, radius_dead_zone, strokePaint);
+        }
+
+        // 5. Sculpted thumbstick cap (visually scaled so it sits neatly inside deadzone at rest
+        //    and kisses the outer base ring cleanly at 100% deflection without changing touch math)
+        float visualCapRadius = Math.min(
+                radius_complete * 0.34f,
+                Math.max(radius_analog_stick, radius_dead_zone * 0.86f));
+        float capX = cx;
+        float capY = cy;
+        if (stick_state != STICK_STATE.NO_MOVEMENT) {
+            float maxTouchTravel = radius_complete - radius_analog_stick;
+            float maxVisualTravel = Math.max(0f, radius_complete - visualCapRadius - capRimStroke * 0.5f);
+            float travelScale = maxTouchTravel > 0.001f ? (maxVisualTravel / maxTouchTravel) : 1f;
+            capX = cx + (position_stick_x - cx) * travelScale;
+            capY = cy + (position_stick_y - cy) * travelScale;
+        }
+
+        // Subtle elevation shadow beneath cap
+        fillPaint.setColor(applyOpacity(COLOR_CAP_SHADOW));
+        canvas.drawCircle(capX, capY + dp(1.5f), visualCapRadius + dp(0.75f), fillPaint);
+
+        // Frosted dark circular cap fill
+        int capFillColor = doubleClicked
+                ? COLOR_CAP_FILL_CLICKED
+                : (active ? COLOR_CAP_FILL_ACTIVE : COLOR_CAP_FILL_IDLE);
+        fillPaint.setColor(applyOpacity(capFillColor));
+        canvas.drawCircle(capX, capY, visualCapRadius, fillPaint);
+
+        // Subtle top specular sheen arc on cap
+        float sheenRadius = visualCapRadius - capRimStroke * 1.15f;
+        if (sheenRadius > 2f) {
+            capHighlightRect.set(
+                    capX - sheenRadius, capY - sheenRadius,
+                    capX + sheenRadius, capY + sheenRadius);
+            highlightPaint.setStrokeWidth(clampStroke(dp(1.0f), minDim));
+            highlightPaint.setColor(applyOpacity(active ? COLOR_PRESSED_HIGHLIGHT : COLOR_IDLE_HIGHLIGHT));
+            canvas.drawArc(capHighlightRect, 210f, 120f, false, highlightPaint);
+        }
+
+        // Subtle inner concave bevel ring
+        float bevelRadius = visualCapRadius * 0.66f;
+        if (bevelRadius > 2f) {
+            strokePaint.setStrokeWidth(clampStroke(dp(1.1f), minDim));
+            strokePaint.setColor(applyOpacity(active ? COLOR_CAP_BEVEL_ACTIVE : COLOR_CAP_BEVEL_IDLE));
+            canvas.drawCircle(capX, capY, bevelRadius, strokePaint);
+        }
+
+        // Crisp 1.75dp thumbstick cap rim (emerald when pressed / L3-R3 clicked)
+        strokePaint.setStrokeWidth(capRimStroke);
+        if (legacyConfig) {
+            strokePaint.setColor(getDefaultColor());
+        } else {
+            strokePaint.setColor(applyOpacity(active ? COLOR_CAP_RIM_ACTIVE : COLOR_CAP_RIM_IDLE));
+        }
+        canvas.drawCircle(capX, capY, visualCapRadius, strokePaint);
     }
 
     private void updatePosition(long eventTime) {

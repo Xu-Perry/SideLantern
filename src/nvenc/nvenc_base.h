@@ -79,9 +79,10 @@ namespace NVENC_NAMESPACE {
      *        Afterwards serves as parameter for `invalidate_ref_frames()`.
      *        No restrictions on the first frame index, but later frame indexes must be subsequent.
      * @param force_idr Whether to encode frame as forced IDR.
+     * @param recovery_idr True when this forced IDR is a mid-stream packet-loss recovery IDR.
      * @return Encoded frame.
      */
-    ::nvenc::nvenc_encoded_frame encode_frame(uint64_t frame_index, bool force_idr) override;
+    ::nvenc::nvenc_encoded_frame encode_frame(uint64_t frame_index, bool force_idr, bool recovery_idr = false) override;
 
     /**
      * @brief Perform reference frame invalidation (RFI) procedure.
@@ -157,6 +158,9 @@ namespace NVENC_NAMESPACE {
       int framerate = 0;  ///< Target frame rate in frames per second used for VBV sizing.
       int vbv_percentage_increase = 0;  ///< Configured percentage increase over single-frame VBV size.
       bool custom_vbv_buf_size = false;  ///< Whether the GPU supports custom VBV buffer sizing.
+      bool is_wan_or_overlay = false;  ///< Whether the stream traverses WAN or an encrypted mesh overlay.
+      video::recovery_idr_codec_e codec = video::recovery_idr_codec_e::h264;  ///< Active video codec family for recovery IDR policy.
+      int active_bitrate_kbps = 0;  ///< Current effective steady-state bitrate in kbps.
     } encoder_params;  ///< Current encoder dimensions, pixel format, rate-control, and reference-frame settings.
 
     std::string last_nvenc_error_string;  ///< Last NVENC error string.
@@ -356,6 +360,18 @@ namespace NVENC_NAMESPACE {
       NV_ENC_BUFFER_FORMAT buffer_format
     ) const;
 
+    /**
+     * @brief Restore steady-state NVENC rate-control parameters after a recovery IDR override.
+     *
+     * Retries with `enableMinQP = 1` and `minQP = {0, 0, 0}` if steady-state `enableMinQP` was `0`
+     * and the driver rejects clearing it with `NV_ENC_ERR_INVALID_PARAM` or
+     * `NV_ENC_ERR_UNSUPPORTED_PARAM`. Sets `encoder_state.recovery_rc_restore_pending` when
+     * restoration still fails so subsequent `encode_frame()` calls retry until it succeeds.
+     *
+     * @return `true` when steady-state rate control is restored, `false` if a retry remains pending.
+     */
+    bool restore_steady_rate_control();
+
     NV_ENC_OUTPUT_PTR output_bitstream = nullptr;
     NV_ENC_INITIALIZE_PARAMS active_init_params = {};  ///< Cached initialization parameters for in-place reconfiguration.
     NV_ENC_CONFIG active_enc_config = {};  ///< Cached encoder configuration for in-place reconfiguration.
@@ -364,6 +380,8 @@ namespace NVENC_NAMESPACE {
       uint64_t last_encoded_frame_index = 0;
       bool rfi_needs_confirmation = false;
       std::pair<uint64_t, uint64_t> last_rfi_range;
+      video::recovery_idr_guard_t recovery_idr_guard {};  ///< Tracks recent WAN/overlay recovery IDRs for storm escalation.
+      bool recovery_rc_restore_pending = false;  ///< True when restoring steady-state RC after a recovery IDR failed and must be retried.
       logging::min_max_avg_periodic_logger<double> frame_size_logger = {debug, "NvEnc: encoded frame sizes in kB", ""};
     } encoder_state;
   };

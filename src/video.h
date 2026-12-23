@@ -173,6 +173,7 @@ namespace video {
     std::string required_display_id {};  ///< An explicit capture target that must never fall back to another display.
     std::shared_ptr<manual_video_settings_t> manual_settings {};  ///< Optional client-controlled settings for this session.
     std::shared_ptr<stream::congestion_controller_t> congestion {};  ///< Optional per-session adaptive FEC and ABR controller.
+    bool is_wan_or_overlay = false;  ///< True when the session traverses WAN, an encrypted overlay, or an embedded mesh overlay proxy.
   };
 
   /** @brief Check whether the selected encoder can replace a live video stream. @return True if supported. */
@@ -648,6 +649,38 @@ namespace video {
      * @brief Mark the frame as a request for an IDR frame.
      */
     virtual void request_idr_frame() = 0;
+
+    /**
+     * @brief Mark the next frame as a mid-stream packet-loss recovery IDR frame.
+     *
+     * Encoders on WAN/overlay routes may apply recovery IDR burst-size caps and intra QP floors
+     * strictly to this frame before restoring normal steady-state encoding on subsequent P-frames.
+     * Requests arriving during the WAN anti-storm cooldown are coalesced and deferred rather than dropped.
+     *
+     * @return True when a recovery IDR was scheduled immediately; false when deferred for cooldown expiry.
+     */
+    virtual bool request_recovery_idr_frame() {
+      request_idr_frame();
+      return true;
+    }
+
+    /**
+     * @brief Promote a coalesced deferred recovery IDR once the WAN anti-storm cooldown expires.
+     *
+     * @return True when a deferred recovery IDR was promoted and scheduled for the next frame.
+     */
+    virtual bool promote_deferred_recovery_idr() {
+      return false;
+    }
+
+    /**
+     * @brief Report the remaining wait before a pending deferred recovery IDR becomes ready.
+     *
+     * @return Remaining cooldown duration if a deferred recovery IDR is pending, or `std::nullopt` otherwise.
+     */
+    virtual std::optional<std::chrono::milliseconds> deferred_recovery_idr_wait() const {
+      return std::nullopt;
+    }
 
     /**
      * @brief Mark the frame as a request for a normal inter frame.

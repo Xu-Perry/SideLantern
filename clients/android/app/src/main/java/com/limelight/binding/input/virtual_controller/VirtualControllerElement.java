@@ -9,6 +9,7 @@ import android.content.Context;
 import android.content.DialogInterface;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Typeface;
 import android.util.DisplayMetrics;
 import android.view.MotionEvent;
 import android.view.View;
@@ -39,16 +40,38 @@ public abstract class VirtualControllerElement extends View {
     /** Base element ID for custom macro buttons (isolated from native button clusters). */
     public static final int EID_MACRO_BASE = 1000;
 
+    // Shared translucent dark-glass palette (Apple / PlayStation / SideLantern aesthetic)
+    protected static final int COLOR_IDLE_FILL = 0x94101614;
+    protected static final int COLOR_IDLE_RIM = 0x88FFFFFF;
+    protected static final int COLOR_IDLE_HIGHLIGHT = 0x2AFFFFFF;
+    protected static final int COLOR_PRESSED_FILL = 0xB8206850;
+    protected static final int COLOR_PRESSED_RIM = 0xCC34D399;
+    protected static final int COLOR_PRESSED_HIGHLIGHT = 0x44A7F3D0;
+    protected static final int COLOR_LABEL_IDLE = 0xEBFFFFFF;
+    protected static final int COLOR_LABEL_PRESSED = 0xFFFFFFFF;
+    protected static final int COLOR_EMERALD_ACCENT_RGB = 0x34D399;
+
+    private static Typeface labelTypeface;
+
+    protected static Typeface getLabelTypeface() {
+        if (labelTypeface == null) {
+            labelTypeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD);
+        }
+        return labelTypeface;
+    }
+
     protected VirtualController virtualController;
     protected int elementId;
     private final String elementKey;
+    protected final float density;
 
     private float layoutScale = 1.0f;
     private Float customOpacity = null;
+    private float opacityFactor = 1.0f;
     private boolean layoutVisible = true;
     private boolean editorMode = false;
 
-    private final Paint paint = new Paint();
+    private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
 
     private int normalColor = 0xF0888888;
     protected int pressedColor = 0xF00000FF;
@@ -86,6 +109,10 @@ public abstract class VirtualControllerElement extends View {
         this.elementKey = elementKey != null
                 ? elementKey
                 : VirtualGamepadLayoutStore.keyForElementId(elementId);
+        DisplayMetrics metrics = (context != null && context.getResources() != null)
+                ? context.getResources().getDisplayMetrics()
+                : null;
+        this.density = (metrics != null && metrics.density > 0f) ? metrics.density : 1.0f;
     }
 
     public int getElementId() {
@@ -438,11 +465,63 @@ public abstract class VirtualControllerElement extends View {
 
 
     public void setOpacity(int opacity) {
-        int hexOpacity = opacity * 255 / 100;
+        int clamped = Math.max(0, Math.min(100, opacity));
+        this.opacityFactor = clamped / 100.0f;
+        int hexOpacity = clamped * 255 / 100;
         this.normalColor = (hexOpacity << 24) | (normalColor & 0x00FFFFFF);
         this.pressedColor = (hexOpacity << 24) | (pressedColor & 0x00FFFFFF);
 
         invalidate();
+    }
+
+    /**
+     * Scales an ARGB color's alpha channel proportionally by {@code opacityFactor} (0..1)
+     * without allocating any objects.
+     */
+    public static int scaleColorAlpha(int argb, float opacityFactor) {
+        float clampedFactor = Math.max(0f, Math.min(1f, opacityFactor));
+        int baseAlpha = (argb >>> 24) & 0xFF;
+        int scaledAlpha = Math.round(baseAlpha * clampedFactor);
+        if (scaledAlpha < 0) {
+            scaledAlpha = 0;
+        } else if (scaledAlpha > 255) {
+            scaledAlpha = 255;
+        }
+        return (scaledAlpha << 24) | (argb & 0x00FFFFFF);
+    }
+
+    protected final float getOpacityFactor() {
+        return opacityFactor;
+    }
+
+    protected final int applyOpacity(int argb) {
+        return scaleColorAlpha(argb, opacityFactor);
+    }
+
+    protected final int scaleAlpha(int baseAlpha) {
+        int scaled = Math.round(baseAlpha * opacityFactor);
+        if (scaled < 0) {
+            return 0;
+        }
+        return Math.min(255, scaled);
+    }
+
+    protected final float dp(float value) {
+        return value * density;
+    }
+
+    protected final float clampStroke(float targetPx, float minDimPx) {
+        float maxAllowed = Math.max(1f, minDimPx * 0.08f);
+        return Math.max(1f, Math.min(targetPx, maxAllowed));
+    }
+
+    protected final boolean isLegacyConfigMode() {
+        if (virtualController == null) {
+            return false;
+        }
+        VirtualController.ControllerMode mode = virtualController.getControllerMode();
+        return mode == VirtualController.ControllerMode.MoveButtons
+                || mode == VirtualController.ControllerMode.ResizeButtons;
     }
 
     protected final float getPercent(float value, float percent) {

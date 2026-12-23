@@ -1205,6 +1205,7 @@ namespace {
       uint64_t frame_index = 0;  ///< Frame index passed by encode_run.
       bool force_idr = false;  ///< Whether an IDR frame was requested.
       int image_tag = -1;  ///< Tag of the most recently converted image.
+      bool recovery_idr = false;  ///< Whether the requested IDR was a mid-stream packet-loss recovery IDR.
     };
 
     /**
@@ -1214,6 +1215,7 @@ namespace {
       bool dropped = false;  ///< Return a rate-controller dropped frame.
       bool fatal_error = false;  ///< Return an empty non-dropped frame (fatal error).
       bool request_shutdown_after = false;  ///< Raise shutdown_event after returning this frame.
+      std::function<void()> on_after_encode {};  ///< Optional callback triggered right after this frame encodes.
     };
 
     scripted_vt_encode_device_t(
@@ -1248,13 +1250,16 @@ namespace {
       return 0;
     }
 
-    platf::vt_encoded_frame encode_frame(uint64_t frame_index, bool force_idr) override {
-      calls_out.push_back({frame_index, force_idr, last_converted_tag});
+    platf::vt_encoded_frame encode_frame(uint64_t frame_index, bool force_idr, bool recovery_idr = false) override {
+      calls_out.push_back({frame_index, force_idr, last_converted_tag, recovery_idr});
       scripted_result_t action {};
       if (step < script.size()) {
         action = script[step++];
       } else {
         action.request_shutdown_after = true;
+      }
+      if (action.on_after_encode) {
+        action.on_after_encode();
       }
       if (action.request_shutdown_after && shutdown_event) {
         shutdown_event->raise(true);
@@ -1504,4 +1509,279 @@ TEST(VideoToolboxEncodeLoopTest, PreservesLastImageAcrossRestartsAvoidsBlackDumm
   EXPECT_EQ(last_image, nullptr);
   ASSERT_EQ(run3_calls.size(), 1u);
   EXPECT_EQ(run3_calls[0].image_tag, 0);
+}
+
+TEST(VideoToolboxEncodeLoopTest, DistinguishesStartupFromMidStreamRecoveryIdrAndClearsAfterEncode) {
+  drain_video_packets();
+  auto cleanup = util::fail_guard([] {
+    drain_video_packets();
+  });
+
+  auto mail = std::make_shared<safe::mail_raw_t>();
+  auto shutdown_event = mail->event<bool>(mail::shutdown);
+  auto idr_events = mail->event<bool>(mail::idr);
+  auto rfi_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
+  auto images = std::make_shared<video::img_event_t::element_type>();
+  auto disp = std::make_shared<vt_test_display_t>();
+  safe::signal_t reinit_event;
+
+  auto push_image = [&](int tag) {
+    auto img = std::make_shared<vt_test_img_t>();
+    img->width = 1920;
+    img->height = 1080;
+    img->tag = tag;
+    images->raise(img);
+  };
+
+  // Frame 1: startup IDR (recovery_idr=false)
+  // Frame 2: normal P-frame, then raises invalidate_ref_frames
+  // Frame 3 (attempt 0): dropped recovery IDR (force_idr=true, recovery_idr=true)
+  // Frame 3 (attempt 1): retried recovery IDR (force_idr=true, recovery_idr=true), then raises duplicate RFI immediately
+  // Frame 4: WAN anti-storm cooldown suppresses duplicate RFI -> normal P-frame (force_idr=false, recovery_idr=false)
+  std::vector<scripted_vt_encode_device_t::call_record_t> calls;
+  auto device = std::make_unique<scripted_vt_encode_device_t>(
+    std::vector<scripted_vt_encode_device_t::scripted_result_t> {
+      {.dropped = false, .fatal_error = false, .request_shutdown_after = false, .on_after_encode = [&] {
+         push_image(2);
+       }},
+      {.dropped = false, .fatal_error = false, .request_shutdown_after = false, .on_after_encode = [&] {
+         rfi_events->raise(std::make_pair<int64_t, int64_t>(1, 2));
+         push_image(3);
+       }},
+      {.dropped = true, .fatal_error = false, .request_shutdown_after = false, .on_after_encode = [&] {
+         push_image(4);
+       }},
+      {.dropped = false, .fatal_error = false, .request_shutdown_after = false, .on_after_encode = [&] {
+         // Immediate duplicate RFI inside 200 ms WAN cooldown must be suppressed.
+         rfi_events->raise(std::make_pair<int64_t, int64_t>(2, 3));
+         push_image(5);
+       }},
+      {.dropped = false, .fatal_error = false, .request_shutdown_after = true},
+    },
+    shutdown_event,
+    calls
+  );
+  idr_events->raise(true);
+  push_image(1);
+
+  video::config_t config {};
+  config.width = 1920;
+  config.height = 1080;
+  config.framerate = 60;
+  config.bitrate = 15000;
+  config.videoFormat = 1;
+  config.is_wan_or_overlay = true;
+
+  int frame_nr = 1;
+  std::shared_ptr<platf::img_t> last_image;
+  video::encoder_t encoder {};
+  encoder.name = "videotoolbox_test";
+  encoder.flags = 0;
+
+  video::test_support::run_encode_loop(
+    frame_nr,
+    mail,
+    images,
+    config,
+    disp,
+    std::move(device),
+    reinit_event,
+    encoder,
+    last_image
+  );
+
+  ASSERT_EQ(calls.size(), 5u);
+  // Frame 1: startup IDR is NOT a recovery IDR.
+  EXPECT_EQ(calls[0].frame_index, 1u);
+  EXPECT_TRUE(calls[0].force_idr);
+  EXPECT_FALSE(calls[0].recovery_idr);
+  // Frame 2: normal P-frame.
+  EXPECT_EQ(calls[1].frame_index, 2u);
+  EXPECT_FALSE(calls[1].force_idr);
+  EXPECT_FALSE(calls[1].recovery_idr);
+  // Frame 3 (dropped): mid-stream RFI triggers recovery IDR.
+  EXPECT_EQ(calls[2].frame_index, 3u);
+  EXPECT_TRUE(calls[2].force_idr);
+  EXPECT_TRUE(calls[2].recovery_idr);
+  // Frame 3 (retry): dropped recovery IDR preserves both force_idr and recovery_idr.
+  EXPECT_EQ(calls[3].frame_index, 3u);
+  EXPECT_TRUE(calls[3].force_idr);
+  EXPECT_TRUE(calls[3].recovery_idr);
+  // Frame 4: recovery flag cleared and immediate duplicate RFI suppressed by WAN cooldown.
+  EXPECT_EQ(calls[4].frame_index, 4u);
+  EXPECT_FALSE(calls[4].force_idr);
+  EXPECT_FALSE(calls[4].recovery_idr);
+}
+
+TEST(VideoToolboxEncodeLoopTest, MidStreamIdrEventMarksRecoveryWhileLanDoesNotThrottleBackToBackRfi) {
+  drain_video_packets();
+  auto cleanup = util::fail_guard([] {
+    drain_video_packets();
+  });
+
+  auto mail = std::make_shared<safe::mail_raw_t>();
+  auto shutdown_event = mail->event<bool>(mail::shutdown);
+  auto idr_events = mail->event<bool>(mail::idr);
+  auto rfi_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
+  auto images = std::make_shared<video::img_event_t::element_type>();
+  auto disp = std::make_shared<vt_test_display_t>();
+  safe::signal_t reinit_event;
+
+  auto push_image = [&](int tag) {
+    auto img = std::make_shared<vt_test_img_t>();
+    img->width = 1920;
+    img->height = 1080;
+    img->tag = tag;
+    images->raise(img);
+  };
+
+  std::vector<scripted_vt_encode_device_t::call_record_t> calls;
+  auto device = std::make_unique<scripted_vt_encode_device_t>(
+    std::vector<scripted_vt_encode_device_t::scripted_result_t> {
+      {.dropped = false, .fatal_error = false, .request_shutdown_after = false, .on_after_encode = [&] {
+         idr_events->raise(true);
+         push_image(2);
+       }},
+      {.dropped = false, .fatal_error = false, .request_shutdown_after = false, .on_after_encode = [&] {
+         rfi_events->raise(std::make_pair<int64_t, int64_t>(1, 2));
+         push_image(3);
+       }},
+      {.dropped = false, .fatal_error = false, .request_shutdown_after = true},
+    },
+    shutdown_event,
+    calls
+  );
+  idr_events->raise(true);
+  push_image(1);
+
+  video::config_t config {};
+  config.width = 1920;
+  config.height = 1080;
+  config.framerate = 60;
+  config.bitrate = 50000;
+  config.videoFormat = 1;
+  config.is_wan_or_overlay = false;  // LAN: never throttled
+
+  int frame_nr = 1;
+  std::shared_ptr<platf::img_t> last_image;
+  video::encoder_t encoder {};
+  encoder.name = "videotoolbox_test";
+  encoder.flags = 0;
+
+  video::test_support::run_encode_loop(
+    frame_nr,
+    mail,
+    images,
+    config,
+    disp,
+    std::move(device),
+    reinit_event,
+    encoder,
+    last_image
+  );
+
+  ASSERT_EQ(calls.size(), 3u);
+  EXPECT_TRUE(calls[0].force_idr);
+  EXPECT_FALSE(calls[0].recovery_idr);
+  EXPECT_TRUE(calls[1].force_idr);
+  EXPECT_TRUE(calls[1].recovery_idr);
+  EXPECT_TRUE(calls[2].force_idr);
+  EXPECT_TRUE(calls[2].recovery_idr);
+}
+
+TEST(VideoToolboxEncodeLoopTest, CoalescedDeferredRecoveryIdrFiresPromptlyOnStaticDesktopAfterCooldown) {
+  drain_video_packets();
+  const double saved_min_fps = config::video.minimum_fps_target;
+  auto cleanup = util::fail_guard([&] {
+    config::video.minimum_fps_target = saved_min_fps;
+    drain_video_packets();
+  });
+  // Long static-desktop idle wait (1000 ms) so the test proves images->pop() is bounded by the
+  // remaining 200 ms WAN recovery cooldown instead of stalling for a full static-desktop interval.
+  config::video.minimum_fps_target = 1.0;
+
+  auto mail = std::make_shared<safe::mail_raw_t>();
+  auto shutdown_event = mail->event<bool>(mail::shutdown);
+  auto idr_events = mail->event<bool>(mail::idr);
+  auto rfi_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
+  auto images = std::make_shared<video::img_event_t::element_type>();
+  auto disp = std::make_shared<vt_test_display_t>();
+  safe::signal_t reinit_event;
+
+  auto push_image = [&](int tag) {
+    auto img = std::make_shared<vt_test_img_t>();
+    img->width = 1920;
+    img->height = 1080;
+    img->tag = tag;
+    images->raise(img);
+  };
+
+  std::chrono::steady_clock::time_point first_recovery_time {};
+  std::chrono::steady_clock::time_point deferred_recovery_time {};
+  std::vector<scripted_vt_encode_device_t::call_record_t> calls;
+  auto device = std::make_unique<scripted_vt_encode_device_t>(
+    std::vector<scripted_vt_encode_device_t::scripted_result_t> {
+      // Frame 1: startup IDR -> raise mid-stream recovery IDR request + push image 2.
+      {.dropped = false, .fatal_error = false, .request_shutdown_after = false, .on_after_encode = [&] {
+         idr_events->raise(true);
+         push_image(2);
+       }},
+      // Frame 2: recovery IDR #1 -> immediately raise duplicate RFI + IDR inside 200 ms cooldown,
+      // and DO NOT push any more images (static desktop).
+      {.dropped = false, .fatal_error = false, .request_shutdown_after = false, .on_after_encode = [&] {
+         first_recovery_time = std::chrono::steady_clock::now();
+         rfi_events->raise(std::make_pair<int64_t, int64_t>(1, 2));
+         idr_events->raise(true);
+       }},
+      // Frame 3: coalesced deferred recovery IDR must wake automatically after ~200 ms cooldown!
+      {.dropped = false, .fatal_error = false, .request_shutdown_after = true, .on_after_encode = [&] {
+         deferred_recovery_time = std::chrono::steady_clock::now();
+         images->stop();
+       }},
+    },
+    shutdown_event,
+    calls
+  );
+  idr_events->raise(true);
+  push_image(1);
+
+  video::config_t config {};
+  config.width = 1920;
+  config.height = 1080;
+  config.framerate = 60;
+  config.bitrate = 15000;
+  config.videoFormat = 1;
+  config.is_wan_or_overlay = true;
+
+  int frame_nr = 1;
+  std::shared_ptr<platf::img_t> last_image;
+  video::encoder_t encoder {};
+  encoder.name = "videotoolbox_test";
+  encoder.flags = 0;
+
+  video::test_support::run_encode_loop(
+    frame_nr,
+    mail,
+    images,
+    config,
+    disp,
+    std::move(device),
+    reinit_event,
+    encoder,
+    last_image
+  );
+
+  ASSERT_EQ(calls.size(), 3u);
+  EXPECT_TRUE(calls[0].force_idr);
+  EXPECT_FALSE(calls[0].recovery_idr);
+  EXPECT_TRUE(calls[1].force_idr);
+  EXPECT_TRUE(calls[1].recovery_idr);
+  // Frame 3 is the coalesced deferred recovery IDR re-encoding the static desktop frame.
+  EXPECT_TRUE(calls[2].force_idr);
+  EXPECT_TRUE(calls[2].recovery_idr);
+  EXPECT_EQ(calls[2].image_tag, 2);
+
+  const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(deferred_recovery_time - first_recovery_time);
+  EXPECT_GE(elapsed.count(), 195);
+  EXPECT_LT(elapsed.count(), 700);  // Well below the 1000 ms static-desktop idle wait.
 }
