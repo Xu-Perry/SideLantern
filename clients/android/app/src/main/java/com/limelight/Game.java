@@ -79,6 +79,7 @@ import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.PictureInPictureParams;
 import android.app.Service;
+import android.content.ActivityNotFoundException;
 import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
@@ -94,6 +95,7 @@ import android.graphics.Rect;
 import android.hardware.input.InputManager;
 import android.media.AudioManager;
 import android.net.ConnectivityManager;
+import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
@@ -132,8 +134,13 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
@@ -280,6 +287,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     };
 
     private static final int REQUEST_RECORD_AUDIO_PERMISSION = 1001;
+    private static final int REQUEST_EXPORT_GAMEPAD_PRESET = 1002;
+    private static final int REQUEST_IMPORT_GAMEPAD_PRESET = 1003;
+    private String pendingExportGamepadPresetJson = null;
     private MicForwarder micForwarder;
     private MicStatusBadgeView micStatusBadge;
     private boolean isForegroundResumed = false;
@@ -1406,6 +1416,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             if (clipboardSyncManager != null) {
                 clipboardSyncManager.resume();
             }
+        }
+        if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
+            gamepadLayoutEditorOverlay.refreshPreviewAfterForegroundReturn();
         }
     }
 
@@ -4172,16 +4185,30 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         // Virtual gamepad layout editor overlay
         gamepadLayoutEditorOverlay = new VirtualControllerEditorOverlay(this);
-        gamepadLayoutEditorOverlay.setCallbacks(saved -> {
-            if (saved) {
-                prefConfig.oscOpacity = PreferenceConfiguration.readPreferences(Game.this).oscOpacity;
+        gamepadLayoutEditorOverlay.setCallbacks(new VirtualControllerEditorOverlay.Callbacks() {
+            @Override
+            public void onClosed(boolean saved) {
+                pendingExportGamepadPresetJson = null;
+                if (saved) {
+                    prefConfig.oscOpacity = PreferenceConfiguration.readPreferences(Game.this).oscOpacity;
+                }
+                refreshSidebarGamepadPresets();
+                if (settingsButton != null && !isHidingOverlays && !isTelevision) {
+                    settingsButton.setVisibility(View.VISIBLE);
+                }
+                bringSideLanternOverlaysToFront();
+                hideSystemUi(300);
             }
-            refreshSidebarGamepadPresets();
-            if (settingsButton != null && !isHidingOverlays && !isTelevision) {
-                settingsButton.setVisibility(View.VISIBLE);
+
+            @Override
+            public void onRequestExportPreset(String suggestedFilename, String presetJson) {
+                launchExportGamepadPreset(suggestedFilename, presetJson);
             }
-            bringSideLanternOverlaysToFront();
-            hideSystemUi(300);
+
+            @Override
+            public void onRequestImportPreset() {
+                launchImportGamepadPreset();
+            }
         });
         rootOverlayContainer.addView(gamepadLayoutEditorOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -5335,6 +5362,107 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     && grantResults.length > 0
                     && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             micForwarder.onPermissionResult(granted);
+        }
+    }
+
+    private void launchExportGamepadPreset(String suggestedFilename, String presetJson) {
+        if (presetJson == null) {
+            Toast.makeText(this, R.string.sl_osc_preset_export_failed, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        pendingExportGamepadPresetJson = presetJson;
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/octet-stream");
+        intent.putExtra(Intent.EXTRA_TITLE, suggestedFilename != null ? suggestedFilename : "SideLantern.slgamepad");
+        try {
+            startActivityForResult(intent, REQUEST_EXPORT_GAMEPAD_PRESET);
+        } catch (ActivityNotFoundException e) {
+            pendingExportGamepadPresetJson = null;
+            Toast.makeText(this, R.string.sl_osc_preset_export_failed, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void launchImportGamepadPreset() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        try {
+            startActivityForResult(intent, REQUEST_IMPORT_GAMEPAD_PRESET);
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, R.string.sl_osc_preset_import_error_read, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQUEST_EXPORT_GAMEPAD_PRESET) {
+            String json = pendingExportGamepadPresetJson;
+            pendingExportGamepadPresetJson = null;
+            if (resultCode == RESULT_OK && data != null && data.getData() != null && json != null) {
+                writeGamepadPresetToUri(data.getData(), json);
+            }
+        } else if (requestCode == REQUEST_IMPORT_GAMEPAD_PRESET) {
+            if (resultCode == RESULT_OK && data != null && data.getData() != null) {
+                importGamepadPresetFromUri(data.getData());
+            }
+        }
+    }
+
+    private void writeGamepadPresetToUri(Uri uri, String json) {
+        OutputStream out = null;
+        try {
+            try {
+                out = getContentResolver().openOutputStream(uri, "wt");
+            } catch (IllegalArgumentException ignored) {
+                out = getContentResolver().openOutputStream(uri);
+            }
+            if (out == null) {
+                Toast.makeText(this, R.string.sl_osc_preset_export_failed, Toast.LENGTH_SHORT).show();
+                return;
+            }
+            out.write(json.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            Toast.makeText(this, R.string.sl_osc_preset_export_success, Toast.LENGTH_SHORT).show();
+        } catch (IOException | SecurityException e) {
+            LimeLog.warning("Failed to export gamepad preset: " + e.getMessage());
+            Toast.makeText(this, R.string.sl_osc_preset_export_failed, Toast.LENGTH_SHORT).show();
+        } finally {
+            if (out != null) {
+                try {
+                    out.close();
+                } catch (IOException ignored) {}
+            }
+        }
+    }
+
+    private void importGamepadPresetFromUri(Uri uri) {
+        if (gamepadLayoutEditorOverlay == null || !gamepadLayoutEditorOverlay.isOpen()) {
+            return;
+        }
+        try (InputStream in = getContentResolver().openInputStream(uri)) {
+            if (in == null) {
+                Toast.makeText(this, R.string.sl_osc_preset_import_error_read, Toast.LENGTH_LONG).show();
+                return;
+            }
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            byte[] chunk = new byte[8192];
+            int total = 0;
+            int read;
+            while ((read = in.read(chunk)) != -1) {
+                total += read;
+                if (total > VirtualGamepadLayoutDocument.MAX_PRESET_FILE_BYTES) {
+                    Toast.makeText(this, R.string.sl_osc_preset_import_error_too_large, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                buffer.write(chunk, 0, read);
+            }
+            String json = new String(buffer.toByteArray(), StandardCharsets.UTF_8);
+            gamepadLayoutEditorOverlay.importPresetJson(json);
+        } catch (IOException | SecurityException e) {
+            LimeLog.warning("Failed to import gamepad preset: " + e.getMessage());
+            Toast.makeText(this, R.string.sl_osc_preset_import_error_read, Toast.LENGTH_LONG).show();
         }
     }
 

@@ -4,12 +4,16 @@ import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Date;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.TimeZone;
 import java.util.UUID;
 
 /**
@@ -20,6 +24,37 @@ public final class VirtualGamepadLayoutDocument {
     public static final int SCHEMA_VERSION = 1;
     public static final int MAX_CUSTOM_PRESETS = 12;
     public static final int MAX_CUSTOM_PRESET_NAME_LENGTH = 24;
+
+    public static final String PRESET_FILE_FORMAT = "sidelantern-gamepad-preset";
+    public static final int PRESET_FILE_VERSION = 1;
+    public static final int MAX_PRESET_FILE_BYTES = 256 * 1024;
+
+    public static final class PresetImportException extends Exception {
+        public enum ErrorCode {
+            FILE_TOO_LARGE,
+            INVALID_JSON,
+            INVALID_FORMAT,
+            UNSUPPORTED_VERSION,
+            MISSING_PROFILES
+        }
+
+        public final ErrorCode errorCode;
+
+        public PresetImportException(ErrorCode errorCode, String message) {
+            super(message);
+            this.errorCode = errorCode;
+        }
+    }
+
+    public static final class ImportResult {
+        public final CustomPreset preset;
+        public final boolean savedToList;
+
+        public ImportResult(CustomPreset preset, boolean savedToList) {
+            this.preset = preset;
+            this.savedToList = savedToList;
+        }
+    }
 
     public static final class CustomPreset {
         public final String id;
@@ -367,6 +402,196 @@ public final class VirtualGamepadLayoutDocument {
                     parsedGlobalOpacity, parsedLandscape, parsedPortrait, parsedPresets, parsedActiveId);
         } catch (JSONException e) {
             return fallback;
+        }
+    }
+
+    // ---- Cross-platform .slgamepad preset file export / import ----
+
+    private static String truncateCodePoints(String str, int maxCodePoints) {
+        if (str == null || str.isEmpty() || maxCodePoints <= 0) {
+            return "";
+        }
+        int cpCount = str.codePointCount(0, str.length());
+        if (cpCount <= maxCodePoints) {
+            return str;
+        }
+        return str.substring(0, str.offsetByCodePoints(0, maxCodePoints));
+    }
+
+    public static String deduplicatePresetName(String baseName, List<CustomPreset> existingPresets) {
+        String sanitized = sanitizeCustomPresetName(baseName, true);
+        Set<String> existingNames = new HashSet<>();
+        if (existingPresets != null) {
+            for (int i = 0; i < existingPresets.size(); i++) {
+                CustomPreset p = existingPresets.get(i);
+                if (p != null && p.name != null) {
+                    existingNames.add(p.name);
+                }
+            }
+        }
+        if (!existingNames.contains(sanitized)) {
+            return sanitized;
+        }
+        for (int n = 2; n < 10000; n++) {
+            String suffix = " (" + n + ")";
+            int suffixLen = suffix.codePointCount(0, suffix.length());
+            int maxBaseLen = Math.max(1, MAX_CUSTOM_PRESET_NAME_LENGTH - suffixLen);
+            String prefix = truncateCodePoints(sanitized, maxBaseLen).trim();
+            if (prefix.isEmpty()) {
+                prefix = "Preset";
+            }
+            String candidate = prefix + suffix;
+            if (!existingNames.contains(candidate)) {
+                return candidate;
+            }
+        }
+        return sanitized;
+    }
+
+    public static String sanitizePresetFilename(String name) {
+        String safeName = sanitizeCustomPresetName(name, true);
+        StringBuilder sb = new StringBuilder(safeName.length());
+        for (int i = 0; i < safeName.length(); i++) {
+            char ch = safeName.charAt(i);
+            if (ch < 0x20 || ch == '/' || ch == '\\' || ch == ':' || ch == '*'
+                    || ch == '?' || ch == '"' || ch == '<' || ch == '>' || ch == '|') {
+                sb.append('_');
+            } else {
+                sb.append(ch);
+            }
+        }
+        String cleaned = sb.toString().trim();
+        while (cleaned.startsWith(".")) {
+            cleaned = cleaned.substring(1).trim();
+        }
+        while (cleaned.endsWith(".")) {
+            cleaned = cleaned.substring(0, cleaned.length() - 1).trim();
+        }
+        if (cleaned.isEmpty()) {
+            cleaned = "SideLantern-Preset";
+        }
+        return cleaned + ".slgamepad";
+    }
+
+    public static String exportPresetToJson(
+            String name,
+            VirtualGamepadLayoutProfile landscape,
+            VirtualGamepadLayoutProfile portrait) throws JSONException {
+        String safeName = sanitizeCustomPresetName(name, true);
+        VirtualGamepadLayoutProfile land = landscape != null
+                ? landscape
+                : VirtualGamepadLayoutStore.createPresetProfile(VirtualGamepadLayoutStore.PRESET_DEFAULT, false, false);
+        VirtualGamepadLayoutProfile port = portrait != null
+                ? portrait
+                : VirtualGamepadLayoutStore.createPresetProfile(VirtualGamepadLayoutStore.PRESET_DEFAULT, true, false);
+
+        SimpleDateFormat iso = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
+        iso.setTimeZone(TimeZone.getTimeZone("UTC"));
+
+        JSONObject root = new JSONObject();
+        root.put("format", PRESET_FILE_FORMAT);
+        root.put("version", PRESET_FILE_VERSION);
+        root.put("name", safeName);
+        root.put("exportedAt", iso.format(new Date()));
+        root.put("landscape", land.toJson());
+        root.put("portrait", port.toJson());
+        return root.toString(2);
+    }
+
+    public static CustomPreset importPresetFromJson(String jsonString) throws PresetImportException {
+        if (jsonString == null) {
+            throw new PresetImportException(
+                    PresetImportException.ErrorCode.INVALID_JSON,
+                    "Preset file is empty.");
+        }
+        byte[] utf8Bytes = jsonString.getBytes(StandardCharsets.UTF_8);
+        if (utf8Bytes.length > MAX_PRESET_FILE_BYTES) {
+            throw new PresetImportException(
+                    PresetImportException.ErrorCode.FILE_TOO_LARGE,
+                    "Preset file exceeds the 256 KiB size limit.");
+        }
+        if (jsonString.trim().isEmpty()) {
+            throw new PresetImportException(
+                    PresetImportException.ErrorCode.INVALID_JSON,
+                    "Preset file is empty.");
+        }
+
+        final JSONObject root;
+        try {
+            root = new JSONObject(jsonString);
+        } catch (JSONException e) {
+            throw new PresetImportException(
+                    PresetImportException.ErrorCode.INVALID_JSON,
+                    "Preset file is not valid JSON.");
+        }
+
+        Object rawFormat = root.opt("format");
+        if (!(rawFormat instanceof String) || !PRESET_FILE_FORMAT.equals(rawFormat)) {
+            throw new PresetImportException(
+                    PresetImportException.ErrorCode.INVALID_FORMAT,
+                    "Unsupported file format. Expected sidelantern-gamepad-preset.");
+        }
+
+        Object rawVersion = root.opt("version");
+        boolean validVersion = false;
+        if (rawVersion instanceof Number) {
+            double v = ((Number) rawVersion).doubleValue();
+            if (!Double.isNaN(v) && !Double.isInfinite(v) && Math.floor(v) == v
+                    && v >= 1.0d && v <= (double) PRESET_FILE_VERSION) {
+                validVersion = true;
+            }
+        }
+        if (!validVersion) {
+            throw new PresetImportException(
+                    PresetImportException.ErrorCode.UNSUPPORTED_VERSION,
+                    "Unsupported preset file version.");
+        }
+
+        JSONObject landscapeObj = root.optJSONObject("landscape");
+        JSONObject portraitObj = root.optJSONObject("portrait");
+        if (landscapeObj == null && portraitObj == null) {
+            throw new PresetImportException(
+                    PresetImportException.ErrorCode.MISSING_PROFILES,
+                    "Preset file does not contain landscape or portrait layout profiles.");
+        }
+
+        VirtualGamepadLayoutProfile fallbackLand = VirtualGamepadLayoutStore.createPresetProfile(
+                VirtualGamepadLayoutStore.PRESET_DEFAULT, false, false);
+        VirtualGamepadLayoutProfile fallbackPort = VirtualGamepadLayoutStore.createPresetProfile(
+                VirtualGamepadLayoutStore.PRESET_DEFAULT, true, false);
+        VirtualGamepadLayoutProfile parsedLand = landscapeObj != null
+                ? VirtualGamepadLayoutProfile.fromJson(landscapeObj, fallbackLand)
+                : fallbackLand;
+        VirtualGamepadLayoutProfile parsedPort = portraitObj != null
+                ? VirtualGamepadLayoutProfile.fromJson(portraitObj, fallbackPort)
+                : fallbackPort;
+
+        String rawName = (!root.isNull("name") && root.opt("name") instanceof String)
+                ? (String) root.opt("name")
+                : "Preset";
+        return new CustomPreset(generateCustomPresetId(), rawName, parsedLand, parsedPort);
+    }
+
+    public ImportResult importCustomPreset(CustomPreset imported) {
+        if (imported == null) {
+            return null;
+        }
+        this.landscape = imported.landscape.copy();
+        this.portrait = imported.portrait.copy();
+
+        String uniqueName = deduplicatePresetName(imported.name, customPresets);
+        String freshId = generateCustomPresetId();
+        while (getCustomPresetById(freshId) != null) {
+            freshId = generateCustomPresetId();
+        }
+        CustomPreset copy = new CustomPreset(freshId, uniqueName, this.landscape.copy(), this.portrait.copy());
+        if (customPresets.size() < MAX_CUSTOM_PRESETS) {
+            customPresets.add(copy);
+            activeCustomPresetId = copy.id;
+            return new ImportResult(copy, true);
+        } else {
+            activeCustomPresetId = null;
+            return new ImportResult(copy, false);
         }
     }
 }

@@ -33,9 +33,21 @@ extern const NSInteger kVirtualGamepadMinStepDelayMs;
 extern const NSInteger kVirtualGamepadMaxStepDelayMs;
 extern const NSInteger kVirtualGamepadDefaultStepDelayMs;
 
-// Custom named preset constraints
+// Custom named preset constraints & .slgamepad file envelope
 extern const NSUInteger kVirtualGamepadMaxCustomPresets;
 extern const NSUInteger kVirtualGamepadMaxCustomPresetNameLength;
+extern NSString *const kVirtualGamepadPresetFileFormat;
+extern const NSInteger kVirtualGamepadPresetFileVersion;
+extern const NSUInteger kVirtualGamepadPresetFileMaxBytes;
+extern NSErrorDomain const VirtualGamepadPresetErrorDomain;
+
+typedef NS_ERROR_ENUM(VirtualGamepadPresetErrorDomain, VirtualGamepadPresetErrorCode) {
+    VirtualGamepadPresetErrorFileTooLarge = 1,
+    VirtualGamepadPresetErrorInvalidJSON = 2,
+    VirtualGamepadPresetErrorInvalidFormat = 3,
+    VirtualGamepadPresetErrorUnsupportedVersion = 4,
+    VirtualGamepadPresetErrorMissingProfiles = 5,
+};
 
 // Canonical cross-platform v1 element keys
 extern NSString *const kVirtualGamepadElementDpad;
@@ -209,6 +221,14 @@ typedef NS_ENUM(NSInteger, VirtualGamepadMacroMode) {
                           fallbackLandscape:(VirtualGamepadProfile *)fallbackLandscape
                            fallbackPortrait:(VirtualGamepadProfile *)fallbackPortrait;
 
+// Cross-platform .slgamepad preset file export / import (pure Foundation, zero UIKit dependency)
++ (nullable NSData *)exportDataFromPresetName:(NSString *)name
+                                    landscape:(VirtualGamepadProfile *)landscape
+                                     portrait:(VirtualGamepadProfile *)portrait;
++ (nullable instancetype)importFromJSONData:(nullable NSData *)data
+                                      error:(NSError * _Nullable * _Nullable)error;
++ (NSString *)sanitizedFilenameForPresetName:(NSString *)name;
+
 @end
 
 @interface VirtualGamepadLayout : NSObject <NSCopying>
@@ -247,6 +267,9 @@ typedef NS_ENUM(NSInteger, VirtualGamepadMacroMode) {
 - (BOOL)updateActiveCustomPreset;
 - (BOOL)applyCustomPresetWithId:(NSString *)presetId;
 - (BOOL)deleteCustomPresetWithId:(NSString *)presetId;
+- (NSString *)deduplicatedCustomPresetNameForBaseName:(NSString *)baseName;
+- (nullable VirtualGamepadCustomPreset *)importCustomPreset:(VirtualGamepadCustomPreset *)preset
+                                                savedToList:(nullable BOOL *)savedToListOut;
 
 // Safe-area geometry helpers shared by runtime rendering and the layout editor
 + (CGSize)baseSizeForElementKey:(NSString *)key inSafeBounds:(CGRect)safeBounds;

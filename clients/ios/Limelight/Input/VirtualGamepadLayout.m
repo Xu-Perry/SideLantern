@@ -13,7 +13,7 @@ const NSInteger kVirtualGamepadLayoutSchemaVersion = 1;
 const CGFloat kVirtualGamepadMinScale = 0.6;
 const CGFloat kVirtualGamepadMaxScale = 1.8;
 const CGFloat kVirtualGamepadDefaultScale = 1.0;
-const CGFloat kVirtualGamepadMinOpacity = 0.15;
+const CGFloat kVirtualGamepadMinOpacity = 0.05;
 const CGFloat kVirtualGamepadMaxOpacity = 1.0;
 const CGFloat kVirtualGamepadDefaultOpacity = 0.85;
 
@@ -32,6 +32,10 @@ const NSInteger kVirtualGamepadDefaultStepDelayMs = 100;
 
 const NSUInteger kVirtualGamepadMaxCustomPresets = 12;
 const NSUInteger kVirtualGamepadMaxCustomPresetNameLength = 24;
+NSString *const kVirtualGamepadPresetFileFormat = @"sidelantern-gamepad-preset";
+const NSInteger kVirtualGamepadPresetFileVersion = 1;
+const NSUInteger kVirtualGamepadPresetFileMaxBytes = 256 * 1024;
+NSErrorDomain const VirtualGamepadPresetErrorDomain = @"SideLantern.VirtualGamepadPresetErrorDomain";
 
 NSString *const kVirtualGamepadElementDpad = @"dpad";
 NSString *const kVirtualGamepadElementA = @"a";
@@ -150,6 +154,28 @@ static NSString *SanitizeMacroLabel(NSString * _Nullable raw) {
     return finalLabel.length > 0 ? finalLabel : @"Macro";
 }
 
+static NSString *TruncateComposedCharacters(NSString *str, NSUInteger maxChars) {
+    if (str.length == 0 || maxChars == 0) {
+        return @"";
+    }
+    NSMutableString *result = [NSMutableString string];
+    __block NSUInteger count = 0;
+    [str enumerateSubstringsInRange:NSMakeRange(0, str.length)
+                            options:NSStringEnumerationByComposedCharacterSequences
+                         usingBlock:^(NSString * _Nullable substring, NSRange substringRange, NSRange enclosingRange, BOOL * _Nonnull stop) {
+        (void)substringRange;
+        (void)enclosingRange;
+        if (substring != nil) {
+            [result appendString:substring];
+            count++;
+            if (count >= maxChars) {
+                *stop = YES;
+            }
+        }
+    }];
+    return [result copy];
+}
+
 static NSString * _Nullable SanitizeCustomPresetName(NSString * _Nullable raw, BOOL allowFallback) {
     if (![raw isKindOfClass:NSString.class]) {
         return allowFallback ? @"Preset" : nil;
@@ -158,26 +184,18 @@ static NSString * _Nullable SanitizeCustomPresetName(NSString * _Nullable raw, B
     if (trimmed.length == 0) {
         return allowFallback ? @"Preset" : nil;
     }
-    NSMutableString *result = [NSMutableString string];
-    __block NSUInteger count = 0;
-    [trimmed enumerateSubstringsInRange:NSMakeRange(0, trimmed.length)
-                                options:NSStringEnumerationByComposedCharacterSequences
-                             usingBlock:^(NSString * _Nullable substring, NSRange substringRange, NSRange enclosingRange, BOOL * _Nonnull stop) {
-        (void)substringRange;
-        (void)enclosingRange;
-        if (substring != nil) {
-            [result appendString:substring];
-            count++;
-            if (count >= kVirtualGamepadMaxCustomPresetNameLength) {
-                *stop = YES;
-            }
-        }
-    }];
-    NSString *finalName = [result stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    NSString *clamped = TruncateComposedCharacters(trimmed, kVirtualGamepadMaxCustomPresetNameLength);
+    NSString *finalName = [clamped stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (finalName.length == 0) {
         return allowFallback ? @"Preset" : nil;
     }
     return finalName;
+}
+
+static NSError *MakePresetImportError(VirtualGamepadPresetErrorCode code, NSString *description) {
+    return [NSError errorWithDomain:VirtualGamepadPresetErrorDomain
+                               code:code
+                           userInfo:@{NSLocalizedDescriptionKey: description ?: @"Invalid preset file."}];
 }
 
 static NSString *GenerateCustomPresetId(void) {
@@ -1001,6 +1019,138 @@ static long Quantize3(CGFloat v) {
                                                 portraitProfile:portrait];
 }
 
++ (nullable NSData *)exportDataFromPresetName:(NSString *)name
+                                    landscape:(VirtualGamepadProfile *)landscape
+                                     portrait:(VirtualGamepadProfile *)portrait {
+    NSString *safeName = SanitizeCustomPresetName(name, YES);
+    VirtualGamepadProfile *land = landscape != nil
+        ? landscape
+        : [VirtualGamepadLayout presetProfile:VirtualGamepadPresetDefault forOrientation:VirtualGamepadOrientationLandscape];
+    VirtualGamepadProfile *port = portrait != nil
+        ? portrait
+        : [VirtualGamepadLayout presetProfile:VirtualGamepadPresetDefault forOrientation:VirtualGamepadOrientationPortrait];
+
+    NSISO8601DateFormatter *formatter = [[NSISO8601DateFormatter alloc] init];
+    formatter.timeZone = [NSTimeZone timeZoneWithAbbreviation:@"UTC"];
+    formatter.formatOptions = NSISO8601DateFormatWithInternetDateTime;
+    NSString *exportedAt = [formatter stringFromDate:[NSDate date]] ?: @"1970-01-01T00:00:00Z";
+
+    NSDictionary<NSString *, id> *envelope = @{
+        @"format": kVirtualGamepadPresetFileFormat,
+        @"version": @(kVirtualGamepadPresetFileVersion),
+        @"name": safeName,
+        @"exportedAt": exportedAt,
+        @"landscape": [land toJSONDictionary],
+        @"portrait": [port toJSONDictionary],
+    };
+
+    NSError *jsonError = nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:envelope
+                                                   options:(NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys)
+                                                     error:&jsonError];
+    if (jsonError != nil || data == nil || data.length > kVirtualGamepadPresetFileMaxBytes) {
+        return nil;
+    }
+    return data;
+}
+
++ (nullable instancetype)importFromJSONData:(nullable NSData *)data
+                                      error:(NSError * _Nullable * _Nullable)error {
+    if (data == nil || data.length == 0) {
+        if (error != NULL) {
+            *error = MakePresetImportError(VirtualGamepadPresetErrorInvalidJSON, @"Preset file is empty or unreadable.");
+        }
+        return nil;
+    }
+    if (data.length > kVirtualGamepadPresetFileMaxBytes) {
+        if (error != NULL) {
+            *error = MakePresetImportError(VirtualGamepadPresetErrorFileTooLarge, @"Preset file exceeds the 256 KiB size limit.");
+        }
+        return nil;
+    }
+
+    NSError *jsonError = nil;
+    id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:&jsonError];
+    if (jsonError != nil || ![parsed isKindOfClass:NSDictionary.class]) {
+        if (error != NULL) {
+            *error = MakePresetImportError(VirtualGamepadPresetErrorInvalidJSON, @"Preset file is not valid JSON.");
+        }
+        return nil;
+    }
+    NSDictionary *dict = (NSDictionary *)parsed;
+
+    id rawFormat = dict[@"format"];
+    if (![rawFormat isKindOfClass:NSString.class] ||
+        ![(NSString *)rawFormat isEqualToString:kVirtualGamepadPresetFileFormat]) {
+        if (error != NULL) {
+            *error = MakePresetImportError(VirtualGamepadPresetErrorInvalidFormat, @"Unsupported file format. Expected a SideLantern .slgamepad preset.");
+        }
+        return nil;
+    }
+
+    id rawVersion = dict[@"version"];
+    BOOL validVersion = NO;
+    if ([rawVersion isKindOfClass:NSNumber.class] &&
+        CFGetTypeID((__bridge CFTypeRef)rawVersion) != CFBooleanGetTypeID()) {
+        double v = [(NSNumber *)rawVersion doubleValue];
+        if (isfinite(v) && floor(v) == v && v >= 1.0 && v <= (double)kVirtualGamepadPresetFileVersion) {
+            validVersion = YES;
+        }
+    }
+    if (!validVersion) {
+        if (error != NULL) {
+            *error = MakePresetImportError(VirtualGamepadPresetErrorUnsupportedVersion, @"Unsupported preset file version.");
+        }
+        return nil;
+    }
+
+    NSDictionary *landscapeDict = [dict[@"landscape"] isKindOfClass:NSDictionary.class] ? dict[@"landscape"] : nil;
+    NSDictionary *portraitDict = [dict[@"portrait"] isKindOfClass:NSDictionary.class] ? dict[@"portrait"] : nil;
+    if (landscapeDict == nil && portraitDict == nil) {
+        if (error != NULL) {
+            *error = MakePresetImportError(VirtualGamepadPresetErrorMissingProfiles, @"Preset file does not contain a landscape or portrait layout.");
+        }
+        return nil;
+    }
+
+    VirtualGamepadProfile *fallbackLand = [VirtualGamepadLayout presetProfile:VirtualGamepadPresetDefault
+                                                               forOrientation:VirtualGamepadOrientationLandscape];
+    VirtualGamepadProfile *fallbackPort = [VirtualGamepadLayout presetProfile:VirtualGamepadPresetDefault
+                                                               forOrientation:VirtualGamepadOrientationPortrait];
+    VirtualGamepadProfile *landscape = landscapeDict != nil
+        ? [VirtualGamepadProfile fromJSONDictionary:landscapeDict fallback:fallbackLand]
+        : fallbackLand;
+    VirtualGamepadProfile *portrait = portraitDict != nil
+        ? [VirtualGamepadProfile fromJSONDictionary:portraitDict fallback:fallbackPort]
+        : fallbackPort;
+
+    NSString *rawName = [dict[@"name"] isKindOfClass:NSString.class] ? dict[@"name"] : @"Preset";
+    return [[VirtualGamepadCustomPreset alloc] initWithPresetId:nil
+                                                           name:rawName
+                                               landscapeProfile:landscape
+                                                portraitProfile:portrait];
+}
+
++ (NSString *)sanitizedFilenameForPresetName:(NSString *)name {
+    NSString *safeName = SanitizeCustomPresetName(name, YES);
+    NSCharacterSet *illegal = [NSCharacterSet characterSetWithCharactersInString:@"/\\:*?\"<>|\r\n\t"];
+    NSMutableString *cleaned = [NSMutableString stringWithCapacity:safeName.length];
+    for (NSUInteger i = 0; i < safeName.length; i++) {
+        unichar ch = [safeName characterAtIndex:i];
+        if ([illegal characterIsMember:ch] || ch < 0x20) {
+            [cleaned appendString:@"_"];
+        } else {
+            [cleaned appendFormat:@"%C", ch];
+        }
+    }
+    NSCharacterSet *trimSet = [NSCharacterSet characterSetWithCharactersInString:@" ."];
+    NSString *trimmed = [cleaned stringByTrimmingCharactersInSet:trimSet];
+    if (trimmed.length == 0) {
+        trimmed = @"SideLantern-Preset";
+    }
+    return [trimmed stringByAppendingString:@".slgamepad"];
+}
+
 @end
 
 #pragma mark - VirtualGamepadLayout
@@ -1506,6 +1656,71 @@ static long Quantize3(CGFloat v) {
         }
     }
     return NO;
+}
+
+- (NSString *)deduplicatedCustomPresetNameForBaseName:(NSString *)baseName {
+    NSString *sanitized = SanitizeCustomPresetName(baseName, YES);
+    NSMutableSet<NSString *> *existingNames = [NSMutableSet setWithCapacity:_customPresets.count];
+    for (VirtualGamepadCustomPreset *existing in _customPresets) {
+        [existingNames addObject:existing.name];
+    }
+    if (![existingNames containsObject:sanitized]) {
+        return sanitized;
+    }
+    for (NSUInteger n = 2; n < 10000; n++) {
+        NSString *suffix = [NSString stringWithFormat:@" (%lu)", (unsigned long)n];
+        NSUInteger suffixLen = ComposedCharacterCount(suffix);
+        NSUInteger maxBaseLen = (kVirtualGamepadMaxCustomPresetNameLength > suffixLen)
+            ? (kVirtualGamepadMaxCustomPresetNameLength - suffixLen)
+            : 1;
+        NSString *prefix = [TruncateComposedCharacters(sanitized, maxBaseLen)
+                            stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (prefix.length == 0) {
+            prefix = @"Preset";
+        }
+        NSString *candidate = [prefix stringByAppendingString:suffix];
+        if (![existingNames containsObject:candidate]) {
+            return candidate;
+        }
+    }
+    return sanitized;
+}
+
+- (nullable VirtualGamepadCustomPreset *)importCustomPreset:(VirtualGamepadCustomPreset *)preset
+                                                savedToList:(nullable BOOL *)savedToListOut {
+    if (preset == nil) {
+        if (savedToListOut != NULL) {
+            *savedToListOut = NO;
+        }
+        return nil;
+    }
+
+    // Always load imported landscape & portrait profiles directly into the active draft
+    _landscapeProfile = [preset.landscapeProfile copy];
+    _portraitProfile = [preset.portraitProfile copy];
+
+    NSString *uniqueName = [self deduplicatedCustomPresetNameForBaseName:preset.name];
+    NSString *freshId = GenerateCustomPresetId();
+    while ([self customPresetWithId:freshId] != nil) {
+        freshId = GenerateCustomPresetId();
+    }
+    VirtualGamepadCustomPreset *importedCopy = [[VirtualGamepadCustomPreset alloc] initWithPresetId:freshId
+                                                                                               name:uniqueName
+                                                                                   landscapeProfile:_landscapeProfile
+                                                                                    portraitProfile:_portraitProfile];
+    if (_customPresets.count < kVirtualGamepadMaxCustomPresets) {
+        [_customPresets addObject:importedCopy];
+        _activeCustomPresetId = [importedCopy.presetId copy];
+        if (savedToListOut != NULL) {
+            *savedToListOut = YES;
+        }
+    } else {
+        _activeCustomPresetId = nil;
+        if (savedToListOut != NULL) {
+            *savedToListOut = NO;
+        }
+    }
+    return importedCopy;
 }
 
 - (id)copyWithZone:(nullable NSZone *)zone {

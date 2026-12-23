@@ -34,6 +34,8 @@ import com.limelight.binding.input.virtual_controller.VirtualGamepadLayoutStore;
 import com.limelight.binding.input.virtual_controller.VirtualGamepadMacroButton;
 import com.limelight.preferences.PreferenceConfiguration;
 
+import org.json.JSONException;
+
 import java.util.List;
 import java.util.Locale;
 
@@ -42,17 +44,21 @@ import java.util.Locale;
  * - Suspends stream touch & zoom while open
  * - Renders alignment grid, safe-area frame, and live selection/drag crosshairs
  * - Supports drag-to-reposition (safe-area clamped), tap-to-select, per-element scale (0.6x-1.8x),
- *   global/selected opacity (15%-100%) with inherit reset, hide/restore chips, presets,
- *   auto-switching Landscape/Portrait profile indicator, collapse/expand & top/bottom dock toggles,
- *   Reset, Cancel, and Save.
+ *   global/selected opacity (5%-100%) with auto-focus & inherit reset, hide/restore chips, presets,
+ *   cross-platform .slgamepad export/import, auto-switching Landscape/Portrait profile indicator,
+ *   collapse/expand & top/bottom dock toggles, Reset, Cancel, and Save.
  */
 public class VirtualControllerEditorOverlay extends FrameLayout {
     public interface Callbacks {
         void onClosed(boolean saved);
+
+        default void onRequestExportPreset(String suggestedFilename, String presetJson) {}
+
+        default void onRequestImportPreset() {}
     }
 
     private static final int SCALE_STEPS = 24; // 0.60 .. 1.80 in 0.05 increments
-    private static final int OPACITY_MIN_PERCENT = 15;
+    private static final int OPACITY_MIN_PERCENT = 5;
     private static final int OPACITY_MAX_PERCENT = 100;
 
     private Callbacks callbacks;
@@ -788,14 +794,48 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
             manageLp.leftMargin = dp(6);
             presetRow.addView(manageChip, manageLp);
             itemCount++;
-
-            View sep = new View(ctx);
-            sep.setBackgroundColor(SideLanternTheme.divider(ctx));
-            LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(dp(1), dp(18));
-            sepLp.leftMargin = dp(6);
-            sepLp.gravity = Gravity.CENTER_VERTICAL;
-            presetRow.addView(sep, sepLp);
         }
+
+        // Cross-platform .slgamepad Export / Import chips
+        int accent = SideLanternTheme.accent(ctx);
+        TextView exportChip = makeMiniChip(ctx.getString(R.string.sl_osc_preset_export_btn));
+        exportChip.setTextColor(SideLanternTheme.textPrimary(ctx));
+        exportChip.setBackground(SideLanternTheme.roundedRectBordered(
+                SideLanternTheme.surface(ctx),
+                SideLanternTheme.divider(ctx),
+                dp(1), dp(8)));
+        exportChip.setOnClickListener(v -> requestExportCurrentPreset());
+        LinearLayout.LayoutParams exportLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (itemCount > 0) {
+            exportLp.leftMargin = dp(6);
+        }
+        presetRow.addView(exportChip, exportLp);
+        itemCount++;
+
+        TextView importChip = makeMiniChip(ctx.getString(R.string.sl_osc_preset_import_btn));
+        importChip.setTextColor(accent);
+        importChip.setBackground(SideLanternTheme.roundedRectBordered(
+                SideLanternTheme.withAlpha(accent, 0x1A),
+                SideLanternTheme.withAlpha(accent, 0x66),
+                dp(1), dp(8)));
+        importChip.setOnClickListener(v -> {
+            if (callbacks != null) {
+                callbacks.onRequestImportPreset();
+            }
+        });
+        LinearLayout.LayoutParams importLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        importLp.leftMargin = dp(6);
+        presetRow.addView(importChip, importLp);
+        itemCount++;
+
+        View sep = new View(ctx);
+        sep.setBackgroundColor(SideLanternTheme.divider(ctx));
+        LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(dp(1), dp(18));
+        sepLp.leftMargin = dp(6);
+        sepLp.gravity = Gravity.CENTER_VERTICAL;
+        presetRow.addView(sep, sepLp);
 
         boolean hasActiveCustom = draftDoc != null && draftDoc.activeCustomPresetId != null;
         String[][] presets = new String[][]{
@@ -828,6 +868,86 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         if (initialDoc != null) {
             initialDoc.setCustomPresets(draftDoc.getCustomPresets());
         }
+    }
+
+    public void refreshPreviewAfterForegroundReturn() {
+        if (!isOpen() || virtualController == null || draftDoc == null) {
+            return;
+        }
+        virtualController.show();
+        virtualController.applyPreviewLayout(draftDoc);
+        bringToFront();
+        refreshInspectorUi();
+        invalidate();
+    }
+
+    private void requestExportCurrentPreset() {
+        if (draftDoc == null || callbacks == null) {
+            return;
+        }
+        VirtualGamepadLayoutDocument.CustomPreset active = draftDoc.getActiveCustomPreset();
+        String presetName = active != null ? active.name : "SideLantern";
+        try {
+            String json = VirtualGamepadLayoutDocument.exportPresetToJson(
+                    presetName, draftDoc.landscape, draftDoc.portrait);
+            String filename = VirtualGamepadLayoutDocument.sanitizePresetFilename(presetName);
+            callbacks.onRequestExportPreset(filename, json);
+        } catch (JSONException e) {
+            Toast.makeText(getContext(), R.string.sl_osc_preset_export_failed, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    public void importPresetJson(String jsonString) {
+        if (!isOpen() || draftDoc == null || virtualController == null) {
+            return;
+        }
+        Context ctx = getContext();
+        final VirtualGamepadLayoutDocument.CustomPreset imported;
+        try {
+            imported = VirtualGamepadLayoutDocument.importPresetFromJson(jsonString);
+        } catch (VirtualGamepadLayoutDocument.PresetImportException e) {
+            int msgRes;
+            switch (e.errorCode) {
+                case FILE_TOO_LARGE:
+                    msgRes = R.string.sl_osc_preset_import_error_too_large;
+                    break;
+                case INVALID_FORMAT:
+                    msgRes = R.string.sl_osc_preset_import_error_invalid_format;
+                    break;
+                case UNSUPPORTED_VERSION:
+                    msgRes = R.string.sl_osc_preset_import_error_unsupported_version;
+                    break;
+                case MISSING_PROFILES:
+                    msgRes = R.string.sl_osc_preset_import_error_missing_profiles;
+                    break;
+                case INVALID_JSON:
+                default:
+                    msgRes = R.string.sl_osc_preset_import_error_invalid_json;
+                    break;
+            }
+            Toast.makeText(ctx, msgRes, Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        VirtualGamepadLayoutDocument.ImportResult result = draftDoc.importCustomPreset(imported);
+        if (result == null) {
+            return;
+        }
+        selectedKey = null;
+        opacityScopeSelected = false;
+        if (result.savedToList) {
+            syncPersistedCustomPresets();
+        }
+        virtualController.show();
+        virtualController.applyPreviewLayout(draftDoc);
+        bringToFront();
+        refreshInspectorUi();
+        invalidate();
+
+        String toastMsg = result.savedToList
+                ? ctx.getString(R.string.sl_osc_preset_import_success, result.preset.name)
+                : ctx.getString(R.string.sl_osc_preset_import_cap_reached, result.preset.name);
+        Toast.makeText(ctx, toastMsg, Toast.LENGTH_LONG).show();
     }
 
     private void openSaveCustomPresetDialog() {
@@ -1067,6 +1187,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
                     targetProfile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
                     if (targetPortrait == virtualController.isPortraitOrientation()) {
                         selectedKey = VirtualGamepadMacroButton.editorKeyForId(savedMacro.id);
+                        opacityScopeSelected = true;
                     }
                     virtualController.applyPreviewLayout(draftDoc);
                     bringToFront();
@@ -1114,6 +1235,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
                     targetProfile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
                     if (targetPortrait == virtualController.isPortraitOrientation()) {
                         selectedKey = VirtualGamepadMacroButton.editorKeyForId(savedMacro.id);
+                        opacityScopeSelected = true;
                     }
                     virtualController.applyPreviewLayout(draftDoc);
                     bringToFront();
@@ -1287,6 +1409,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         }
         profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
         selectedKey = key;
+        opacityScopeSelected = true;
         virtualController.applyPreviewLayout(draftDoc);
         bringToFront();
         refreshInspectorUi();
@@ -1499,7 +1622,11 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
                     }
                     if (!hitKey.equals(selectedKey)) {
                         selectedKey = hitKey;
+                        opacityScopeSelected = true;
                         virtualController.applyPreviewLayout(draftDoc);
+                        refreshInspectorUi();
+                    } else if (!opacityScopeSelected) {
+                        opacityScopeSelected = true;
                         refreshInspectorUi();
                     }
                     invalidate();

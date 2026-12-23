@@ -786,6 +786,6 @@ public final class VirtualGamepadLayoutStore {
 
     public static int opacityToPercent(float opacity) {
         float clamped = VirtualGamepadElementLayout.clampOpacity(opacity);
-        return Math.max(15, Math.min(100, Math.round(clamped * 100f)));
+        return Math.max(5, Math.min(100, Math.round(clamped * 100f)));
     }
 }

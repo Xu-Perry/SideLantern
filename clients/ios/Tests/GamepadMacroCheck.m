@@ -770,6 +770,176 @@ static void TestCustomPresetsAndMacroPreservation(void) {
     puts("PASS: TestCustomPresetsAndMacroPreservation");
 }
 
+static void TestPresetFileExportImportAndMinOpacity(void) {
+    // 1) Min opacity lowered to 0.05 on both native elements and macros
+    Require(NearEqual(kVirtualGamepadMinOpacity, 0.05, 1e-6), @"kVirtualGamepadMinOpacity must be 0.05");
+    VirtualGamepadElementLayout *elemLow = [[VirtualGamepadElementLayout alloc] initWithCX:0.5 cy:0.5 scale:1.0 opacity:@(0.01) visible:YES];
+    Require(elemLow.opacity != nil && NearEqual(elemLow.opacity.doubleValue, 0.05, 1e-4), @"Native element opacity below 0.05 must clamp to 0.05");
+    VirtualGamepadElementLayout *elem08 = [[VirtualGamepadElementLayout alloc] initWithCX:0.5 cy:0.5 scale:1.0 opacity:@(0.08) visible:YES];
+    Require(elem08.opacity != nil && NearEqual(elem08.opacity.doubleValue, 0.08, 1e-4), @"Native element opacity 0.08 must be preserved without clamping to 0.15");
+
+    VirtualGamepadMacroButton *macroLow = [[VirtualGamepadMacroButton alloc] initWithId:@"op-low"
+                                                                                  label:@"Low"
+                                                                                   mode:VirtualGamepadMacroModeChord
+                                                                            chordInputs:@[@"l2", @"x"]
+                                                                         modifierLeadMs:20
+                                                                                  steps:nil
+                                                                        repeatWhileHeld:NO
+                                                                      hideSourceButtons:NO
+                                                                                     cx:0.4 cy:0.4 scale:1.0 opacity:@(0.01) visible:YES];
+    Require(macroLow.opacity != nil && NearEqual(macroLow.opacity.doubleValue, 0.05, 1e-4), @"Macro opacity below 0.05 must clamp to 0.05");
+    macroLow.opacity = @(0.05);
+    Require(NearEqual(macroLow.opacity.doubleValue, 0.05, 1e-4), @"Macro opacity 0.05 must stay 0.05");
+    macroLow.opacity = @(0.10);
+    Require(NearEqual(macroLow.opacity.doubleValue, 0.10, 1e-4), @"Macro opacity 0.10 must stay 0.10");
+
+    // 2) Full .slgamepad export / import round-trip
+    VirtualGamepadLayout *src = [VirtualGamepadLayout defaultLayout];
+    src.landscapeProfile.globalOpacity = 0.72;
+    [src.landscapeProfile elementForKey:kVirtualGamepadElementA].opacity = @(0.05);
+    [src.landscapeProfile elementForKey:kVirtualGamepadElementB].visible = NO;
+    [src.portraitProfile elementForKey:kVirtualGamepadElementX].opacity = @(0.12);
+
+    VirtualGamepadMacroStep *step0 = [[VirtualGamepadMacroStep alloc] initWithInputs:@[@"l2", @"b"] holdMs:70 delayAfterMs:110];
+    VirtualGamepadMacroStep *step1 = [[VirtualGamepadMacroStep alloc] initWithInputs:@[@"x"] holdMs:50 delayAfterMs:0];
+    VirtualGamepadMacroButton *seq = [[VirtualGamepadMacroButton alloc] initWithId:@"export-seq"
+                                                                             label:@"连招1"
+                                                                              mode:VirtualGamepadMacroModeSequence
+                                                                       chordInputs:nil
+                                                                    modifierLeadMs:20
+                                                                             steps:@[step0, step1]
+                                                                   repeatWhileHeld:YES
+                                                                 hideSourceButtons:YES
+                                                                                cx:0.66 cy:0.38 scale:1.25 opacity:@(0.05) visible:YES];
+    Require([src.landscapeProfile addOrUpdateMacro:seq], @"Should add sequence macro for export");
+
+    NSData *exported = [VirtualGamepadCustomPreset exportDataFromPresetName:@"PoE 2"
+                                                                  landscape:src.landscapeProfile
+                                                                   portrait:src.portraitProfile];
+    Require(exported != nil && exported.length > 0 && exported.length <= kVirtualGamepadPresetFileMaxBytes,
+            @"Exported .slgamepad data must be non-empty and within 256 KiB");
+
+    NSError *jsonErr = nil;
+    NSDictionary *envelope = [NSJSONSerialization JSONObjectWithData:exported options:0 error:&jsonErr];
+    Require(jsonErr == nil && [envelope isKindOfClass:NSDictionary.class], @"Exported data must be valid JSON object");
+    Require([envelope[@"format"] isEqualToString:kVirtualGamepadPresetFileFormat], @"Envelope format must match sidelantern-gamepad-preset");
+    Require([envelope[@"version"] integerValue] == 1, @"Envelope version must be 1");
+    Require([envelope[@"name"] isEqualToString:@"PoE 2"], @"Envelope name must match");
+    Require([envelope[@"exportedAt"] isKindOfClass:NSString.class] && [(NSString *)envelope[@"exportedAt"] hasSuffix:@"Z"],
+            @"Envelope exportedAt must be ISO-8601 UTC string");
+    Require([envelope[@"landscape"] isKindOfClass:NSDictionary.class] && [envelope[@"portrait"] isKindOfClass:NSDictionary.class],
+            @"Envelope must include landscape and portrait profiles");
+
+    NSError *importErr = nil;
+    VirtualGamepadCustomPreset *imported = [VirtualGamepadCustomPreset importFromJSONData:exported error:&importErr];
+    Require(imported != nil && importErr == nil, @"Valid exported .slgamepad must import cleanly");
+    Require([imported.name isEqualToString:@"PoE 2"], @"Imported name mismatch");
+    Require([imported.presetId hasPrefix:@"preset_"], @"Imported preset must have fresh preset_ ID");
+    Require(NearEqual([imported.landscapeProfile elementForKey:kVirtualGamepadElementA].opacity.doubleValue, 0.05, 1e-4),
+            @"Imported per-element 0.05 opacity must survive round-trip");
+    Require([imported.landscapeProfile elementForKey:kVirtualGamepadElementB].visible == NO,
+            @"Imported hidden element must survive round-trip");
+    Require(NearEqual([imported.portraitProfile elementForKey:kVirtualGamepadElementX].opacity.doubleValue, 0.12, 1e-4),
+            @"Imported portrait 0.12 opacity must survive round-trip");
+    VirtualGamepadMacroButton *impSeq = [imported.landscapeProfile macroWithId:@"export-seq"];
+    Require(impSeq != nil && impSeq.steps.count == 2 && impSeq.repeatWhileHeld && impSeq.hideSourceButtons,
+            @"Imported macro steps & flags must survive round-trip");
+    Require(impSeq.opacity != nil && NearEqual(impSeq.opacity.doubleValue, 0.05, 1e-4),
+            @"Imported macro 0.05 opacity must survive round-trip");
+
+    // Cross-platform compatibility: Android-style profile without per-profile globalOpacity + single orientation
+    NSString *androidStyle = @"{\"format\":\"sidelantern-gamepad-preset\",\"version\":1,\"name\":\"Android PoE\",\"landscape\":{\"preset\":\"custom\",\"elements\":{\"a\":{\"cx\":0.7,\"cy\":0.6,\"scale\":1.1,\"opacity\":0.05,\"visible\":false}},\"macros\":[]}}";
+    NSError *androidErr = nil;
+    VirtualGamepadCustomPreset *fromAndroid = [VirtualGamepadCustomPreset importFromJSONData:[androidStyle dataUsingEncoding:NSUTF8StringEncoding]
+                                                                                       error:&androidErr];
+    Require(fromAndroid != nil && androidErr == nil, @"Android-style .slgamepad with only landscape must import cleanly");
+    Require([fromAndroid.landscapeProfile elementForKey:kVirtualGamepadElementA].visible == NO, @"Android element visibility preserved");
+    Require(NearEqual([fromAndroid.landscapeProfile elementForKey:kVirtualGamepadElementA].opacity.doubleValue, 0.05, 1e-4),
+            @"Android element 0.05 opacity preserved");
+
+    // 3) Validation rejections: corrupt JSON, wrong format, unsupported version, missing profiles, >256 KiB
+    NSError *err = nil;
+    Require([VirtualGamepadCustomPreset importFromJSONData:[@"{corrupt" dataUsingEncoding:NSUTF8StringEncoding] error:&err] == nil &&
+            err.code == VirtualGamepadPresetErrorInvalidJSON, @"Corrupt JSON must fail with InvalidJSON");
+
+    err = nil;
+    Require([VirtualGamepadCustomPreset importFromJSONData:[@"[1,2,3]" dataUsingEncoding:NSUTF8StringEncoding] error:&err] == nil &&
+            err.code == VirtualGamepadPresetErrorInvalidJSON, @"JSON array root must fail with InvalidJSON");
+
+    err = nil;
+    NSString *wrongFormat = @"{\"format\":\"other-app\",\"version\":1,\"landscape\":{}}";
+    Require([VirtualGamepadCustomPreset importFromJSONData:[wrongFormat dataUsingEncoding:NSUTF8StringEncoding] error:&err] == nil &&
+            err.code == VirtualGamepadPresetErrorInvalidFormat, @"Wrong format must fail with InvalidFormat");
+
+    err = nil;
+    NSString *unsupportedVer = @"{\"format\":\"sidelantern-gamepad-preset\",\"version\":2,\"landscape\":{}}";
+    Require([VirtualGamepadCustomPreset importFromJSONData:[unsupportedVer dataUsingEncoding:NSUTF8StringEncoding] error:&err] == nil &&
+            err.code == VirtualGamepadPresetErrorUnsupportedVersion, @"Version > 1 must fail with UnsupportedVersion");
+
+    err = nil;
+    NSString *boolVer = @"{\"format\":\"sidelantern-gamepad-preset\",\"version\":true,\"landscape\":{}}";
+    Require([VirtualGamepadCustomPreset importFromJSONData:[boolVer dataUsingEncoding:NSUTF8StringEncoding] error:&err] == nil &&
+            err.code == VirtualGamepadPresetErrorUnsupportedVersion, @"Boolean version must fail with UnsupportedVersion");
+
+    err = nil;
+    NSString *missingProfiles = @"{\"format\":\"sidelantern-gamepad-preset\",\"version\":1,\"name\":\"Empty\"}";
+    Require([VirtualGamepadCustomPreset importFromJSONData:[missingProfiles dataUsingEncoding:NSUTF8StringEncoding] error:&err] == nil &&
+            err.code == VirtualGamepadPresetErrorMissingProfiles, @"Missing both profiles must fail with MissingProfiles");
+
+    err = nil;
+    NSMutableData *oversized = [NSMutableData dataWithLength:(kVirtualGamepadPresetFileMaxBytes + 1)];
+    memset(oversized.mutableBytes, ' ', oversized.length);
+    Require([VirtualGamepadCustomPreset importFromJSONData:oversized error:&err] == nil &&
+            err.code == VirtualGamepadPresetErrorFileTooLarge, @"Payload > 256 KiB must fail with FileTooLarge");
+
+    // 4) Duplicate preset name suffixing ("PoE 2" -> "PoE 2 (2)" -> "PoE 2 (3)") & 24-char clamp & cap-12 draft load
+    VirtualGamepadLayout *dest = [VirtualGamepadLayout defaultLayout];
+    BOOL saved = NO;
+    VirtualGamepadCustomPreset *imp1 = [dest importCustomPreset:imported savedToList:&saved];
+    Require(imp1 != nil && saved && [imp1.name isEqualToString:@"PoE 2"], @"First import keeps original name");
+    Require([dest.landscapeProfile elementForKey:kVirtualGamepadElementB].visible == NO,
+            @"Import must apply landscape profile immediately to active draft");
+
+    VirtualGamepadCustomPreset *imp2 = [dest importCustomPreset:imported savedToList:&saved];
+    Require(imp2 != nil && saved && [imp2.name isEqualToString:@"PoE 2 (2)"], @"Second import appends (2)");
+    Require(![imp2.presetId isEqualToString:imp1.presetId], @"Second import gets fresh unique ID");
+
+    VirtualGamepadCustomPreset *imp3 = [dest importCustomPreset:imported savedToList:&saved];
+    Require(imp3 != nil && saved && [imp3.name isEqualToString:@"PoE 2 (3)"], @"Third import appends (3)");
+
+    // 24-char duplicate name clamping
+    NSString *maxLenName = @"ABCDEFGHIJKLMNOPQRSTUVWX"; // 24 chars
+    VirtualGamepadCustomPreset *longPreset = [[VirtualGamepadCustomPreset alloc] initWithPresetId:nil
+                                                                                             name:maxLenName
+                                                                                 landscapeProfile:src.landscapeProfile
+                                                                                  portraitProfile:src.portraitProfile];
+    VirtualGamepadCustomPreset *long1 = [dest importCustomPreset:longPreset savedToList:&saved];
+    Require(long1 != nil && [long1.name isEqualToString:maxLenName], @"24-char name fits on first import");
+    VirtualGamepadCustomPreset *long2 = [dest importCustomPreset:longPreset savedToList:&saved];
+    Require(long2 != nil && [long2.name isEqualToString:@"ABCDEFGHIJKLMNOPQRST (2)"] && long2.name.length == 24,
+            @"24-char duplicate must clamp prefix and append (2) within 24 chars");
+
+    // Cap of 12: still loads landscape/portrait into active draft, reports savedToList == NO
+    VirtualGamepadLayout *full = [VirtualGamepadLayout defaultLayout];
+    for (NSUInteger i = 0; i < kVirtualGamepadMaxCustomPresets; i++) {
+        Require([full saveCurrentAsCustomPresetNamed:[NSString stringWithFormat:@"Slot %lu", (unsigned long)(i + 1)]] != nil,
+                @"Fill up to 12 presets");
+    }
+    BOOL fullSaved = YES;
+    VirtualGamepadCustomPreset *loadedAtCap = [full importCustomPreset:imported savedToList:&fullSaved];
+    Require(loadedAtCap != nil && !fullSaved, @"Import at cap of 12 must report savedToList = NO");
+    Require(full.customPresets.count == kVirtualGamepadMaxCustomPresets, @"Cap of 12 must not be exceeded");
+    Require(full.activeCustomPresetId == nil, @"Active custom preset ID should clear when imported at cap");
+    Require([full.landscapeProfile macroWithId:@"export-seq"] != nil,
+            @"Imported macros must still load into active draft at cap of 12");
+
+    // Filename sanitization
+    Require([[VirtualGamepadCustomPreset sanitizedFilenameForPresetName:@"PoE 2 / Boss:Run"] isEqualToString:@"PoE 2 _ Boss_Run.slgamepad"],
+            @"Sanitized filename must replace illegal path characters and append .slgamepad");
+
+    puts("PASS: TestPresetFileExportImportAndMinOpacity");
+}
+
 int main(void) {
     @autoreleasepool {
         TestJSONRoundTripAndBackwardCompat();
@@ -778,6 +948,7 @@ int main(void) {
         TestSequenceModeRepeatInterruptAndCancelAll();
         TestRefCountedMergingWithNativeButtons();
         TestCustomPresetsAndMacroPreservation();
+        TestPresetFileExportImportAndMinOpacity();
         puts("ALL GAMEPAD MACRO CHECKS PASSED");
     }
     return 0;

@@ -126,7 +126,7 @@ public final class VirtualGamepadMacroButton {
     public float cx;
     public float cy;
     public float scale;
-    /** Nullable per-macro opacity override in [0.15, 1.0]. Null inherits globalOpacity. */
+    /** Nullable per-macro opacity override in [0.05, 1.0]. Null inherits globalOpacity. */
     public Float opacity;
     public boolean visible;
 

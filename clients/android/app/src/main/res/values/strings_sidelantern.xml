@@ -331,7 +331,7 @@
     <string name="sl_osc_editor_opacity">Opacity</string>
     <string name="sl_osc_editor_scope_global">Global</string>
     <string name="sl_osc_editor_scope_selected">Selected</string>
-    <string name="sl_osc_editor_inherit">Auto</string>
+    <string name="sl_osc_editor_inherit">Inherit</string>
     <string name="sl_osc_editor_hide">Hide</string>
     <string name="sl_osc_editor_hidden_label">Hidden</string>
     <string name="sl_osc_editor_tap_hint">Drag to move · Tap a control to edit</string>
@@ -369,6 +369,18 @@
     <string name="sl_osc_preset_error_limit">Up to 12 custom presets. Delete one or enter an existing name to overwrite.</string>
     <string name="sl_osc_preset_delete_title">Delete Custom Preset</string>
     <string name="sl_osc_preset_sidebar_label">Gamepad Preset</string>
+    <string name="sl_osc_preset_export_btn">Export</string>
+    <string name="sl_osc_preset_import_btn">Import</string>
+    <string name="sl_osc_preset_export_success">Preset exported (.slgamepad)</string>
+    <string name="sl_osc_preset_export_failed">Could not export preset file</string>
+    <string name="sl_osc_preset_import_success">Imported “%1$s” into editor &amp; saved to presets. Tap Save to apply.</string>
+    <string name="sl_osc_preset_import_cap_reached">Loaded “%1$s” into editor (12-preset limit reached, not added to list). Tap Save to apply.</string>
+    <string name="sl_osc_preset_import_error_read">Could not read the selected preset file</string>
+    <string name="sl_osc_preset_import_error_too_large">Preset file exceeds the 256 KiB size limit</string>
+    <string name="sl_osc_preset_import_error_invalid_json">Selected file is not valid JSON</string>
+    <string name="sl_osc_preset_import_error_invalid_format">Unsupported file format. Please select a .slgamepad preset file</string>
+    <string name="sl_osc_preset_import_error_unsupported_version">Unsupported preset version. Please update SideLantern</string>
+    <string name="sl_osc_preset_import_error_missing_profiles">Preset file has no valid landscape or portrait layout</string>
     <string name="sl_osc_editor_unsaved_title">Unsaved Changes</string>
     <string name="sl_osc_editor_unsaved_message">Save your gamepad layout and macro edits before leaving?</string>
     <string name="sl_osc_editor_unsaved_save_exit">Save &amp; Exit</string>

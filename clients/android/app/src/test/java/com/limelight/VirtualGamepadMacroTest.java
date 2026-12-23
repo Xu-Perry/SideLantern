@@ -22,9 +22,11 @@ import java.util.PriorityQueue;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.fail;
 
 public class VirtualGamepadMacroTest {
 
@@ -894,5 +896,175 @@ public class VirtualGamepadMacroTest {
         assertNotNull(capDoc.saveCurrentAsCustomPreset("Game 1"));
         assertEquals(VirtualGamepadLayoutDocument.MAX_CUSTOM_PRESETS, capDoc.getCustomPresets().size());
         assertNull(capDoc.saveCurrentAsCustomPreset("   "));
+    }
+
+    @Test
+    public void presetFileExportImportRoundTripValidationDedupAndMinOpacity() throws Exception {
+        // 1) Min opacity lowered to 0.05 on native elements and macros
+        assertEquals(0.05f, VirtualGamepadElementLayout.MIN_OPACITY, 0.0001f);
+        VirtualGamepadElementLayout elemLow = new VirtualGamepadElementLayout(0.5f, 0.5f, 1.0f, 0.01f, true);
+        assertEquals(0.05f, elemLow.opacity, 0.0001f);
+        VirtualGamepadElementLayout elem08 = new VirtualGamepadElementLayout(0.5f, 0.5f, 1.0f, 0.08f, true);
+        assertEquals(0.08f, elem08.opacity, 0.0001f);
+
+        VirtualGamepadMacroButton macroLow = new VirtualGamepadMacroButton(
+                "op-low",
+                "Low",
+                VirtualGamepadMacroButton.MODE_CHORD,
+                Arrays.asList("l2", "x"),
+                20,
+                Collections.emptyList(),
+                false,
+                false,
+                0.4f,
+                0.4f,
+                1.0f,
+                0.01f,
+                true);
+        assertEquals(0.05f, macroLow.opacity, 0.0001f);
+        VirtualGamepadMacroButton macro10 = new VirtualGamepadMacroButton(
+                "op-10",
+                "Ten",
+                VirtualGamepadMacroButton.MODE_CHORD,
+                Arrays.asList("l2", "y"),
+                20,
+                Collections.emptyList(),
+                false,
+                false,
+                0.4f,
+                0.4f,
+                1.0f,
+                0.10f,
+                true);
+        assertEquals(0.10f, macro10.opacity, 0.0001f);
+
+        // 2) Cross-platform .slgamepad export / import round-trip
+        VirtualGamepadLayoutDocument src = VirtualGamepadLayoutStore.createDefaultDocument(0.85f, false, true);
+        src.landscape.get(VirtualGamepadLayoutStore.KEY_A).opacity = 0.05f;
+        src.landscape.get(VirtualGamepadLayoutStore.KEY_B).visible = false;
+        src.portrait.get(VirtualGamepadLayoutStore.KEY_X).opacity = 0.12f;
+
+        VirtualGamepadMacroButton seq = new VirtualGamepadMacroButton(
+                "export-seq",
+                "连招1",
+                VirtualGamepadMacroButton.MODE_SEQUENCE,
+                Collections.emptyList(),
+                20,
+                Arrays.asList(
+                        new VirtualGamepadMacroButton.Step(Arrays.asList("l2", "b"), 70, 110),
+                        new VirtualGamepadMacroButton.Step(Collections.singletonList("x"), 50, 0)),
+                true,
+                true,
+                0.66f,
+                0.38f,
+                1.25f,
+                0.05f,
+                true);
+        assertTrue(src.landscape.addMacro(seq));
+
+        String exported = VirtualGamepadLayoutDocument.exportPresetToJson("PoE 2", src.landscape, src.portrait);
+        assertNotNull(exported);
+        assertTrue(exported.getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+                <= VirtualGamepadLayoutDocument.MAX_PRESET_FILE_BYTES);
+
+        org.json.JSONObject envelope = new org.json.JSONObject(exported);
+        assertEquals(VirtualGamepadLayoutDocument.PRESET_FILE_FORMAT, envelope.getString("format"));
+        assertEquals(1, envelope.getInt("version"));
+        assertEquals("PoE 2", envelope.getString("name"));
+        assertTrue(envelope.getString("exportedAt").endsWith("Z"));
+        assertNotNull(envelope.getJSONObject("landscape"));
+        assertNotNull(envelope.getJSONObject("portrait"));
+
+        VirtualGamepadLayoutDocument.CustomPreset imported = VirtualGamepadLayoutDocument.importPresetFromJson(exported);
+        assertNotNull(imported);
+        assertEquals("PoE 2", imported.name);
+        assertTrue(imported.id.startsWith("preset_"));
+        assertEquals(0.05f, imported.landscape.get(VirtualGamepadLayoutStore.KEY_A).opacity, 0.0001f);
+        assertFalse(imported.landscape.get(VirtualGamepadLayoutStore.KEY_B).visible);
+        assertEquals(0.12f, imported.portrait.get(VirtualGamepadLayoutStore.KEY_X).opacity, 0.0001f);
+        VirtualGamepadMacroButton impSeq = imported.landscape.getMacroById("export-seq");
+        assertNotNull(impSeq);
+        assertEquals(2, impSeq.steps.size());
+        assertTrue(impSeq.repeatWhileHeld);
+        assertTrue(impSeq.hideSourceButtons);
+        assertEquals(0.05f, impSeq.opacity, 0.0001f);
+
+        // Cross-platform compatibility: iOS-exported profile with per-profile globalOpacity & single orientation
+        String iosStyle = "{\"format\":\"sidelantern-gamepad-preset\",\"version\":1,\"name\":\"iOS PoE\","
+                + "\"landscape\":{\"globalOpacity\":0.75,\"preset\":\"custom\","
+                + "\"elements\":{\"a\":{\"cx\":0.7,\"cy\":0.6,\"scale\":1.1,\"opacity\":0.05,\"visible\":false}},"
+                + "\"macros\":[]}}";
+        VirtualGamepadLayoutDocument.CustomPreset fromIos = VirtualGamepadLayoutDocument.importPresetFromJson(iosStyle);
+        assertEquals("iOS PoE", fromIos.name);
+        assertFalse(fromIos.landscape.get(VirtualGamepadLayoutStore.KEY_A).visible);
+        assertEquals(0.05f, fromIos.landscape.get(VirtualGamepadLayoutStore.KEY_A).opacity, 0.0001f);
+
+        // 3) Validation rejections
+        assertImportFails("{corrupt", VirtualGamepadLayoutDocument.PresetImportException.ErrorCode.INVALID_JSON);
+        assertImportFails("", VirtualGamepadLayoutDocument.PresetImportException.ErrorCode.INVALID_JSON);
+        assertImportFails("{\"format\":\"other\",\"version\":1,\"landscape\":{}}",
+                VirtualGamepadLayoutDocument.PresetImportException.ErrorCode.INVALID_FORMAT);
+        assertImportFails("{\"format\":\"sidelantern-gamepad-preset\",\"version\":2,\"landscape\":{}}",
+                VirtualGamepadLayoutDocument.PresetImportException.ErrorCode.UNSUPPORTED_VERSION);
+        assertImportFails("{\"format\":\"sidelantern-gamepad-preset\",\"version\":true,\"landscape\":{}}",
+                VirtualGamepadLayoutDocument.PresetImportException.ErrorCode.UNSUPPORTED_VERSION);
+        assertImportFails("{\"format\":\"sidelantern-gamepad-preset\",\"version\":1,\"name\":\"Empty\"}",
+                VirtualGamepadLayoutDocument.PresetImportException.ErrorCode.MISSING_PROFILES);
+
+        char[] hugeChars = new char[VirtualGamepadLayoutDocument.MAX_PRESET_FILE_BYTES + 1];
+        Arrays.fill(hugeChars, ' ');
+        assertImportFails(new String(hugeChars),
+                VirtualGamepadLayoutDocument.PresetImportException.ErrorCode.FILE_TOO_LARGE);
+
+        // 4) Duplicate name suffixing ("PoE 2" -> "PoE 2 (2)" -> "PoE 2 (3)"), 24-char clamp & cap-12 draft load
+        VirtualGamepadLayoutDocument dest = VirtualGamepadLayoutStore.createDefaultDocument(0.85f, false, true);
+        VirtualGamepadLayoutDocument.ImportResult r1 = dest.importCustomPreset(imported);
+        assertTrue(r1.savedToList);
+        assertEquals("PoE 2", r1.preset.name);
+        assertFalse(dest.landscape.get(VirtualGamepadLayoutStore.KEY_B).visible);
+
+        VirtualGamepadLayoutDocument.ImportResult r2 = dest.importCustomPreset(imported);
+        assertTrue(r2.savedToList);
+        assertEquals("PoE 2 (2)", r2.preset.name);
+        assertNotEquals(r1.preset.id, r2.preset.id);
+
+        VirtualGamepadLayoutDocument.ImportResult r3 = dest.importCustomPreset(imported);
+        assertTrue(r3.savedToList);
+        assertEquals("PoE 2 (3)", r3.preset.name);
+
+        String maxLenName = "ABCDEFGHIJKLMNOPQRSTUVWX"; // 24 chars
+        VirtualGamepadLayoutDocument.CustomPreset longPreset = new VirtualGamepadLayoutDocument.CustomPreset(
+                null, maxLenName, src.landscape, src.portrait);
+        VirtualGamepadLayoutDocument.ImportResult l1 = dest.importCustomPreset(longPreset);
+        assertEquals(maxLenName, l1.preset.name);
+        VirtualGamepadLayoutDocument.ImportResult l2 = dest.importCustomPreset(longPreset);
+        assertEquals("ABCDEFGHIJKLMNOPQRST (2)", l2.preset.name);
+        assertEquals(24, l2.preset.name.length());
+
+        // Cap of 12: still loads into active draft, savedToList == false
+        VirtualGamepadLayoutDocument full = VirtualGamepadLayoutStore.createDefaultDocument(0.85f, false, true);
+        for (int i = 0; i < VirtualGamepadLayoutDocument.MAX_CUSTOM_PRESETS; i++) {
+            assertNotNull(full.saveCurrentAsCustomPreset("Slot " + (i + 1)));
+        }
+        VirtualGamepadLayoutDocument.ImportResult atCap = full.importCustomPreset(imported);
+        assertFalse(atCap.savedToList);
+        assertEquals(VirtualGamepadLayoutDocument.MAX_CUSTOM_PRESETS, full.getCustomPresets().size());
+        assertNull(full.activeCustomPresetId);
+        assertNotNull(full.landscape.getMacroById("export-seq"));
+
+        // Filename sanitization
+        assertEquals("PoE 2 _ Boss_Run.slgamepad",
+                VirtualGamepadLayoutDocument.sanitizePresetFilename("PoE 2 / Boss:Run"));
+    }
+
+    private static void assertImportFails(
+            String payload,
+            VirtualGamepadLayoutDocument.PresetImportException.ErrorCode expectedCode) {
+        try {
+            VirtualGamepadLayoutDocument.importPresetFromJson(payload);
+            fail("Expected PresetImportException with code " + expectedCode);
+        } catch (VirtualGamepadLayoutDocument.PresetImportException e) {
+            assertEquals(expectedCode, e.errorCode);
+        }
     }
 }

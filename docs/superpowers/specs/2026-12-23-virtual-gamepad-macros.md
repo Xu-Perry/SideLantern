@@ -99,7 +99,7 @@ Macros are stored in an optional `macros` array inside each orientation profile 
 | `cx` | `number` | Clamped `0.0..1.0`, default `0.5` | Normalized horizontal center inside safe control area. |
 | `cy` | `number` | Clamped `0.0..1.0`, default `0.5` | Normalized vertical center inside safe control area. |
 | `scale` | `number` | Clamped `0.6..1.8`, default `1.0` | Size multiplier matching native layout elements. |
-| `opacity` | `number \| null` | Clamped `0.15..1.0`, or `null` to inherit `globalOpacity` | Per-macro opacity override. |
+| `opacity` | `number \| null` | Clamped `0.05..1.0`, or `null` to inherit `globalOpacity` | Per-macro opacity override. |
 | `visible` | `boolean` | Default `true` | Visibility toggle; hidden macros are excluded from rendering and hit-testing. |
 
 ### 2.3 Sequence Step Fields
@@ -147,6 +147,34 @@ To support per-game virtual gamepad layouts (e.g. `"PoE 2"`, `"Monster Hunter"`,
 - **Backward Compatibility**: Existing saved layouts omitting `customPresets` and `activeCustomPresetId` load cleanly with `customPresets = []` and `activeCustomPresetId = null`.
 - **Built-in Templates vs. Reset**: Applying a built-in template (`default`, `compact`, `fps_action`/`fps`, `minimal`) preserves existing `macros` on that orientation's profile and clears `activeCustomPresetId = null`. Explicit profile Reset restores the default template and clears macros on that orientation.
 - **Immediate Preset Persistence & Unsaved-Changes Guard**: Saving, updating, or deleting a named custom preset from the layout editor persists `customPresets` immediately to the layout store so saved presets are never lost if the user cancels the editor. Canceling the editor with unsaved active-layout changes prompts a 3-way confirmation (**Save & Exit** / **Discard** / **Keep Editing**).
+
+### 2.5 Cross-Platform `.slgamepad` Preset File Format (Export / Import)
+
+Custom presets can be shared across iOS and Android devices as UTF-8 JSON files with the `.slgamepad` extension (maximum file size **256 KiB** / `262,144` bytes):
+
+```json
+{
+  "format": "sidelantern-gamepad-preset",
+  "version": 1,
+  "name": "PoE 2",
+  "exportedAt": "2026-12-23T12:00:00Z",
+  "landscape": { "...VirtualGamepadProfile JSON..." },
+  "portrait": { "...VirtualGamepadProfile JSON..." }
+}
+```
+
+| Field | Type | Constraints | Description |
+| --- | --- | --- | --- |
+| `format` | `string` | MUST equal `"sidelantern-gamepad-preset"` | File magic identifier distinguishing SideLantern preset files from arbitrary JSON. |
+| `version` | `integer` | MUST equal `1` (reject `version > 1` or non-integer) | Envelope schema version for forward-compatible validation. |
+| `name` | `string` | Trimmed, **1–24** chars (fallback `"Preset"`) | Preset display name. |
+| `exportedAt` | `string` | Optional ISO-8601 UTC timestamp (`YYYY-MM-DDTHH:MM:SSZ`) | Export timestamp metadata. |
+| `landscape` | `object` | `VirtualGamepadProfile` JSON (elements, macros, opacity, hidden flags) | Landscape orientation profile. At least one of `landscape` or `portrait` MUST be a JSON object. |
+| `portrait` | `object` | `VirtualGamepadProfile` JSON (elements, macros, opacity, hidden flags) | Portrait orientation profile. If one orientation is omitted, defaults are used for that orientation. |
+
+- **Validation**: Importers MUST reject payloads exceeding 256 KiB, invalid JSON, missing/wrong `format != "sidelantern-gamepad-preset"`, unsupported `version > 1` (or invalid version), or missing both `landscape` and `portrait` objects, surfacing a clear localized error message.
+- **Deduplication on Import**: If `customPresets` already contains a preset with the same `name`, append ` (2)`, ` (3)`, etc. (clamped within 24 characters) and assign a fresh unique `id` (`preset_<uuid8>`).
+- **Editor-First Import Flow & Cap Handling**: Importing a `.slgamepad` file loads its `landscape` and `portrait` profiles (including all macros, per-button opacities down to `0.05`, and hidden buttons) directly into the active layout editor draft so users migrating between screen sizes (e.g., phone → tablet) can immediately preview/adjust positions and tap **Save**. If `customPresets` has fewer than 12 entries, the deduplicated preset is also persisted to `customPresets`; if already at the 12-preset cap, the profiles still load into the editor draft and the user is notified clearly.
 
 ---
 
@@ -261,4 +289,4 @@ Clients MUST invoke `cancelAll()` on:
 
 - **Touch Isolation**: All visible macro button frames (and their dead-zone padding) MUST participate in on-screen control hit-testing (`shouldClaimPoint:`, `isPointOnInteractiveControl:`, `ownsTouch:`, `nonControlTouchesFromEvent:` on iOS; equivalent touch routing on Android) so touching a macro button never leaks into trackpad or touchscreen cursor input.
 - **Visual Distinction**: Macro buttons render as high-contrast dark translucent pills/circles with a subtle emerald accent border (`#34D399`), pressed highlight feedback, and an active border pulse while a sequence is running.
-- **Layout Editor**: Macro buttons support direct selection, dragging within safe bounds, scaling, opacity adjustment (global or per-button), hiding/restoring, creation (`+ Macro`), editing (`Edit Macro`), and deletion (`Delete Macro`).
+- **Layout Editor**: Macro buttons support direct selection, dragging within safe bounds, scaling, opacity adjustment (`5%–100%`, auto-focusing the selected button's per-button opacity with a one-tap **Inherit / 跟随全局** reset when overridden, and returning to Global when deselected), hiding/restoring, creation (`+ Macro`), editing (`Edit Macro`), deletion (`Delete Macro`), and `.slgamepad` preset export/import.

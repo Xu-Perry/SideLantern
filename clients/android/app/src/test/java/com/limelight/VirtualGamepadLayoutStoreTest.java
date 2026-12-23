@@ -416,8 +416,9 @@ public class VirtualGamepadLayoutStoreTest {
 
     @Test
     public void opacityPercentConversionClampsToValidRange() {
-        assertEquals(15, VirtualGamepadLayoutStore.opacityToPercent(0.0f));
-        assertEquals(15, VirtualGamepadLayoutStore.opacityToPercent(0.15f));
+        assertEquals(5, VirtualGamepadLayoutStore.opacityToPercent(0.0f));
+        assertEquals(5, VirtualGamepadLayoutStore.opacityToPercent(0.05f));
+        assertEquals(10, VirtualGamepadLayoutStore.opacityToPercent(0.10f));
         assertEquals(50, VirtualGamepadLayoutStore.opacityToPercent(0.50f));
         assertEquals(90, VirtualGamepadLayoutStore.opacityToPercent(0.90f));
         assertEquals(100, VirtualGamepadLayoutStore.opacityToPercent(1.5f));

@@ -117,6 +117,7 @@
 "gamepad.layout.opacity" = "Opacity";
 "gamepad.layout.opacity.global" = "Global";
 "gamepad.layout.opacity.selected" = "Selected";
+"gamepad.layout.opacity.inherit" = "Inherit";
 "gamepad.layout.hide" = "Hide";
 "gamepad.layout.hidden_label" = "Hidden";
 "gamepad.layout.group_abxy" = "Group ABXY";
@@ -160,6 +161,19 @@
 "gamepad.preset.sidebar_title" = "Gamepad Preset";
 "gamepad.preset.sidebar_value" = "Gamepad Preset: %@";
 "gamepad.preset.sidebar_custom" = "Custom";
+"gamepad.preset.export" = "Export Preset (.slgamepad)…";
+"gamepad.preset.import" = "Import Preset (.slgamepad)…";
+"gamepad.preset.export_title" = "Export Preset";
+"gamepad.preset.export.error" = "Could not create the preset export file.";
+"gamepad.preset.import_title" = "Import Preset";
+"gamepad.preset.import.success" = "Imported \"%@\" into the editor and saved it to My Presets. Adjust if needed and tap Save.";
+"gamepad.preset.import.success_cap_reached" = "Loaded \"%@\" into the editor. You already have 12 custom presets, so it was not added to My Presets — adjust if needed and tap Save.";
+"gamepad.preset.import.error_read" = "Could not read the selected file.";
+"gamepad.preset.import.error_too_large" = "Preset file exceeds the 256 KiB size limit.";
+"gamepad.preset.import.error_invalid_json" = "Selected file is not valid JSON.";
+"gamepad.preset.import.error_invalid_format" = "Unsupported file format. Please choose a .slgamepad preset file.";
+"gamepad.preset.import.error_unsupported_version" = "This preset file uses an unsupported version. Please update SideLantern.";
+"gamepad.preset.import.error_missing_profiles" = "Preset file does not contain any valid gamepad layout profile.";
 "clipboard.title" = "Clipboard Sync";
 "clipboard.description" = "Host copies sync automatically. Tap below to send this device's clipboard to the host.";
 "clipboard.send_to_host" = "Send Clipboard to Host";
