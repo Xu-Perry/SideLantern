@@ -5365,6 +5365,24 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
+    private boolean gamepadPresetPickerSuppressingPip = false;
+
+    private void beginGamepadPresetPickerPipSuppression() {
+        if (!gamepadPresetPickerSuppressingPip) {
+            gamepadPresetPickerSuppressingPip = true;
+            suppressPipRefCount++;
+            updatePipAutoEnter();
+        }
+    }
+
+    private void endGamepadPresetPickerPipSuppression() {
+        if (gamepadPresetPickerSuppressingPip) {
+            gamepadPresetPickerSuppressingPip = false;
+            suppressPipRefCount = Math.max(0, suppressPipRefCount - 1);
+            updatePipAutoEnter();
+        }
+    }
+
     private void launchExportGamepadPreset(String suggestedFilename, String presetJson) {
         if (presetJson == null) {
             Toast.makeText(this, R.string.sl_osc_preset_export_failed, Toast.LENGTH_SHORT).show();
@@ -5373,11 +5391,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         pendingExportGamepadPresetJson = presetJson;
         Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION);
         intent.setType("application/octet-stream");
         intent.putExtra(Intent.EXTRA_TITLE, suggestedFilename != null ? suggestedFilename : "SideLantern.slgamepad");
+        beginGamepadPresetPickerPipSuppression();
         try {
             startActivityForResult(intent, REQUEST_EXPORT_GAMEPAD_PRESET);
         } catch (ActivityNotFoundException e) {
+            endGamepadPresetPickerPipSuppression();
             pendingExportGamepadPresetJson = null;
             Toast.makeText(this, R.string.sl_osc_preset_export_failed, Toast.LENGTH_SHORT).show();
         }
@@ -5386,10 +5407,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private void launchImportGamepadPreset() {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
         intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION);
         intent.setType("*/*");
+        beginGamepadPresetPickerPipSuppression();
         try {
             startActivityForResult(intent, REQUEST_IMPORT_GAMEPAD_PRESET);
         } catch (ActivityNotFoundException e) {
+            endGamepadPresetPickerPipSuppression();
             Toast.makeText(this, R.string.sl_osc_preset_import_error_read, Toast.LENGTH_SHORT).show();
         }
     }
@@ -5398,12 +5422,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == REQUEST_EXPORT_GAMEPAD_PRESET) {
+            endGamepadPresetPickerPipSuppression();
             String json = pendingExportGamepadPresetJson;
             pendingExportGamepadPresetJson = null;
             if (resultCode == RESULT_OK && data != null && data.getData() != null && json != null) {
                 writeGamepadPresetToUri(data.getData(), json);
             }
         } else if (requestCode == REQUEST_IMPORT_GAMEPAD_PRESET) {
+            endGamepadPresetPickerPipSuppression();
             if (resultCode == RESULT_OK && data != null && data.getData() != null) {
                 importGamepadPresetFromUri(data.getData());
             }
