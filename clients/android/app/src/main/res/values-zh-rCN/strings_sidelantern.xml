@@ -347,7 +347,7 @@
     <string name="sl_osc_macro_mode_chord">组合键</string>
     <string name="sl_osc_macro_mode_sequence">顺序连招</string>
     <string name="sl_osc_macro_chord_buttons">选择组合按键</string>
-    <string name="sl_osc_macro_modifier_lead">修饰键前置 20ms（优先触发 LT/RT/LB/RB）</string>
+    <string name="sl_osc_macro_modifier_lead">修饰键前置（0ms = 同时）</string>
     <string name="sl_osc_macro_repeat_while_held">按住循环</string>
     <string name="sl_osc_macro_steps_title">连招步骤</string>
     <string name="sl_osc_macro_step_header">步骤 %1$d</string>

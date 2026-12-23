@@ -193,7 +193,55 @@ static void TestJSONRoundTripAndBackwardCompat(void) {
     Require(decodedSeq.repeatWhileHeld == YES, @"repeatWhileHeld mismatch");
     Require(decodedSeq.opacity != nil && NearEqual(decodedSeq.opacity.doubleValue, 0.88, 1e-3), @"Macro opacity mismatch");
 
-    // 3) Clamping & limits (max 12 macros, max 12 steps, label 1..8 chars, lead 0..80, hold 20..2000, delay 0..3000)
+    // 3) Clamping & limits (max 12 macros, max 12 steps, label 1..8 chars, lead 0..100 default 40, hold 20..2000, delay 0..3000)
+    Require(kVirtualGamepadDefaultModifierLeadMs == 40, @"kVirtualGamepadDefaultModifierLeadMs must be 40");
+    Require(kVirtualGamepadMinModifierLeadMs == 0 && kVirtualGamepadMaxModifierLeadMs == 100,
+            @"modifierLeadMs bounds must be [0, 100]");
+    Require(kSLChordMinPrimaryHoldMs == 60, @"kSLChordMinPrimaryHoldMs must be 60");
+
+    // Backward-compatible JSON round-trip: omitted defaults to 40, legacy 20, custom 60, and 0 are preserved exactly
+    VirtualGamepadMacroButton *omittedLead = [VirtualGamepadMacroButton fromJSONDictionary:@{
+        @"id": @"lead-omitted",
+        @"label": @"Def",
+        @"mode": @"chord",
+        @"chordInputs": @[@"l2", @"x"],
+    }];
+    Require(omittedLead != nil && omittedLead.modifierLeadMs == 40, @"Omitted modifierLeadMs must default to 40");
+
+    VirtualGamepadMacroButton *legacy20 = [VirtualGamepadMacroButton fromJSONDictionary:@{
+        @"id": @"lead-20",
+        @"label": @"L20",
+        @"mode": @"chord",
+        @"chordInputs": @[@"l2", @"x"],
+        @"modifierLeadMs": @(20),
+    }];
+    Require(legacy20 != nil && legacy20.modifierLeadMs == 20, @"Legacy modifierLeadMs=20 must be preserved exactly");
+
+    VirtualGamepadMacroButton *custom60 = [VirtualGamepadMacroButton fromJSONDictionary:@{
+        @"id": @"lead-60",
+        @"label": @"L60",
+        @"mode": @"chord",
+        @"chordInputs": @[@"l2", @"x"],
+        @"modifierLeadMs": @(60),
+    }];
+    Require(custom60 != nil && custom60.modifierLeadMs == 60, @"Custom modifierLeadMs=60 must be preserved exactly");
+
+    VirtualGamepadMacroButton *custom0 = [VirtualGamepadMacroButton fromJSONDictionary:@{
+        @"id": @"lead-0",
+        @"label": @"L0",
+        @"mode": @"chord",
+        @"chordInputs": @[@"l2", @"x"],
+        @"modifierLeadMs": @(0),
+    }];
+    Require(custom0 != nil && custom0.modifierLeadMs == 0, @"Custom modifierLeadMs=0 must be preserved exactly");
+
+    // Round-trip through JSON serialization preserves 20, 60, and 0 untouched
+    VirtualGamepadMacroButton *rt20 = [VirtualGamepadMacroButton fromJSONDictionary:[legacy20 toJSONDictionary]];
+    VirtualGamepadMacroButton *rt60 = [VirtualGamepadMacroButton fromJSONDictionary:[custom60 toJSONDictionary]];
+    VirtualGamepadMacroButton *rt0 = [VirtualGamepadMacroButton fromJSONDictionary:[custom0 toJSONDictionary]];
+    Require(rt20.modifierLeadMs == 20 && rt60.modifierLeadMs == 60 && rt0.modifierLeadMs == 0,
+            @"JSON round-trip must preserve legacy 20ms, custom 60ms, and 0ms exactly");
+
     VirtualGamepadMacroStep *clampedStep = [[VirtualGamepadMacroStep alloc] initWithInputs:@[@"a"] holdMs:5 delayAfterMs:9999];
     Require(clampedStep.holdMs == 20, @"holdMs must clamp to min 20");
     Require(clampedStep.delayAfterMs == 3000, @"delayAfterMs must clamp to max 3000");
@@ -220,7 +268,7 @@ static void TestJSONRoundTripAndBackwardCompat(void) {
                                                                                     opacity:@(0.01)
                                                                                     visible:YES];
     Require([clampedMacro.label isEqualToString:@"一二三四五六七八"], @"Label must clamp cleanly to 8 composed chars");
-    Require(clampedMacro.modifierLeadMs == 80, @"modifierLeadMs must clamp to max 80");
+    Require(clampedMacro.modifierLeadMs == 100, @"modifierLeadMs must clamp to max 100");
     Require(clampedMacro.steps.count == 12, @"steps must cap at 12");
     Require(NearEqual(clampedMacro.cx, 0.0, 1e-4) && NearEqual(clampedMacro.cy, 1.0, 1e-4), @"cx/cy must clamp to [0,1]");
     Require(NearEqual(clampedMacro.scale, kVirtualGamepadMaxScale, 1e-4), @"scale must clamp to max");
@@ -409,7 +457,7 @@ static void TestChordModeWithModifierLeadAndQuickTap(void) {
     Require([engine macroRefCountForToken:@"r2"] == 0 && [engine macroRefCountForToken:@"x"] == 0,
             @"Ref counts must return to 0");
 
-    // 2) Ultra-quick tap (10ms < 20ms modifierLeadMs): x STILL presses at t+20, holds 50ms (t+20..t+70), releases at t+70, r2 releases at t+90
+    // 2) Ultra-quick tap (10ms < 20ms modifierLeadMs): x STILL presses at t+20, holds 60ms (t+20..t+80), releases at t+80, r2 releases at t+100
     [events removeAllObjects];
     [engine pressMacro:chord]; // t=0 (relative)
     Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == 0,
@@ -428,24 +476,24 @@ static void TestChordModeWithModifierLeadAndQuickTap(void) {
     Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
             @"At t=20ms x MUST press despite finger already lifted at t=10ms");
 
-    [scheduler advanceByMilliseconds:49]; // t=69
+    [scheduler advanceByMilliseconds:59]; // t=79
     Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
-            @"At t=69ms x must still be held for full 50ms minimum floor");
+            @"At t=79ms x must still be held for full 60ms minimum floor");
 
-    [scheduler advanceByMilliseconds:1]; // t=70
+    [scheduler advanceByMilliseconds:1]; // t=80
     Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == 0,
-            @"At t=70ms x must release while r2 trails 20ms");
+            @"At t=80ms x must release while r2 trails 20ms");
 
-    [scheduler advanceByMilliseconds:19]; // t=89
+    [scheduler advanceByMilliseconds:19]; // t=99
     Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == 0,
-            @"At t=89ms r2 must still be held");
+            @"At t=99ms r2 must still be held");
 
-    [scheduler advanceByMilliseconds:1]; // t=90
+    [scheduler advanceByMilliseconds:1]; // t=100
     Require(engine.effectiveState.rightTrigger == 0 && engine.effectiveState.buttonFlags == 0,
-            @"At t=90ms r2 must release cleanly");
+            @"At t=100ms r2 must release cleanly");
     Require(scheduler.pendingCount == 0, @"No timers should remain after ultra-quick tap completes");
 
-    // 3) Short tap (30ms, so x held only 10ms): defers x release by 40ms (total 50ms hold), then r2 releases 20ms later
+    // 3) Short tap (30ms, so x held only 10ms): defers x release by 50ms (total 60ms hold), then r2 releases 20ms later
     [engine pressMacro:chord]; // t=0 (relative)
     [scheduler advanceByMilliseconds:20]; // t=20: x pressed
     Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
@@ -453,19 +501,19 @@ static void TestChordModeWithModifierLeadAndQuickTap(void) {
     [scheduler advanceByMilliseconds:10]; // t=30: x held 10ms
     [engine releaseMacroWithId:chord.macroId];
     Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
-            @"Short tap release at t=30ms must keep x held for remaining 40ms");
+            @"Short tap release at t=30ms must keep x held for remaining 50ms");
 
-    [scheduler advanceByMilliseconds:39]; // t=69
+    [scheduler advanceByMilliseconds:49]; // t=79
     Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
-            @"Short tap: x must remain held through t=69ms");
+            @"Short tap: x must remain held through t=79ms");
 
-    [scheduler advanceByMilliseconds:1]; // t=70
+    [scheduler advanceByMilliseconds:1]; // t=80
     Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == 0,
-            @"Short tap: x must release at t=70ms after full 50ms hold");
+            @"Short tap: x must release at t=80ms after full 60ms hold");
 
-    [scheduler advanceByMilliseconds:20]; // t=90
+    [scheduler advanceByMilliseconds:20]; // t=100
     Require(engine.effectiveState.rightTrigger == 0 && engine.effectiveState.buttonFlags == 0,
-            @"Short tap: r2 must release 20ms after x at t=90ms");
+            @"Short tap: r2 must release 20ms after x at t=100ms");
     Require(scheduler.pendingCount == 0, @"No timers should remain after short tap completes");
 
     // 4) cancelAll() mid-quick-tap cancels immediately with 0 stuck buttons/triggers
@@ -482,11 +530,11 @@ static void TestChordModeWithModifierLeadAndQuickTap(void) {
     Require(engine.effectiveState.rightTrigger == 0 && engine.effectiveState.buttonFlags == 0,
             @"Nothing may fire after cancelAll mid-quick-tap");
 
-    // 4b) Cancel during deferred 50ms primary hold floor (t=40ms)
+    // 4b) Cancel during deferred 60ms primary hold floor (t=40ms)
     [engine pressMacro:chord];
     [scheduler advanceByMilliseconds:30];
     [engine releaseMacroWithId:chord.macroId];
-    [scheduler advanceByMilliseconds:10]; // t=40 (in deferred 40ms hold tail)
+    [scheduler advanceByMilliseconds:10]; // t=40 (in deferred 50ms hold tail)
     Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
             @"Expected r2+x held during deferred release tail before cancelAll");
     [engine cancelAll];
@@ -497,26 +545,104 @@ static void TestChordModeWithModifierLeadAndQuickTap(void) {
     Require(engine.effectiveState.rightTrigger == 0 && engine.effectiveState.buttonFlags == 0,
             @"Nothing may fire after cancelAll during deferred hold tail");
 
-    // 5) Re-pressing same chord during quick-tap tail cancels previous cleanly without modifier flicker
+    // 5) Re-pressing same chord during pre-primary quick-tap window (NOT modifier-release tail) keeps normal modifierLeadMs
     [events removeAllObjects];
     [engine pressMacro:chord];
     [scheduler advanceByMilliseconds:10];
     [engine releaseMacroWithId:chord.macroId];
-    [scheduler advanceByMilliseconds:5]; // t=15, r2 held
+    [scheduler advanceByMilliseconds:5]; // t=15, r2 held, NOT in modifier release tail yet
     [engine pressMacro:chord]; // re-press resets lead cleanly while keeping r2 seamless
     Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == 0,
             @"Re-press mid-quick-tap must keep r2 held seamlessly");
     [scheduler advanceByMilliseconds:20];
     Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
             @"Re-pressed chord must press x after fresh modifierLeadMs");
-    [scheduler advanceByMilliseconds:50];
+    [scheduler advanceByMilliseconds:60];
     [engine releaseMacroWithId:chord.macroId];
     [scheduler advanceByMilliseconds:20];
     Require(engine.effectiveState.rightTrigger == 0 && engine.effectiveState.buttonFlags == 0,
             @"Re-pressed chord must release cleanly");
     Require(scheduler.pendingCount == 0, @"No timers should remain after re-pressed chord completes");
 
-    // 6) No-lead chord + swapABXY check: quick tap honors 50ms floor, long hold releases immediately
+    // 5b) Rapid re-tap DURING modifier-release tail skips redundant modifier lead with ZERO modifier drop/flicker!
+    VirtualGamepadMacroButton *chord40 = [[VirtualGamepadMacroButton alloc] initWithId:@"poe-r2-x-40"
+                                                                                 label:@"副技能40"
+                                                                                  mode:VirtualGamepadMacroModeChord
+                                                                           chordInputs:@[@"r2", @"x"]
+                                                                        modifierLeadMs:40
+                                                                                 steps:nil
+                                                                       repeatWhileHeld:NO
+                                                                     hideSourceButtons:NO
+                                                                                    cx:0.5 cy:0.5 scale:1.0 opacity:nil visible:YES];
+    [events removeAllObjects];
+    [engine pressMacro:chord40];
+    [scheduler advanceByMilliseconds:40]; // r2 + x down
+    [scheduler advanceByMilliseconds:60]; // held 60ms >= floor
+    [engine releaseMacroWithId:chord40.macroId]; // x releases immediately, enters 40ms modifier-release tail
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == 0,
+            @"In modifier-release tail: r2 held, x released");
+    [scheduler advanceByMilliseconds:15]; // 15ms into 40ms tail
+    NSUInteger eventsBeforeRapidRetap = events.count;
+    [engine pressMacro:chord40]; // rapid re-tap!
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
+            @"Rapid re-tap during modifier-release tail MUST press x immediately (0ms redundant lead)");
+    Require(events.count == eventsBeforeRapidRetap + 1,
+            @"Rapid re-tap must emit exactly 1 event (r2+x) with zero intermediate r2=0 drop/flicker");
+    SLGamepadOutputState rapidState;
+    [events.lastObject getValue:&rapidState];
+    Require(rapidState.rightTrigger == 255 && rapidState.buttonFlags == SLGamepadButtonX,
+            @"Emitted state must keep rightTrigger=255 continuously with x pressed");
+    Require(scheduler.pendingCount == 0, @"No redundant modifier lead timer should be pending");
+
+    // Releasing rapid re-tap after 10ms still enforces 60ms primary hold floor and 40ms modifier trail
+    [scheduler advanceByMilliseconds:10];
+    [engine releaseMacroWithId:chord40.macroId];
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
+            @"Rapid re-tap quick release must still honor 60ms minimum primary hold floor");
+    [scheduler advanceByMilliseconds:49];
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
+            @"x must stay held through 59ms of rapid re-tap");
+    [scheduler advanceByMilliseconds:1]; // 60ms total -> x up, r2 trails 40ms
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == 0,
+            @"x releases at 60ms while r2 enters 40ms trail");
+
+    // A 3rd rapid re-tap during THAT tail ALSO skips redundant lead cleanly
+    [scheduler advanceByMilliseconds:20];
+    NSUInteger eventsBeforeThird = events.count;
+    [engine pressMacro:chord40];
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
+            @"Third rapid re-tap during modifier-release tail must also press x immediately");
+    Require(events.count == eventsBeforeThird + 1, @"Third rapid re-tap must have zero modifier flicker");
+    [scheduler advanceByMilliseconds:60];
+    [engine releaseMacroWithId:chord40.macroId];
+    [scheduler advanceByMilliseconds:40];
+    Require(engine.effectiveState.rightTrigger == 0 && engine.effectiveState.buttonFlags == 0,
+            @"Final release after rapid re-taps must clear completely");
+    Require(scheduler.pendingCount == 0, @"Zero timers remaining after rapid re-tap sequence");
+
+    // 5c) Re-tap during tail when a NEW modifier is required (not already held) keeps normal modifierLeadMs
+    VirtualGamepadMacroButton *chord40DifferentMod = [[VirtualGamepadMacroButton alloc] initWithId:@"poe-r2-x-40"
+                                                                                             label:@"SwitchMod"
+                                                                                              mode:VirtualGamepadMacroModeChord
+                                                                                       chordInputs:@[@"l2", @"x"]
+                                                                                    modifierLeadMs:40
+                                                                                             steps:nil
+                                                                                   repeatWhileHeld:NO
+                                                                                 hideSourceButtons:NO
+                                                                                                cx:0.5 cy:0.5 scale:1.0 opacity:nil visible:YES];
+    [engine pressMacro:chord40];
+    [scheduler advanceByMilliseconds:100];
+    [engine releaseMacroWithId:chord40.macroId]; // r2 in tail
+    [scheduler advanceByMilliseconds:10];
+    [engine pressMacro:chord40DifferentMod]; // requires l2 which is NOT held -> must wait 40ms lead
+    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.rightTrigger == 0 && engine.effectiveState.buttonFlags == 0,
+            @"When new modifier is not already held, must keep normal modifierLeadMs wait");
+    [scheduler advanceByMilliseconds:40];
+    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
+            @"Primary x presses after normal 40ms modifierLeadMs for unheld modifier");
+    [engine cancelAll];
+
+    // 6) No-lead chord + swapABXY check: quick tap honors 60ms floor, long hold releases immediately
     engine.swapABXY = YES;
     VirtualGamepadMacroButton *abxyChord = [[VirtualGamepadMacroButton alloc] initWithId:@"swap-chord"
                                                                                    label:@"Swap"
@@ -534,19 +660,19 @@ static void TestChordModeWithModifierLeadAndQuickTap(void) {
     [scheduler advanceByMilliseconds:10];
     [engine releaseMacroWithId:abxyChord.macroId];
     Require(engine.effectiveState.buttonFlags == (SLGamepadButtonB | SLGamepadButtonY),
-            @"No-lead chord quick tap (10ms) must stay held for remaining 40ms");
-    [scheduler advanceByMilliseconds:39];
+            @"No-lead chord quick tap (10ms) must stay held for remaining 50ms");
+    [scheduler advanceByMilliseconds:49];
     Require(engine.effectiveState.buttonFlags == (SLGamepadButtonB | SLGamepadButtonY),
-            @"No-lead chord must stay held through 49ms");
+            @"No-lead chord must stay held through 59ms");
     [scheduler advanceByMilliseconds:1];
-    Require(engine.effectiveState.buttonFlags == 0, @"No-lead chord must release at 50ms");
+    Require(engine.effectiveState.buttonFlags == 0, @"No-lead chord must release at 60ms");
     Require(scheduler.pendingCount == 0, @"No timers after no-lead quick tap completes");
 
-    // No-lead chord long hold (>= 50ms) releases immediately on lift
+    // No-lead chord long hold (>= 60ms) releases immediately on lift
     [engine pressMacro:abxyChord];
-    [scheduler advanceByMilliseconds:50];
+    [scheduler advanceByMilliseconds:60];
     [engine releaseMacroWithId:abxyChord.macroId];
-    Require(engine.effectiveState.buttonFlags == 0, @"No-lead chord held >= 50ms must release immediately on lift");
+    Require(engine.effectiveState.buttonFlags == 0, @"No-lead chord held >= 60ms must release immediately on lift");
     Require(scheduler.pendingCount == 0, @"No timers after no-lead long hold release");
 
     puts("PASS: TestChordModeWithModifierLeadAndQuickTap");
@@ -711,9 +837,9 @@ static void TestRefCountedMergingWithNativeButtons(void) {
     Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
             @"Native L2 + X should be active");
 
-    // Press macro1 (l2 + x) and release it after holding >= 50ms -> native L2 and native X MUST remain held!
+    // Press macro1 (l2 + x) and release it after holding >= 60ms -> native L2 and native X MUST remain held!
     [engine pressMacro:macro1];
-    [scheduler advanceByMilliseconds:70];
+    [scheduler advanceByMilliseconds:80];
     Require([engine macroRefCountForToken:@"l2"] == 1 && [engine macroRefCountForToken:@"x"] == 1,
             @"Macro1 ref counts should be 1");
     [engine releaseMacroWithId:macro1.macroId];
@@ -732,7 +858,7 @@ static void TestRefCountedMergingWithNativeButtons(void) {
     // Concurrent macros sharing l2
     [engine pressMacro:macro1];
     [engine pressMacro:macro2];
-    [scheduler advanceByMilliseconds:70];
+    [scheduler advanceByMilliseconds:80];
     Require([engine macroRefCountForToken:@"l2"] == 2, @"Shared l2 ref count must be 2");
     Require(engine.effectiveState.leftTrigger == 255 &&
             engine.effectiveState.buttonFlags == (SLGamepadButtonX | SLGamepadButtonY),

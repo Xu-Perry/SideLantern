@@ -27,8 +27,8 @@ public final class VirtualGamepadMacroButton {
     public static final String MODE_SEQUENCE = "sequence";
 
     public static final int MIN_MODIFIER_LEAD_MS = 0;
-    public static final int MAX_MODIFIER_LEAD_MS = 80;
-    public static final int DEFAULT_MODIFIER_LEAD_MS = 20;
+    public static final int MAX_MODIFIER_LEAD_MS = 100;
+    public static final int DEFAULT_MODIFIER_LEAD_MS = 40;
 
     public static final int MIN_HOLD_MS = 20;
     public static final int MAX_HOLD_MS = 2000;

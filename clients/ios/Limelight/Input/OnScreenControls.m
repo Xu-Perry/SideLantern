@@ -41,6 +41,62 @@ static UIColor *MacroEmeraldAccentColor(void) {
     return [UIColor colorWithRed:52.0 / 255.0 green:211.0 / 255.0 blue:153.0 / 255.0 alpha:1.0];
 }
 
+static CGRect UnscaledLayerFrame(CALayer * _Nullable layer) {
+    if (layer == nil || layer.superlayer == nil) {
+        return CGRectZero;
+    }
+    CGSize size = layer.bounds.size;
+    if (size.width <= 0.0 || size.height <= 0.0) {
+        return CGRectZero;
+    }
+    CGPoint pos = layer.position;
+    CGPoint anchor = layer.anchorPoint;
+    return CGRectMake(pos.x - size.width * anchor.x,
+                      pos.y - size.height * anchor.y,
+                      size.width,
+                      size.height);
+}
+
+static CGFloat DistanceFromPointToRect(CGPoint point, CGRect rect) {
+    CGFloat dx = 0.0;
+    if (point.x < CGRectGetMinX(rect)) {
+        dx = CGRectGetMinX(rect) - point.x;
+    } else if (point.x > CGRectGetMaxX(rect)) {
+        dx = point.x - CGRectGetMaxX(rect);
+    }
+    CGFloat dy = 0.0;
+    if (point.y < CGRectGetMinY(rect)) {
+        dy = CGRectGetMinY(rect) - point.y;
+    } else if (point.y > CGRectGetMaxY(rect)) {
+        dy = point.y - CGRectGetMaxY(rect);
+    }
+    return hypot(dx, dy);
+}
+
+typedef NS_ENUM(NSInteger, SLControlHitTarget) {
+    SLControlHitNone = 0,
+    SLControlHitMacro,
+    SLControlHitA,
+    SLControlHitB,
+    SLControlHitX,
+    SLControlHitY,
+    SLControlHitUp,
+    SLControlHitDown,
+    SLControlHitLeft,
+    SLControlHitRight,
+    SLControlHitStart,
+    SLControlHitSelect,
+    SLControlHitGuide,
+    SLControlHitL1,
+    SLControlHitR1,
+    SLControlHitL2,
+    SLControlHitR2,
+    SLControlHitL3,
+    SLControlHitR3,
+    SLControlHitLeftStick,
+    SLControlHitRightStick,
+};
+
 @interface SLMacroButtonLayer : CALayer
 @property (nonatomic, copy) NSString *macroId;
 @property (nonatomic) BOOL pressedState;
@@ -52,6 +108,7 @@ static UIColor *MacroEmeraldAccentColor(void) {
 @end
 
 @implementation SLMacroButtonLayer {
+    CALayer *_visualLayer;
     CATextLayer *_titleLayer;
     CALayer *_pulseBorderLayer;
 }
@@ -60,27 +117,32 @@ static UIColor *MacroEmeraldAccentColor(void) {
     self = [super init];
     if (self) {
         self.masksToBounds = NO;
-        self.backgroundColor = [UIColor colorWithRed:14.0 / 255.0 green:26.0 / 255.0 blue:24.0 / 255.0 alpha:0.80].CGColor;
-        self.borderWidth = 1.6;
-        self.borderColor = [MacroEmeraldAccentColor() colorWithAlphaComponent:0.82].CGColor;
-        self.shadowColor = UIColor.blackColor.CGColor;
-        self.shadowOpacity = 0.35f;
-        self.shadowRadius = 4.0;
-        self.shadowOffset = CGSizeMake(0.0, 2.0);
+
+        // Keep press scale on an internal visual container so SLMacroButtonLayer.frame never shrinks during rapid taps.
+        _visualLayer = [CALayer layer];
+        _visualLayer.masksToBounds = NO;
+        _visualLayer.backgroundColor = [UIColor colorWithRed:14.0 / 255.0 green:26.0 / 255.0 blue:24.0 / 255.0 alpha:0.80].CGColor;
+        _visualLayer.borderWidth = 1.6;
+        _visualLayer.borderColor = [MacroEmeraldAccentColor() colorWithAlphaComponent:0.82].CGColor;
+        _visualLayer.shadowColor = UIColor.blackColor.CGColor;
+        _visualLayer.shadowOpacity = 0.35f;
+        _visualLayer.shadowRadius = 4.0;
+        _visualLayer.shadowOffset = CGSizeMake(0.0, 2.0);
+        [self addSublayer:_visualLayer];
 
         _pulseBorderLayer = [CALayer layer];
         _pulseBorderLayer.backgroundColor = UIColor.clearColor.CGColor;
         _pulseBorderLayer.borderWidth = 2.4;
         _pulseBorderLayer.borderColor = MacroEmeraldAccentColor().CGColor;
         _pulseBorderLayer.opacity = 0.0f;
-        [self addSublayer:_pulseBorderLayer];
+        [_visualLayer addSublayer:_pulseBorderLayer];
 
         _titleLayer = [CATextLayer layer];
         _titleLayer.alignmentMode = kCAAlignmentCenter;
         _titleLayer.truncationMode = kCATruncationEnd;
         _titleLayer.foregroundColor = [UIColor colorWithWhite:1.0 alpha:0.96].CGColor;
         _titleLayer.wrapped = NO;
-        [self addSublayer:_titleLayer];
+        [_visualLayer addSublayer:_titleLayer];
     }
     return self;
 }
@@ -96,9 +158,12 @@ static UIColor *MacroEmeraldAccentColor(void) {
     self.contentsScale = contentsScale;
 
     CGFloat corner = MIN(frame.size.width, frame.size.height) * 0.44;
-    self.cornerRadius = corner;
+    _visualLayer.transform = CATransform3DIdentity;
+    _visualLayer.frame = self.bounds;
+    _visualLayer.contentsScale = contentsScale;
+    _visualLayer.cornerRadius = corner;
 
-    _pulseBorderLayer.frame = CGRectInset(self.bounds, -1.5, -1.5);
+    _pulseBorderLayer.frame = CGRectInset(_visualLayer.bounds, -1.5, -1.5);
     _pulseBorderLayer.cornerRadius = corner + 1.5;
 
     CGFloat fontSize = MAX(10.0, MIN(15.0, frame.size.height * 0.34));
@@ -138,20 +203,20 @@ static UIColor *MacroEmeraldAccentColor(void) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (_pressedState) {
-        self.backgroundColor = [MacroEmeraldAccentColor() colorWithAlphaComponent:0.36].CGColor;
-        self.borderColor = MacroEmeraldAccentColor().CGColor;
-        self.borderWidth = 2.4;
-        self.transform = CATransform3DMakeScale(0.95, 0.95, 1.0);
+        _visualLayer.backgroundColor = [MacroEmeraldAccentColor() colorWithAlphaComponent:0.36].CGColor;
+        _visualLayer.borderColor = MacroEmeraldAccentColor().CGColor;
+        _visualLayer.borderWidth = 2.4;
+        _visualLayer.transform = CATransform3DMakeScale(0.95, 0.95, 1.0);
     } else if (_runningSequence) {
-        self.backgroundColor = [UIColor colorWithRed:16.0 / 255.0 green:42.0 / 255.0 blue:34.0 / 255.0 alpha:0.86].CGColor;
-        self.borderColor = MacroEmeraldAccentColor().CGColor;
-        self.borderWidth = 2.0;
-        self.transform = CATransform3DIdentity;
+        _visualLayer.backgroundColor = [UIColor colorWithRed:16.0 / 255.0 green:42.0 / 255.0 blue:34.0 / 255.0 alpha:0.86].CGColor;
+        _visualLayer.borderColor = MacroEmeraldAccentColor().CGColor;
+        _visualLayer.borderWidth = 2.0;
+        _visualLayer.transform = CATransform3DIdentity;
     } else {
-        self.backgroundColor = [UIColor colorWithRed:14.0 / 255.0 green:26.0 / 255.0 blue:24.0 / 255.0 alpha:0.80].CGColor;
-        self.borderColor = [MacroEmeraldAccentColor() colorWithAlphaComponent:0.82].CGColor;
-        self.borderWidth = 1.6;
-        self.transform = CATransform3DIdentity;
+        _visualLayer.backgroundColor = [UIColor colorWithRed:14.0 / 255.0 green:26.0 / 255.0 blue:24.0 / 255.0 alpha:0.80].CGColor;
+        _visualLayer.borderColor = [MacroEmeraldAccentColor() colorWithAlphaComponent:0.82].CGColor;
+        _visualLayer.borderWidth = 1.6;
+        _visualLayer.transform = CATransform3DIdentity;
     }
     [CATransaction commit];
 
@@ -951,7 +1016,7 @@ static UIColor *MacroEmeraldAccentColor(void) {
 - (CGRect)frameForMacroId:(NSString *)macroId {
     if (macroId.length == 0) return CGRectZero;
     SLMacroButtonLayer *layer = _macroLayersById[macroId];
-    return (layer != nil && layer.superlayer != nil) ? layer.frame : CGRectZero;
+    return UnscaledLayerFrame(layer);
 }
 
 - (BOOL)isMacroVisibleForId:(NSString *)macroId {
@@ -971,27 +1036,34 @@ static UIColor *MacroEmeraldAccentColor(void) {
 #pragma mark - Hit-Testing & Stick Math
 
 - (BOOL)hitTestLayer:(CALayer *)layer atPoint:(CGPoint)point padding:(CGFloat)padding {
-    if (layer.superlayer == nil || CGRectIsEmpty(layer.frame)) {
+    CGRect frame = UnscaledLayerFrame(layer);
+    if (CGRectIsEmpty(frame)) {
         return NO;
     }
-    CGRect hitFrame = CGRectInset(layer.frame, -padding, -padding);
+    CGRect hitFrame = CGRectInset(frame, -padding, -padding);
     return CGRectContainsPoint(hitFrame, point);
 }
 
-- (BOOL)hitTestLeftStickAtPoint:(CGPoint)point {
-    if (_leftStickBackground.superlayer == nil && _leftStick.superlayer == nil) {
-        return NO;
+- (CGRect)stickHitFrameForBackground:(CALayer *)bgLayer knob:(CALayer *)knobLayer {
+    CGRect frame = UnscaledLayerFrame(bgLayer);
+    if (CGRectIsEmpty(frame)) {
+        frame = UnscaledLayerFrame(knobLayer);
     }
-    CGRect leftFrame = CGRectIsEmpty(_leftStickBackground.frame) ? _leftStick.frame : _leftStickBackground.frame;
+    return frame;
+}
+
+- (BOOL)hitTestLeftStickAtPoint:(CGPoint)point padding:(CGFloat)padding {
+    CGRect leftFrame = [self stickHitFrameForBackground:_leftStickBackground knob:_leftStick];
     if (CGRectIsEmpty(leftFrame)) {
         return NO;
     }
-    CGRect expanded = CGRectInset(leftFrame, -kDeadZonePadding, -kDeadZonePadding);
+    CGRect expanded = CGRectInset(leftFrame, -padding, -padding);
     if (!CGRectContainsPoint(expanded, point)) {
         return NO;
     }
-    if (_rightStickBackground.superlayer != nil && !CGRectIsEmpty(_rightStickBackground.frame)) {
-        CGRect rightExpanded = CGRectInset(_rightStickBackground.frame, -kDeadZonePadding, -kDeadZonePadding);
+    CGRect rightFrame = [self stickHitFrameForBackground:_rightStickBackground knob:_rightStick];
+    if (!CGRectIsEmpty(rightFrame)) {
+        CGRect rightExpanded = CGRectInset(rightFrame, -padding, -padding);
         if (CGRectContainsPoint(rightExpanded, point)) {
             CGFloat leftDist = hypot(point.x - _lsCenter.x, point.y - _lsCenter.y);
             CGFloat rightDist = hypot(point.x - _rsCenter.x, point.y - _rsCenter.y);
@@ -1001,20 +1073,18 @@ static UIColor *MacroEmeraldAccentColor(void) {
     return YES;
 }
 
-- (BOOL)hitTestRightStickAtPoint:(CGPoint)point {
-    if (_rightStickBackground.superlayer == nil && _rightStick.superlayer == nil) {
-        return NO;
-    }
-    CGRect rightFrame = CGRectIsEmpty(_rightStickBackground.frame) ? _rightStick.frame : _rightStickBackground.frame;
+- (BOOL)hitTestRightStickAtPoint:(CGPoint)point padding:(CGFloat)padding {
+    CGRect rightFrame = [self stickHitFrameForBackground:_rightStickBackground knob:_rightStick];
     if (CGRectIsEmpty(rightFrame)) {
         return NO;
     }
-    CGRect expanded = CGRectInset(rightFrame, -kDeadZonePadding, -kDeadZonePadding);
+    CGRect expanded = CGRectInset(rightFrame, -padding, -padding);
     if (!CGRectContainsPoint(expanded, point)) {
         return NO;
     }
-    if (_leftStickBackground.superlayer != nil && !CGRectIsEmpty(_leftStickBackground.frame)) {
-        CGRect leftExpanded = CGRectInset(_leftStickBackground.frame, -kDeadZonePadding, -kDeadZonePadding);
+    CGRect leftFrame = [self stickHitFrameForBackground:_leftStickBackground knob:_leftStick];
+    if (!CGRectIsEmpty(leftFrame)) {
+        CGRect leftExpanded = CGRectInset(leftFrame, -padding, -padding);
         if (CGRectContainsPoint(leftExpanded, point)) {
             CGFloat leftDist = hypot(point.x - _lsCenter.x, point.y - _lsCenter.y);
             CGFloat rightDist = hypot(point.x - _rsCenter.x, point.y - _rsCenter.y);
@@ -1022,6 +1092,14 @@ static UIColor *MacroEmeraldAccentColor(void) {
         }
     }
     return YES;
+}
+
+- (BOOL)hitTestLeftStickAtPoint:(CGPoint)point {
+    return [self hitTestLeftStickAtPoint:point padding:kDeadZonePadding];
+}
+
+- (BOOL)hitTestRightStickAtPoint:(CGPoint)point {
+    return [self hitTestRightStickAtPoint:point padding:kDeadZonePadding];
 }
 
 - (BOOL)updateLeftStickForPoint:(CGPoint)touchLocation {
@@ -1298,148 +1376,286 @@ static UIColor *MacroEmeraldAccentColor(void) {
     return NO;
 }
 
-- (BOOL)handleTouchDownEvent:(NSSet *)touches {
-    BOOL stickUpdated = NO;
-    BOOL anyHandled = NO;
-    BOOL macroStateChanged = NO;
+- (BOOL)isControlTargetOccupied:(SLControlHitTarget)target macroLayer:(nullable SLMacroButtonLayer *)macroLayer {
+    switch (target) {
+        case SLControlHitMacro:
+            return macroLayer == nil || [self isMacroIdCurrentlyPressedByAnyTouch:macroLayer.macroId];
+        case SLControlHitA: return _aTouch != nil;
+        case SLControlHitB: return _bTouch != nil;
+        case SLControlHitX: return _xTouch != nil;
+        case SLControlHitY: return _yTouch != nil;
+        case SLControlHitUp:
+        case SLControlHitDown:
+        case SLControlHitLeft:
+        case SLControlHitRight:
+            return _dpadTouch != nil;
+        case SLControlHitStart: return _startTouch != nil;
+        case SLControlHitSelect: return _selectTouch != nil;
+        case SLControlHitGuide: return _guideTouch != nil;
+        case SLControlHitL1: return _l1Touch != nil;
+        case SLControlHitR1: return _r1Touch != nil;
+        case SLControlHitL2: return _l2Touch != nil;
+        case SLControlHitR2: return _r2Touch != nil;
+        case SLControlHitL3: return _l3Touch != nil;
+        case SLControlHitR3: return _r3Touch != nil;
+        case SLControlHitLeftStick: return _lsTouch != nil;
+        case SLControlHitRightStick: return _rsTouch != nil;
+        case SLControlHitNone: return YES;
+    }
+    return YES;
+}
 
-    [_macroEngine beginBatchUpdates];
-    for (UITouch* touch in touches) {
-        BOOL touchHandled = NO;
-        CGPoint touchLocation = [touch locationInView:_view];
+- (SLControlHitTarget)exactControlTargetAtPoint:(CGPoint)point
+                                  macroLayerOut:(SLMacroButtonLayer * _Nullable * _Nullable)macroLayerOut {
+    if (macroLayerOut != NULL) {
+        *macroLayerOut = nil;
+    }
+    SLMacroButtonLayer *hitMacroLayer = [self hitTestMacroLayerAtPoint:point padding:0];
+    if (hitMacroLayer != nil) {
+        if (macroLayerOut != NULL) {
+            *macroLayerOut = hitMacroLayer;
+        }
+        return SLControlHitMacro;
+    }
+    if ([self hitTestLayer:_aButton atPoint:point padding:0]) return SLControlHitA;
+    if ([self hitTestLayer:_bButton atPoint:point padding:0]) return SLControlHitB;
+    if ([self hitTestLayer:_xButton atPoint:point padding:0]) return SLControlHitX;
+    if ([self hitTestLayer:_yButton atPoint:point padding:0]) return SLControlHitY;
+    if ([self hitTestLayer:_upButton atPoint:point padding:0]) return SLControlHitUp;
+    if ([self hitTestLayer:_downButton atPoint:point padding:0]) return SLControlHitDown;
+    if ([self hitTestLayer:_leftButton atPoint:point padding:0]) return SLControlHitLeft;
+    if ([self hitTestLayer:_rightButton atPoint:point padding:0]) return SLControlHitRight;
+    if ([self hitTestLayer:_startButton atPoint:point padding:0]) return SLControlHitStart;
+    if ([self hitTestLayer:_selectButton atPoint:point padding:0]) return SLControlHitSelect;
+    if ([self hitTestLayer:_guideButton atPoint:point padding:0]) return SLControlHitGuide;
+    if ([self hitTestLayer:_l1Button atPoint:point padding:0]) return SLControlHitL1;
+    if ([self hitTestLayer:_r1Button atPoint:point padding:0]) return SLControlHitR1;
+    if ([self hitTestLayer:_l2Button atPoint:point padding:0]) return SLControlHitL2;
+    if ([self hitTestLayer:_r2Button atPoint:point padding:0]) return SLControlHitR2;
+    if ([self hitTestLayer:_l3Button atPoint:point padding:0]) return SLControlHitL3;
+    if ([self hitTestLayer:_r3Button atPoint:point padding:0]) return SLControlHitR3;
+    if ([self hitTestLeftStickAtPoint:point padding:0]) return SLControlHitLeftStick;
+    if ([self hitTestRightStickAtPoint:point padding:0]) return SLControlHitRightStick;
+    return SLControlHitNone;
+}
 
-        SLMacroButtonLayer *hitMacroLayer = [self hitTestMacroLayerAtPoint:touchLocation padding:0];
-        if (hitMacroLayer != nil) {
-            VirtualGamepadMacroButton *macro = _visibleMacrosById[hitMacroLayer.macroId];
+- (SLControlHitTarget)nearestFallbackControlTargetAtPoint:(CGPoint)point
+                                            macroLayerOut:(SLMacroButtonLayer * _Nullable * _Nullable)macroLayerOut {
+    if (macroLayerOut != NULL) {
+        *macroLayerOut = nil;
+    }
+
+    __block SLControlHitTarget bestTarget = SLControlHitNone;
+    __block SLMacroButtonLayer *bestMacro = nil;
+    __block CGFloat bestEdgeDist = CGFLOAT_MAX;
+    __block CGFloat bestCenterDist = CGFLOAT_MAX;
+    __block BOOL bestOccupied = YES;
+
+    void (^considerCandidate)(SLControlHitTarget, SLMacroButtonLayer * _Nullable, CGRect) =
+        ^(SLControlHitTarget target, SLMacroButtonLayer * _Nullable macroLayer, CGRect rect) {
+            if (CGRectIsEmpty(rect)) {
+                return;
+            }
+            if (!CGRectContainsPoint(CGRectInset(rect, -kDeadZonePadding, -kDeadZonePadding), point)) {
+                return;
+            }
+            CGFloat edgeDist = DistanceFromPointToRect(point, rect);
+            CGFloat centerDist = hypot(point.x - CGRectGetMidX(rect), point.y - CGRectGetMidY(rect));
+            BOOL occupied = [self isControlTargetOccupied:target macroLayer:macroLayer];
+
+            BOOL better = NO;
+            if (edgeDist + 1e-3 < bestEdgeDist) {
+                better = YES;
+            } else if (fabs(edgeDist - bestEdgeDist) <= 1e-3) {
+                if (centerDist + 1e-3 < bestCenterDist) {
+                    better = YES;
+                } else if (fabs(centerDist - bestCenterDist) <= 1e-3 && !occupied && bestOccupied) {
+                    better = YES;
+                }
+            }
+            if (better) {
+                bestTarget = target;
+                bestMacro = macroLayer;
+                bestEdgeDist = edgeDist;
+                bestCenterDist = centerDist;
+                bestOccupied = occupied;
+            }
+        };
+
+    // Visible macro buttons (top-most first so exact ties respect z-order)
+    for (NSInteger i = (NSInteger)_macroLayers.count - 1; i >= 0; i--) {
+        SLMacroButtonLayer *layer = _macroLayers[i];
+        considerCandidate(SLControlHitMacro, layer, UnscaledLayerFrame(layer));
+    }
+
+    // Visible native discrete buttons & D-pad directions
+    considerCandidate(SLControlHitA, nil, UnscaledLayerFrame(_aButton));
+    considerCandidate(SLControlHitB, nil, UnscaledLayerFrame(_bButton));
+    considerCandidate(SLControlHitX, nil, UnscaledLayerFrame(_xButton));
+    considerCandidate(SLControlHitY, nil, UnscaledLayerFrame(_yButton));
+    considerCandidate(SLControlHitUp, nil, UnscaledLayerFrame(_upButton));
+    considerCandidate(SLControlHitDown, nil, UnscaledLayerFrame(_downButton));
+    considerCandidate(SLControlHitLeft, nil, UnscaledLayerFrame(_leftButton));
+    considerCandidate(SLControlHitRight, nil, UnscaledLayerFrame(_rightButton));
+    considerCandidate(SLControlHitStart, nil, UnscaledLayerFrame(_startButton));
+    considerCandidate(SLControlHitSelect, nil, UnscaledLayerFrame(_selectButton));
+    considerCandidate(SLControlHitGuide, nil, UnscaledLayerFrame(_guideButton));
+    considerCandidate(SLControlHitL1, nil, UnscaledLayerFrame(_l1Button));
+    considerCandidate(SLControlHitR1, nil, UnscaledLayerFrame(_r1Button));
+    considerCandidate(SLControlHitL2, nil, UnscaledLayerFrame(_l2Button));
+    considerCandidate(SLControlHitR2, nil, UnscaledLayerFrame(_r2Button));
+    considerCandidate(SLControlHitL3, nil, UnscaledLayerFrame(_l3Button));
+    considerCandidate(SLControlHitR3, nil, UnscaledLayerFrame(_r3Button));
+
+    // Visible analog sticks (preserve stick dead-zone forgiveness while letting closer buttons win)
+    considerCandidate(SLControlHitLeftStick, nil, [self stickHitFrameForBackground:_leftStickBackground knob:_leftStick]);
+    considerCandidate(SLControlHitRightStick, nil, [self stickHitFrameForBackground:_rightStickBackground knob:_rightStick]);
+
+    if (macroLayerOut != NULL) {
+        *macroLayerOut = bestMacro;
+    }
+    return bestTarget;
+}
+
+- (void)activateControlTarget:(SLControlHitTarget)target
+                   macroLayer:(nullable SLMacroButtonLayer *)macroLayer
+                     forTouch:(UITouch *)touch
+                      atPoint:(CGPoint)touchLocation
+                 stickUpdated:(BOOL *)stickUpdated
+            macroStateChanged:(BOOL *)macroStateChanged {
+    switch (target) {
+        case SLControlHitMacro: {
+            VirtualGamepadMacroButton *macro = macroLayer != nil ? _visibleMacrosById[macroLayer.macroId] : nil;
             if (macro != nil && ![self isMacroIdCurrentlyPressedByAnyTouch:macro.macroId]) {
                 [_macroTouches setObject:macro.macroId forKey:touch];
                 [_macroEngine pressMacro:macro];
-                macroStateChanged = YES;
+                *macroStateChanged = YES;
             } else {
                 [_deadTouches addObject:touch];
             }
-            touchHandled = YES;
-        } else if ([self hitTestLayer:_aButton atPoint:touchLocation padding:0]) {
+            break;
+        }
+        case SLControlHitA:
             if (_aTouch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonA];
                 _aTouch = touch;
             } else {
                 [_deadTouches addObject:touch];
             }
-            touchHandled = YES;
-        } else if ([self hitTestLayer:_bButton atPoint:touchLocation padding:0]) {
+            break;
+        case SLControlHitB:
             if (_bTouch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonB];
                 _bTouch = touch;
             } else {
                 [_deadTouches addObject:touch];
             }
-            touchHandled = YES;
-        } else if ([self hitTestLayer:_xButton atPoint:touchLocation padding:0]) {
+            break;
+        case SLControlHitX:
             if (_xTouch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonX];
                 _xTouch = touch;
             } else {
                 [_deadTouches addObject:touch];
             }
-            touchHandled = YES;
-        } else if ([self hitTestLayer:_yButton atPoint:touchLocation padding:0]) {
+            break;
+        case SLControlHitY:
             if (_yTouch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonY];
                 _yTouch = touch;
             } else {
                 [_deadTouches addObject:touch];
             }
-            touchHandled = YES;
-        } else if ([self hitTestLayer:_upButton atPoint:touchLocation padding:0]) {
+            break;
+        case SLControlHitUp:
             if (_dpadTouch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonUp];
                 _dpadTouch = touch;
             } else {
                 [_deadTouches addObject:touch];
             }
-            touchHandled = YES;
-        } else if ([self hitTestLayer:_downButton atPoint:touchLocation padding:0]) {
+            break;
+        case SLControlHitDown:
             if (_dpadTouch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonDown];
                 _dpadTouch = touch;
             } else {
                 [_deadTouches addObject:touch];
             }
-            touchHandled = YES;
-        } else if ([self hitTestLayer:_leftButton atPoint:touchLocation padding:0]) {
+            break;
+        case SLControlHitLeft:
             if (_dpadTouch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonLeft];
                 _dpadTouch = touch;
             } else {
                 [_deadTouches addObject:touch];
             }
-            touchHandled = YES;
-        } else if ([self hitTestLayer:_rightButton atPoint:touchLocation padding:0]) {
+            break;
+        case SLControlHitRight:
             if (_dpadTouch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonRight];
                 _dpadTouch = touch;
             } else {
                 [_deadTouches addObject:touch];
             }
-            touchHandled = YES;
-        } else if ([self hitTestLayer:_startButton atPoint:touchLocation padding:0]) {
+            break;
+        case SLControlHitStart:
             if (_startTouch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonPlay];
                 _startTouch = touch;
             } else {
                 [_deadTouches addObject:touch];
             }
-            touchHandled = YES;
-        } else if ([self hitTestLayer:_selectButton atPoint:touchLocation padding:0]) {
+            break;
+        case SLControlHitSelect:
             if (_selectTouch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonBack];
                 _selectTouch = touch;
             } else {
                 [_deadTouches addObject:touch];
             }
-            touchHandled = YES;
-        } else if ([self hitTestLayer:_guideButton atPoint:touchLocation padding:0]) {
+            break;
+        case SLControlHitGuide:
             if (_guideTouch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonSpecial];
                 _guideTouch = touch;
             } else {
                 [_deadTouches addObject:touch];
             }
-            touchHandled = YES;
-        } else if ([self hitTestLayer:_l1Button atPoint:touchLocation padding:0]) {
+            break;
+        case SLControlHitL1:
             if (_l1Touch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonLB];
                 _l1Touch = touch;
             } else {
                 [_deadTouches addObject:touch];
             }
-            touchHandled = YES;
-        } else if ([self hitTestLayer:_r1Button atPoint:touchLocation padding:0]) {
+            break;
+        case SLControlHitR1:
             if (_r1Touch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonRB];
                 _r1Touch = touch;
             } else {
                 [_deadTouches addObject:touch];
             }
-            touchHandled = YES;
-        } else if ([self hitTestLayer:_l2Button atPoint:touchLocation padding:0]) {
+            break;
+        case SLControlHitL2:
             if (_l2Touch == nil) {
                 [_macroEngine setNativeLeftTrigger:0xFF];
                 _l2Touch = touch;
             } else {
                 [_deadTouches addObject:touch];
             }
-            touchHandled = YES;
-        } else if ([self hitTestLayer:_r2Button atPoint:touchLocation padding:0]) {
+            break;
+        case SLControlHitR2:
             if (_r2Touch == nil) {
                 [_macroEngine setNativeRightTrigger:0xFF];
                 _r2Touch = touch;
             } else {
                 [_deadTouches addObject:touch];
             }
-            touchHandled = YES;
-        } else if ([self hitTestLayer:_l3Button atPoint:touchLocation padding:0]) {
+            break;
+        case SLControlHitL3:
             if (_l3Touch == nil) {
                 if (l3Set) {
                     [_macroEngine clearNativeButtonFlags:SLGamepadButtonLSClick];
@@ -1453,8 +1669,8 @@ static UIColor *MacroEmeraldAccentColor(void) {
             } else {
                 [_deadTouches addObject:touch];
             }
-            touchHandled = YES;
-        } else if ([self hitTestLayer:_r3Button atPoint:touchLocation padding:0]) {
+            break;
+        case SLControlHitR3:
             if (_r3Touch == nil) {
                 if (r3Set) {
                     [_macroEngine clearNativeButtonFlags:SLGamepadButtonRSClick];
@@ -1468,8 +1684,8 @@ static UIColor *MacroEmeraldAccentColor(void) {
             } else {
                 [_deadTouches addObject:touch];
             }
-            touchHandled = YES;
-        } else if ([self hitTestLeftStickAtPoint:touchLocation]) {
+            break;
+        case SLControlHitLeftStick:
             if (_lsTouch == nil) {
                 if (l3TouchStart != nil) {
                     double l3TouchTime = [l3TouchStart timeIntervalSinceNow] * -1000.0;
@@ -1479,13 +1695,13 @@ static UIColor *MacroEmeraldAccentColor(void) {
                 }
                 _lsTouch = touch;
                 if ([self updateLeftStickForPoint:touchLocation]) {
-                    stickUpdated = YES;
+                    *stickUpdated = YES;
                 }
             } else {
                 [_deadTouches addObject:touch];
             }
-            touchHandled = YES;
-        } else if ([self hitTestRightStickAtPoint:touchLocation]) {
+            break;
+        case SLControlHitRightStick:
             if (_rsTouch == nil) {
                 if (r3TouchStart != nil) {
                     double r3TouchTime = [r3TouchStart timeIntervalSinceNow] * -1000.0;
@@ -1495,11 +1711,44 @@ static UIColor *MacroEmeraldAccentColor(void) {
                 }
                 _rsTouch = touch;
                 if ([self updateRightStickForPoint:touchLocation]) {
-                    stickUpdated = YES;
+                    *stickUpdated = YES;
                 }
             } else {
                 [_deadTouches addObject:touch];
             }
+            break;
+        case SLControlHitNone:
+            break;
+    }
+}
+
+- (BOOL)handleTouchDownEvent:(NSSet *)touches {
+    BOOL stickUpdated = NO;
+    BOOL anyHandled = NO;
+    BOOL macroStateChanged = NO;
+
+    [_macroEngine beginBatchUpdates];
+    for (UITouch* touch in touches) {
+        BOOL touchHandled = NO;
+        CGPoint touchLocation = [touch locationInView:_view];
+
+        // 1) Exact padding=0 hit-test first so overlapping buttons & sticks keep exact priority.
+        SLMacroButtonLayer *hitMacroLayer = nil;
+        SLControlHitTarget target = [self exactControlTargetAtPoint:touchLocation macroLayerOut:&hitMacroLayer];
+
+        // 2) Nearest-control fallback within kDeadZonePadding so edge taps claimed by shouldClaimPoint:
+        //    activate the closest intended button instead of silently dying in _deadTouches.
+        if (target == SLControlHitNone) {
+            target = [self nearestFallbackControlTargetAtPoint:touchLocation macroLayerOut:&hitMacroLayer];
+        }
+
+        if (target != SLControlHitNone) {
+            [self activateControlTarget:target
+                             macroLayer:hitMacroLayer
+                               forTouch:touch
+                                atPoint:touchLocation
+                           stickUpdated:&stickUpdated
+                      macroStateChanged:&macroStateChanged];
             touchHandled = YES;
         }
         if (!touchHandled && ([self isPointInDeadZone:touchLocation] || [self shouldClaimPoint:touchLocation])) {

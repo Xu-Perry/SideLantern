@@ -133,7 +133,7 @@
 "gamepad.macro.mode.chord" = "Chord";
 "gamepad.macro.mode.sequence" = "Sequence";
 "gamepad.macro.inputs" = "Buttons";
-"gamepad.macro.modifier_lead" = "Modifier lead 20ms";
+"gamepad.macro.modifier_lead" = "Modifier lead (0ms = simultaneous)";
 "gamepad.macro.steps" = "Steps";
 "gamepad.macro.step_title" = "Step %ld";
 "gamepad.macro.add_step" = "+ Add Step";

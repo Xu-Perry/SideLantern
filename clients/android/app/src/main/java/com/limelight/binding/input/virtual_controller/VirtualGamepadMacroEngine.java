@@ -20,9 +20,9 @@ import java.util.Set;
 public final class VirtualGamepadMacroEngine {
     /**
      * Minimum hold duration (ms) guaranteed for chord primaries (and no-lead chords) so quick taps
-     * (~3 frames at 60 fps) never drop before a game polls controller state.
+     * (~3-4 frames at 60 fps) never drop before a game polls controller state.
      */
-    public static final long CHORD_MIN_PRIMARY_HOLD_MS = 50L;
+    public static final long CHORD_MIN_PRIMARY_HOLD_MS = 60L;
 
     public interface Cancellable {
         void cancel();
@@ -312,13 +312,6 @@ public final class VirtualGamepadMacroEngine {
             return;
         }
 
-        // Cleanly cancel any lingering run (e.g. pending delayed modifier release) for this macro
-        // before acquiring the new press so modifiers never flicker or leak.
-        ActiveRun previous = activeRuns.remove(macro.id);
-        if (previous != null) {
-            previous.cancelAndReleaseAll();
-        }
-
         List<String> modifiers = new ArrayList<>();
         List<String> primaries = new ArrayList<>();
         partitionTokens(sanitized, modifiers, primaries);
@@ -326,12 +319,33 @@ public final class VirtualGamepadMacroEngine {
         int leadMs = VirtualGamepadMacroButton.clampModifierLeadMs(macro.modifierLeadMs);
         boolean useLead = leadMs > 0 && !modifiers.isEmpty() && !primaries.isEmpty();
 
+        // Inspect any lingering run before canceling so rapid re-taps during the modifier-release
+        // tail keep modifiers continuously held (zero release flicker) and press primaries immediately.
+        ActiveRun previous = activeRuns.remove(macro.id);
+        boolean canSkipModifierLead = false;
+        if (useLead && previous instanceof ChordRun) {
+            ChordRun prevChord = (ChordRun) previous;
+            if (prevChord.inModifierReleaseTail) {
+                canSkipModifierLead = true;
+                for (int i = 0; i < modifiers.size(); i++) {
+                    String mod = modifiers.get(i);
+                    if (!prevChord.heldTokens.contains(mod) && getTokenRefCount(mod) <= 0) {
+                        canSkipModifierLead = false;
+                        break;
+                    }
+                }
+            }
+        }
+        if (previous != null) {
+            previous.cancelAndReleaseAll();
+        }
+
         final ChordRun run = new ChordRun(macro.id, modifiers, primaries, leadMs, useLead);
         run.visuallyActive = true;
         activeRuns.put(macro.id, run);
         notifyMacroActive(macro.id, true);
 
-        if (!useLead) {
+        if (!useLead || canSkipModifierLead) {
             run.primariesPressed = true;
             run.primariesPressedAtMs = scheduler.nowMs();
             run.acquire(sanitized);
@@ -404,10 +418,12 @@ public final class VirtualGamepadMacroEngine {
         if (run.useLead) {
             // Release primaries now, then release modifiers after modifierLeadMs.
             run.release(run.primaries);
+            run.inModifierReleaseTail = true;
             emitIfChanged();
             run.scheduleNext(run.modifierLeadMs, new Runnable() {
                 @Override
                 public void run() {
+                    run.inModifierReleaseTail = false;
                     if (run.cancelled) {
                         return;
                     }
@@ -419,6 +435,7 @@ public final class VirtualGamepadMacroEngine {
                 }
             });
         } else {
+            run.inModifierReleaseTail = false;
             run.releaseAll();
             if (activeRuns.get(run.macroId) == run) {
                 activeRuns.remove(run.macroId);
@@ -756,6 +773,7 @@ public final class VirtualGamepadMacroEngine {
         boolean primariesPressed = false;
         long primariesPressedAtMs = 0L;
         boolean releasePending = false;
+        boolean inModifierReleaseTail = false;
 
         ChordRun(
                 String macroId,
@@ -768,6 +786,12 @@ public final class VirtualGamepadMacroEngine {
             this.primaries = primaries;
             this.modifierLeadMs = modifierLeadMs;
             this.useLead = useLead;
+        }
+
+        @Override
+        void cancelAndReleaseAll() {
+            inModifierReleaseTail = false;
+            super.cancelAndReleaseAll();
         }
     }
 

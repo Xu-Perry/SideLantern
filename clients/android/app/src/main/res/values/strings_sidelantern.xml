@@ -347,7 +347,7 @@
     <string name="sl_osc_macro_mode_chord">Chord</string>
     <string name="sl_osc_macro_mode_sequence">Sequence</string>
     <string name="sl_osc_macro_chord_buttons">Select Buttons</string>
-    <string name="sl_osc_macro_modifier_lead">Modifier lead 20ms (LT/RT/LB/RB first)</string>
+    <string name="sl_osc_macro_modifier_lead">Modifier lead (0ms = simultaneous)</string>
     <string name="sl_osc_macro_repeat_while_held">Repeat while held</string>
     <string name="sl_osc_macro_steps_title">Sequence Steps</string>
     <string name="sl_osc_macro_step_header">Step %1$d</string>

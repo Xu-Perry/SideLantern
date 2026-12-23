@@ -39,6 +39,20 @@ static NSInteger NextStepDuration(NSInteger current, NSInteger direction, NSInte
     return next;
 }
 
+static NSInteger NextModifierLeadMs(NSInteger current, NSInteger direction) {
+    NSInteger clamped = MIN(MAX(current, kVirtualGamepadMinModifierLeadMs), kVirtualGamepadMaxModifierLeadMs);
+    NSInteger step = 10;
+    NSInteger next = clamped;
+    if (direction > 0) {
+        next = (clamped % step != 0) ? (((clamped / step) + 1) * step) : (clamped + step);
+    } else if (direction < 0) {
+        next = (clamped % step != 0) ? ((clamped / step) * step) : (clamped - step);
+    }
+    if (next < kVirtualGamepadMinModifierLeadMs) next = kVirtualGamepadMinModifierLeadMs;
+    if (next > kVirtualGamepadMaxModifierLeadMs) next = kVirtualGamepadMaxModifierLeadMs;
+    return next;
+}
+
 #pragma mark - Token Chip Grid View
 
 @interface SLMacroTokenChipGridView : UIView
@@ -391,7 +405,10 @@ static NSInteger NextStepDuration(NSInteger current, NSInteger direction, NSInte
     UISwitch *_repeatSwitch;
     NSMutableArray<SLMacroStepDraft *> *_stepDrafts;
 
-    UISwitch *_modifierLeadSwitch;
+    NSInteger _modifierLeadMs;
+    UILabel *_modifierLeadValueLabel;
+    UIButton *_modifierLeadDecButton;
+    UIButton *_modifierLeadIncButton;
     UISwitch *_hideSourcesSwitch;
     UILabel *_validationLabel;
 
@@ -620,13 +637,13 @@ static NSInteger NextStepDuration(NSInteger current, NSInteger direction, NSInte
     _sequenceSection = seqStack;
     [_bodyStack addArrangedSubview:_sequenceSection];
 
-    // 5. Shared switches (Modifier lead 20ms & Hide source buttons)
-    BOOL defaultLeadOn = (_originalMacro != nil) ? (_originalMacro.modifierLeadMs > 0) : YES;
-    UIView *leadRow = [self makeToggleRowWithTitle:MacroEditorText(@"gamepad.macro.modifier_lead")
-                                         switchOut:&_modifierLeadSwitch
-                                                on:defaultLeadOn
-                                        identifier:@"gamepad-macro-modifier-lead-switch"];
+    // 5. Shared settings (Configurable modifier lead stepper & Hide source buttons)
+    _modifierLeadMs = (_originalMacro != nil)
+        ? MIN(MAX(_originalMacro.modifierLeadMs, kVirtualGamepadMinModifierLeadMs), kVirtualGamepadMaxModifierLeadMs)
+        : kVirtualGamepadDefaultModifierLeadMs;
+    UIView *leadRow = [self makeModifierLeadStepperRow];
     [_bodyStack addArrangedSubview:leadRow];
+    [self refreshModifierLeadUI];
 
     BOOL defaultHideSources = (_originalMacro != nil) ? _originalMacro.hideSourceButtons : NO;
     UIView *hideSourcesRow = [self makeToggleRowWithTitle:MacroEditorText(@"gamepad.macro.hide_sources")
@@ -684,6 +701,89 @@ static NSInteger NextStepDuration(NSInteger current, NSInteger direction, NSInte
     [btn setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
     return btn;
+}
+
+- (UIView *)makeModifierLeadStepperRow {
+    UILabel *lbl = [[UILabel alloc] init];
+    lbl.text = MacroEditorText(@"gamepad.macro.modifier_lead");
+    lbl.font = [UIFont systemFontOfSize:13.0 weight:UIFontWeightMedium];
+    lbl.textColor = [UIColor colorWithWhite:1.0 alpha:0.90];
+    lbl.numberOfLines = 2;
+
+    _modifierLeadDecButton = [self makeLeadStepButtonWithTitle:@"−"
+                                                    identifier:@"gamepad-macro-modifier-lead-dec"
+                                                        action:@selector(decreaseModifierLead)];
+    _modifierLeadIncButton = [self makeLeadStepButtonWithTitle:@"+"
+                                                    identifier:@"gamepad-macro-modifier-lead-inc"
+                                                        action:@selector(increaseModifierLead)];
+
+    _modifierLeadValueLabel = [[UILabel alloc] init];
+    _modifierLeadValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:12.5 weight:UIFontWeightSemibold];
+    _modifierLeadValueLabel.textAlignment = NSTextAlignmentCenter;
+    _modifierLeadValueLabel.accessibilityIdentifier = @"gamepad-macro-modifier-lead-value";
+    [_modifierLeadValueLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [_modifierLeadValueLabel.widthAnchor constraintGreaterThanOrEqualToConstant:46.0].active = YES;
+
+    UIStackView *stepper = [[UIStackView alloc] initWithArrangedSubviews:@[
+        _modifierLeadDecButton,
+        _modifierLeadValueLabel,
+        _modifierLeadIncButton,
+    ]];
+    stepper.axis = UILayoutConstraintAxisHorizontal;
+    stepper.alignment = UIStackViewAlignmentCenter;
+    stepper.spacing = 6.0;
+    [stepper setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [stepper setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:@[lbl, stepper]];
+    row.axis = UILayoutConstraintAxisHorizontal;
+    row.alignment = UIStackViewAlignmentCenter;
+    row.spacing = 8.0;
+    return row;
+}
+
+- (UIButton *)makeLeadStepButtonWithTitle:(NSString *)title
+                               identifier:(NSString *)identifier
+                                   action:(SEL)action {
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIButtonConfiguration *cfg = [UIButtonConfiguration tintedButtonConfiguration];
+    cfg.title = title;
+    cfg.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    cfg.baseForegroundColor = UIColor.whiteColor;
+    cfg.baseBackgroundColor = [UIColor colorWithWhite:1.0 alpha:0.2];
+    cfg.contentInsets = NSDirectionalEdgeInsetsMake(4.0, 10.0, 4.0, 10.0);
+    cfg.titleTextAttributesTransformer = ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *attrs) {
+        NSMutableDictionary *copy = [attrs mutableCopy];
+        copy[NSFontAttributeName] = [UIFont systemFontOfSize:13.0 weight:UIFontWeightBold];
+        return copy;
+    };
+    btn.configuration = cfg;
+    btn.accessibilityIdentifier = identifier;
+    [btn addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    return btn;
+}
+
+- (void)refreshModifierLeadUI {
+    _modifierLeadValueLabel.text = [NSString stringWithFormat:@"%ldms", (long)_modifierLeadMs];
+    _modifierLeadValueLabel.textColor = (_modifierLeadMs > 0)
+        ? MacroEditorAccentColor()
+        : [UIColor colorWithWhite:1.0 alpha:0.72];
+    _modifierLeadDecButton.enabled = (_modifierLeadMs > kVirtualGamepadMinModifierLeadMs);
+    _modifierLeadDecButton.alpha = _modifierLeadDecButton.enabled ? 1.0 : 0.38;
+    _modifierLeadIncButton.enabled = (_modifierLeadMs < kVirtualGamepadMaxModifierLeadMs);
+    _modifierLeadIncButton.alpha = _modifierLeadIncButton.enabled ? 1.0 : 0.38;
+}
+
+- (void)decreaseModifierLead {
+    [_labelField resignFirstResponder];
+    _modifierLeadMs = NextModifierLeadMs(_modifierLeadMs, -1);
+    [self refreshModifierLeadUI];
+}
+
+- (void)increaseModifierLead {
+    [_labelField resignFirstResponder];
+    _modifierLeadMs = NextModifierLeadMs(_modifierLeadMs, 1);
+    [self refreshModifierLeadUI];
 }
 
 - (UIView *)makeToggleRowWithTitle:(NSString *)title
@@ -907,9 +1007,7 @@ static NSInteger NextStepDuration(NSInteger current, NSInteger direction, NSInte
         }
     }
 
-    NSInteger leadMs = _modifierLeadSwitch.isOn
-        ? (_originalMacro != nil && _originalMacro.modifierLeadMs > 0 ? _originalMacro.modifierLeadMs : kVirtualGamepadDefaultModifierLeadMs)
-        : 0;
+    NSInteger leadMs = MIN(MAX(_modifierLeadMs, kVirtualGamepadMinModifierLeadMs), kVirtualGamepadMaxModifierLeadMs);
 
     CGFloat cx = _originalMacro != nil ? _originalMacro.cx : _defaultCenter.x;
     CGFloat cy = _originalMacro != nil ? _originalMacro.cy : _defaultCenter.y;

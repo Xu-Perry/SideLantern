@@ -192,15 +192,67 @@ final class MacroButtonEditorDialog {
         modeRowLp.topMargin = dp(ctx, 6);
         body.addView(modeRow, modeRowLp);
 
-        // Shared modifier lead switch
-        final Switch modifierLeadSwitch = makeDarkSwitch(
-                ctx,
-                ctx.getString(R.string.sl_osc_macro_modifier_lead),
-                initialLeadMs > 0);
+        // Shared configurable modifier lead stepper (0-100ms, step 10ms)
+        final int[] modifierLeadState = new int[]{
+                VirtualGamepadMacroButton.clampModifierLeadMs(initialLeadMs)
+        };
+        LinearLayout leadRow = new LinearLayout(ctx);
+        leadRow.setOrientation(LinearLayout.HORIZONTAL);
+        leadRow.setGravity(Gravity.CENTER_VERTICAL);
         LinearLayout.LayoutParams leadLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         leadLp.topMargin = dp(ctx, 10);
-        body.addView(modifierLeadSwitch, leadLp);
+
+        TextView leadLabel = new TextView(ctx);
+        leadLabel.setText(R.string.sl_osc_macro_modifier_lead);
+        leadLabel.setTextColor(TEXT_PRIMARY);
+        leadLabel.setTextSize(12);
+        leadRow.addView(leadLabel, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final TextView leadMinusBtn = makeStepAdjustBtn(ctx, "−");
+        final TextView leadValueView = new TextView(ctx);
+        leadValueView.setGravity(Gravity.CENTER);
+        leadValueView.setSingleLine(true);
+        leadValueView.setTextSize(12);
+        leadValueView.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        leadValueView.setPadding(dp(ctx, 6), dp(ctx, 4), dp(ctx, 6), dp(ctx, 4));
+        leadValueView.setMinWidth(dp(ctx, 54));
+        leadValueView.setBackground(SideLanternTheme.roundedRectBordered(
+                BG_INPUT, BORDER_SUBTLE, dp(ctx, 1), dp(ctx, 6)));
+        final TextView leadPlusBtn = makeStepAdjustBtn(ctx, "+");
+
+        final Runnable refreshModifierLeadUi = () -> {
+            int val = modifierLeadState[0];
+            leadValueView.setText(val + "ms");
+            leadValueView.setTextColor(val > 0 ? ACCENT : TEXT_SECONDARY);
+            boolean canDec = val > VirtualGamepadMacroButton.MIN_MODIFIER_LEAD_MS;
+            boolean canInc = val < VirtualGamepadMacroButton.MAX_MODIFIER_LEAD_MS;
+            leadMinusBtn.setEnabled(canDec);
+            leadMinusBtn.setAlpha(canDec ? 1.0f : 0.38f);
+            leadPlusBtn.setEnabled(canInc);
+            leadPlusBtn.setAlpha(canInc ? 1.0f : 0.38f);
+        };
+        leadMinusBtn.setOnClickListener(v -> {
+            modifierLeadState[0] = stepModifierLeadMs(modifierLeadState[0], -1);
+            refreshModifierLeadUi.run();
+        });
+        leadPlusBtn.setOnClickListener(v -> {
+            modifierLeadState[0] = stepModifierLeadMs(modifierLeadState[0], 1);
+            refreshModifierLeadUi.run();
+        });
+        refreshModifierLeadUi.run();
+
+        LinearLayout.LayoutParams minusLp = new LinearLayout.LayoutParams(dp(ctx, 28), dp(ctx, 28));
+        minusLp.leftMargin = dp(ctx, 8);
+        leadRow.addView(leadMinusBtn, minusLp);
+        LinearLayout.LayoutParams valLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, dp(ctx, 28));
+        valLp.leftMargin = dp(ctx, 4);
+        valLp.rightMargin = dp(ctx, 4);
+        leadRow.addView(leadValueView, valLp);
+        leadRow.addView(leadPlusBtn, new LinearLayout.LayoutParams(dp(ctx, 28), dp(ctx, 28)));
+        body.addView(leadRow, leadLp);
 
         // 3a. Chord editor container
         final LinearLayout chordPanel = new LinearLayout(ctx);
@@ -508,14 +560,7 @@ final class MacroButtonEditorDialog {
             }
             String finalLabel = VirtualGamepadMacroButton.clampLabel(rawLabel);
 
-            int finalLeadMs;
-            if (modifierLeadSwitch.isChecked()) {
-                finalLeadMs = (initialLeadMs > 0)
-                        ? initialLeadMs
-                        : VirtualGamepadMacroButton.DEFAULT_MODIFIER_LEAD_MS;
-            } else {
-                finalLeadMs = 0;
-            }
+            int finalLeadMs = VirtualGamepadMacroButton.clampModifierLeadMs(modifierLeadState[0]);
 
             String finalId = isEdit ? existing.id : VirtualGamepadMacroButton.generateId();
             float cx = isEdit ? existing.cx : defaultCx;
@@ -734,6 +779,18 @@ final class MacroButtonEditorDialog {
         tv.setTextSize(11);
         tv.setTypeface(null, Typeface.BOLD);
         return tv;
+    }
+
+    private static int stepModifierLeadMs(int current, int direction) {
+        int clamped = VirtualGamepadMacroButton.clampModifierLeadMs(current);
+        int step = 10;
+        int next = clamped;
+        if (direction > 0) {
+            next = (clamped % step != 0) ? (((clamped / step) + 1) * step) : (clamped + step);
+        } else if (direction < 0) {
+            next = (clamped % step != 0) ? ((clamped / step) * step) : (clamped - step);
+        }
+        return VirtualGamepadMacroButton.clampModifierLeadMs(next);
     }
 
     private static int parseIntSafe(String raw, int fallback) {

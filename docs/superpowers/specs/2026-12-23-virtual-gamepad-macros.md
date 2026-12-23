@@ -44,7 +44,7 @@ Macros are stored in an optional `macros` array inside each orientation profile 
           "label": "副技能1",
           "mode": "chord",
           "chordInputs": ["l2", "x"],
-          "modifierLeadMs": 20,
+          "modifierLeadMs": 40,
           "steps": [],
           "repeatWhileHeld": false,
           "hideSourceButtons": true,
@@ -59,7 +59,7 @@ Macros are stored in an optional `macros` array inside each orientation profile 
           "label": "连招",
           "mode": "sequence",
           "chordInputs": [],
-          "modifierLeadMs": 20,
+          "modifierLeadMs": 40,
           "steps": [
             { "inputs": ["l2", "b"], "holdMs": 60, "delayAfterMs": 100 },
             { "inputs": ["x"], "holdMs": 60, "delayAfterMs": 100 }
@@ -92,7 +92,7 @@ Macros are stored in an optional `macros` array inside each orientation profile 
 | `label` | `string` | Trimmed, **1–8** characters; fallback `"Macro"` | Visible caption rendered on the macro button. |
 | `mode` | `string` | `"chord"` \| `"sequence"`; default `"chord"` | Execution mode. |
 | `chordInputs` | `string[]` | Canonical tokens, deduplicated preserving order | Tokens pressed together when `mode == "chord"`. |
-| `modifierLeadMs` | `integer` | Clamped **`0..80`**, default **`20`** | Lead/trail delay in ms when an input set mixes modifier and non-modifier tokens. |
+| `modifierLeadMs` | `integer` | Clamped **`0..100`**, default **`40`** | Configurable lead/trail delay in ms when an input set mixes modifier and non-modifier tokens (`0` = simultaneous). Existing saved/imported macros with values in `0..100` (e.g. legacy `20ms` or `0ms`) preserve their exact stored value; newly created macros default to `40ms`. |
 | `steps` | `Step[]` | Up to **12** steps; extra entries truncated | Ordered sequence steps when `mode == "sequence"`. |
 | `repeatWhileHeld` | `boolean` | Default `false` | When `true` in `"sequence"` mode, loops from step 0 while the button remains held. |
 | `hideSourceButtons` | `boolean` | Default `false` | When `true`, saving in the editor sets `visible = false` on referenced native elements. |
@@ -209,30 +209,32 @@ When `swapABXY` is enabled:
 
 ### 4.1 Modifier-Lead Timing
 
-Given an input set `S` and `lead = clamp(modifierLeadMs, 0, 80)`:
+Given an input set `S` and `lead = clamp(modifierLeadMs, 0, 100)`:
 - Partition `S` into modifier tokens `M = S ∩ {l1, r1, l2, r2}` and primary tokens `P = S \ M`.
 - **Mixed set (`M ≠ ∅` and `P ≠ ∅` and `lead > 0`)**:
   - **Press**: Acquire `M` at `t = 0`; schedule acquisition of `P` at `t = +lead`.
-  - **Release**: Release `P` first (subject to Chord Mode's `50ms` minimum hold floor in §4.2), then schedule release of `M` at `+lead`.
+  - **Release**: Release `P` first (subject to Chord Mode's `60ms` minimum hold floor in §4.2), then schedule release of `M` at `+lead`.
 - **Homogeneous set (`M == ∅` or `P == ∅`) or `lead == 0`**:
   - **Press**: Acquire all tokens in `S` immediately at `t = 0`.
-  - **Release**: Release all tokens in `S` together (subject to Chord Mode's `50ms` minimum hold floor in §4.2).
+  - **Release**: Release all tokens in `S` together (subject to Chord Mode's `60ms` minimum hold floor in §4.2).
 
-Example (`l2 + x`, `modifierLeadMs = 20`):
+Example (`l2 + x`, `modifierLeadMs = 40`):
 - Touch down at `t = 0`: `LT = 255` (`l2` down).
-- At `t = 20ms`: `X_FLAG` set (`x` down while `LT = 255`).
-- Touch up at `t = 100ms`: `X_FLAG` cleared (`x` up while `LT = 255`).
-- At `t = 120ms`: `LT = 0` (`l2` up).
+- At `t = 40ms`: `X_FLAG` set (`x` down while `LT = 255`).
+- Touch up at `t = 120ms`: `X_FLAG` cleared (`x` up while `LT = 255`).
+- At `t = 160ms`: `LT = 0` (`l2` up).
 
 ### 4.2 Chord Mode
 
-Chord macros enforce a **`50ms` minimum primary hold floor** (`CHORD_MIN_PRIMARY_HOLD_MS = 50`, ~3 frames at 60 fps) so quick taps never drop the primary button before a game polls controller state:
-- **Press**: If a previous execution or release tail for the same `macro.id` is still pending, cancel that tail and release its held tokens before acquiring the new press (batched so shared modifiers stay seamlessly held without flicker). Execute Press per §4.1.
+Chord macros enforce a **`60ms` minimum primary hold floor** (`CHORD_MIN_PRIMARY_HOLD_MS = 60`, ~3–4 frames at 60 fps) so quick taps never drop the primary button before a game polls controller state:
+- **Press**:
+  - **Seamless rapid re-tap during modifier-release tail**: If the previous run for the same `macro.id` has already released its primaries and is solely waiting in its trailing `modifierLeadMs` timer (`inModifierReleaseTail == true`) AND every required modifier token in the new press is already held (by the previous run or another active macro ref-count), cancel the trailing timer inside a batched update so modifiers stay continuously held with zero release flicker and press `P` **immediately** (`0ms` redundant modifier-lead wait, setting `primariesPressed = true` and `primariesPressedAtMs = now`). The new run still retains `modifierLeadMs` for its own trailing release.
+  - Otherwise, if a previous execution exists for the same `macro.id`, cancel it and release its held tokens before acquiring the new press (batched so shared modifiers stay seamlessly held without flicker), then execute Press per §4.1.
 - **Release**:
-  - **Before `modifierLeadMs` elapses (quick tap `< lead`)**: Do **not** cancel the pending `P` press timer; mark `releasePending = true`. When the lead timer fires, acquire `P`, hold `P` for `50ms`, then release `P` and trail `M` by `modifierLeadMs`.
-  - **After `P` pressed, held `< 50ms`**: Defer `P` release by `50 - (nowMs - primariesPressedAtMs)` ms, then trail `M` by `modifierLeadMs` (if lead is active).
-  - **After `P` pressed, held `>= 50ms`**: Release `P` immediately on lift (zero added latency), then trail `M` by `modifierLeadMs` (if lead is active).
-  - **No-lead chords (`modifierLeadMs == 0` or homogeneous set)**: Apply the same `50ms` minimum hold floor on ultra-quick taps (`< 50ms`) and release immediately when held `>= 50ms`.
+  - **Before `modifierLeadMs` elapses (quick tap `< lead`)**: Do **not** cancel the pending `P` press timer; mark `releasePending = true`. When the lead timer fires, acquire `P`, hold `P` for `60ms`, then release `P` and trail `M` by `modifierLeadMs`.
+  - **After `P` pressed, held `< 60ms`**: Defer `P` release by `60 - (nowMs - primariesPressedAtMs)` ms, then trail `M` by `modifierLeadMs` (if lead is active).
+  - **After `P` pressed, held `>= 60ms`**: Release `P` immediately on lift (zero added latency), then trail `M` by `modifierLeadMs` (if lead is active).
+  - **No-lead chords (`modifierLeadMs == 0` or homogeneous set)**: Apply the same `60ms` minimum hold floor on ultra-quick taps (`< 60ms`) and release immediately when held `>= 60ms`.
 - **Cancel (`cancelAll()` / `cancelMacro()`)**: Immediately invalidate any pending press/release timer and release all tokens currently held by this macro instance with zero stuck buttons.
 
 ### 4.3 Sequence Mode

@@ -133,7 +133,7 @@
 "gamepad.macro.mode.chord" = "组合键";
 "gamepad.macro.mode.sequence" = "顺序连招";
 "gamepad.macro.inputs" = "按键组合";
-"gamepad.macro.modifier_lead" = "修饰键提前 20ms";
+"gamepad.macro.modifier_lead" = "修饰键前置（0ms = 同时）";
 "gamepad.macro.steps" = "步骤列表";
 "gamepad.macro.step_title" = "步骤 %ld";
 "gamepad.macro.add_step" = "+ 添加步骤";

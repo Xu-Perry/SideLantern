@@ -5,7 +5,7 @@
 
 #import "SLVirtualGamepadMacroEngine.h"
 
-const NSInteger kSLChordMinPrimaryHoldMs = 50;
+const NSInteger kSLChordMinPrimaryHoldMs = 60;
 
 #pragma mark - SLGCDMacroTimerScheduler
 
@@ -111,6 +111,7 @@ typedef NS_ENUM(NSInteger, SLSequencePhase) {
 @property (nonatomic) BOOL primariesPressed;
 @property (nonatomic) int64_t primariesPressedAtMs;
 @property (nonatomic) BOOL releasePending;
+@property (nonatomic) BOOL inModifierReleaseTail;
 @property (nonatomic) SLMacroTimerToken pendingTimer;
 @property (nonatomic, strong) NSMutableSet<NSString *> *heldTokens;
 @end
@@ -492,8 +493,21 @@ static void PartitionTokens(NSArray<NSString *> *tokens,
 
     [self beginBatchUpdates];
 
-    // If a previous execution (e.g. pending modifier release tail) exists for this macro, clean it first inside the batch.
+    // If a previous execution (e.g. pending modifier release tail) exists for this macro, inspect it
+    // before canceling inside the batch. During the modifier-release tail, if every required modifier
+    // is already held, skip the redundant modifierLeadMs wait and press primaries immediately with zero flicker.
     SLActiveChordExecution *existing = _activeChords[macro.macroId];
+    NSInteger effectiveLeadMs = (modifiers.count > 0 && primaries.count > 0) ? MAX(0, macro.modifierLeadMs) : 0;
+    BOOL canSkipModifierLead = NO;
+    if (existing != nil && existing.inModifierReleaseTail && effectiveLeadMs > 0) {
+        canSkipModifierLead = YES;
+        for (NSString *mod in modifiers) {
+            if (![existing.heldTokens containsObject:mod] && [self macroRefCountForToken:mod] <= 0) {
+                canSkipModifierLead = NO;
+                break;
+            }
+        }
+    }
     if (existing != nil) {
         [self cancelChordExecution:existing];
     }
@@ -502,10 +516,10 @@ static void PartitionTokens(NSArray<NSString *> *tokens,
     exec.macroId = macro.macroId;
     exec.modifiers = [modifiers copy];
     exec.primaries = [primaries copy];
-    exec.modifierLeadMs = (modifiers.count > 0 && primaries.count > 0) ? MAX(0, macro.modifierLeadMs) : 0;
+    exec.modifierLeadMs = effectiveLeadMs;
     _activeChords[macro.macroId] = exec;
 
-    if (exec.modifierLeadMs > 0) {
+    if (exec.modifierLeadMs > 0 && !canSkipModifierLead) {
         [self acquireTokens:exec.modifiers intoHeldSet:exec.heldTokens];
         __weak typeof(self) weakSelf = self;
         __weak SLActiveChordExecution *weakExec = exec;
@@ -589,6 +603,7 @@ static void PartitionTokens(NSArray<NSString *> *tokens,
     if (exec.modifierLeadMs > 0 && exec.modifiers.count > 0) {
         // Release primaries now, then release modifiers after modifierLeadMs.
         [self releaseTokens:exec.primaries fromHeldSet:exec.heldTokens];
+        exec.inModifierReleaseTail = YES;
         __weak typeof(self) weakSelf = self;
         __weak SLActiveChordExecution *weakExec = exec;
         exec.pendingTimer = [_scheduler scheduleAfterMilliseconds:exec.modifierLeadMs block:^{
@@ -598,17 +613,20 @@ static void PartitionTokens(NSArray<NSString *> *tokens,
                 return;
             }
             strongExec.pendingTimer = 0;
+            strongExec.inModifierReleaseTail = NO;
             [strongSelf->_activeChords removeObjectForKey:strongExec.macroId];
             [strongSelf releaseAllTokensInHeldSet:strongExec.heldTokens];
         }];
     } else {
         // No modifier-lead: release everything now.
+        exec.inModifierReleaseTail = NO;
         [_activeChords removeObjectForKey:exec.macroId];
         [self releaseAllTokensInHeldSet:exec.heldTokens];
     }
 }
 
 - (void)cancelChordExecution:(SLActiveChordExecution *)exec {
+    exec.inModifierReleaseTail = NO;
     if (exec.pendingTimer != 0) {
         [_scheduler cancelTimer:exec.pendingTimer];
         exec.pendingTimer = 0;

@@ -240,6 +240,35 @@ public class VirtualGamepadMacroTest {
         assertNull(rSeq.opacity);
         assertFalse(rSeq.visible);
 
+        // Enforce default modifierLeadMs=40, clamping [0, 100], and backward-compatible JSON round-trip
+        assertEquals(40, VirtualGamepadMacroButton.DEFAULT_MODIFIER_LEAD_MS);
+        assertEquals(0, VirtualGamepadMacroButton.MIN_MODIFIER_LEAD_MS);
+        assertEquals(100, VirtualGamepadMacroButton.MAX_MODIFIER_LEAD_MS);
+        assertEquals(60L, VirtualGamepadMacroEngine.CHORD_MIN_PRIMARY_HOLD_MS);
+
+        VirtualGamepadMacroButton omittedLead = VirtualGamepadMacroButton.fromJson(
+                new JSONObject("{\"id\":\"m_def\",\"label\":\"Def\",\"mode\":\"chord\",\"chordInputs\":[\"l2\",\"x\"]}"));
+        assertNotNull(omittedLead);
+        assertEquals(40, omittedLead.modifierLeadMs);
+
+        VirtualGamepadMacroButton legacy20 = VirtualGamepadMacroButton.fromJson(
+                new JSONObject("{\"id\":\"m_20\",\"label\":\"L20\",\"mode\":\"chord\",\"chordInputs\":[\"l2\",\"x\"],\"modifierLeadMs\":20}"));
+        assertNotNull(legacy20);
+        assertEquals(20, legacy20.modifierLeadMs);
+        assertEquals(20, VirtualGamepadMacroButton.fromJson(legacy20.toJson()).modifierLeadMs);
+
+        VirtualGamepadMacroButton custom60 = VirtualGamepadMacroButton.fromJson(
+                new JSONObject("{\"id\":\"m_60\",\"label\":\"L60\",\"mode\":\"chord\",\"chordInputs\":[\"l2\",\"x\"],\"modifierLeadMs\":60}"));
+        assertNotNull(custom60);
+        assertEquals(60, custom60.modifierLeadMs);
+        assertEquals(60, VirtualGamepadMacroButton.fromJson(custom60.toJson()).modifierLeadMs);
+
+        VirtualGamepadMacroButton custom0 = VirtualGamepadMacroButton.fromJson(
+                new JSONObject("{\"id\":\"m_0\",\"label\":\"L0\",\"mode\":\"chord\",\"chordInputs\":[\"l2\",\"x\"],\"modifierLeadMs\":0}"));
+        assertNotNull(custom0);
+        assertEquals(0, custom0.modifierLeadMs);
+        assertEquals(0, VirtualGamepadMacroButton.fromJson(custom0.toJson()).modifierLeadMs);
+
         // Enforce max 12 macros per profile & field clamping
         VirtualGamepadLayoutProfile p = new VirtualGamepadLayoutProfile(VirtualGamepadLayoutStore.PRESET_CUSTOM);
         for (int i = 0; i < 15; i++) {
@@ -248,7 +277,7 @@ public class VirtualGamepadMacroTest {
             boolean added = p.addMacro(m);
             assertEquals(i < VirtualGamepadMacroButton.MAX_MACROS, added);
             assertEquals(VirtualGamepadMacroButton.MAX_LABEL_LENGTH, m.label.length());
-            assertEquals(VirtualGamepadMacroButton.MAX_MODIFIER_LEAD_MS, m.modifierLeadMs);
+            assertEquals(100, m.modifierLeadMs);
             assertEquals(0f, m.cx, 0.0001f);
             assertEquals(1f, m.cy, 0.0001f);
         }
@@ -349,43 +378,43 @@ public class VirtualGamepadMacroTest {
         assertEquals(255, engine.getMergedRightTrigger());
         assertEquals(0, engine.getMergedInputMap());
 
-        // At t=20ms -> x STILL presses and holds for full 50ms (t=20..70ms)
+        // At t=20ms -> x STILL presses and holds for full 60ms (t=20..80ms)
         scheduler.advanceBy(1);
         assertEquals(255, engine.getMergedRightTrigger());
         assertEquals((short) ControllerPacket.X_FLAG, engine.getMergedInputMap());
 
-        // At t=69ms -> x still held
-        scheduler.advanceBy(49);
+        // At t=79ms -> x still held
+        scheduler.advanceBy(59);
         assertEquals(255, engine.getMergedRightTrigger());
         assertEquals((short) ControllerPacket.X_FLAG, engine.getMergedInputMap());
 
-        // At t=70ms -> x releases, r2 trails 20ms
+        // At t=80ms -> x releases, r2 trails 20ms
         scheduler.advanceBy(1);
         assertEquals(255, engine.getMergedRightTrigger());
         assertEquals(0, engine.getMergedInputMap());
 
-        // At t=89ms -> r2 still held
+        // At t=99ms -> r2 still held
         scheduler.advanceBy(19);
         assertEquals(255, engine.getMergedRightTrigger());
         assertEquals(0, engine.getMergedInputMap());
 
-        // At t=90ms -> r2 releases cleanly
+        // At t=100ms -> r2 releases cleanly
         scheduler.advanceBy(1);
         assertEquals(0, engine.getMergedRightTrigger());
         assertEquals(0, engine.getMergedInputMap());
         assertEquals(0, scheduler.pendingCount());
         assertFalse(engine.hasActiveMacros());
 
-        // Exact event timestamps: t=0 (r2 down), t=20 (x down), t=70 (x up), t=90 (r2 up)
+        // Exact event timestamps: t=0 (r2 down), t=20 (x down), t=80 (x up), t=100 (r2 up)
         assertEquals(4, output.events.size());
         assertEquals(0L, output.events.get(0).timeMs);
         assertEquals(20L, output.events.get(1).timeMs);
-        assertEquals(70L, output.events.get(2).timeMs);
-        assertEquals(90L, output.events.get(3).timeMs);
+        assertEquals(80L, output.events.get(2).timeMs);
+        assertEquals(100L, output.events.get(3).timeMs);
     }
 
     @Test
-    public void chordModeShortTapDefersPrimaryReleaseToSatisfy50msFloorAndCancelAllStopsImmediately() {
+    public void chordModeShortTapDefersPrimaryReleaseToSatisfy60msFloorAndCancelAllStopsImmediately() {
         FakeScheduler scheduler = new FakeScheduler();
         RecordingOutput output = new RecordingOutput(scheduler);
         VirtualGamepadMacroEngine engine = new VirtualGamepadMacroEngine(scheduler, output);
@@ -405,15 +434,15 @@ public class VirtualGamepadMacroTest {
         assertEquals((short) ControllerPacket.X_FLAG, engine.getMergedInputMap());
         assertEquals(255, engine.getMergedRightTrigger());
 
-        // Deferred by remaining 40ms -> x stays held at t=69, releases at t=70
-        scheduler.advanceBy(39); // t=69
+        // Deferred by remaining 50ms -> x stays held at t=79, releases at t=80
+        scheduler.advanceBy(49); // t=79
         assertEquals((short) ControllerPacket.X_FLAG, engine.getMergedInputMap());
-        scheduler.advanceBy(1); // t=70
+        scheduler.advanceBy(1); // t=80
         assertEquals(0, engine.getMergedInputMap());
         assertEquals(255, engine.getMergedRightTrigger());
 
-        // r2 trails 20ms -> releases at t=90
-        scheduler.advanceBy(20); // t=90
+        // r2 trails 20ms -> releases at t=100
+        scheduler.advanceBy(20); // t=100
         assertEquals(0, engine.getMergedRightTrigger());
         assertEquals(0, engine.getMergedInputMap());
         assertEquals(0, scheduler.pendingCount());
@@ -436,7 +465,7 @@ public class VirtualGamepadMacroTest {
         engine.onMacroPress(macro);
         scheduler.advanceBy(30);
         engine.onMacroRelease("short_r2_x");
-        scheduler.advanceBy(10); // inside deferred 40ms hold floor
+        scheduler.advanceBy(10); // inside deferred 50ms hold floor
         assertEquals((short) ControllerPacket.X_FLAG, engine.getMergedInputMap());
         engine.cancelAll();
         assertEquals(0, engine.getMergedRightTrigger());
@@ -447,23 +476,96 @@ public class VirtualGamepadMacroTest {
         scheduler.advanceBy(200);
         assertEquals(eventsAfterDeferredCancel, output.events.size());
 
-        // Re-pressing same chord during quick-tap release tail works cleanly without modifier flicker
+        // Re-pressing same chord during pre-primary quick-tap window keeps normal modifierLeadMs without flicker
         engine.onMacroPress(macro);
         scheduler.advanceBy(10);
         engine.onMacroRelease("short_r2_x");
-        scheduler.advanceBy(5); // r2 still held
+        scheduler.advanceBy(5); // r2 still held, NOT in modifier-release tail yet
         int eventsBeforeRepress = output.events.size();
         engine.onMacroPress(macro);
         assertEquals(eventsBeforeRepress, output.events.size()); // r2 stays held seamlessly without flicker
         assertEquals(255, engine.getMergedRightTrigger());
         scheduler.advanceBy(20);
         assertEquals((short) ControllerPacket.X_FLAG, engine.getMergedInputMap());
-        scheduler.advanceBy(50);
+        scheduler.advanceBy(60);
         engine.onMacroRelease("short_r2_x");
         scheduler.advanceBy(20);
         assertEquals(0, engine.getMergedRightTrigger());
         assertEquals(0, engine.getMergedInputMap());
         assertEquals(0, scheduler.pendingCount());
+    }
+
+    @Test
+    public void chordModeRapidRetapDuringModifierReleaseTailSkipsRedundantLeadWithoutFlicker() {
+        FakeScheduler scheduler = new FakeScheduler();
+        RecordingOutput output = new RecordingOutput(scheduler);
+        VirtualGamepadMacroEngine engine = new VirtualGamepadMacroEngine(scheduler, output);
+
+        VirtualGamepadMacroButton chord40 = VirtualGamepadMacroButton.createChord(
+                "rapid_r2_x", "RT+X", Arrays.asList("r2", "x"), 40, false, 0.5f, 0.5f);
+
+        // First press: r2 at t=0, x at t=40, hold 60ms, release at t=100 -> x up immediately, r2 enters 40ms tail
+        engine.onMacroPress(chord40);
+        scheduler.advanceBy(40);
+        assertEquals(255, engine.getMergedRightTrigger());
+        assertEquals((short) ControllerPacket.X_FLAG, engine.getMergedInputMap());
+        scheduler.advanceBy(60);
+        engine.onMacroRelease("rapid_r2_x");
+        assertEquals(255, engine.getMergedRightTrigger());
+        assertEquals(0, engine.getMergedInputMap());
+
+        // Rapid re-tap 15ms into the 40ms modifier-release tail:
+        // r2 stays continuously held (zero flicker) and x presses IMMEDIATELY (0ms redundant lead!)
+        scheduler.advanceBy(15);
+        int eventsBeforeRapid = output.events.size();
+        engine.onMacroPress(chord40);
+        assertEquals(255, engine.getMergedRightTrigger());
+        assertEquals((short) ControllerPacket.X_FLAG, engine.getMergedInputMap());
+        assertEquals(eventsBeforeRapid + 1, output.events.size());
+        assertEquals(255, output.last().rightTrigger);
+        assertEquals((short) ControllerPacket.X_FLAG, output.last().inputMap);
+        assertEquals(0, scheduler.pendingCount());
+
+        // Quick release after 10ms still honors 60ms minimum hold floor and 40ms modifier trail
+        scheduler.advanceBy(10);
+        engine.onMacroRelease("rapid_r2_x");
+        assertEquals((short) ControllerPacket.X_FLAG, engine.getMergedInputMap());
+        scheduler.advanceBy(49);
+        assertEquals((short) ControllerPacket.X_FLAG, engine.getMergedInputMap());
+        scheduler.advanceBy(1); // 60ms hold complete -> x up, enters 40ms tail
+        assertEquals(0, engine.getMergedInputMap());
+        assertEquals(255, engine.getMergedRightTrigger());
+
+        // Third rapid re-tap during that tail also skips redundant lead seamlessly
+        scheduler.advanceBy(20);
+        int eventsBeforeThird = output.events.size();
+        engine.onMacroPress(chord40);
+        assertEquals(255, engine.getMergedRightTrigger());
+        assertEquals((short) ControllerPacket.X_FLAG, engine.getMergedInputMap());
+        assertEquals(eventsBeforeThird + 1, output.events.size());
+
+        scheduler.advanceBy(60);
+        engine.onMacroRelease("rapid_r2_x");
+        scheduler.advanceBy(40);
+        assertEquals(0, engine.getMergedRightTrigger());
+        assertEquals(0, engine.getMergedInputMap());
+        assertEquals(0, scheduler.pendingCount());
+
+        // Re-tap during tail when a NEW unheld modifier is required falls back to normal 40ms lead
+        VirtualGamepadMacroButton switchedMod = VirtualGamepadMacroButton.createChord(
+                "rapid_r2_x", "LT+X", Arrays.asList("l2", "x"), 40, false, 0.5f, 0.5f);
+        engine.onMacroPress(chord40);
+        scheduler.advanceBy(100);
+        engine.onMacroRelease("rapid_r2_x"); // r2 in tail
+        scheduler.advanceBy(10);
+        engine.onMacroPress(switchedMod); // requires unheld l2 -> must wait 40ms lead
+        assertEquals(255, engine.getMergedLeftTrigger());
+        assertEquals(0, engine.getMergedRightTrigger());
+        assertEquals(0, engine.getMergedInputMap());
+        scheduler.advanceBy(40);
+        assertEquals(255, engine.getMergedLeftTrigger());
+        assertEquals((short) ControllerPacket.X_FLAG, engine.getMergedInputMap());
+        engine.cancelAll();
     }
 
     // ---- 3. Sequence mode: combo step, repeatWhileHeld, re-tap interrupt, cancelAll ----
@@ -813,10 +915,10 @@ public class VirtualGamepadMacroTest {
         assertEquals(255, engine.getMergedLeftTrigger());
         assertEquals((short) ControllerPacket.X_FLAG, engine.getMergedInputMap());
 
-        // Press macro1 (l2 + x) and macro2 (l2 + y), hold past 50ms minimum primary hold floor
+        // Press macro1 (l2 + x) and macro2 (l2 + y), hold past 60ms minimum primary hold floor
         engine.onMacroPress(macro1);
         engine.onMacroPress(macro2);
-        scheduler.advanceBy(70);
+        scheduler.advanceBy(80);
         assertEquals(2, engine.getTokenRefCount("l2"));
         assertEquals(1, engine.getTokenRefCount("x"));
         assertEquals(1, engine.getTokenRefCount("y"));
@@ -855,21 +957,21 @@ public class VirtualGamepadMacroTest {
 
         VirtualGamepadMacroButton chord = VirtualGamepadMacroButton.createChord(
                 "swap_test", "A+X", Arrays.asList("a", "x"), 0, false, 0.5f, 0.5f);
-        // Ultra-quick tap (10ms) on no-lead chord holds for full 50ms before releasing
+        // Ultra-quick tap (10ms) on no-lead chord holds for full 60ms before releasing
         engine.onMacroPress(chord);
         assertEquals((short) (ControllerPacket.B_FLAG | ControllerPacket.Y_FLAG), engine.getMergedInputMap());
         scheduler.advanceBy(10);
         engine.onMacroRelease("swap_test");
         assertEquals((short) (ControllerPacket.B_FLAG | ControllerPacket.Y_FLAG), engine.getMergedInputMap());
-        scheduler.advanceBy(39);
+        scheduler.advanceBy(49);
         assertEquals((short) (ControllerPacket.B_FLAG | ControllerPacket.Y_FLAG), engine.getMergedInputMap());
         scheduler.advanceBy(1);
         assertEquals(0, engine.getMergedInputMap());
         assertEquals(0, scheduler.pendingCount());
 
-        // Long hold (>= 50ms) releases immediately on lift
+        // Long hold (>= 60ms) releases immediately on lift
         engine.onMacroPress(chord);
-        scheduler.advanceBy(50);
+        scheduler.advanceBy(60);
         engine.onMacroRelease("swap_test");
         assertEquals(0, engine.getMergedInputMap());
         assertEquals(0, scheduler.pendingCount());
