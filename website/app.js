@@ -5,96 +5,48 @@
   const I18N = {
     zh: {
       pageTitle: "SideLantern | 低延迟远程桌面、游戏串流与无线副屏",
-      navFeatures: "功能说明",
-      navDownload: "下载安装",
-      navQuickstart: "快速上手",
+      navFeatures: "功能",
+      navDownload: "下载",
+      navQuickstart: "上手",
       navFaq: "常见问题",
-      navSponsor: "赞赏支持",
+      navSponsor: "赞赏",
       navDownloadCta: "下载",
       heroPill: "{version} · 开源免费 · GPLv3",
       heroTitlePrefix: "远程桌面、游戏串流与",
       heroTitleAccent: "无线副屏",
       heroSubtitle:
-        "基于 Sunshine 与 Moonlight 构建，覆盖 Windows、macOS、iOS / iPadOS 与 Android / Android TV。桌面端单应用兼顾主机与客户端，自带虚拟屏配置、可选内置 Tailscale / EasyTier、跨端麦克风透传、剪贴板同步与移动端触控板手势。",
+        "基于 Sunshine 与 Moonlight 构建，覆盖桌面、移动与 TV，自带虚拟屏、P2P 组网与麦克风透传。",
       heroPrimaryFallback: "下载 SideLantern",
       heroPrimaryDetected: "下载 {platform} 版",
-      heroSecondary: "查看各平台下载",
-      heroMeta1: "兼容原版 Moonlight",
-      heroMeta2: "4K 高刷 · 10-bit HDR10 · AV1 硬解",
-      heroMeta3: "可选内置 Tailscale / EasyTier",
-      heroMeta4: "跨端麦克风与剪贴板同步",
+      heroSecondary: "全部平台",
+      heroMeta1: "4K 高刷 · 10-bit HDR10",
+      heroMeta2: "内置 Tailscale / EasyTier",
+      heroMeta3: "兼容原版 Moonlight",
       topoHostTitle: "Windows / macOS 主机",
-      topoHostSub: "原生硬编 · 虚拟扩展屏 · 虚拟麦克风 · 锁屏唤醒",
+      topoHostSub: "硬件编码 · 虚拟屏 · 虚拟麦",
       topoBadge: "LAN / P2P 加密直连",
-      topoClientTitle: "跨端低延迟客户端",
-      topoClientSub: "macOS · Windows · iOS / iPadOS · Android\u00a0/\u00a0TV",
-      sc1Route: "外出 / 5G 远程",
-      sc1Title: "电脑放家里，外出直接连回去",
-      sc1Desc:
-        "内置用户态 Tailscale（按主机名哈希选定 UDP 41642–41649）与 EasyTier（自备节点），免公网 IPv4 优先尝试 P2P 直连，自动切换局域网与远程两套码率。",
-      sc2Route: "iPad / 平板 / 笔记本",
-      sc2Title: "无线扩展屏与 macOS 仅虚拟屏模式",
-      sc2Desc:
-        "macOS 支持扩展副屏、仅虚拟屏模式（同步窗口并熄灭 MacBook 内置屏背光，休眠或异常退出自动恢复）与原生 Retina HiDPI；Windows 可选配置 MttVDD，自动匹配分辨率、帧率与 HDR。",
-      sc3Route: "Windows ↔ macOS 互连",
-      sc3Title: "桌面端单应用兼顾主机与客户端",
-      sc3Desc:
-        "一个安装包同时包含 Sunshine 主机引擎与纯 C++ SDL3 播放器，支持休眠唤醒与锁屏界面直接串流解锁。",
-      eyebrowFeatures: "功能说明",
-      featuresTitle: "把常要分别配置的组件整合到一个工具里",
+      topoClientTitle: "跨端客户端",
+      topoClientSub: "macOS · Windows · iOS · Android\u00a0/\u00a0TV",
+      eyebrowFeatures: "功能",
+      featuresTitle: "把常用组件整合在一处",
       featuresDesc:
-        "基于开源的 Sunshine 与 Moonlight 构建，兼容原版 Moonlight 客户端，减少重复装驱动、配组网、搭语音通道的琐碎步骤。",
-      f1Title: "可选内置 Tailscale 与 EasyTier",
-      f1Desc:
-        "桌面与移动端均内置用户态 Tailscale（UDP 41642–41649 确定性端口）与 EasyTier（自备节点），无需安装系统级 VPN 客户端；支持 IPv4 打洞、原生 IPv6 直连与局域网/远程双码率切换。",
-      f1Scope: "适用：Windows / macOS / iOS / Android / TV",
-      f2Title: "macOS 与 Windows 虚拟显示器",
-      f2Desc:
-        "macOS 支持扩展副屏、仅虚拟屏模式（迁移窗口与 Spaces 并把内置背光降到 0，支持休眠与异常退出恢复）及原生 Retina HiDPI；Windows 提供可选 MttVDD 配置（不覆盖用户原有设置），动态匹配分辨率、刷新率与 HDR。",
-      f2Scope: "适用：Windows / macOS 主机",
-      f3Title: "纯 C++ SDL3 硬件解码播放器",
-      f3Desc:
-        "无 Qt 依赖的轻量客户端，支持 VideoToolbox（含 M3/M4 AV1 硬解）与 D3D11VA 硬解、原生 10-bit P010 HDR10 输出、自定义偶数分辨率及 6 行实时性能浮层。",
-      f3Scope: "适用：Windows / macOS 客户端",
-      f4Title: "双角色桌面端与移动端触控板手势",
-      f4Desc:
-        "Windows / macOS 单应用兼顾主机与客户端，支持休眠唤醒和锁屏解锁；iOS / Android 触控板支持速度加速、可调指针速度、长按/双击拖拽、带惯性双指横竖滚动与捏合缩放，以及跟随 macOS 主机偏好的三指/四指手势。",
-      f4Scope: "适用：Windows / macOS / iOS / Android",
-      f5Title: "剪贴板同步与移动端文件传输",
-      f5Desc:
-        "支持跨端双向纯文本剪贴板同步（主机端可随时开关）；移动端连接 Windows 主机时，复用已配对设备证书，通过证书固定 HTTPS 浏览目录并双向传输文件。",
-      f5Scope: "剪贴板：全端 | 文件传输：Windows 主机 ↔ iOS / Android",
-      f6Title: "兼容原版 Moonlight，可与 Sunshine 共存",
-      f6Desc:
-        "主机端兼容原版 Moonlight 客户端配对与串流；在「主机设置」中可自定义主机基准端口，与已安装的原版 Sunshine 同机共存。",
-      f6Scope: "适用：Windows / macOS 主机",
-      micBadge: "语音输入",
-      micTitle: "跨端麦克风透传与远程语音输入",
-      micDesc:
-        "串流时直接把桌面端、iOS / iPadOS 或 Android 的麦克风传给远端主机，适合语音通话、线上会议，或远程向 AI 编程工具口述输入。",
-      micScope: "全端客户端 ↔ macOS / Windows 主机",
-      micPoint1Title: "按需触发，保留蓝牙 A2DP 音质",
-      micPoint1Desc:
-        "仅在主机应用开始录音时激活客户端麦克风，录音结束后立即释放，闲置期间保留 AirPods 等蓝牙耳机的 A2DP 立体声音质。",
-      micPoint2Title: "macOS 与 Windows 原生虚拟麦",
-      micPoint2Desc:
-        "macOS 提供已公证的纯输入 CoreAudio 虚拟麦克风（支持一键安装）；Windows 复用 Steam Streaming Microphone（主机需安装 Steam）并自动统一采样格式。",
-      micPoint3Title: "复用现有 mTLS 加密隧道",
-      micPoint3Desc:
-        "直接走现有的 LAN / Tailscale / EasyTier mTLS 连接传输，无需额外端口；采用 Opus 48 kHz 编码，内置回声消除（AEC）与自动避让降音。",
-      tvBadge: "TV 适配",
-      tvTitle: "Android TV 客厅大屏适配",
-      tvDesc:
-        "同一份 APK 即可安装到电视与盒子：自带原生 Android TV 桌面横幅、高对比度方向键焦点环并保留返回后的焦点位置；串流中可用遥控器返回 / 菜单键或手柄 L1+R1+Start+Select 唤出紧凑单列侧栏。",
-      tvScope: "Android / Android TV 共用 APK",
+        "基于开源的 Sunshine 与 Moonlight 扩展，减少驱动、组网与语音桥接的重复配置。",
+      f1Title: "原生虚拟显示器",
+      f1Desc: "支持双端扩展屏，macOS 可用仅虚拟屏、HiDPI 与背光熄灭。",
+      f2Title: "内置远程 P2P 组网",
+      f2Desc: "可选用户态 Tailscale 与自备节点 EasyTier，支持直连与双码率。",
+      f3Title: "原生 SDL3 播放器",
+      f3Desc: "无 Qt 依赖的 C++ 客户端，支持 10-bit HDR10、AV1 硬解与实时浮层。",
+      f4Title: "跨端麦克风透传",
+      f4Desc: "复用 mTLS 按需传输 Opus 语音，闲置时保留 AirPods 立体声。",
+      f5Title: "触控板手势与 TV",
+      f5Desc: "移动端多指手势同步 macOS 偏好，同份 APK 适配 Android TV。",
+      f6Title: "开放兼容，同机共存",
+      f6Desc: "兼容原版 Moonlight 客户端，可自定义端口与原版 Sunshine 共存。",
       eyebrowDownload: "下载",
-      downloadTitle: "下载各平台安装包",
-      downloadDesc:
-        "当前最新预发布版本：{version}（{date}）。开源免费（GPLv3），由 Cloudflare R2 提供下载并镜像到 GitHub Releases，Android 与 Android TV 共用同一 APK。",
+      downloadTitle: "选择你的平台",
+      downloadDesc: "当前预发布版 {version}（{date}）· GPLv3 开源免费，Android 与 TV 共用同一 APK。",
       dlAndroidName: "Android / TV",
-      dlAndroidTvBadge: "手机与电视通用",
-      dlAndroidTvNote:
-        "适配 Android TV：原生桌面横幅、高对比度遥控器焦点，支持返回 / 菜单键或手柄 L1+R1+Start+Select 唤出侧栏",
       recTag: "当前平台",
       btnDownload: "下载安装包",
       btnTestflight: "通过 TestFlight 安装",
@@ -114,50 +66,43 @@
       mMicWin: "主机（需 Steam）+ 客户端",
       mMicClient: "客户端",
       mFilesWin: "服务端（对移动端）",
-      mFilesMobile: "客户端（连 Windows 主机）",
+      mFilesMobile: "客户端（连 Windows）",
       mNone: "暂未支持",
       mDash: "-",
-      dlFooterText: "安装包托管于 Cloudflare R2 并同步镜像到 GitHub Releases，附带 SHA-256 校验值。",
-      dlFooterChecksums: "查看 SHA256SUMS.txt",
+      dlFooterText: "安装包托管于 Cloudflare R2 并镜像至 GitHub Releases，附带 SHA-256 校验。",
+      dlFooterChecksums: "SHA256SUMS.txt",
       dlFooterAllReleases: "历史版本与更新日志",
       eyebrowQuickstart: "快速上手",
-      quickstartTitle: "三步完成首次连接",
+      quickstartTitle: "三步开始串流",
       s1Title: "安装并启动主机端",
-      s1Desc:
-        "在 Windows 或 macOS 主机上安装并启动 SideLantern，完成权限授权与可选虚拟屏配置。若同机装有原版 Sunshine，可在主机设置里修改基准端口共存。",
-      s2Title: "局域网发现，或开启内置远程组网",
-      s2Desc:
-        "同局域网下客户端通过 mDNS 自动发现主机；跨公网访问时，在两端登录同一 Tailscale 账号或配置自备 EasyTier 节点即可。",
-      s3Title: "输入 PIN 配对后开始串流",
-      s3Desc:
-        "在主机端弹窗确认配对，之后即可选择主显示器、物理副屏或虚拟扩展屏开始串流。",
+      s1Desc: "在 Windows 或 macOS 上安装并完成授权，按需启用虚拟屏或自定义共存端口。",
+      s2Title: "局域网发现或开启远程组网",
+      s2Desc: "同局域网通过 mDNS 自动发现；跨公网登录同一 Tailscale 或配置自备 EasyTier 节点。",
+      s3Title: "输入 PIN 配对并连接",
+      s3Desc: "在主机端确认一次配对，即可选择主屏、物理副屏或虚拟扩展屏开始串流。",
       eyebrowFaq: "常见问题",
       faqTitle: "常见问题与当前限制",
-      q1: "家里没有公网 IPv4，能在外面用 5G 远程连回家吗？",
-      a1: "可以。在两端开启内置 Tailscale 后，会优先尝试 NAT 打洞与原生公网 IPv6 直连（无需公网 IPv4）。桌面端会按主机名哈希在 <code>UDP 41642–41649</code> 中确定性选端口，在家庭路由器开启 UPnP 或转发该端口段可进一步提升 5G 下的 P2P 直连率；也可以选择自备节点的 EasyTier。",
+      q1: "没有公网 IPv4，外出 5G 能直连回家吗？",
+      a1: "可以。开启内置 Tailscale 后会优先尝试 NAT 打洞与原生 IPv6 直连；桌面端按主机名固定选用 <code>UDP 41642–41649</code>，路由器开启 UPnP 或端口转发可进一步提高直连率，也可用自备节点的 EasyTier。",
       q2: "已经装了原版 Sunshine 或 Moonlight，会冲突吗？",
-      a2: "SideLantern 主机端兼容原版 Moonlight 客户端。如需与原版 Sunshine 同机共存，只需在桌面端「主机设置」中切换自定义基准端口（例如 <code>48989</code>），客户端会自动发现新端口。",
-      q3: "目前有哪些已知限制？",
-      a3: "当前仍处于预发布阶段（<code>-rc</code>）：(1) macOS 仅支持 <strong>Apple Silicon + macOS 15.0+</strong>；(2) 文件传输目前仅支持 <strong>iOS / Android 客户端连接 Windows 主机</strong>，macOS 主机与桌面客户端暂未支持；(3) Windows 虚拟麦克风复用 <code>Steam Streaming Microphone</code>，因此主机需安装 Steam；(4) iOS 目前通过 TestFlight（及未签名 IPA）分发，尚未上架 App Store。",
-      q4: "各端最低系统版本要求是什么？",
-      a4: "Windows 需 <code>Windows 10 / 11 (x64)</code>；macOS 需 <code>macOS 15.0+ (Apple Silicon)</code>；iOS / iPadOS 需 <code>15.0+</code>；Android / Android TV 需 <code>5.0+</code>。",
-      q5: "画面会经过第三方服务器中转吗？",
-      a5: "不会。局域网与 P2P 远程直连场景下，音视频流与文件传输完全在你的设备之间点对点加密直连；仅在两端均被严格防火墙拦截无法打洞时，才会经 Tailscale DERP 加密中继转发。",
-      q6: "跨端麦克风透传需要额外开端口，或影响 AirPods 音质吗？",
-      a6: "不需要额外端口。语音采用 <code>Opus 48 kHz</code> 编码，直接复用现有 mTLS 加密隧道（支持 LAN / Tailscale / EasyTier），并内置回声消除（AEC）与自动避让。客户端仅在主机应用实际开始录音时按需激活麦克风，录音结束后立即释放，因此闲置期间可保持 AirPods 等蓝牙耳机的 A2DP 立体声音质。主机端在 macOS 上提供一键安装的已公证纯输入 CoreAudio 虚拟麦克风，Windows 上则复用 <code>Steam Streaming Microphone</code>（需主机已安装 Steam）。",
+      a2: "主机端直接兼容原版 Moonlight 客户端。如需与原版 Sunshine 同机运行，在「主机设置」中修改基准端口（如 <code>48989</code>），客户端会自动发现。",
+      q3: "麦克风透传要开额外端口，或影响 AirPods 音质吗？",
+      a3: "不需要额外端口。语音以 <code>Opus 48 kHz</code> 复用现有 mTLS 隧道传输并带 AEC，仅在主机录音时按需激活、结束后立即释放，闲置时保持 AirPods A2DP 立体声音质。",
+      q4: "画面会经过第三方服务器中转吗？",
+      a4: "不会。局域网与 P2P 直连均在你的设备间端到端加密传输；仅在双方防火墙均拦截直连时，才回退到 Tailscale DERP 加密中继。",
+      q5: "目前有哪些已知限制？",
+      a5: "当前为 <code>-rc</code> 预发布阶段：macOS 仅支持 <strong>Apple Silicon + macOS 15.0+</strong>；Windows 虚拟麦复用 <code>Steam Streaming Microphone</code>（主机需装 Steam）；文件传输目前仅限 <strong>iOS / Android 连接 Windows 主机</strong>；iOS 通过 TestFlight 与未签名 IPA 分发。",
       eyebrowSponsor: "赞赏支持",
-      sponsorTitle: "如果 SideLantern 对你有帮助，欢迎请喝杯咖啡",
-      sponsorDesc:
-        "SideLantern 完全开源免费，支持 Windows、macOS、iOS / iPadOS 与 Android / Android TV。如果你觉得它省下了不少折腾时间，欢迎随缘请喝杯咖啡。",
-      sponsorNote:
-        "说明：赞赏完全出于自愿无偿支持，不附带任何付费功能、授权许可或额外服务承诺；所有功能对全部用户永久开放。",
+      sponsorTitle: "觉得好用？欢迎请喝杯咖啡",
+      sponsorDesc: "SideLantern 完全开源免费。所有功能对全部用户永久开放。",
+      sponsorNote: "说明：赞赏出于完全自愿，不附带付费功能、授权许可或额外服务承诺。",
       sponsorQrLabel: "微信扫一扫 · 赞赏码",
-      sponsorQrSub: "欢迎请喝杯咖啡",
-      footerNote: "基于开源项目 Sunshine 与 Moonlight 构建 · 遵循 GNU GPLv3 协议",
-      footerSponsor: "赞赏支持",
-      footerGithub: "GitHub 仓库",
+      sponsorQrSub: "自愿支持",
+      footerNote: "基于开源项目 Sunshine 与 Moonlight 构建 · GNU GPLv3",
+      footerSponsor: "赞赏",
+      footerGithub: "GitHub",
       footerReleases: "版本发布",
-      footerLicense: "GPLv3 协议"
+      footerLicense: "GPLv3"
     },
     en: {
       pageTitle: "SideLantern | Remote Desktop, Game Streaming & Wireless Display",
@@ -171,86 +116,38 @@
       heroTitlePrefix: "Low-latency remote desktop and ",
       heroTitleAccent: "wireless displays",
       heroSubtitle:
-        "Built on Sunshine and Moonlight for Windows, macOS, iOS / iPadOS, and Android / Android TV. One desktop app acts as both host and client, with bundled virtual display setup, optional Tailscale / EasyTier, cross-platform mic forwarding, clipboard sync, and mobile trackpad gestures.",
+        "Built on Sunshine and Moonlight for desktop, mobile, and TV, with virtual displays, built-in P2P networking, and mic forwarding.",
       heroPrimaryFallback: "Download SideLantern",
       heroPrimaryDetected: "Download for {platform}",
       heroSecondary: "All Platforms",
-      heroMeta1: "Moonlight-compatible",
-      heroMeta2: "4K High-Refresh · 10-bit HDR10 · AV1",
-      heroMeta3: "Optional Tailscale / EasyTier",
-      heroMeta4: "Mic Forwarding & Clipboard Sync",
+      heroMeta1: "4K · 10-bit HDR10 · AV1",
+      heroMeta2: "Built-in Tailscale & EasyTier",
+      heroMeta3: "Moonlight-compatible",
       topoHostTitle: "Windows / macOS Host",
-      topoHostSub: "HW Encode · Virtual Display · Virtual Mic · Wake",
+      topoHostSub: "HW Encode · Virtual Display & Mic",
       topoBadge: "Encrypted LAN / P2P",
       topoClientTitle: "Cross-Platform Clients",
-      topoClientSub: "macOS · Windows · iOS / iPadOS · Android\u00a0/\u00a0TV",
-      sc1Route: "Remote / 5G",
-      sc1Title: "Leave your desktop at home, connect from anywhere",
-      sc1Desc:
-        "Optional userspace Tailscale (deterministic port in UDP 41642–41649) and EasyTier (BYO node) establish P2P links without public IPv4 and apply separate LAN and remote bitrates.",
-      sc2Route: "iPad / Tablet / Laptop",
-      sc2Title: "Virtual extended display and macOS virtual-only mode",
-      sc2Desc:
-        "macOS supports extended and virtual-only modes (mirrors windows and Spaces while dimming the built-in MacBook backlight to 0 with sleep/crash recovery) plus native Retina HiDPI. Windows includes optional MttVDD setup with dynamic resolution, refresh rate, and HDR matching.",
-      sc3Route: "Windows ↔ macOS",
-      sc3Title: "Single desktop app for both host and client",
-      sc3Desc:
-        "One installer includes both the Sunshine-based host engine and a C++ SDL3 player, with display wake and direct lock-screen streaming so you can unlock from the client keyboard.",
+      topoClientSub: "macOS · Windows · iOS · Android\u00a0/\u00a0TV",
       eyebrowFeatures: "Features",
-      featuresTitle: "The pieces people usually wire up separately, packaged together",
+      featuresTitle: "Everything needed in one package",
       featuresDesc:
-        "Built on the open-source Sunshine and Moonlight projects and compatible with standard Moonlight clients, without needing separate drivers, VPN daemons, or audio bridges.",
-      f1Title: "Optional Built-in Tailscale & EasyTier",
-      f1Desc:
-        "Embedded userspace Tailscale (deterministic per-host port in UDP 41642–41649) and EasyTier (bring your own node) across desktop and mobile, with no system VPN daemon needed. Supports IPv4 hole punching, native IPv6 direct P2P, and separate LAN/remote bitrates.",
-      f1Scope: "Platforms: Windows / macOS / iOS / Android / TV",
-      f2Title: "Virtual Displays on macOS & Windows",
-      f2Desc:
-        "macOS supports extended display and virtual-only mode (mirrors windows/Spaces, dims the built-in MacBook backlight to 0 with sleep/crash recovery) plus native Retina HiDPI. Windows offers optional MttVDD setup (leaves existing user configs untouched) with dynamic resolution, refresh, and HDR matching.",
-      f2Scope: "Platforms: Windows / macOS Host",
-      f3Title: "Pure C++ SDL3 Desktop Player",
-      f3Desc:
-        "Lightweight Qt-free desktop client with VideoToolbox (including M3/M4 AV1) and D3D11VA hardware decoding, native 10-bit P010 HDR10 output, custom even resolutions, and a 6-line live telemetry HUD.",
-      f3Scope: "Platforms: Windows / macOS Client",
-      f4Title: "Dual-Role Desktop & Mobile Trackpad Gestures",
-      f4Desc:
-        "One desktop installer covers both hosting and streaming, waking sleeping displays to unlock from the lock screen. Mobile trackpad supports velocity acceleration, configurable pointer speed, long-press/double-tap drag, 2-finger H+V scroll with inertia and pinch zoom, and 3-/4-finger gestures following macOS host preferences.",
-      f4Scope: "Platforms: Windows / macOS / iOS / Android",
-      f5Title: "Clipboard Sync & File Transfer",
-      f5Desc:
-        "Bidirectional text clipboard sync across platforms (with a host-side toggle), plus mobile-to-Windows folder browsing and bidirectional file transfer over certificate-pinned HTTPS using paired device certificates.",
-      f5Scope: "Clipboard: All | Files: Windows Host ↔ iOS / Android",
-      f6Title: "Moonlight-Compatible & Sunshine Coexistence",
-      f6Desc:
-        "Standard Moonlight clients pair and stream directly. Set a custom host base port in Host Settings to run side-by-side with an existing upstream Sunshine installation.",
-      f6Scope: "Platforms: Windows / macOS Host",
-      micBadge: "Voice Input",
-      micTitle: "Cross-Platform Mic Forwarding",
-      micDesc:
-        "Forward your microphone from desktop, iOS / iPadOS, or Android clients to the remote host during a stream. Useful for voice chat, meetings, or dictating to AI coding tools remotely.",
-      micScope: "All Clients ↔ macOS / Windows Host",
-      micPoint1Title: "On-Demand Capture, Intact A2DP Audio",
-      micPoint1Desc:
-        "Activates the client mic only while a host app is recording and releases it immediately afterward, keeping AirPods and Bluetooth A2DP stereo quality intact when idle.",
-      micPoint2Title: "macOS & Windows Host Virtual Mics",
-      micPoint2Desc:
-        "One-click notarized input-only CoreAudio virtual mic on macOS. Reuses Steam Streaming Microphone on Windows (requires Steam installed) with automatic sample format normalization.",
-      micPoint3Title: "No Extra Ports, Over Existing mTLS",
-      micPoint3Desc:
-        "Runs over the existing encrypted mTLS tunnel (LAN / Tailscale / EasyTier) with Opus 48 kHz voice encoding, echo cancellation (AEC), and auto-ducking.",
-      tvBadge: "TV Support",
-      tvTitle: "Android TV Support",
-      tvDesc:
-        "The same Android APK works on Android TV devices with a Leanback launcher banner, high-contrast D-pad focus rings with preserved focus state, and a compact single-column sidebar via TV remote Back/Menu or gamepad L1+R1+Start+Select.",
-      tvScope: "Single APK for Phone, Tablet & TV",
+        "Extends open-source Sunshine and Moonlight so virtual displays, remote P2P, and voice input work together.",
+      f1Title: "Virtual Displays",
+      f1Desc: "Extended display on Windows & macOS, with macOS virtual-only, HiDPI & dim backlight.",
+      f2Title: "Built-in Remote P2P",
+      f2Desc: "Optional userspace Tailscale & EasyTier (BYO node) with direct P2P and dual bitrates.",
+      f3Title: "Native SDL3 Player",
+      f3Desc: "Qt-free C++ player with 10-bit HDR10, AV1/HEVC hardware decode, and live HUD.",
+      f4Title: "Mic Forwarding",
+      f4Desc: "On-demand Opus voice input over mTLS. Preserves AirPods A2DP stereo when idle.",
+      f5Title: "Mobile Trackpad & TV",
+      f5Desc: "Multi-finger trackpad gestures with macOS sync on mobile, plus Android TV UI.",
+      f6Title: "Open & Coexistent",
+      f6Desc: "Works with standard Moonlight clients. Custom host port coexists with Sunshine.",
       eyebrowDownload: "Download",
       downloadTitle: "Download for your platform",
-      downloadDesc:
-        "Latest pre-release: {version} ({date}). Open source (GPLv3), hosted on Cloudflare R2 and mirrored on GitHub Releases. One APK covers Android and Android TV.",
+      downloadDesc: "Latest pre-release {version} ({date}) · Open source under GPLv3. One APK covers Android & TV.",
       dlAndroidName: "Android / TV",
-      dlAndroidTvBadge: "Phone & TV",
-      dlAndroidTvNote:
-        "Android TV support: Leanback banner, high-contrast D-pad focus, and compact sidebar via remote Back/Menu or gamepad L1+R1+Start+Select",
       recTag: "Detected",
       btnDownload: "Download",
       btnTestflight: "Install via TestFlight",
@@ -259,62 +156,54 @@
       matrixClient: "Streaming Client",
       matrixTailscale: "Built-in Tailscale / EasyTier",
       matrixVdd: "Virtual Display (Host)",
-      matrixMic: "Cross-Platform Mic Forwarding",
-      matrixClipboard: "Bidirectional Text Clipboard",
-      matrixFiles: "Bidirectional File Transfer",
+      matrixMic: "Mic Forwarding",
+      matrixClipboard: "Text Clipboard Sync",
+      matrixFiles: "File Transfer",
       matrixMoonlight: "Moonlight Compatibility",
-      mYes: "Supported",
+      mYes: "Yes",
       mVddMac: "Extended / Virtual-only / HiDPI",
       mVddWin: "Optional MttVDD / HDR",
       mMicMac: "Host & Client",
       mMicWin: "Host (needs Steam) & Client",
       mMicClient: "Client",
       mFilesWin: "Server (for mobile)",
-      mFilesMobile: "Client (to Windows host)",
+      mFilesMobile: "Client (to Windows)",
       mNone: "Not yet",
       mDash: "-",
-      dlFooterText:
-        "Binaries are hosted on Cloudflare R2 and mirrored on GitHub Releases with SHA-256 checksums.",
-      dlFooterChecksums: "View SHA256SUMS.txt",
+      dlFooterText: "Binaries are hosted on Cloudflare R2 and mirrored on GitHub Releases with SHA-256 checksums.",
+      dlFooterChecksums: "SHA256SUMS.txt",
       dlFooterAllReleases: "All Releases & Changelog",
       eyebrowQuickstart: "Quick Start",
-      quickstartTitle: "Get connected in three steps",
-      s1Title: "Install and start on your host PC or Mac",
-      s1Desc:
-        "Run the Windows or macOS installer, grant permissions, and enable the optional virtual display. If upstream Sunshine is installed on the same machine, set a custom base port in Host Settings.",
-      s2Title: "Discover on LAN or enable built-in remote networking",
-      s2Desc:
-        "Devices on the same Wi-Fi appear automatically via mDNS. For remote access, sign into the same Tailscale account on both ends or configure your own EasyTier node.",
-      s3Title: "Pair with a PIN and start streaming",
-      s3Desc:
-        "Approve the pairing prompt on the host once, then choose your primary display, physical monitor, or virtual display.",
+      quickstartTitle: "Connected in three steps",
+      s1Title: "Install and launch host",
+      s1Desc: "Run the Windows or macOS app, grant permissions, and enable the optional virtual display.",
+      s2Title: "Discover on LAN or P2P",
+      s2Desc: "Hosts appear automatically over mDNS on LAN, or remotely via Tailscale / your own EasyTier node.",
+      s3Title: "Pair and start streaming",
+      s3Desc: "Approve the one-time PIN prompt on the host, then pick your physical or virtual display.",
       eyebrowFaq: "FAQ",
-      faqTitle: "Common questions & current limitations",
+      faqTitle: "Common questions & limitations",
       q1: "Can I stream over 5G without a public IPv4 address?",
-      a1: "Yes. With built-in Tailscale enabled, SideLantern attempts NAT traversal and native public IPv6 direct connections without needing public IPv4. Desktop hosts pick a deterministic port in <code>UDP 41642–41649</code> hashed from the hostname; enabling UPnP or forwarding that range on your home router improves cellular direct-connection rates. You can also use EasyTier with your own node.",
+      a1: "Yes. Built-in Tailscale attempts NAT traversal and direct IPv6 without public IPv4. Desktop hosts use a deterministic port in <code>UDP 41642–41649</code> (UPnP or port forwarding improves direct 5G links), or you can use EasyTier with your own node.",
       q2: "Will it conflict with upstream Sunshine or Moonlight?",
-      a2: "SideLantern hosts work with standard Moonlight clients. To run alongside upstream Sunshine on the same machine, set a custom host base port (for example <code>48989</code>) in Host Settings, and clients will discover it automatically.",
-      q3: "What are the current limitations?",
-      a3: "SideLantern is still in pre-release (<code>-rc</code>): (1) macOS requires <strong>Apple Silicon and macOS 15.0+</strong>; (2) file transfer currently works between <strong>iOS / Android clients and a Windows host</strong> only (not macOS host or desktop clients yet); (3) Windows virtual mic reuses <code>Steam Streaming Microphone</code>, so Steam must be installed on the Windows host; (4) iOS is distributed via TestFlight and an unsigned IPA, not the App Store yet.",
-      q4: "What are the minimum OS requirements?",
-      a4: "Windows: <code>Windows 10 / 11 (x64)</code>; macOS: <code>macOS 15.0+ (Apple Silicon)</code>; iOS / iPadOS: <code>15.0+</code>; Android / Android TV: <code>5.0+</code>.",
-      q5: "Does my video stream go through a central server?",
-      a5: "No. LAN and direct P2P streams stay encrypted end-to-end between your own devices. Encrypted Tailscale DERP relays are used only as a fallback when strict firewalls block direct UDP on both sides.",
-      q6: "Does cross-platform mic forwarding require extra ports or degrade AirPods audio?",
-      a6: "No extra ports are needed. Voice audio uses <code>Opus 48 kHz</code> over the existing encrypted mTLS tunnel (LAN / Tailscale / EasyTier), with built-in AEC and auto-ducking. On-demand capture activates the client mic only while a host app is recording and releases it immediately afterward, preserving A2DP stereo quality on AirPods and other Bluetooth headphones when idle. Hosts use a one-click notarized input-only CoreAudio virtual mic on macOS, or reuse <code>Steam Streaming Microphone</code> on Windows (requires Steam installed).",
+      a2: "Standard Moonlight clients connect directly. To run alongside upstream Sunshine on the same machine, set a custom base port (such as <code>48989</code>) in Host Settings.",
+      q3: "Does mic forwarding need extra ports or hurt AirPods audio?",
+      a3: "No extra ports are needed. <code>Opus 48 kHz</code> voice runs over the existing mTLS tunnel with AEC, activating only while a host app records and releasing immediately so AirPods keep A2DP stereo when idle.",
+      q4: "Does my stream pass through a third-party server?",
+      a4: "No. LAN and P2P streams stay encrypted end-to-end between your devices; encrypted Tailscale DERP relays are used only when strict firewalls block direct UDP on both sides.",
+      q5: "What are the current limitations?",
+      a5: "Pre-release (<code>-rc</code>) notes: macOS requires <strong>Apple Silicon + macOS 15.0+</strong>; Windows virtual mic reuses <code>Steam Streaming Microphone</code> (Steam must be installed); file transfer currently works only between <strong>iOS / Android clients and a Windows host</strong>; iOS ships via TestFlight and an unsigned IPA.",
       eyebrowSponsor: "Sponsor",
       sponsorTitle: "Support the project",
-      sponsorDesc:
-        "SideLantern is free and open source across Windows, macOS, iOS / iPadOS, and Android / Android TV. If it saves you time, voluntary donations are welcome.",
-      sponsorNote:
-        "Note: Donations are completely voluntary and come with no paid tiers, exclusive features, or service obligations. Every feature remains free and open to everyone.",
+      sponsorDesc: "SideLantern is free and open source. Every feature remains open to everyone.",
+      sponsorNote: "Note: Donations are strictly voluntary and include no paid tiers, licenses, or service obligations.",
       sponsorQrLabel: "WeChat Appreciation Code",
-      sponsorQrSub: "Scan with WeChat",
-      footerNote: "Built on open-source Sunshine & Moonlight · Licensed under GNU GPLv3",
+      sponsorQrSub: "Voluntary support",
+      footerNote: "Built on open-source Sunshine & Moonlight · GNU GPLv3",
       footerSponsor: "Sponsor",
       footerGithub: "GitHub",
       footerReleases: "Releases",
-      footerLicense: "GPLv3 License"
+      footerLicense: "GPLv3"
     }
   };
 
@@ -395,18 +284,9 @@
         const p = release.platforms[key];
         const isRec = detectedPlatform === key;
         const displayName = platformLabel(key);
-        const rawBadge = currentLang === "zh" ? p.badgeZh : p.badgeEn;
-        const badge =
-          key === "android" && !/\bTV\b/i.test(rawBadge)
-            ? `${rawBadge} · ${t("dlAndroidTvBadge")}`
-            : rawBadge;
+        const badge = currentLang === "zh" ? p.badgeZh : p.badgeEn;
         const req = currentLang === "zh" ? p.requirementZh : p.requirementEn;
-        const rawNote = currentLang === "zh" ? p.noteZh : p.noteEn;
-        const trimmedNote = rawNote.replace(/[。.]+$/, "");
-        const note =
-          key === "android" && !/\bTV\b/i.test(rawNote)
-            ? `${trimmedNote}${currentLang === "zh" ? "。" : ". "}${t("dlAndroidTvNote")}`
-            : rawNote;
+        const note = currentLang === "zh" ? p.noteZh : p.noteEn;
         const btnLabel = key === "ios" ? t("btnTestflight") : t("btnDownload");
         const secondary = p.secondaryUrl
           ? `<a class="dl-secondary-link" href="${p.secondaryUrl}" target="_blank" rel="noopener">${
@@ -441,7 +321,7 @@
   }
 
   function renderMatrix() {
-    const yes = `<span class="m-yes">✓ ${t("mYes")}</span>`;
+    const yes = `<span class="m-yes"><span class="m-mark">✓</span> ${t("mYes")}</span>`;
     const dash = `<span class="m-no">${t("mDash")}</span>`;
     const none = `<span class="m-no">${t("mNone")}</span>`;
     const rows = [
@@ -450,25 +330,25 @@
       [t("matrixTailscale"), yes, yes, yes, yes],
       [
         t("matrixVdd"),
-        `<span class="m-yes">✓</span> <span class="m-note">${t("mVddMac")}</span>`,
-        `<span class="m-yes">✓</span> <span class="m-note">${t("mVddWin")}</span>`,
+        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mVddMac")}</span>`,
+        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mVddWin")}</span>`,
         dash,
         dash
       ],
       [
         t("matrixMic"),
-        `<span class="m-yes">✓</span> <span class="m-note">${t("mMicMac")}</span>`,
-        `<span class="m-yes">✓</span> <span class="m-note">${t("mMicWin")}</span>`,
-        `<span class="m-yes">✓</span> <span class="m-note">${t("mMicClient")}</span>`,
-        `<span class="m-yes">✓</span> <span class="m-note">${t("mMicClient")}</span>`
+        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMicMac")}</span>`,
+        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMicWin")}</span>`,
+        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMicClient")}</span>`,
+        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMicClient")}</span>`
       ],
       [t("matrixClipboard"), yes, yes, yes, yes],
       [
         t("matrixFiles"),
         none,
-        `<span class="m-yes">✓</span> <span class="m-note">${t("mFilesWin")}</span>`,
-        `<span class="m-yes">✓</span> <span class="m-note">${t("mFilesMobile")}</span>`,
-        `<span class="m-yes">✓</span> <span class="m-note">${t("mFilesMobile")}</span>`
+        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mFilesWin")}</span>`,
+        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mFilesMobile")}</span>`,
+        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mFilesMobile")}</span>`
       ],
       [t("matrixMoonlight"), yes, yes, yes, yes]
     ];
@@ -517,7 +397,6 @@
     renderMatrix();
   }
 
-  /* Scroll Progress Bar & Active Nav Link */
   function initScrollEffects() {
     const bar = document.getElementById("scroll-progress");
     const navLinks = Array.from(document.querySelectorAll(".header-nav a[href^='#']"));
