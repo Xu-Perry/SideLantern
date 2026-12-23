@@ -105,6 +105,8 @@
 		AABB00272026122300000003 /* SLVirtualGamepadMacroEngine.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00272026122300000002 /* SLVirtualGamepadMacroEngine.m */; };
 		AABB00272026122300000004 /* SLVirtualGamepadMacroEngine.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00272026122300000002 /* SLVirtualGamepadMacroEngine.m */; };
 		AABB00272026122300000007 /* SLGamepadMacroEditorView.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00272026122300000006 /* SLGamepadMacroEditorView.m */; };
+		AABB00282026122400000003 /* SLVirtualGamepadArt.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00282026122400000002 /* SLVirtualGamepadArt.m */; };
+		AABB00282026122400000004 /* SLVirtualGamepadArt.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00282026122400000002 /* SLVirtualGamepadArt.m */; };
 		AABB00192026121600000003 /* SLKeyboardFrameTracker.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00192026121600000002 /* SLKeyboardFrameTracker.m */; };
 		BA4CEEC8850892FE3C4B7D75 /* FileTransferManager.m in Sources */ = {isa = PBXBuildFile; fileRef = 808D4E48CAD045040D174CC3 /* FileTransferManager.m */; };
 		DC1F5A07206436B20037755F /* ConnectionHelper.m in Sources */ = {isa = PBXBuildFile; fileRef = DC1F5A06206436B20037755F /* ConnectionHelper.m */; };
@@ -367,6 +369,8 @@
 		AABB00272026122300000002 /* SLVirtualGamepadMacroEngine.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SLVirtualGamepadMacroEngine.m; sourceTree = "<group>"; };
 		AABB00272026122300000005 /* SLGamepadMacroEditorView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SLGamepadMacroEditorView.h; sourceTree = "<group>"; };
 		AABB00272026122300000006 /* SLGamepadMacroEditorView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SLGamepadMacroEditorView.m; sourceTree = "<group>"; };
+		AABB00282026122400000001 /* SLVirtualGamepadArt.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SLVirtualGamepadArt.h; sourceTree = "<group>"; };
+		AABB00282026122400000002 /* SLVirtualGamepadArt.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SLVirtualGamepadArt.m; sourceTree = "<group>"; };
 		AABB0017202612080000000A /* TsnetMobile.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = TsnetMobile.xcframework; path = Frameworks/TsnetMobile.xcframework; sourceTree = "<group>"; };
 		AABB00202026121700000001 /* SLEasyTierState.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SLEasyTierState.h; sourceTree = "<group>"; };
 		AABB00202026121700000002 /* SLEasyTierState.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SLEasyTierState.m; sourceTree = "<group>"; };
@@ -733,6 +737,8 @@
 				AABB00272026122300000002 /* SLVirtualGamepadMacroEngine.m */,
 				AABB00272026122300000005 /* SLGamepadMacroEditorView.h */,
 				AABB00272026122300000006 /* SLGamepadMacroEditorView.m */,
+				AABB00282026122400000001 /* SLVirtualGamepadArt.h */,
+				AABB00282026122400000002 /* SLVirtualGamepadArt.m */,
 				FB1A674B2131E65900507771 /* KeyboardSupport.h */,
 				FB1A674C2131E65900507771 /* KeyboardSupport.m */,
 				9897B6A0221260EF00966419 /* Controller.m */,
@@ -1223,6 +1229,7 @@
 				FB1A67DA2132460400507771 /* OnScreenControls.m in Sources */,
 				AABB00182026121100000004 /* VirtualGamepadLayout.m in Sources */,
 				AABB00272026122300000004 /* SLVirtualGamepadMacroEngine.m in Sources */,
+				AABB00282026122400000004 /* SLVirtualGamepadArt.m in Sources */,
 				FB1A67DC2132460400507771 /* KeyboardSupport.m in Sources */,
 				FB1A67CD213245F800507771 /* DataManager.m in Sources */,
 				FB1A67CF213245F800507771 /* TemporaryApp.m in Sources */,
@@ -1263,6 +1270,7 @@
 				AABB00182026121100000007 /* OnScreenControlsEditorView.m in Sources */,
 				AABB00272026122300000003 /* SLVirtualGamepadMacroEngine.m in Sources */,
 				AABB00272026122300000007 /* SLGamepadMacroEditorView.m in Sources */,
+				AABB00282026122400000003 /* SLVirtualGamepadArt.m in Sources */,
 				AABB00122026112100000003 /* KeyboardShortcut.m in Sources */,
 				AABB00132026112100000003 /* KeyboardShortcutBar.m in Sources */,
 				AABB00252026121800000003 /* SLTextInputSender.m in Sources */,

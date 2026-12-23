@@ -6,6 +6,7 @@
 #import "OnScreenControlsEditorView.h"
 #import "OnScreenControls.h"
 #import "SLGamepadMacroEditorView.h"
+#import "SLVirtualGamepadArt.h"
 #import <QuartzCore/QuartzCore.h>
 
 #if !TARGET_OS_TV
@@ -52,12 +53,10 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 
 @implementation EditorControlNodeView {
     CALayer *_contentLayer;
-    CALayer *_dpadUp;
-    CALayer *_dpadDown;
-    CALayer *_dpadLeft;
-    CALayer *_dpadRight;
     CALayer *_stickKnob;
     UILabel *_badgeLabel;
+    CGSize _lastRenderedSize;
+    CGFloat _lastRenderedScale;
 }
 
 - (instancetype)initWithElementKey:(NSString *)key {
@@ -65,6 +64,8 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     if (self) {
         _elementKey = [key copy];
         _controlOpacity = 1.0;
+        _lastRenderedSize = CGSizeZero;
+        _lastRenderedScale = 0.0;
         self.userInteractionEnabled = NO;
         self.backgroundColor = UIColor.clearColor;
         self.layer.cornerRadius = 10.0;
@@ -72,37 +73,14 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
         self.accessibilityIdentifier = [NSString stringWithFormat:@"gamepad-editor-node-%@", key];
 
-        if ([key isEqualToString:kVirtualGamepadElementDpad]) {
-            _dpadUp = [CALayer layer];
-            _dpadUp.contents = (id)[UIImage imageNamed:@"UpButton"].CGImage;
-            _dpadUp.contentsGravity = kCAGravityResizeAspect;
-            _dpadDown = [CALayer layer];
-            _dpadDown.contents = (id)[UIImage imageNamed:@"DownButton"].CGImage;
-            _dpadDown.contentsGravity = kCAGravityResizeAspect;
-            _dpadLeft = [CALayer layer];
-            _dpadLeft.contents = (id)[UIImage imageNamed:@"LeftButton"].CGImage;
-            _dpadLeft.contentsGravity = kCAGravityResizeAspect;
-            _dpadRight = [CALayer layer];
-            _dpadRight.contents = (id)[UIImage imageNamed:@"RightButton"].CGImage;
-            _dpadRight.contentsGravity = kCAGravityResizeAspect;
-            [self.layer addSublayer:_dpadUp];
-            [self.layer addSublayer:_dpadDown];
-            [self.layer addSublayer:_dpadLeft];
-            [self.layer addSublayer:_dpadRight];
-        } else if ([key isEqualToString:kVirtualGamepadElementLS] || [key isEqualToString:kVirtualGamepadElementRS]) {
-            _contentLayer = [CALayer layer];
-            _contentLayer.contents = (id)[UIImage imageNamed:@"StickOuter"].CGImage;
-            _contentLayer.contentsGravity = kCAGravityResizeAspect;
+        _contentLayer = [CALayer layer];
+        _contentLayer.contentsGravity = kCAGravityResize;
+        [self.layer addSublayer:_contentLayer];
+
+        if ([key isEqualToString:kVirtualGamepadElementLS] || [key isEqualToString:kVirtualGamepadElementRS]) {
             _stickKnob = [CALayer layer];
-            _stickKnob.contents = (id)[UIImage imageNamed:@"StickInner"].CGImage;
-            _stickKnob.contentsGravity = kCAGravityResizeAspect;
-            [self.layer addSublayer:_contentLayer];
+            _stickKnob.contentsGravity = kCAGravityResize;
             [self.layer addSublayer:_stickKnob];
-        } else {
-            _contentLayer = [CALayer layer];
-            _contentLayer.contents = (id)[self imageForElementKey:key].CGImage;
-            _contentLayer.contentsGravity = kCAGravityResizeAspect;
-            [self.layer addSublayer:_contentLayer];
         }
 
         _badgeLabel = [[UILabel alloc] init];
@@ -119,21 +97,58 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     return self;
 }
 
-- (UIImage *)imageForElementKey:(NSString *)key {
-    if ([key isEqualToString:kVirtualGamepadElementA]) return [UIImage imageNamed:@"AButton"];
-    if ([key isEqualToString:kVirtualGamepadElementB]) return [UIImage imageNamed:@"BButton"];
-    if ([key isEqualToString:kVirtualGamepadElementX]) return [UIImage imageNamed:@"XButton"];
-    if ([key isEqualToString:kVirtualGamepadElementY]) return [UIImage imageNamed:@"YButton"];
-    if ([key isEqualToString:kVirtualGamepadElementL1]) return [UIImage imageNamed:@"L1"];
-    if ([key isEqualToString:kVirtualGamepadElementR1]) return [UIImage imageNamed:@"R1"];
-    if ([key isEqualToString:kVirtualGamepadElementL2]) return [UIImage imageNamed:@"L2"];
-    if ([key isEqualToString:kVirtualGamepadElementR2]) return [UIImage imageNamed:@"R2"];
-    if ([key isEqualToString:kVirtualGamepadElementL3]) return [UIImage imageNamed:@"L3"];
-    if ([key isEqualToString:kVirtualGamepadElementR3]) return [UIImage imageNamed:@"R3"];
-    if ([key isEqualToString:kVirtualGamepadElementStart]) return [UIImage imageNamed:@"StartButton"];
-    if ([key isEqualToString:kVirtualGamepadElementSelect]) return [UIImage imageNamed:@"SelectButton"];
-    if ([key isEqualToString:kVirtualGamepadElementGuide]) return [OnScreenControls guideButtonImage];
-    return nil;
+- (CGFloat)currentRenderScale {
+    CGFloat scale = self.window.screen.scale;
+    if (scale <= 0.0) {
+        scale = UIScreen.mainScreen.scale;
+    }
+    if (scale <= 0.0) {
+        scale = 2.0;
+    }
+    return scale;
+}
+
+- (void)refreshRenderedArtworkForBounds:(CGRect)bounds {
+    if (bounds.size.width <= 0.5 || bounds.size.height <= 0.5) {
+        return;
+    }
+    CGFloat scale = [self currentRenderScale];
+    if (fabs(bounds.size.width - _lastRenderedSize.width) < 0.25 &&
+        fabs(bounds.size.height - _lastRenderedSize.height) < 0.25 &&
+        fabs(scale - _lastRenderedScale) < 0.01) {
+        return;
+    }
+    _lastRenderedSize = bounds.size;
+    _lastRenderedScale = scale;
+
+    if ([_elementKey isEqualToString:kVirtualGamepadElementDpad]) {
+        UIImage *dpadImg = [SLVirtualGamepadArt dpadImageForSize:bounds.size
+                                                           scale:scale
+                                                   directionMask:SLDpadDirectionNone];
+        _contentLayer.contents = (id)dpadImg.CGImage;
+        _contentLayer.contentsScale = scale;
+    } else if (_stickKnob != nil) {
+        CGFloat side = MIN(bounds.size.width, bounds.size.height);
+        CGFloat inner = side * kSLAnalogStickCapLayerRatio;
+        UIImage *baseImg = [SLVirtualGamepadArt analogStickBaseImageForSize:CGSizeMake(side, side)
+                                                                      scale:scale
+                                                                      state:SLAnalogStickVisualStateIdle];
+        UIImage *capImg = [SLVirtualGamepadArt analogStickCapImageForSize:CGSizeMake(inner, inner)
+                                                                    scale:scale
+                                                                    state:SLAnalogStickVisualStateIdle];
+        _contentLayer.contents = (id)baseImg.CGImage;
+        _contentLayer.contentsScale = scale;
+        _stickKnob.contents = (id)capImg.CGImage;
+        _stickKnob.contentsScale = scale;
+    } else {
+        UIImage *btnImg = [SLVirtualGamepadArt buttonImageForElementKey:_elementKey
+                                                                   size:bounds.size
+                                                                  scale:scale
+                                                                pressed:NO
+                                                               swapABXY:NO];
+        _contentLayer.contents = (id)btnImg.CGImage;
+        _contentLayer.contentsScale = scale;
+    }
 }
 
 - (void)setControlOpacity:(CGFloat)controlOpacity {
@@ -143,10 +158,6 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     [CATransaction setDisableActions:YES];
     _contentLayer.opacity = alpha;
     _stickKnob.opacity = alpha;
-    _dpadUp.opacity = alpha;
-    _dpadDown.opacity = alpha;
-    _dpadLeft.opacity = alpha;
-    _dpadRight.opacity = alpha;
     [CATransaction commit];
 }
 
@@ -170,20 +181,9 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     CGRect bounds = self.bounds;
-    if (_dpadUp != nil) {
+    if (_stickKnob != nil) {
         CGFloat side = MIN(bounds.size.width, bounds.size.height);
-        CGFloat midX = CGRectGetMidX(bounds);
-        CGFloat midY = CGRectGetMidY(bounds);
-        CGFloat armLong = side * 0.395;
-        CGFloat armShort = side * 0.318;
-        CGFloat gap = side * 0.105;
-        _dpadUp.frame = CGRectMake(midX - armShort * 0.5, midY - gap - armLong, armShort, armLong);
-        _dpadDown.frame = CGRectMake(midX - armShort * 0.5, midY + gap, armShort, armLong);
-        _dpadLeft.frame = CGRectMake(midX - gap - armLong, midY - armShort * 0.5, armLong, armShort);
-        _dpadRight.frame = CGRectMake(midX + gap, midY - armShort * 0.5, armLong, armShort);
-    } else if (_stickKnob != nil) {
-        CGFloat side = MIN(bounds.size.width, bounds.size.height);
-        CGFloat inner = side * 0.60;
+        CGFloat inner = side * kSLAnalogStickCapLayerRatio;
         CGFloat midX = CGRectGetMidX(bounds);
         CGFloat midY = CGRectGetMidY(bounds);
         _contentLayer.frame = CGRectMake(midX - side * 0.5, midY - side * 0.5, side, side);
@@ -191,6 +191,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     } else {
         _contentLayer.frame = bounds;
     }
+    [self refreshRenderedArtworkForBounds:bounds];
     [CATransaction commit];
 
     [_badgeLabel sizeToFit];
@@ -225,9 +226,9 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         self.accessibilityIdentifier = [NSString stringWithFormat:@"gamepad-editor-macro-%@", macroId];
 
         _pillView = [[UIView alloc] initWithFrame:CGRectZero];
-        _pillView.backgroundColor = [UIColor colorWithRed:14.0 / 255.0 green:26.0 / 255.0 blue:24.0 / 255.0 alpha:0.82];
-        _pillView.layer.borderWidth = 1.6;
-        _pillView.layer.borderColor = [UIColor colorWithRed:52.0 / 255.0 green:211.0 / 255.0 blue:153.0 / 255.0 alpha:0.85].CGColor;
+        _pillView.backgroundColor = [UIColor colorWithRed:16.0 / 255.0 green:22.0 / 255.0 blue:20.0 / 255.0 alpha:0.65];
+        _pillView.layer.borderWidth = 1.5;
+        _pillView.layer.borderColor = [UIColor colorWithRed:52.0 / 255.0 green:211.0 / 255.0 blue:153.0 / 255.0 alpha:0.80].CGColor;
         [self addSubview:_pillView];
 
         _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
@@ -271,9 +272,9 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         _pillView.backgroundColor = [EditorAccentColor() colorWithAlphaComponent:0.24];
         _badgeLabel.hidden = NO;
     } else {
-        _pillView.layer.borderWidth = 1.6;
-        _pillView.layer.borderColor = [UIColor colorWithRed:52.0 / 255.0 green:211.0 / 255.0 blue:153.0 / 255.0 alpha:0.85].CGColor;
-        _pillView.backgroundColor = [UIColor colorWithRed:14.0 / 255.0 green:26.0 / 255.0 blue:24.0 / 255.0 alpha:0.82];
+        _pillView.layer.borderWidth = 1.5;
+        _pillView.layer.borderColor = [UIColor colorWithRed:52.0 / 255.0 green:211.0 / 255.0 blue:153.0 / 255.0 alpha:0.80].CGColor;
+        _pillView.backgroundColor = [UIColor colorWithRed:16.0 / 255.0 green:22.0 / 255.0 blue:20.0 / 255.0 alpha:0.65];
         _badgeLabel.hidden = YES;
     }
 }
