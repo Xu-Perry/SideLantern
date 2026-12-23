@@ -30,6 +30,9 @@ const NSInteger kVirtualGamepadMinStepDelayMs = 0;
 const NSInteger kVirtualGamepadMaxStepDelayMs = 3000;
 const NSInteger kVirtualGamepadDefaultStepDelayMs = 100;
 
+const NSUInteger kVirtualGamepadMaxCustomPresets = 12;
+const NSUInteger kVirtualGamepadMaxCustomPresetNameLength = 24;
+
 NSString *const kVirtualGamepadElementDpad = @"dpad";
 NSString *const kVirtualGamepadElementA = @"a";
 NSString *const kVirtualGamepadElementB = @"b";
@@ -145,6 +148,42 @@ static NSString *SanitizeMacroLabel(NSString * _Nullable raw) {
     }];
     NSString *finalLabel = [result stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     return finalLabel.length > 0 ? finalLabel : @"Macro";
+}
+
+static NSString * _Nullable SanitizeCustomPresetName(NSString * _Nullable raw, BOOL allowFallback) {
+    if (![raw isKindOfClass:NSString.class]) {
+        return allowFallback ? @"Preset" : nil;
+    }
+    NSString *trimmed = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmed.length == 0) {
+        return allowFallback ? @"Preset" : nil;
+    }
+    NSMutableString *result = [NSMutableString string];
+    __block NSUInteger count = 0;
+    [trimmed enumerateSubstringsInRange:NSMakeRange(0, trimmed.length)
+                                options:NSStringEnumerationByComposedCharacterSequences
+                             usingBlock:^(NSString * _Nullable substring, NSRange substringRange, NSRange enclosingRange, BOOL * _Nonnull stop) {
+        (void)substringRange;
+        (void)enclosingRange;
+        if (substring != nil) {
+            [result appendString:substring];
+            count++;
+            if (count >= kVirtualGamepadMaxCustomPresetNameLength) {
+                *stop = YES;
+            }
+        }
+    }];
+    NSString *finalName = [result stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (finalName.length == 0) {
+        return allowFallback ? @"Preset" : nil;
+    }
+    return finalName;
+}
+
+static NSString *GenerateCustomPresetId(void) {
+    NSString *hex = [[NSUUID.UUID.UUIDString stringByReplacingOccurrencesOfString:@"-" withString:@""] lowercaseString];
+    NSString *shortHex = hex.length >= 8 ? [hex substringToIndex:8] : hex;
+    return [NSString stringWithFormat:@"preset_%@", shortHex];
 }
 
 static NSUInteger ComposedCharacterCount(NSString *str) {
@@ -862,6 +901,108 @@ static long Quantize3(CGFloat v) {
 
 @end
 
+#pragma mark - VirtualGamepadCustomPreset
+
+@implementation VirtualGamepadCustomPreset
+
+- (instancetype)initWithPresetId:(nullable NSString *)presetId
+                            name:(NSString *)name
+                landscapeProfile:(VirtualGamepadProfile *)landscapeProfile
+                 portraitProfile:(VirtualGamepadProfile *)portraitProfile {
+    self = [super init];
+    if (self) {
+        NSString *trimmedId = [presetId isKindOfClass:NSString.class]
+            ? [presetId stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+            : nil;
+        _presetId = trimmedId.length > 0 ? [trimmedId copy] : GenerateCustomPresetId();
+        _name = SanitizeCustomPresetName(name, YES);
+        _landscapeProfile = landscapeProfile != nil
+            ? [landscapeProfile copy]
+            : [VirtualGamepadLayout presetProfile:VirtualGamepadPresetDefault forOrientation:VirtualGamepadOrientationLandscape];
+        _portraitProfile = portraitProfile != nil
+            ? [portraitProfile copy]
+            : [VirtualGamepadLayout presetProfile:VirtualGamepadPresetDefault forOrientation:VirtualGamepadOrientationPortrait];
+    }
+    return self;
+}
+
+- (void)setPresetId:(NSString *)presetId {
+    NSString *trimmed = [presetId isKindOfClass:NSString.class]
+        ? [presetId stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]
+        : nil;
+    _presetId = trimmed.length > 0 ? [trimmed copy] : GenerateCustomPresetId();
+}
+
+- (void)setName:(NSString *)name {
+    _name = SanitizeCustomPresetName(name, YES);
+}
+
+- (void)setLandscapeProfile:(VirtualGamepadProfile *)landscapeProfile {
+    if (landscapeProfile != nil) {
+        _landscapeProfile = [landscapeProfile copy];
+    }
+}
+
+- (void)setPortraitProfile:(VirtualGamepadProfile *)portraitProfile {
+    if (portraitProfile != nil) {
+        _portraitProfile = [portraitProfile copy];
+    }
+}
+
+- (id)copyWithZone:(nullable NSZone *)zone {
+    return [[VirtualGamepadCustomPreset allocWithZone:zone] initWithPresetId:_presetId
+                                                                        name:_name
+                                                            landscapeProfile:_landscapeProfile
+                                                             portraitProfile:_portraitProfile];
+}
+
+- (BOOL)isEqual:(id)object {
+    if (self == object) return YES;
+    if (![object isKindOfClass:VirtualGamepadCustomPreset.class]) return NO;
+    VirtualGamepadCustomPreset *other = (VirtualGamepadCustomPreset *)object;
+    return [_presetId isEqualToString:other->_presetId] &&
+        [_name isEqualToString:other->_name] &&
+        [_landscapeProfile isEqual:other->_landscapeProfile] &&
+        [_portraitProfile isEqual:other->_portraitProfile];
+}
+
+- (NSUInteger)hash {
+    NSUInteger h = _presetId.hash;
+    h = h * 31u + _name.hash;
+    h = h * 31u + _landscapeProfile.hash;
+    h = h * 31u + _portraitProfile.hash;
+    return h;
+}
+
+- (NSDictionary<NSString *, id> *)toJSONDictionary {
+    return @{
+        @"id": _presetId,
+        @"name": _name,
+        @"landscape": [_landscapeProfile toJSONDictionary],
+        @"portrait": [_portraitProfile toJSONDictionary],
+    };
+}
+
++ (nullable instancetype)fromJSONDictionary:(nullable NSDictionary *)dict
+                          fallbackLandscape:(VirtualGamepadProfile *)fallbackLandscape
+                           fallbackPortrait:(VirtualGamepadProfile *)fallbackPortrait {
+    if (![dict isKindOfClass:NSDictionary.class]) {
+        return nil;
+    }
+    NSString *presetId = [dict[@"id"] isKindOfClass:NSString.class] ? dict[@"id"] : nil;
+    NSString *name = [dict[@"name"] isKindOfClass:NSString.class] ? dict[@"name"] : @"Preset";
+    VirtualGamepadProfile *landscape = [VirtualGamepadProfile fromJSONDictionary:dict[@"landscape"]
+                                                                        fallback:fallbackLandscape];
+    VirtualGamepadProfile *portrait = [VirtualGamepadProfile fromJSONDictionary:dict[@"portrait"]
+                                                                       fallback:fallbackPortrait];
+    return [[VirtualGamepadCustomPreset alloc] initWithPresetId:presetId
+                                                           name:name
+                                               landscapeProfile:landscape
+                                                portraitProfile:portrait];
+}
+
+@end
+
 #pragma mark - VirtualGamepadLayout
 
 @implementation VirtualGamepadLayout
@@ -1240,6 +1381,8 @@ static long Quantize3(CGFloat v) {
                                                  forOrientation:VirtualGamepadOrientationLandscape];
         _portraitProfile = [VirtualGamepadLayout presetProfile:VirtualGamepadPresetDefault
                                                 forOrientation:VirtualGamepadOrientationPortrait];
+        _customPresets = [NSMutableArray array];
+        _activeCustomPresetId = nil;
     }
     return self;
 }
@@ -1258,18 +1401,123 @@ static long Quantize3(CGFloat v) {
 }
 
 - (void)applyPreset:(VirtualGamepadPreset)preset forOrientation:(VirtualGamepadOrientation)orientation {
+    VirtualGamepadProfile *existing = [self profileForOrientation:orientation];
     VirtualGamepadProfile *profile = [VirtualGamepadLayout presetProfile:preset forOrientation:orientation];
+    if (existing != nil && existing.macros.count > 0) {
+        for (VirtualGamepadMacroButton *macro in existing.macros) {
+            [profile addOrUpdateMacro:macro];
+        }
+    }
     [self setProfile:profile forOrientation:orientation];
+    _activeCustomPresetId = nil;
 }
 
 - (void)resetProfileForOrientation:(VirtualGamepadOrientation)orientation {
-    [self applyPreset:VirtualGamepadPresetDefault forOrientation:orientation];
+    VirtualGamepadProfile *profile = [VirtualGamepadLayout presetProfile:VirtualGamepadPresetDefault
+                                                          forOrientation:orientation];
+    [self setProfile:profile forOrientation:orientation];
+    _activeCustomPresetId = nil;
+}
+
+#pragma mark - Custom Named Presets
+
+- (nullable VirtualGamepadCustomPreset *)customPresetWithId:(NSString *)presetId {
+    if (presetId.length == 0) return nil;
+    for (VirtualGamepadCustomPreset *preset in _customPresets) {
+        if ([preset.presetId isEqualToString:presetId]) {
+            return preset;
+        }
+    }
+    return nil;
+}
+
+- (nullable VirtualGamepadCustomPreset *)activeCustomPreset {
+    if (_activeCustomPresetId.length == 0) return nil;
+    return [self customPresetWithId:_activeCustomPresetId];
+}
+
+- (nullable VirtualGamepadCustomPreset *)saveCurrentAsCustomPresetNamed:(NSString *)name {
+    NSString *sanitizedName = SanitizeCustomPresetName(name, NO);
+    if (sanitizedName == nil) {
+        return nil;
+    }
+    for (NSUInteger i = 0; i < _customPresets.count; i++) {
+        VirtualGamepadCustomPreset *existing = _customPresets[i];
+        if ([existing.name isEqualToString:sanitizedName]) {
+            VirtualGamepadCustomPreset *updated = [[VirtualGamepadCustomPreset alloc] initWithPresetId:existing.presetId
+                                                                                                  name:sanitizedName
+                                                                                      landscapeProfile:_landscapeProfile
+                                                                                       portraitProfile:_portraitProfile];
+            _customPresets[i] = updated;
+            _activeCustomPresetId = [updated.presetId copy];
+            return updated;
+        }
+    }
+    if (_customPresets.count >= kVirtualGamepadMaxCustomPresets) {
+        return nil;
+    }
+    NSString *newId = GenerateCustomPresetId();
+    while ([self customPresetWithId:newId] != nil) {
+        newId = GenerateCustomPresetId();
+    }
+    VirtualGamepadCustomPreset *created = [[VirtualGamepadCustomPreset alloc] initWithPresetId:newId
+                                                                                          name:sanitizedName
+                                                                              landscapeProfile:_landscapeProfile
+                                                                               portraitProfile:_portraitProfile];
+    [_customPresets addObject:created];
+    _activeCustomPresetId = [created.presetId copy];
+    return created;
+}
+
+- (BOOL)updateActiveCustomPreset {
+    if (_activeCustomPresetId.length == 0) return NO;
+    for (NSUInteger i = 0; i < _customPresets.count; i++) {
+        VirtualGamepadCustomPreset *existing = _customPresets[i];
+        if ([existing.presetId isEqualToString:_activeCustomPresetId]) {
+            VirtualGamepadCustomPreset *updated = [[VirtualGamepadCustomPreset alloc] initWithPresetId:existing.presetId
+                                                                                                  name:existing.name
+                                                                                      landscapeProfile:_landscapeProfile
+                                                                                       portraitProfile:_portraitProfile];
+            _customPresets[i] = updated;
+            return YES;
+        }
+    }
+    return NO;
+}
+
+- (BOOL)applyCustomPresetWithId:(NSString *)presetId {
+    VirtualGamepadCustomPreset *preset = [self customPresetWithId:presetId];
+    if (preset == nil) return NO;
+    _landscapeProfile = [preset.landscapeProfile copy];
+    _portraitProfile = [preset.portraitProfile copy];
+    _activeCustomPresetId = [preset.presetId copy];
+    return YES;
+}
+
+- (BOOL)deleteCustomPresetWithId:(NSString *)presetId {
+    if (presetId.length == 0) return NO;
+    for (NSUInteger i = 0; i < _customPresets.count; i++) {
+        if ([_customPresets[i].presetId isEqualToString:presetId]) {
+            [_customPresets removeObjectAtIndex:i];
+            if ([_activeCustomPresetId isEqualToString:presetId]) {
+                _activeCustomPresetId = nil;
+            }
+            return YES;
+        }
+    }
+    return NO;
 }
 
 - (id)copyWithZone:(nullable NSZone *)zone {
     VirtualGamepadLayout *copy = [[VirtualGamepadLayout allocWithZone:zone] init];
     copy.landscapeProfile = [_landscapeProfile copy];
     copy.portraitProfile = [_portraitProfile copy];
+    NSMutableArray<VirtualGamepadCustomPreset *> *presetsCopy = [NSMutableArray arrayWithCapacity:_customPresets.count];
+    for (VirtualGamepadCustomPreset *preset in _customPresets) {
+        [presetsCopy addObject:[preset copy]];
+    }
+    copy.customPresets = presetsCopy;
+    copy.activeCustomPresetId = _activeCustomPresetId;
     return copy;
 }
 
@@ -1277,15 +1525,22 @@ static long Quantize3(CGFloat v) {
     if (self == object) return YES;
     if (![object isKindOfClass:VirtualGamepadLayout.class]) return NO;
     VirtualGamepadLayout *other = (VirtualGamepadLayout *)object;
+    BOOL activeIdMatch = (_activeCustomPresetId == nil && other->_activeCustomPresetId == nil) ||
+        (_activeCustomPresetId != nil && other->_activeCustomPresetId != nil &&
+         [_activeCustomPresetId isEqualToString:other->_activeCustomPresetId]);
     return _version == other->_version &&
         [_landscapeProfile isEqual:other->_landscapeProfile] &&
-        [_portraitProfile isEqual:other->_portraitProfile];
+        [_portraitProfile isEqual:other->_portraitProfile] &&
+        [_customPresets isEqualToArray:other->_customPresets] &&
+        activeIdMatch;
 }
 
 - (NSUInteger)hash {
     NSUInteger h = (NSUInteger)_version;
     h = h * 31u + _landscapeProfile.hash;
     h = h * 31u + _portraitProfile.hash;
+    h = h * 31u + _customPresets.hash;
+    h = h * 31u + _activeCustomPresetId.hash;
     return h;
 }
 
@@ -1432,12 +1687,19 @@ static long Quantize3(CGFloat v) {
 #pragma mark - Serialization
 
 - (NSDictionary<NSString *, id> *)toJSONDictionary {
+    NSMutableArray<NSDictionary<NSString *, id> *> *presetsJSON = [NSMutableArray arrayWithCapacity:_customPresets.count];
+    NSUInteger limit = MIN(_customPresets.count, kVirtualGamepadMaxCustomPresets);
+    for (NSUInteger i = 0; i < limit; i++) {
+        [presetsJSON addObject:[_customPresets[i] toJSONDictionary]];
+    }
     return @{
         @"version": @(kVirtualGamepadLayoutSchemaVersion),
         @"profiles": @{
             @"landscape": [_landscapeProfile toJSONDictionary],
             @"portrait": [_portraitProfile toJSONDictionary],
         },
+        @"activeCustomPresetId": _activeCustomPresetId ?: [NSNull null],
+        @"customPresets": presetsJSON,
     };
 }
 
@@ -1471,6 +1733,32 @@ static long Quantize3(CGFloat v) {
                                                                fallback:defaults.landscapeProfile];
     layout.portraitProfile = [VirtualGamepadProfile fromJSONDictionary:profiles[@"portrait"]
                                                               fallback:defaults.portraitProfile];
+
+    NSMutableArray<VirtualGamepadCustomPreset *> *parsedPresets = [NSMutableArray array];
+    if ([dict[@"customPresets"] isKindOfClass:NSArray.class]) {
+        NSMutableSet<NSString *> *seenIds = [NSMutableSet set];
+        for (id rawPreset in (NSArray *)dict[@"customPresets"]) {
+            if (parsedPresets.count >= kVirtualGamepadMaxCustomPresets) {
+                break;
+            }
+            VirtualGamepadCustomPreset *preset = [VirtualGamepadCustomPreset fromJSONDictionary:rawPreset
+                                                                              fallbackLandscape:defaults.landscapeProfile
+                                                                               fallbackPortrait:defaults.portraitProfile];
+            if (preset != nil && ![seenIds containsObject:preset.presetId]) {
+                [seenIds addObject:preset.presetId];
+                [parsedPresets addObject:preset];
+            }
+        }
+    }
+    layout.customPresets = parsedPresets;
+
+    id rawActiveId = dict[@"activeCustomPresetId"];
+    if ([rawActiveId isKindOfClass:NSString.class]) {
+        NSString *trimmedActive = [(NSString *)rawActiveId stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (trimmedActive.length > 0 && [layout customPresetWithId:trimmedActive] != nil) {
+            layout.activeCustomPresetId = trimmedActive;
+        }
+    }
     return layout;
 }
 
@@ -1531,6 +1819,7 @@ static long Quantize3(CGFloat v) {
     NSString *json = [layout toJSONString];
     if (json == nil) return;
     [_userDefaults setObject:json forKey:_storageKey];
+    [_userDefaults synchronize];
     [NSNotificationCenter.defaultCenter postNotificationName:VirtualGamepadLayoutDidChangeNotification object:self];
 }
 

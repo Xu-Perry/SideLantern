@@ -648,6 +648,128 @@ static void TestRefCountedMergingWithNativeButtons(void) {
     puts("PASS: TestRefCountedMergingWithNativeButtons");
 }
 
+static void TestCustomPresetsAndMacroPreservation(void) {
+    // 1) Backward compatibility: v1 JSON without customPresets / activeCustomPresetId loads cleanly
+    NSString *legacyV1 = @"{\"version\":1,\"profiles\":{\"landscape\":{\"globalOpacity\":0.8,\"preset\":\"default\",\"elements\":{}},\"portrait\":{\"globalOpacity\":0.8,\"preset\":\"default\",\"elements\":{}}}}";
+    VirtualGamepadLayout *legacy = [VirtualGamepadLayout layoutFromJSONString:legacyV1];
+    Require(legacy.customPresets.count == 0, @"Legacy layout must have empty customPresets");
+    Require(legacy.activeCustomPresetId == nil, @"Legacy layout must have nil activeCustomPresetId");
+
+    // 2) applyPreset: preserves existing macros, while resetProfileForOrientation: clears them
+    VirtualGamepadLayout *layout = [VirtualGamepadLayout defaultLayout];
+    VirtualGamepadMacroButton *poeMacro = [[VirtualGamepadMacroButton alloc] initWithId:@"poe_1"
+                                                                                  label:@"副技能1"
+                                                                                   mode:VirtualGamepadMacroModeChord
+                                                                            chordInputs:@[@"l2", @"x"]
+                                                                         modifierLeadMs:20
+                                                                                  steps:nil
+                                                                        repeatWhileHeld:NO
+                                                                      hideSourceButtons:YES
+                                                                                     cx:0.70 cy:0.42 scale:1.0 opacity:nil visible:YES];
+    Require([layout.landscapeProfile addOrUpdateMacro:poeMacro], @"Should add PoE macro");
+    [layout applyPreset:VirtualGamepadPresetCompact forOrientation:VirtualGamepadOrientationLandscape];
+    Require([layout.landscapeProfile.presetIdentifier isEqualToString:@"compact"], @"Preset should switch to compact");
+    Require(layout.landscapeProfile.macros.count == 1 && [layout.landscapeProfile macroWithId:@"poe_1"] != nil,
+            @"applyPreset: MUST preserve existing macros on that orientation");
+
+    // Save current as custom preset "PoE 2"
+    VirtualGamepadCustomPreset *poePreset = [layout saveCurrentAsCustomPresetNamed:@"  PoE 2  "];
+    Require(poePreset != nil, @"Should save PoE 2 custom preset");
+    Require([poePreset.name isEqualToString:@"PoE 2"], @"Preset name should be trimmed");
+    Require([poePreset.presetId hasPrefix:@"preset_"], @"Generated presetId should use preset_ prefix");
+    Require([layout.activeCustomPresetId isEqualToString:poePreset.presetId], @"activeCustomPresetId must point to saved preset");
+
+    // Switch to another layout + macro and save as CJK preset "怪物猎人"
+    [layout resetProfileForOrientation:VirtualGamepadOrientationLandscape];
+    Require(layout.landscapeProfile.macros.count == 0, @"resetProfileForOrientation: must clear macros");
+    Require(layout.activeCustomPresetId == nil, @"resetProfileForOrientation: must clear activeCustomPresetId");
+
+    VirtualGamepadMacroButton *mhMacro = [[VirtualGamepadMacroButton alloc] initWithId:@"mh_1"
+                                                                                 label:@"登龙"
+                                                                                  mode:VirtualGamepadMacroModeChord
+                                                                           chordInputs:@[@"r2", @"y"]
+                                                                        modifierLeadMs:20
+                                                                                 steps:nil
+                                                                       repeatWhileHeld:NO
+                                                                     hideSourceButtons:NO
+                                                                                    cx:0.65 cy:0.45 scale:1.1 opacity:nil visible:YES];
+    [layout.landscapeProfile addOrUpdateMacro:mhMacro];
+    VirtualGamepadCustomPreset *mhPreset = [layout saveCurrentAsCustomPresetNamed:@"怪物猎人"];
+    Require(mhPreset != nil && [mhPreset.name isEqualToString:@"怪物猎人"], @"CJK preset name must be supported");
+    Require(layout.customPresets.count == 2, @"Should have 2 saved custom presets");
+
+    // Deep-copy isolation: mutating active layout must NOT mutate saved preset snapshot
+    [layout.landscapeProfile removeMacroWithId:@"mh_1"];
+    Require([layout customPresetWithId:mhPreset.presetId].landscapeProfile.macros.count == 1,
+            @"Mutating active layout must not mutate saved custom preset snapshot");
+
+    // Update active preset snapshot with a new macro
+    VirtualGamepadMacroButton *mhMacro2 = [[VirtualGamepadMacroButton alloc] initWithId:@"mh_2"
+                                                                                  label:@"居合"
+                                                                                   mode:VirtualGamepadMacroModeChord
+                                                                            chordInputs:@[@"r2", @"a"]
+                                                                         modifierLeadMs:20
+                                                                                  steps:nil
+                                                                        repeatWhileHeld:NO
+                                                                      hideSourceButtons:NO
+                                                                                     cx:0.60 cy:0.45 scale:1.0 opacity:nil visible:YES];
+    [layout.landscapeProfile addOrUpdateMacro:mhMacro2];
+    Require([layout updateActiveCustomPreset], @"updateActiveCustomPreset must succeed");
+    Require([[layout customPresetWithId:mhPreset.presetId].landscapeProfile macroWithId:@"mh_2"] != nil,
+            @"Updated active preset must contain mh_2");
+
+    // Switch back to PoE 2 -> restores PoE 2 macros and removes MH macros from active profile
+    Require([layout applyCustomPresetWithId:poePreset.presetId], @"Should apply PoE 2 preset");
+    Require([layout.activeCustomPresetId isEqualToString:poePreset.presetId], @"activeCustomPresetId must update on apply");
+    Require(layout.landscapeProfile.macros.count == 1 && [layout.landscapeProfile macroWithId:@"poe_1"] != nil,
+            @"Applying PoE 2 preset must restore its separate macro set");
+
+    // JSON round-trip with customPresets + activeCustomPresetId
+    NSString *json = [layout toJSONString];
+    Require(json.length > 0, @"Serialized JSON must be non-empty");
+    VirtualGamepadLayout *reloaded = [VirtualGamepadLayout layoutFromJSONString:json];
+    Require([reloaded isEqual:layout], @"Round-tripped layout with customPresets must equal original");
+    Require(reloaded.customPresets.count == 2, @"Round-tripped layout must preserve 2 custom presets");
+    Require([reloaded.activeCustomPresetId isEqualToString:poePreset.presetId],
+            @"Round-tripped layout must preserve activeCustomPresetId");
+    Require([[reloaded customPresetWithId:mhPreset.presetId].landscapeProfile macroWithId:@"mh_2"] != nil,
+            @"Round-tripped custom preset must preserve its macros");
+
+    // Delete active preset clears activeCustomPresetId while keeping other presets
+    Require([reloaded deleteCustomPresetWithId:poePreset.presetId], @"Should delete PoE 2 preset");
+    Require(reloaded.activeCustomPresetId == nil, @"Deleting active preset must clear activeCustomPresetId");
+    Require(reloaded.customPresets.count == 1, @"Other presets must remain after deletion");
+
+    // Max 12 cap enforcement (and updating existing name at cap still works!)
+    VirtualGamepadLayout *capLayout = [VirtualGamepadLayout defaultLayout];
+    for (NSUInteger i = 0; i < kVirtualGamepadMaxCustomPresets; i++) {
+        NSString *name = [NSString stringWithFormat:@"Game %lu", (unsigned long)(i + 1)];
+        Require([capLayout saveCurrentAsCustomPresetNamed:name] != nil, @"Should allow up to 12 presets");
+    }
+    Require(capLayout.customPresets.count == kVirtualGamepadMaxCustomPresets, @"Count must be 12");
+    Require([capLayout saveCurrentAsCustomPresetNamed:@"Game 13"] == nil, @"13th distinct preset must be rejected");
+    Require([capLayout saveCurrentAsCustomPresetNamed:@"Game 1"] != nil, @"Overwriting existing name at cap must succeed");
+    Require(capLayout.customPresets.count == kVirtualGamepadMaxCustomPresets, @"Count must stay capped at 12");
+    Require([capLayout saveCurrentAsCustomPresetNamed:@"   "] == nil, @"Blank preset name must be rejected");
+
+    // Orphan activeCustomPresetId in JSON is cleared safely on load
+    NSMutableDictionary *tampered = [[layout toJSONDictionary] mutableCopy];
+    tampered[@"activeCustomPresetId"] = @"preset_missing";
+    VirtualGamepadLayout *sanitized = [VirtualGamepadLayout layoutFromJSONDictionary:tampered];
+    Require(sanitized.activeCustomPresetId == nil, @"Orphan activeCustomPresetId must sanitize to nil");
+
+    // VirtualGamepadLayoutStore round-trip persistence
+    NSString *suite = [NSString stringWithFormat:@"SideLantern.MacroPresetTest.%@", NSUUID.UUID.UUIDString];
+    NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
+    VirtualGamepadLayoutStore *store = [[VirtualGamepadLayoutStore alloc] initWithUserDefaults:defaults key:@"test_layout"];
+    [store saveLayout:layout];
+    VirtualGamepadLayout *fromStore = [store loadLayout];
+    Require([fromStore isEqual:layout], @"VirtualGamepadLayoutStore must persist and reload macros + customPresets identically");
+    [defaults removePersistentDomainForName:suite];
+
+    puts("PASS: TestCustomPresetsAndMacroPreservation");
+}
+
 int main(void) {
     @autoreleasepool {
         TestJSONRoundTripAndBackwardCompat();
@@ -655,6 +777,7 @@ int main(void) {
         TestChordModeWithModifierLeadAndQuickTap();
         TestSequenceModeRepeatInterruptAndCancelAll();
         TestRefCountedMergingWithNativeButtons();
+        TestCustomPresetsAndMacroPreservation();
         puts("ALL GAMEPAD MACRO CHECKS PASSED");
     }
     return 0;

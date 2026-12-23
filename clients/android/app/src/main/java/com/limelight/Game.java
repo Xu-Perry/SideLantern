@@ -19,6 +19,8 @@ import com.limelight.binding.input.driver.UsbDriverService;
 import com.limelight.binding.input.evdev.EvdevListener;
 import com.limelight.binding.input.touch.TouchContext;
 import com.limelight.binding.input.virtual_controller.VirtualController;
+import com.limelight.binding.input.virtual_controller.VirtualGamepadLayoutDocument;
+import com.limelight.binding.input.virtual_controller.VirtualGamepadLayoutStore;
 import com.limelight.binding.video.CrashListener;
 import com.limelight.binding.video.MediaCodecDecoderRenderer;
 import com.limelight.binding.video.MediaCodecHelper;
@@ -922,7 +924,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             return;
         }
         if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
-            gamepadLayoutEditorOverlay.cancelAndClose();
+            gamepadLayoutEditorOverlay.requestCancel();
             return;
         }
         if (sidebarOverlay != null && sidebarOverlay.isOpen()) {
@@ -4126,6 +4128,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             @Override
+            public void onSelectCustomGamepadPreset(String presetId) {
+                applySidebarGamepadPreset(presetId);
+            }
+
+            @Override
             public void onStatisticsOverlayChanged(boolean enabled) {
                 applyStatisticsOverlay(enabled);
             }
@@ -4169,6 +4176,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             if (saved) {
                 prefConfig.oscOpacity = PreferenceConfiguration.readPreferences(Game.this).oscOpacity;
             }
+            refreshSidebarGamepadPresets();
             if (settingsButton != null && !isHidingOverlays && !isTelevision) {
                 settingsButton.setVisibility(View.VISIBLE);
             }
@@ -4747,12 +4755,50 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     prefConfig.trackpadScrollDirection,
                     prefConfig.trackpadThreeFingerMode,
                     prefConfig.trackpadPointerSpeed);
+            refreshSidebarGamepadPresets();
             if (streamView != null) {
                 streamView.setFocusable(false);
                 streamView.setFocusableInTouchMode(false);
                 streamView.clearFocus();
             }
             sidebarOverlay.open();
+        }
+    }
+
+    private void refreshSidebarGamepadPresets() {
+        if (sidebarOverlay == null || isTelevision) {
+            return;
+        }
+        VirtualGamepadLayoutDocument doc = VirtualGamepadLayoutStore.load(this);
+        sidebarOverlay.updateGamepadPresets(doc.getCustomPresets(), doc.activeCustomPresetId);
+    }
+
+    private void applySidebarGamepadPreset(String presetId) {
+        if (isTelevision) {
+            return;
+        }
+        VirtualGamepadLayoutDocument doc = VirtualGamepadLayoutStore.load(this);
+        if (presetId != null) {
+            if (!doc.applyCustomPreset(presetId)) {
+                return;
+            }
+        } else {
+            String defaultPreset = prefConfig.onlyL3R3
+                    ? VirtualGamepadLayoutStore.PRESET_MINIMAL
+                    : VirtualGamepadLayoutStore.PRESET_DEFAULT;
+            doc.landscape = VirtualGamepadLayoutStore.createPresetProfile(
+                    defaultPreset, false, prefConfig.showGuideButton);
+            doc.portrait = VirtualGamepadLayoutStore.createPresetProfile(
+                    defaultPreset, true, prefConfig.showGuideButton);
+            doc.activeCustomPresetId = null;
+        }
+        if (virtualController != null) {
+            virtualController.applySavedLayoutDocument(doc);
+        } else {
+            VirtualGamepadLayoutStore.save(this, doc);
+        }
+        if (sidebarOverlay != null) {
+            sidebarOverlay.updateGamepadPresets(doc.getCustomPresets(), doc.activeCustomPresetId);
         }
     }
 

@@ -112,6 +112,42 @@ Macros are stored in an optional `macros` array inside each orientation profile 
 
 Malformed entries (non-object macros, non-numeric or boolean numbers, unknown tokens) are sanitized gracefully without discarding the rest of the profile.
 
+### 2.4 Custom Named Presets (`customPresets` & `activeCustomPresetId`)
+
+To support per-game virtual gamepad layouts (e.g. `"PoE 2"`, `"Monster Hunter"`, `"Default"`) with independent native button layouts, hidden controls, and custom macro sets, the `version: 1` `VirtualGamepadLayout` / `VirtualGamepadLayoutDocument` JSON document adds two optional top-level fields:
+
+```json
+{
+  "version": 1,
+  "profiles": {
+    "landscape": { "...": "..." },
+    "portrait": { "...": "..." }
+  },
+  "activeCustomPresetId": "preset_a1b2c3d4",
+  "customPresets": [
+    {
+      "id": "preset_a1b2c3d4",
+      "name": "PoE 2",
+      "landscape": { "...": "..." },
+      "portrait": { "...": "..." }
+    }
+  ]
+}
+```
+
+| Field | Type | Constraints / Default | Description |
+| --- | --- | --- | --- |
+| `activeCustomPresetId` | `string \| null` | Nullable; default `null` | ID of the currently active named preset, or `null` when using an unnamed layout or built-in template. Cleared to `null` on load if it does not match any entry in `customPresets`. |
+| `customPresets` | `CustomPreset[]` | Maximum **12** entries; default `[]` | User-saved named presets persisted in the existing `NSUserDefaults` / `SharedPreferences` layout blob. |
+| `customPresets[].id` | `string` | Unique non-empty trimmed string (e.g. `"preset_<uuid8>"`) | Stable identifier; auto-generated if absent/blank on load; duplicate IDs skipped preserving first occurrence. |
+| `customPresets[].name` | `string` | Trimmed, **1–24** characters (CJK IME safe); fallback `"Preset"` | Display name shown in the editor preset menu, profile badge, and in-stream sidebar quick switcher. |
+| `customPresets[].landscape` | `VirtualGamepadProfile` | Deep snapshot (elements + macros) | Saved landscape profile for this preset. |
+| `customPresets[].portrait` | `VirtualGamepadProfile` | Deep snapshot (elements + macros) | Saved portrait profile for this preset. |
+
+- **Backward Compatibility**: Existing saved layouts omitting `customPresets` and `activeCustomPresetId` load cleanly with `customPresets = []` and `activeCustomPresetId = null`.
+- **Built-in Templates vs. Reset**: Applying a built-in template (`default`, `compact`, `fps_action`/`fps`, `minimal`) preserves existing `macros` on that orientation's profile and clears `activeCustomPresetId = null`. Explicit profile Reset restores the default template and clears macros on that orientation.
+- **Immediate Preset Persistence & Unsaved-Changes Guard**: Saving, updating, or deleting a named custom preset from the layout editor persists `customPresets` immediately to the layout store so saved presets are never lost if the user cancels the editor. Canceling the editor with unsaved active-layout changes prompts a 3-way confirmation (**Save & Exit** / **Discard** / **Keep Editing**).
+
 ---
 
 ## 3. Canonical Input Tokens & Element Mapping

@@ -18,6 +18,7 @@
 #import <AVFoundation/AVFoundation.h>
 #if !TARGET_OS_TV
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import "VirtualGamepadLayout.h"
 #endif
 
 @implementation SettingsViewController {
@@ -74,6 +75,7 @@
     UILabel *_trackpadPointerSpeedLabel;
     UISlider *_trackpadPointerSpeedSlider;
     CGFloat _trackpadPointerSpeed;
+    UIButton *_gamepadPresetPickerButton;
 #endif
 }
 
@@ -698,6 +700,31 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
             [customizeButton.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
             [customizeButton addTarget:self action:@selector(customizeGamepadLayoutTapped:) forControlEvents:UIControlEventTouchUpInside];
             [row addArrangedSubview:customizeButton];
+#if !TARGET_OS_TV
+            UIButton *presetPicker = [UIButton buttonWithType:UIButtonTypeSystem];
+            UIButtonConfiguration *presetConfig = [UIButtonConfiguration tintedButtonConfiguration];
+            presetConfig.image = [UIImage systemImageNamed:@"gamecontroller"];
+            presetConfig.imagePadding = 6;
+            presetConfig.contentInsets = NSDirectionalEdgeInsetsMake(10, 12, 10, 12);
+            presetConfig.baseForegroundColor = UIColor.labelColor;
+            presetConfig.baseBackgroundColor = UIColor.secondarySystemFillColor;
+            presetConfig.titleTextAttributesTransformer = ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *attributes) {
+                NSMutableDictionary *updated = [attributes mutableCopy];
+                updated[NSFontAttributeName] = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+                return updated;
+            };
+            presetPicker.configuration = presetConfig;
+            presetPicker.showsMenuAsPrimaryAction = YES;
+            presetPicker.accessibilityIdentifier = @"setting-gamepad-preset-picker";
+            [presetPicker.heightAnchor constraintGreaterThanOrEqualToConstant:44].active = YES;
+            _gamepadPresetPickerButton = presetPicker;
+            [row addArrangedSubview:presetPicker];
+            [self refreshGamepadPresetPickerButton];
+            [NSNotificationCenter.defaultCenter addObserver:self
+                                                   selector:@selector(handleVirtualGamepadLayoutChanged:)
+                                                       name:VirtualGamepadLayoutDidChangeNotification
+                                                     object:[VirtualGamepadLayoutStore sharedStore]];
+#endif
         }
         if (!self.streaming && source == self.touchModeSelector) {
             UILabel *nativeHint = CreateSettingsDetailLabel(NSLocalizedStringFromTable(@"settings.touch.native_hint", @"StreamTarget", nil));
@@ -1227,6 +1254,91 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
         self.customizeGamepadLayoutHandler();
     }
 }
+
+#if !TARGET_OS_TV
+- (void)dealloc {
+    [NSNotificationCenter.defaultCenter removeObserver:self];
+}
+
+- (void)handleVirtualGamepadLayoutChanged:(NSNotification *)notification {
+    (void)notification;
+    if (NSThread.isMainThread) {
+        [self refreshGamepadPresetPickerButton];
+    } else {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self refreshGamepadPresetPickerButton];
+        });
+    }
+}
+
+- (void)refreshGamepadPresetPickerButton {
+    if (_gamepadPresetPickerButton == nil) {
+        return;
+    }
+    VirtualGamepadLayout *layout = [[VirtualGamepadLayoutStore sharedStore] loadLayout];
+    if (layout.customPresets.count == 0) {
+        _gamepadPresetPickerButton.hidden = YES;
+        return;
+    }
+    _gamepadPresetPickerButton.hidden = NO;
+
+    NSString *defaultLabel = NSLocalizedStringFromTable(@"gamepad.layout.preset.default", @"StreamTarget", nil);
+    VirtualGamepadCustomPreset *activePreset = [layout activeCustomPreset];
+    BOOL isDefaultState = (activePreset == nil &&
+                           [layout.landscapeProfile.presetIdentifier isEqualToString:@"default"] &&
+                           layout.landscapeProfile.macros.count == 0 &&
+                           [layout.portraitProfile.presetIdentifier isEqualToString:@"default"] &&
+                           layout.portraitProfile.macros.count == 0);
+    NSString *activeName = activePreset != nil
+        ? activePreset.name
+        : (isDefaultState ? defaultLabel : NSLocalizedStringFromTable(@"gamepad.preset.sidebar_custom", @"StreamTarget", nil));
+
+    NSString *buttonTitle = [NSString stringWithFormat:NSLocalizedStringFromTable(@"gamepad.preset.sidebar_value", @"StreamTarget", nil), activeName];
+    UIButtonConfiguration *cfg = _gamepadPresetPickerButton.configuration;
+    cfg.title = buttonTitle;
+    _gamepadPresetPickerButton.configuration = cfg;
+    _gamepadPresetPickerButton.accessibilityLabel = buttonTitle;
+
+    __weak typeof(self) weakSelf = self;
+    NSMutableArray<UIAction *> *actions = [NSMutableArray arrayWithCapacity:layout.customPresets.count + 1];
+    for (VirtualGamepadCustomPreset *preset in layout.customPresets) {
+        NSString *presetId = [preset.presetId copy];
+        BOOL selected = (layout.activeCustomPresetId != nil && [layout.activeCustomPresetId isEqualToString:presetId]);
+        UIAction *action = [UIAction actionWithTitle:preset.name
+                                               image:nil
+                                          identifier:nil
+                                             handler:^(__kindof UIAction * _Nonnull act) {
+            (void)act;
+            VirtualGamepadLayoutStore *store = [VirtualGamepadLayoutStore sharedStore];
+            VirtualGamepadLayout *latest = [store loadLayout];
+            if ([latest applyCustomPresetWithId:presetId]) {
+                [store saveLayout:latest];
+                [weakSelf refreshGamepadPresetPickerButton];
+            }
+        }];
+        action.state = selected ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [actions addObject:action];
+    }
+
+    UIAction *defaultAction = [UIAction actionWithTitle:defaultLabel
+                                                  image:nil
+                                             identifier:nil
+                                                handler:^(__kindof UIAction * _Nonnull act) {
+        (void)act;
+        VirtualGamepadLayoutStore *store = [VirtualGamepadLayoutStore sharedStore];
+        VirtualGamepadLayout *latest = [store loadLayout];
+        [latest resetProfileForOrientation:VirtualGamepadOrientationLandscape];
+        [latest resetProfileForOrientation:VirtualGamepadOrientationPortrait];
+        [store saveLayout:latest];
+        [weakSelf refreshGamepadPresetPickerButton];
+    }];
+    defaultAction.state = isDefaultState ? UIMenuElementStateOn : UIMenuElementStateOff;
+    [actions addObject:defaultAction];
+
+    _gamepadPresetPickerButton.menu = [UIMenu menuWithTitle:NSLocalizedStringFromTable(@"gamepad.preset.sidebar_title", @"StreamTarget", nil)
+                                                   children:actions];
+}
+#endif
 
 - (void)appendPreStreamMicRows {
     NSString *modeTitle = NSLocalizedStringFromTable(@"mic.mode.title", @"StreamTarget", nil);

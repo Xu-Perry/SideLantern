@@ -498,6 +498,39 @@ public class VirtualController {
         }
     }
 
+    /**
+     * Immediately persists the custom preset library from {@code sourceDoc} into the committed
+     * layout store and {@code activeLayout} so newly saved/updated/deleted presets survive even
+     * if the user later cancels the outer layout editor.
+     */
+    public void persistCustomPresets(VirtualGamepadLayoutDocument sourceDoc) {
+        if (sourceDoc == null) {
+            return;
+        }
+        if (activeLayout == null) {
+            activeLayout = VirtualGamepadLayoutStore.load(context);
+        }
+        activeLayout.setCustomPresets(sourceDoc.getCustomPresets());
+        VirtualGamepadLayoutStore.save(context, activeLayout);
+    }
+
+    /**
+     * Saves and immediately applies a full layout document (e.g. from the in-stream sidebar
+     * custom preset quick-switcher).
+     */
+    public void applySavedLayoutDocument(VirtualGamepadLayoutDocument doc) {
+        if (doc == null) {
+            return;
+        }
+        resetActiveTouches();
+        cancelAllMacrosInternal();
+        VirtualGamepadLayoutStore.save(context, doc);
+        this.activeLayout = doc.copy();
+        if (!elements.isEmpty()) {
+            applyLayoutDocumentInternal(activeLayout);
+        }
+    }
+
     private void applyLayoutDocumentInternal(VirtualGamepadLayoutDocument doc) {
         if (doc == null || elements.isEmpty()) {
             return;

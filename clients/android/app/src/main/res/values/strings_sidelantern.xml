@@ -357,6 +357,23 @@
     <string name="sl_osc_macro_hide_source">Hide source buttons on save</string>
     <string name="sl_osc_macro_error_no_inputs">Select at least one button</string>
     <string name="sl_osc_macro_error_max_macros">Up to 12 macro buttons per layout</string>
+    <string name="sl_osc_preset_save_btn">Save Preset</string>
+    <string name="sl_osc_preset_update_chip">Update %1$s</string>
+    <string name="sl_osc_preset_manage_chip">Delete…</string>
+    <string name="sl_osc_preset_save_title">Save Custom Preset</string>
+    <string name="sl_osc_preset_save_hint">e.g. PoE 2, Monster Hunter</string>
+    <string name="sl_osc_preset_saved_toast">Saved preset “%1$s”</string>
+    <string name="sl_osc_preset_updated_toast">Updated preset “%1$s”</string>
+    <string name="sl_osc_preset_deleted_toast">Deleted preset “%1$s”</string>
+    <string name="sl_osc_preset_error_empty">Enter a preset name</string>
+    <string name="sl_osc_preset_error_limit">Up to 12 custom presets. Delete one or enter an existing name to overwrite.</string>
+    <string name="sl_osc_preset_delete_title">Delete Custom Preset</string>
+    <string name="sl_osc_preset_sidebar_label">Gamepad Preset</string>
+    <string name="sl_osc_editor_unsaved_title">Unsaved Changes</string>
+    <string name="sl_osc_editor_unsaved_message">Save your gamepad layout and macro edits before leaving?</string>
+    <string name="sl_osc_editor_unsaved_save_exit">Save &amp; Exit</string>
+    <string name="sl_osc_editor_unsaved_discard">Discard</string>
+    <string name="sl_osc_editor_unsaved_keep">Keep Editing</string>
     <string name="sl_osc_macro_error_max_steps">Up to 12 steps per sequence</string>
     <string name="sl_osc_macro_preview_empty">No buttons selected</string>
 

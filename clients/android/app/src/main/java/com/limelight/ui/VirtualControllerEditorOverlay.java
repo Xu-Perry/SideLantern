@@ -9,12 +9,15 @@ import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.text.InputFilter;
+import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -54,6 +57,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
 
     private Callbacks callbacks;
     private VirtualController virtualController;
+    private VirtualGamepadLayoutDocument initialDoc;
     private VirtualGamepadLayoutDocument draftDoc;
     private String selectedKey = null;
     private boolean opacityScopeSelected = false;
@@ -106,6 +110,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
     private final LinearLayout hiddenContainer;
     private final LinearLayout hiddenChipsRow;
     private AlertDialog activeMacroDialog;
+    private AlertDialog activeUtilityDialog;
 
     public VirtualControllerEditorOverlay(Context context) {
         super(context);
@@ -138,6 +143,8 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         profileBadgeView.setTextSize(11);
         profileBadgeView.setTypeface(null, Typeface.BOLD);
         profileBadgeView.setSingleLine(true);
+        profileBadgeView.setEllipsize(TextUtils.TruncateAt.END);
+        profileBadgeView.setMaxWidth(dp(136));
         profileBadgeView.setPadding(dp(7), dp(4), dp(7), dp(4));
         int gold = SideLanternTheme.accentGold(context);
         profileBadgeView.setTextColor(gold);
@@ -175,7 +182,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
                 context.getString(R.string.sl_cancel),
                 SideLanternTheme.textPrimary(context),
                 SideLanternTheme.surface(context));
-        cancelBtn.setOnClickListener(v -> cancelAndClose());
+        cancelBtn.setOnClickListener(v -> requestCancel());
         addWithLeftMargin(headerRow, cancelBtn, dp(4));
 
         int onAccent = SideLanternTheme.isDarkMode(context) ? 0xFF0E1210 : Color.WHITE;
@@ -212,6 +219,14 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         addMacroBtn.setOnClickListener(v -> openCreateMacroDialog());
         presetsBar.addView(addMacroBtn, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView savePresetBtn = makeCompactButton(
+                context.getString(R.string.sl_osc_preset_save_btn),
+                gold,
+                SideLanternTheme.withAlpha(gold, 0x26));
+        savePresetBtn.setTypeface(null, Typeface.BOLD);
+        savePresetBtn.setOnClickListener(v -> openSaveCustomPresetDialog());
+        addWithLeftMargin(presetsBar, savePresetBtn, dp(4));
 
         HorizontalScrollView presetScroll = new HorizontalScrollView(context);
         presetScroll.setHorizontalScrollBarEnabled(false);
@@ -501,6 +516,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         }
         this.virtualController = controller;
         this.draftDoc = controller.beginLayoutEdit();
+        this.initialDoc = draftDoc.copy();
         this.selectedKey = null;
         this.opacityScopeSelected = false;
         this.dockedBottom = false;
@@ -513,6 +529,42 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         updateInspectorPosition();
         refreshInspectorUi();
         invalidate();
+    }
+
+    public boolean hasUnsavedChanges() {
+        return draftDoc != null && initialDoc != null && !draftDoc.hasSameContentAs(initialDoc);
+    }
+
+    public void requestCancel() {
+        if (!isOpen()) {
+            return;
+        }
+        if (!hasUnsavedChanges()) {
+            cancelAndClose();
+            return;
+        }
+        dismissUtilityDialog();
+        AlertDialog dialog = new AlertDialog.Builder(getContext())
+                .setTitle(R.string.sl_osc_editor_unsaved_title)
+                .setMessage(R.string.sl_osc_editor_unsaved_message)
+                .setPositiveButton(R.string.sl_osc_editor_unsaved_save_exit, (d, which) -> saveAndClose())
+                .setNegativeButton(R.string.sl_osc_editor_unsaved_discard, (d, which) -> cancelAndClose())
+                .setNeutralButton(R.string.sl_osc_editor_unsaved_keep, null)
+                .create();
+        activeUtilityDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (activeUtilityDialog == d) {
+                activeUtilityDialog = null;
+            }
+        });
+        dialog.show();
+    }
+
+    private void dismissUtilityDialog() {
+        if (activeUtilityDialog != null) {
+            activeUtilityDialog.dismiss();
+            activeUtilityDialog = null;
+        }
     }
 
     public void onHostBoundsChanged() {
@@ -559,6 +611,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
             activeMacroDialog.dismiss();
             activeMacroDialog = null;
         }
+        dismissUtilityDialog();
         super.onDetachedFromWindow();
     }
 
@@ -567,8 +620,10 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
             activeMacroDialog.dismiss();
             activeMacroDialog = null;
         }
+        dismissUtilityDialog();
         setVisibility(GONE);
         draftDoc = null;
+        initialDoc = null;
         selectedKey = null;
         resetDragState();
         if (callbacks != null) {
@@ -618,9 +673,13 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
             return;
         }
         boolean portrait = virtualController.isPortraitOrientation();
-        profileBadgeView.setText(portrait
+        String orientationLabel = getContext().getString(portrait
                 ? R.string.sl_osc_editor_profile_portrait
                 : R.string.sl_osc_editor_profile_landscape);
+        VirtualGamepadLayoutDocument.CustomPreset activeCustomPreset = draftDoc.getActiveCustomPreset();
+        profileBadgeView.setText(activeCustomPreset != null
+                ? (orientationLabel + " · " + activeCustomPreset.name)
+                : orientationLabel);
 
         VirtualGamepadLayoutProfile profile = draftDoc.getProfile(portrait);
         rebuildPresetChips(profile.presetId);
@@ -679,25 +738,221 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
 
     private void rebuildPresetChips(String activePreset) {
         presetRow.removeAllViews();
+        Context ctx = getContext();
+        int itemCount = 0;
+
+        VirtualGamepadLayoutDocument.CustomPreset activeCustom = draftDoc != null ? draftDoc.getActiveCustomPreset() : null;
+        if (activeCustom != null) {
+            TextView updateChip = makeMiniChip(ctx.getString(R.string.sl_osc_preset_update_chip, activeCustom.name));
+            int gold = SideLanternTheme.accentGold(ctx);
+            updateChip.setTextColor(gold);
+            updateChip.setBackground(SideLanternTheme.roundedRectBordered(
+                    SideLanternTheme.withAlpha(gold, 0x20),
+                    SideLanternTheme.withAlpha(gold, 0x80),
+                    dp(1), dp(8)));
+            updateChip.setOnClickListener(v -> updateActiveCustomPreset());
+            presetRow.addView(updateChip, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            itemCount++;
+        }
+
+        List<VirtualGamepadLayoutDocument.CustomPreset> customPresets = draftDoc != null
+                ? draftDoc.getCustomPresets()
+                : java.util.Collections.emptyList();
+        for (int i = 0; i < customPresets.size(); i++) {
+            final VirtualGamepadLayoutDocument.CustomPreset preset = customPresets.get(i);
+            boolean selected = preset.id.equals(draftDoc.activeCustomPresetId);
+            TextView chip = makeMiniChip(preset.name);
+            styleMiniChip(chip, selected, true);
+            chip.setOnClickListener(v -> applyCustomPreset(preset.id));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (itemCount > 0) {
+                lp.leftMargin = dp(6);
+            }
+            presetRow.addView(chip, lp);
+            itemCount++;
+        }
+
+        if (!customPresets.isEmpty()) {
+            int danger = SideLanternTheme.dangerRed(ctx);
+            TextView manageChip = makeMiniChip(ctx.getString(R.string.sl_osc_preset_manage_chip));
+            manageChip.setTextColor(danger);
+            manageChip.setBackground(SideLanternTheme.roundedRectBordered(
+                    SideLanternTheme.withAlpha(danger, 0x1A),
+                    SideLanternTheme.withAlpha(danger, 0x55),
+                    dp(1), dp(8)));
+            manageChip.setOnClickListener(v -> openDeleteCustomPresetDialog());
+            LinearLayout.LayoutParams manageLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            manageLp.leftMargin = dp(6);
+            presetRow.addView(manageChip, manageLp);
+            itemCount++;
+
+            View sep = new View(ctx);
+            sep.setBackgroundColor(SideLanternTheme.divider(ctx));
+            LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(dp(1), dp(18));
+            sepLp.leftMargin = dp(6);
+            sepLp.gravity = Gravity.CENTER_VERTICAL;
+            presetRow.addView(sep, sepLp);
+        }
+
+        boolean hasActiveCustom = draftDoc != null && draftDoc.activeCustomPresetId != null;
         String[][] presets = new String[][]{
-                {VirtualGamepadLayoutStore.PRESET_DEFAULT, getContext().getString(R.string.sl_osc_editor_preset_default)},
-                {VirtualGamepadLayoutStore.PRESET_COMPACT, getContext().getString(R.string.sl_osc_editor_preset_compact)},
-                {VirtualGamepadLayoutStore.PRESET_FPS, getContext().getString(R.string.sl_osc_editor_preset_fps)},
-                {VirtualGamepadLayoutStore.PRESET_MINIMAL, getContext().getString(R.string.sl_osc_editor_preset_minimal)}
+                {VirtualGamepadLayoutStore.PRESET_DEFAULT, ctx.getString(R.string.sl_osc_editor_preset_default)},
+                {VirtualGamepadLayoutStore.PRESET_COMPACT, ctx.getString(R.string.sl_osc_editor_preset_compact)},
+                {VirtualGamepadLayoutStore.PRESET_FPS, ctx.getString(R.string.sl_osc_editor_preset_fps)},
+                {VirtualGamepadLayoutStore.PRESET_MINIMAL, ctx.getString(R.string.sl_osc_editor_preset_minimal)}
         };
         for (int i = 0; i < presets.length; i++) {
             final String presetId = presets[i][0];
-            boolean selected = presetId.equals(activePreset);
+            boolean selected = !hasActiveCustom && presetId.equals(activePreset);
             TextView chip = makeMiniChip(presets[i][1]);
             styleMiniChip(chip, selected, true);
             chip.setOnClickListener(v -> applyPreset(presetId, true));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (i > 0) {
+            if (itemCount > 0 || i > 0) {
                 lp.leftMargin = dp(6);
             }
             presetRow.addView(chip, lp);
+            itemCount++;
         }
+    }
+
+    private void syncPersistedCustomPresets() {
+        if (virtualController == null || draftDoc == null) {
+            return;
+        }
+        virtualController.persistCustomPresets(draftDoc);
+        if (initialDoc != null) {
+            initialDoc.setCustomPresets(draftDoc.getCustomPresets());
+        }
+    }
+
+    private void openSaveCustomPresetDialog() {
+        if (draftDoc == null || virtualController == null) {
+            return;
+        }
+        dismissUtilityDialog();
+        Context ctx = getContext();
+        EditText input = new EditText(ctx);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT);
+        input.setHint(R.string.sl_osc_preset_save_hint);
+        input.setFilters(new InputFilter[]{
+                new InputFilter.LengthFilter(VirtualGamepadLayoutDocument.MAX_CUSTOM_PRESET_NAME_LENGTH)
+        });
+        FrameLayout container = new FrameLayout(ctx);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        int padH = dp(20);
+        int padV = dp(8);
+        lp.setMargins(padH, padV, padH, padV);
+        container.addView(input, lp);
+
+        AlertDialog dialog = new AlertDialog.Builder(ctx)
+                .setTitle(R.string.sl_osc_preset_save_title)
+                .setView(container)
+                .setPositiveButton(R.string.sl_osc_editor_save, (d, which) -> {
+                    if (draftDoc == null || virtualController == null) {
+                        return;
+                    }
+                    String rawName = input.getText() != null ? input.getText().toString() : "";
+                    String sanitized = VirtualGamepadLayoutDocument.sanitizeCustomPresetName(rawName, false);
+                    if (sanitized == null) {
+                        Toast.makeText(ctx, R.string.sl_osc_preset_error_empty, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    VirtualGamepadLayoutDocument.CustomPreset saved = draftDoc.saveCurrentAsCustomPreset(sanitized);
+                    if (saved == null) {
+                        Toast.makeText(ctx, R.string.sl_osc_preset_error_limit, Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    syncPersistedCustomPresets();
+                    refreshInspectorUi();
+                    Toast.makeText(ctx, ctx.getString(R.string.sl_osc_preset_saved_toast, saved.name), Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton(R.string.sl_cancel, null)
+                .create();
+        activeUtilityDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (activeUtilityDialog == d) {
+                activeUtilityDialog = null;
+            }
+        });
+        dialog.show();
+    }
+
+    private void updateActiveCustomPreset() {
+        if (draftDoc == null || virtualController == null) {
+            return;
+        }
+        VirtualGamepadLayoutDocument.CustomPreset active = draftDoc.getActiveCustomPreset();
+        if (active == null) {
+            return;
+        }
+        if (draftDoc.updateActiveCustomPreset()) {
+            syncPersistedCustomPresets();
+            refreshInspectorUi();
+            Toast.makeText(getContext(),
+                    getContext().getString(R.string.sl_osc_preset_updated_toast, active.name),
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void applyCustomPreset(String presetId) {
+        if (draftDoc == null || virtualController == null) {
+            return;
+        }
+        if (!draftDoc.applyCustomPreset(presetId)) {
+            return;
+        }
+        selectedKey = null;
+        opacityScopeSelected = false;
+        virtualController.applyPreviewLayout(draftDoc);
+        bringToFront();
+        refreshInspectorUi();
+        invalidate();
+    }
+
+    private void openDeleteCustomPresetDialog() {
+        if (draftDoc == null || virtualController == null) {
+            return;
+        }
+        List<VirtualGamepadLayoutDocument.CustomPreset> presets = draftDoc.getCustomPresets();
+        if (presets.isEmpty()) {
+            return;
+        }
+        final String[] names = new String[presets.size()];
+        final String[] ids = new String[presets.size()];
+        for (int i = 0; i < presets.size(); i++) {
+            names[i] = presets.get(i).name;
+            ids[i] = presets.get(i).id;
+        }
+        dismissUtilityDialog();
+        Context ctx = getContext();
+        AlertDialog dialog = new AlertDialog.Builder(ctx)
+                .setTitle(R.string.sl_osc_preset_delete_title)
+                .setItems(names, (d, which) -> {
+                    if (draftDoc == null || virtualController == null || which < 0 || which >= ids.length) {
+                        return;
+                    }
+                    if (draftDoc.deleteCustomPreset(ids[which])) {
+                        syncPersistedCustomPresets();
+                        refreshInspectorUi();
+                        Toast.makeText(ctx, ctx.getString(R.string.sl_osc_preset_deleted_toast, names[which]), Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton(R.string.sl_cancel, null)
+                .create();
+        activeUtilityDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (activeUtilityDialog == d) {
+                activeUtilityDialog = null;
+            }
+        });
+        dialog.show();
     }
 
     private void rebuildHiddenChips(VirtualGamepadLayoutProfile profile) {
@@ -752,6 +1007,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
             newProfile.setMacros(oldProfile.getMacros());
         }
         draftDoc.setProfile(portrait, newProfile);
+        draftDoc.activeCustomPresetId = null;
         selectedKey = null;
         opacityScopeSelected = false;
         virtualController.applyPreviewLayout(draftDoc);

@@ -16,6 +16,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
@@ -26,6 +27,7 @@ import com.limelight.R;
 import com.limelight.binding.input.KeyboardShortcut;
 import com.limelight.binding.input.KeyboardShortcutStore;
 import com.limelight.binding.input.touch.TrackpadPreferences;
+import com.limelight.binding.input.virtual_controller.VirtualGamepadLayoutDocument;
 import com.limelight.nvstream.ManualVideoController;
 import com.limelight.nvstream.http.ManualVideoSettings;
 import com.limelight.nvstream.mic.MicProtocol.MicMode;
@@ -65,6 +67,7 @@ public class StreamSidebarOverlay extends FrameLayout {
         default void onTrackpadThreeFingerModeChanged(String threeFingerMode) {}
         void onOnScreenControlsChanged(boolean enabled);
         void onCustomizeGamepadLayout();
+        default void onSelectCustomGamepadPreset(String presetId) {}
         void onStatisticsOverlayChanged(boolean enabled);
         default void onMicModeSelected(MicMode mode) {}
         default void onMicToggleMuteOrManual() {}
@@ -145,6 +148,8 @@ public class StreamSidebarOverlay extends FrameLayout {
     private final LinearLayout trackpadThreeFingerRow;
     private final LinearLayout oscGroup;
     private final LinearLayout oscRow;
+    private final LinearLayout oscPresetGroup;
+    private final LinearLayout oscPresetRow;
     private final LinearLayout micGroup;
     private final LinearLayout micModeRow;
     private final TextView micActionButton;
@@ -165,6 +170,8 @@ public class StreamSidebarOverlay extends FrameLayout {
     private String trackpadScrollDirection = TrackpadPreferences.SCROLL_FOLLOW_HOST;
     private String trackpadThreeFingerMode = TrackpadPreferences.THREE_FINGER_FOLLOW_HOST;
     private boolean oscEnabled = false;
+    private List<VirtualGamepadLayoutDocument.CustomPreset> customGamepadPresets = new ArrayList<>();
+    private String activeCustomGamepadPresetId = null;
     private boolean statsEnabled = false;
     private StatusSnapshot micSnapshot = null;
     private boolean updatingSeekBar = false;
@@ -612,6 +619,20 @@ public class StreamSidebarOverlay extends FrameLayout {
         oscRow.setOrientation(LinearLayout.HORIZONTAL);
         TvFocusHelper.allowChildFocusOverflow(oscRow);
         oscGroup.addView(oscRow);
+
+        oscPresetGroup = new LinearLayout(context);
+        oscPresetGroup.setOrientation(LinearLayout.VERTICAL);
+        oscPresetGroup.setVisibility(GONE);
+        oscPresetGroup.addView(makeSectionLabel(context.getString(R.string.sl_osc_preset_sidebar_label)));
+        HorizontalScrollView oscPresetScroll = new HorizontalScrollView(context);
+        oscPresetScroll.setHorizontalScrollBarEnabled(false);
+        oscPresetRow = new LinearLayout(context);
+        oscPresetRow.setOrientation(LinearLayout.HORIZONTAL);
+        oscPresetScroll.addView(oscPresetRow);
+        oscPresetGroup.addView(oscPresetScroll, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        oscGroup.addView(oscPresetGroup, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         TextView customizeOscButton = new TextView(context);
         customizeOscButton.setText(R.string.sl_osc_customize_layout);
@@ -1404,6 +1425,7 @@ public class StreamSidebarOverlay extends FrameLayout {
         ooLp.leftMargin = dp(6);
         oscRow.addView(oscOn, ooLp);
         restoreContainerFocusIfNeeded(oscRow, prevOscFocusKey);
+        rebuildGamepadPresetRow();
 
         // Stats overlay
         statsRow.removeAllViews();
@@ -1420,6 +1442,58 @@ public class StreamSidebarOverlay extends FrameLayout {
         soLp.leftMargin = dp(6);
         statsRow.addView(stOn, soLp);
         restoreContainerFocusIfNeeded(statsRow, prevStatsFocusKey);
+    }
+
+    public void updateGamepadPresets(
+            List<VirtualGamepadLayoutDocument.CustomPreset> presets,
+            String activePresetId) {
+        this.customGamepadPresets = presets != null ? new ArrayList<>(presets) : new ArrayList<>();
+        this.activeCustomGamepadPresetId = activePresetId;
+        rebuildGamepadPresetRow();
+    }
+
+    private void rebuildGamepadPresetRow() {
+        boolean show = !isTelevision && oscEnabled && !customGamepadPresets.isEmpty();
+        oscPresetGroup.setVisibility(show ? VISIBLE : GONE);
+        if (!show) {
+            return;
+        }
+        oscPresetRow.removeAllViews();
+        int idx = 0;
+        for (int i = 0; i < customGamepadPresets.size(); i++) {
+            final VirtualGamepadLayoutDocument.CustomPreset preset = customGamepadPresets.get(i);
+            boolean selected = preset.id.equals(activeCustomGamepadPresetId);
+            TextView chip = makeOptionChip(preset.name, selected, "sidebar:osc:preset:" + preset.id);
+            chip.setOnClickListener(v -> {
+                if (callbacks != null) {
+                    callbacks.onSelectCustomGamepadPreset(preset.id);
+                }
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (idx > 0) {
+                lp.leftMargin = dp(6);
+            }
+            oscPresetRow.addView(chip, lp);
+            idx++;
+        }
+
+        boolean defaultSelected = activeCustomGamepadPresetId == null;
+        TextView defaultChip = makeOptionChip(
+                getContext().getString(R.string.sl_osc_editor_preset_default),
+                defaultSelected,
+                "sidebar:osc:preset:default");
+        defaultChip.setOnClickListener(v -> {
+            if (callbacks != null) {
+                callbacks.onSelectCustomGamepadPreset(null);
+            }
+        });
+        LinearLayout.LayoutParams defLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (idx > 0) {
+            defLp.leftMargin = dp(6);
+        }
+        oscPresetRow.addView(defaultChip, defLp);
     }
 
     private void rebuildMicSection() {

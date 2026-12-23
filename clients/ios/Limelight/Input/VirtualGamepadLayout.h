@@ -33,6 +33,10 @@ extern const NSInteger kVirtualGamepadMinStepDelayMs;
 extern const NSInteger kVirtualGamepadMaxStepDelayMs;
 extern const NSInteger kVirtualGamepadDefaultStepDelayMs;
 
+// Custom named preset constraints
+extern const NSUInteger kVirtualGamepadMaxCustomPresets;
+extern const NSUInteger kVirtualGamepadMaxCustomPresetNameLength;
+
 // Canonical cross-platform v1 element keys
 extern NSString *const kVirtualGamepadElementDpad;
 extern NSString *const kVirtualGamepadElementA;
@@ -188,11 +192,32 @@ typedef NS_ENUM(NSInteger, VirtualGamepadMacroMode) {
 
 @end
 
+@interface VirtualGamepadCustomPreset : NSObject <NSCopying>
+
+@property (nonatomic, copy) NSString *presetId;
+@property (nonatomic, copy) NSString *name;
+@property (nonatomic, strong) VirtualGamepadProfile *landscapeProfile;
+@property (nonatomic, strong) VirtualGamepadProfile *portraitProfile;
+
+- (instancetype)initWithPresetId:(nullable NSString *)presetId
+                            name:(NSString *)name
+                landscapeProfile:(VirtualGamepadProfile *)landscapeProfile
+                 portraitProfile:(VirtualGamepadProfile *)portraitProfile;
+
+- (NSDictionary<NSString *, id> *)toJSONDictionary;
++ (nullable instancetype)fromJSONDictionary:(nullable NSDictionary *)dict
+                          fallbackLandscape:(VirtualGamepadProfile *)fallbackLandscape
+                           fallbackPortrait:(VirtualGamepadProfile *)fallbackPortrait;
+
+@end
+
 @interface VirtualGamepadLayout : NSObject <NSCopying>
 
 @property (nonatomic, readonly) NSInteger version;
 @property (nonatomic, strong) VirtualGamepadProfile *landscapeProfile;
 @property (nonatomic, strong) VirtualGamepadProfile *portraitProfile;
+@property (nonatomic, strong) NSMutableArray<VirtualGamepadCustomPreset *> *customPresets;
+@property (nonatomic, copy, nullable) NSString *activeCustomPresetId;
 
 + (NSArray<NSString *> *)allElementKeys;
 + (NSArray<NSString *> *)abxyElementKeys;
@@ -214,6 +239,14 @@ typedef NS_ENUM(NSInteger, VirtualGamepadMacroMode) {
 - (void)setProfile:(VirtualGamepadProfile *)profile forOrientation:(VirtualGamepadOrientation)orientation;
 - (void)applyPreset:(VirtualGamepadPreset)preset forOrientation:(VirtualGamepadOrientation)orientation;
 - (void)resetProfileForOrientation:(VirtualGamepadOrientation)orientation;
+
+// Custom named presets
+- (nullable VirtualGamepadCustomPreset *)customPresetWithId:(NSString *)presetId;
+- (nullable VirtualGamepadCustomPreset *)activeCustomPreset;
+- (nullable VirtualGamepadCustomPreset *)saveCurrentAsCustomPresetNamed:(NSString *)name;
+- (BOOL)updateActiveCustomPreset;
+- (BOOL)applyCustomPresetWithId:(NSString *)presetId;
+- (BOOL)deleteCustomPresetWithId:(NSString *)presetId;
 
 // Safe-area geometry helpers shared by runtime rendering and the layout editor
 + (CGSize)baseSizeForElementKey:(NSString *)key inSafeBounds:(CGRect)safeBounds;

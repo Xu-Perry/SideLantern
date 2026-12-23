@@ -32,6 +32,9 @@ NS_ASSUME_NONNULL_BEGIN
 - (void)presentMacroEditorForMacro:(nullable VirtualGamepadMacroButton *)macro;
 - (void)deleteMacroWithId:(NSString *)macroId;
 - (void)applyPreset:(VirtualGamepadPreset)preset;
+- (BOOL)applyCustomPresetWithId:(NSString *)presetId;
+- (BOOL)deleteCustomPresetWithId:(NSString *)presetId;
+- (BOOL)hasUnsavedChanges;
 - (void)resetCurrentProfile;
 - (void)setSelectedElementHidden:(BOOL)hidden;
 - (void)restoreElementKey:(NSString *)key;

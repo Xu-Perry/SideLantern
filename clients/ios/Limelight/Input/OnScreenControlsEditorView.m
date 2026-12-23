@@ -297,6 +297,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 @end
 
 @implementation OnScreenControlsEditorView {
+    VirtualGamepadLayout *_initialLayout;
     VirtualGamepadLayout *_draftLayout;
     VirtualGamepadOrientation _activeOrientation;
     BOOL _swapABXY;
@@ -374,6 +375,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     self = [super initWithFrame:CGRectZero];
     if (self) {
         _draftLayout = layout ? [layout copy] : [VirtualGamepadLayout defaultLayout];
+        _initialLayout = [_draftLayout copy];
         _swapABXY = swapABXY;
         _separateControlsSurface = separateControlsSurface;
         _groupABXYDrag = YES;
@@ -539,11 +541,13 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     _profileBadgeLabel.textColor = EditorAccentColor();
     _profileBadgeLabel.backgroundColor = [EditorAccentColor() colorWithAlphaComponent:0.16];
     _profileBadgeLabel.textAlignment = NSTextAlignmentCenter;
+    _profileBadgeLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     _profileBadgeLabel.layer.cornerRadius = 8.0;
     _profileBadgeLabel.clipsToBounds = YES;
     _profileBadgeLabel.accessibilityIdentifier = @"gamepad-editor-profile-badge";
-    [_profileBadgeLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [_profileBadgeLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultHigh forAxis:UILayoutConstraintAxisHorizontal];
     [_profileBadgeLabel.widthAnchor constraintGreaterThanOrEqualToConstant:52.0].active = YES;
+    [_profileBadgeLabel.widthAnchor constraintLessThanOrEqualToConstant:150.0].active = YES;
     [_profileBadgeLabel.heightAnchor constraintEqualToConstant:24.0].active = YES;
 
     _presetButton = [self makeCompactButtonWithTitle:EditorText(@"gamepad.layout.presets")
@@ -848,23 +852,108 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 
 - (UIMenu *)buildPresetMenu {
     __weak typeof(self) weakSelf = self;
+    NSMutableArray<UIMenuElement *> *sections = [NSMutableArray array];
+
+    // Section 1: Save actions
+    NSMutableArray<UIAction *> *saveActions = [NSMutableArray array];
+    UIAction *saveNewAction = [UIAction actionWithTitle:EditorText(@"gamepad.preset.save_new")
+                                                  image:[UIImage systemImageNamed:@"plus.circle"]
+                                             identifier:nil
+                                                handler:^(__kindof UIAction * _Nonnull act) {
+        (void)act;
+        [weakSelf promptSaveNewCustomPreset];
+    }];
+    [saveActions addObject:saveNewAction];
+
+    VirtualGamepadCustomPreset *activeCustom = [_draftLayout activeCustomPreset];
+    if (activeCustom != nil) {
+        NSString *updateTitle = [NSString stringWithFormat:EditorText(@"gamepad.preset.update_active"), activeCustom.name];
+        UIAction *updateAction = [UIAction actionWithTitle:updateTitle
+                                                     image:[UIImage systemImageNamed:@"square.and.arrow.down"]
+                                                identifier:nil
+                                                   handler:^(__kindof UIAction * _Nonnull act) {
+            (void)act;
+            [weakSelf updateActiveCustomPresetTapped];
+        }];
+        [saveActions addObject:updateAction];
+    }
+    [sections addObject:[UIMenu menuWithTitle:@""
+                                        image:nil
+                                   identifier:nil
+                                      options:UIMenuOptionsDisplayInline
+                                     children:saveActions]];
+
+    // Section 2: Saved custom presets + delete submenu
+    if (_draftLayout.customPresets.count > 0) {
+        NSMutableArray<UIMenuElement *> *customElements = [NSMutableArray array];
+        NSMutableArray<UIAction *> *deleteActions = [NSMutableArray array];
+        for (VirtualGamepadCustomPreset *preset in _draftLayout.customPresets) {
+            NSString *presetId = [preset.presetId copy];
+            BOOL isActive = (_draftLayout.activeCustomPresetId != nil &&
+                             [_draftLayout.activeCustomPresetId isEqualToString:presetId]);
+            UIAction *applyAction = [UIAction actionWithTitle:preset.name
+                                                        image:nil
+                                                   identifier:nil
+                                                      handler:^(__kindof UIAction * _Nonnull act) {
+                (void)act;
+                [weakSelf applyCustomPresetWithId:presetId];
+            }];
+            applyAction.state = isActive ? UIMenuElementStateOn : UIMenuElementStateOff;
+            [customElements addObject:applyAction];
+
+            UIAction *deleteAction = [UIAction actionWithTitle:preset.name
+                                                         image:[UIImage systemImageNamed:@"trash"]
+                                                    identifier:nil
+                                                       handler:^(__kindof UIAction * _Nonnull act) {
+                (void)act;
+                [weakSelf deleteCustomPresetWithId:presetId];
+            }];
+            deleteAction.attributes = UIMenuElementAttributesDestructive;
+            [deleteActions addObject:deleteAction];
+        }
+        UIMenu *deleteSubmenu = [UIMenu menuWithTitle:EditorText(@"gamepad.preset.delete_menu")
+                                                image:[UIImage systemImageNamed:@"trash"]
+                                           identifier:nil
+                                              options:UIMenuOptionsDestructive
+                                             children:deleteActions];
+        [customElements addObject:deleteSubmenu];
+
+        [sections addObject:[UIMenu menuWithTitle:EditorText(@"gamepad.preset.my_presets")
+                                            image:nil
+                                       identifier:nil
+                                          options:UIMenuOptionsDisplayInline
+                                         children:customElements]];
+    }
+
+    // Section 3: Built-in templates (preserve current macros)
+    VirtualGamepadProfile *currentProfile = [self currentProfile];
     NSArray<NSDictionary *> *presets = @[
         @{@"preset": @(VirtualGamepadPresetDefault), @"title": EditorText(@"gamepad.layout.preset.default")},
         @{@"preset": @(VirtualGamepadPresetCompact), @"title": EditorText(@"gamepad.layout.preset.compact")},
         @{@"preset": @(VirtualGamepadPresetFPSAction), @"title": EditorText(@"gamepad.layout.preset.fps_action")},
         @{@"preset": @(VirtualGamepadPresetMinimal), @"title": EditorText(@"gamepad.layout.preset.minimal")},
     ];
-    NSMutableArray<UIAction *> *actions = [NSMutableArray arrayWithCapacity:presets.count];
+    NSMutableArray<UIAction *> *builtinActions = [NSMutableArray arrayWithCapacity:presets.count];
     for (NSDictionary *entry in presets) {
         VirtualGamepadPreset preset = (VirtualGamepadPreset)[entry[@"preset"] integerValue];
         NSString *title = entry[@"title"];
+        NSString *presetKey = [VirtualGamepadLayout presetIdentifierForPreset:preset];
+        BOOL isSelected = (_draftLayout.activeCustomPresetId == nil &&
+                           [currentProfile.presetIdentifier isEqualToString:presetKey]);
         UIAction *action = [UIAction actionWithTitle:title image:nil identifier:nil handler:^(__kindof UIAction * _Nonnull act) {
             (void)act;
             [weakSelf applyPreset:preset];
         }];
-        [actions addObject:action];
+        action.state = isSelected ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [builtinActions addObject:action];
     }
-    return [UIMenu menuWithTitle:EditorText(@"gamepad.layout.presets") children:actions];
+    [sections addObject:[UIMenu menuWithTitle:EditorText(@"gamepad.preset.builtin_templates")
+                                        image:nil
+                                   identifier:nil
+                                      options:UIMenuOptionsDisplayInline
+                                     children:builtinActions]];
+
+    return [UIMenu menuWithTitle:EditorText(@"gamepad.layout.presets") children:sections];
 }
 
 #pragma mark - Layout & Rendering
@@ -1081,9 +1170,16 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 
 - (void)refreshInspectorUI {
     VirtualGamepadProfile *profile = [self currentProfile];
-    _profileBadgeLabel.text = (_activeOrientation == VirtualGamepadOrientationPortrait)
+    NSString *orientationTitle = (_activeOrientation == VirtualGamepadOrientationPortrait)
         ? EditorText(@"gamepad.layout.profile.portrait")
         : EditorText(@"gamepad.layout.profile.landscape");
+    VirtualGamepadCustomPreset *activeCustomPreset = [_draftLayout activeCustomPreset];
+    if (activeCustomPreset != nil) {
+        _profileBadgeLabel.text = [NSString stringWithFormat:@" %@ · %@ ", orientationTitle, activeCustomPreset.name];
+    } else {
+        _profileBadgeLabel.text = [NSString stringWithFormat:@" %@ ", orientationTitle];
+    }
+    _presetButton.menu = [self buildPresetMenu];
 
     BOOL canAddMacro = (profile.macros.count < kVirtualGamepadMaxMacrosPerProfile);
     _addMacroButton.enabled = canAddMacro;
@@ -1318,13 +1414,137 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
 }
 
-- (void)applyPreset:(VirtualGamepadPreset)preset {
-    NSArray<VirtualGamepadMacroButton *> *preservedMacros = [[self currentProfile].macros copy];
-    [_draftLayout applyPreset:preset forOrientation:_activeOrientation];
-    VirtualGamepadProfile *nextProfile = [self currentProfile];
-    for (VirtualGamepadMacroButton *macro in preservedMacros) {
-        [nextProfile addOrUpdateMacro:macro];
+- (nullable UIViewController *)presentingViewController {
+    UIResponder *responder = self.nextResponder;
+    while (responder != nil) {
+        if ([responder isKindOfClass:UIViewController.class]) {
+            UIViewController *vc = (UIViewController *)responder;
+            while (vc.presentedViewController != nil && !vc.presentedViewController.isBeingDismissed) {
+                vc = vc.presentedViewController;
+            }
+            return vc;
+        }
+        responder = responder.nextResponder;
     }
+    UIViewController *root = self.window.rootViewController;
+    while (root.presentedViewController != nil && !root.presentedViewController.isBeingDismissed) {
+        root = root.presentedViewController;
+    }
+    return root;
+}
+
+- (BOOL)hasUnsavedChanges {
+    return ![_draftLayout isEqual:_initialLayout];
+}
+
+- (void)persistCustomPresetsToStore {
+    VirtualGamepadLayoutStore *store = [VirtualGamepadLayoutStore sharedStore];
+    VirtualGamepadLayout *stored = [store loadLayout];
+    NSMutableArray<VirtualGamepadCustomPreset *> *presetsCopy = [NSMutableArray arrayWithCapacity:_draftLayout.customPresets.count];
+    for (VirtualGamepadCustomPreset *preset in _draftLayout.customPresets) {
+        [presetsCopy addObject:[preset copy]];
+    }
+    stored.customPresets = presetsCopy;
+    if (stored.activeCustomPresetId != nil && [stored customPresetWithId:stored.activeCustomPresetId] == nil) {
+        stored.activeCustomPresetId = nil;
+    }
+    [store saveLayout:stored];
+
+    NSMutableArray<VirtualGamepadCustomPreset *> *initialCopy = [NSMutableArray arrayWithCapacity:_draftLayout.customPresets.count];
+    for (VirtualGamepadCustomPreset *preset in _draftLayout.customPresets) {
+        [initialCopy addObject:[preset copy]];
+    }
+    _initialLayout.customPresets = initialCopy;
+    if (_initialLayout.activeCustomPresetId != nil &&
+        [_initialLayout customPresetWithId:_initialLayout.activeCustomPresetId] == nil) {
+        _initialLayout.activeCustomPresetId = nil;
+    }
+}
+
+- (void)promptSaveNewCustomPreset {
+    UIViewController *presenter = [self presentingViewController];
+    if (presenter == nil) return;
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:EditorText(@"gamepad.preset.save_title")
+                                                                   message:EditorText(@"gamepad.preset.save_message")
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField * _Nonnull textField) {
+        textField.placeholder = EditorText(@"gamepad.preset.name_placeholder");
+        textField.clearButtonMode = UITextFieldViewModeWhileEditing;
+        textField.autocorrectionType = UITextAutocorrectionTypeNo;
+        textField.returnKeyType = UIReturnKeyDone;
+    }];
+
+    [alert addAction:[UIAlertAction actionWithTitle:EditorText(@"gamepad.layout.cancel")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:EditorText(@"gamepad.layout.save")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction * _Nonnull action) {
+        (void)action;
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf == nil) return;
+        NSString *rawName = alert.textFields.firstObject.text ?: @"";
+        NSString *trimmed = [rawName stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (trimmed.length == 0) {
+            return;
+        }
+        VirtualGamepadCustomPreset *saved = [strongSelf->_draftLayout saveCurrentAsCustomPresetNamed:trimmed];
+        if (saved == nil) {
+            UIViewController *limitPresenter = [strongSelf presentingViewController];
+            if (limitPresenter != nil) {
+                UIAlertController *limitAlert = [UIAlertController alertControllerWithTitle:EditorText(@"gamepad.preset.save_title")
+                                                                                    message:EditorText(@"gamepad.preset.limit_reached")
+                                                                             preferredStyle:UIAlertControllerStyleAlert];
+                [limitAlert addAction:[UIAlertAction actionWithTitle:EditorText(@"gamepad.preset.ok")
+                                                               style:UIAlertActionStyleDefault
+                                                             handler:nil]];
+                [limitPresenter presentViewController:limitAlert animated:YES completion:nil];
+            }
+            return;
+        }
+        [strongSelf persistCustomPresetsToStore];
+        [strongSelf refreshInspectorUI];
+        [strongSelf positionInspectorInSafeBounds:[strongSelf safeLayoutBounds]];
+    }]];
+
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)updateActiveCustomPresetTapped {
+    if ([_draftLayout updateActiveCustomPreset]) {
+        [self persistCustomPresetsToStore];
+        [self refreshInspectorUI];
+        [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
+    }
+}
+
+- (BOOL)applyCustomPresetWithId:(NSString *)presetId {
+    if (![_draftLayout applyCustomPresetWithId:presetId]) {
+        return NO;
+    }
+    _selectedElementKey = nil;
+    _selectedMacroId = nil;
+    [self refreshControlNodes];
+    [self refreshInspectorUI];
+    [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
+    return YES;
+}
+
+- (BOOL)deleteCustomPresetWithId:(NSString *)presetId {
+    if (![_draftLayout deleteCustomPresetWithId:presetId]) {
+        return NO;
+    }
+    [self persistCustomPresetsToStore];
+    [self refreshInspectorUI];
+    [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
+    return YES;
+}
+
+- (void)applyPreset:(VirtualGamepadPreset)preset {
+    [_draftLayout applyPreset:preset forOrientation:_activeOrientation];
     [self refreshControlNodes];
     [self refreshInspectorUI];
     [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
@@ -1423,9 +1643,42 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 }
 
 - (void)cancelTapped {
-    if (self.onCancel) {
-        self.onCancel();
+    if (![self hasUnsavedChanges]) {
+        if (self.onCancel) {
+            self.onCancel();
+        }
+        return;
     }
+    UIViewController *presenter = [self presentingViewController];
+    if (presenter == nil) {
+        if (self.onCancel) {
+            self.onCancel();
+        }
+        return;
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:EditorText(@"gamepad.layout.unsaved.title")
+                                                                   message:EditorText(@"gamepad.layout.unsaved.message")
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:EditorText(@"gamepad.layout.unsaved.save_exit")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction * _Nonnull action) {
+        (void)action;
+        [weakSelf saveTapped];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:EditorText(@"gamepad.layout.unsaved.discard")
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction * _Nonnull action) {
+        (void)action;
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf != nil && strongSelf.onCancel) {
+            strongSelf.onCancel();
+        }
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:EditorText(@"gamepad.layout.unsaved.keep_editing")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [presenter presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)saveTapped {

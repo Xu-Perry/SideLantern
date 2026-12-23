@@ -804,4 +804,95 @@ public class VirtualGamepadMacroTest {
         assertFalse(VirtualControllerZoneHelper.isPointInControlOrDeadzone(
                 rect.centerX(), rect.centerY(), 24f, updatedBounds));
     }
+
+    @Test
+    public void customPresetsRoundTripBackwardCompatCapAndSeparateMacroSets() throws Exception {
+        // 1) Legacy v1 JSON lacking customPresets & activeCustomPresetId loads cleanly
+        String legacyJson = "{\"version\":1,\"globalOpacity\":0.85,\"profiles\":{\"landscape\":{\"preset\":\"default\",\"elements\":{}},\"portrait\":{\"preset\":\"default\",\"elements\":{}}}}";
+        VirtualGamepadLayoutDocument legacy = VirtualGamepadLayoutDocument.fromJsonString(legacyJson, 0.85f, true);
+        assertTrue(legacy.getCustomPresets().isEmpty());
+        assertNull(legacy.activeCustomPresetId);
+
+        // 2) Save "PoE 2" preset with its own macro set
+        VirtualGamepadLayoutDocument doc = VirtualGamepadLayoutStore.createDefaultDocument(0.85f, false, true);
+        VirtualGamepadMacroButton poeMacro = VirtualGamepadMacroButton.createChord(
+                "poe_1", "副技能1", Arrays.asList("l2", "x"), 20, true, 0.72f, 0.42f);
+        doc.landscape.addMacro(poeMacro);
+        VirtualGamepadLayoutDocument.CustomPreset poePreset = doc.saveCurrentAsCustomPreset("  PoE 2  ");
+        assertNotNull(poePreset);
+        assertEquals("PoE 2", poePreset.name);
+        assertTrue(poePreset.id.startsWith("preset_"));
+        assertEquals(poePreset.id, doc.activeCustomPresetId);
+
+        // 3) Create second preset "怪物猎人" with different macro set
+        doc.landscape = VirtualGamepadLayoutStore.createPresetProfile(
+                VirtualGamepadLayoutStore.PRESET_DEFAULT, false, true);
+        VirtualGamepadMacroButton mhMacro = VirtualGamepadMacroButton.createChord(
+                "mh_1", "登龙", Arrays.asList("r2", "y"), 20, false, 0.65f, 0.45f);
+        doc.landscape.addMacro(mhMacro);
+        VirtualGamepadLayoutDocument.CustomPreset mhPreset = doc.saveCurrentAsCustomPreset("怪物猎人");
+        assertNotNull(mhPreset);
+        assertEquals("怪物猎人", mhPreset.name);
+        assertEquals(2, doc.getCustomPresets().size());
+
+        // Deep-copy isolation: mutating active layout must NOT mutate saved preset
+        doc.landscape.removeMacro("mh_1");
+        assertEquals(1, doc.getCustomPresetById(mhPreset.id).landscape.getMacros().size());
+
+        // Update active preset snapshot with a new macro
+        VirtualGamepadMacroButton mhMacro2 = VirtualGamepadMacroButton.createChord(
+                "mh_2", "居合", Arrays.asList("r2", "a"), 20, false, 0.60f, 0.45f);
+        doc.landscape.addMacro(mhMacro2);
+        assertTrue(doc.updateActiveCustomPreset());
+        assertNotNull(doc.getCustomPresetById(mhPreset.id).landscape.getMacroById("mh_2"));
+
+        // Switch back to PoE 2 -> restores PoE 2 macro set and removes MH macros
+        assertTrue(doc.applyCustomPreset(poePreset.id));
+        assertEquals(poePreset.id, doc.activeCustomPresetId);
+        assertEquals(1, doc.landscape.getMacros().size());
+        assertNotNull(doc.landscape.getMacroById("poe_1"));
+        assertNull(doc.landscape.getMacroById("mh_2"));
+
+        // Unsaved-change detection via hasSameContentAs
+        VirtualGamepadLayoutDocument snapshot = doc.copy();
+        assertTrue(doc.hasSameContentAs(snapshot));
+        doc.landscape.get(VirtualGamepadLayoutStore.KEY_A).visible = false;
+        assertFalse(doc.hasSameContentAs(snapshot));
+        doc.landscape.get(VirtualGamepadLayoutStore.KEY_A).visible = true;
+        assertTrue(doc.hasSameContentAs(snapshot));
+
+        // JSON round-trip preserves customPresets & activeCustomPresetId
+        String json = doc.toJsonString();
+        VirtualGamepadLayoutDocument reloaded = VirtualGamepadLayoutDocument.fromJsonString(json, 0.85f, true);
+        assertTrue(reloaded.hasSameContentAs(doc));
+        assertEquals(2, reloaded.getCustomPresets().size());
+        assertEquals(poePreset.id, reloaded.activeCustomPresetId);
+        assertNotNull(reloaded.getCustomPresetById(mhPreset.id).landscape.getMacroById("mh_2"));
+
+        // Delete active preset clears activeCustomPresetId while keeping other presets
+        assertTrue(reloaded.deleteCustomPreset(poePreset.id));
+        assertNull(reloaded.activeCustomPresetId);
+        assertEquals(1, reloaded.getCustomPresets().size());
+
+        // Orphan activeCustomPresetId in JSON is sanitized to null
+        String orphanJson = json.replace(poePreset.id, "preset_nonexistent");
+        VirtualGamepadLayoutDocument orphanParsed = VirtualGamepadLayoutDocument.fromJsonString(orphanJson, 0.85f, true);
+        assertNotNull(orphanParsed);
+        // If activeCustomPresetId points to nonexistent id:
+        org.json.JSONObject obj = new org.json.JSONObject(json);
+        obj.put("activeCustomPresetId", "preset_missing");
+        VirtualGamepadLayoutDocument sanitized = VirtualGamepadLayoutDocument.fromJsonString(obj.toString(), 0.85f, true);
+        assertNull(sanitized.activeCustomPresetId);
+
+        // Max 12 cap enforcement (updating existing name at cap still succeeds)
+        VirtualGamepadLayoutDocument capDoc = VirtualGamepadLayoutStore.createDefaultDocument(0.85f, false, true);
+        for (int i = 0; i < VirtualGamepadLayoutDocument.MAX_CUSTOM_PRESETS; i++) {
+            assertNotNull(capDoc.saveCurrentAsCustomPreset("Game " + (i + 1)));
+        }
+        assertEquals(VirtualGamepadLayoutDocument.MAX_CUSTOM_PRESETS, capDoc.getCustomPresets().size());
+        assertNull(capDoc.saveCurrentAsCustomPreset("Game 13"));
+        assertNotNull(capDoc.saveCurrentAsCustomPreset("Game 1"));
+        assertEquals(VirtualGamepadLayoutDocument.MAX_CUSTOM_PRESETS, capDoc.getCustomPresets().size());
+        assertNull(capDoc.saveCurrentAsCustomPreset("   "));
+    }
 }
