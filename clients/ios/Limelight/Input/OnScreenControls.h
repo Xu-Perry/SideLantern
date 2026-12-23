@@ -58,6 +58,9 @@ typedef NS_ENUM(NSInteger, OnScreenControlsLevel) {
 - (void)reloadLayout;
 - (CGRect)frameForElementKey:(NSString *)key;
 - (BOOL)isElementVisibleForKey:(NSString *)key;
+- (CGRect)frameForMacroId:(NSString *)macroId;
+- (BOOL)isMacroVisibleForId:(NSString *)macroId;
+- (void)cancelMacros;
 - (void)cancelTouches;
 
 @end

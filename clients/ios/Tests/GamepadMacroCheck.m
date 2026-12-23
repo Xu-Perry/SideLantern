@@ -1,0 +1,640 @@
+#import <Foundation/Foundation.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <math.h>
+#import <stdio.h>
+#import "VirtualGamepadLayout.h"
+#import "SLVirtualGamepadMacroEngine.h"
+
+static void Require(BOOL condition, NSString *message) {
+    if (!condition) {
+        fprintf(stderr, "FAIL: %s\n", message.UTF8String);
+        exit(1);
+    }
+}
+
+static BOOL NearEqual(CGFloat a, CGFloat b, CGFloat eps) {
+    return fabs((double)a - (double)b) <= (double)eps;
+}
+
+#pragma mark - Deterministic Virtual-Clock Scheduler
+
+@interface SLManualScheduledTimer : NSObject
+@property (nonatomic) SLMacroTimerToken token;
+@property (nonatomic) NSInteger fireTimeMs;
+@property (nonatomic) NSUInteger order;
+@property (nonatomic, copy) dispatch_block_t block;
+@end
+
+@implementation SLManualScheduledTimer
+@end
+
+@interface SLManualMacroTimerScheduler : NSObject <SLMacroTimerScheduler>
+@property (nonatomic, readonly) NSInteger nowMs;
+@property (nonatomic, readonly) NSUInteger pendingCount;
+- (void)advanceByMilliseconds:(NSInteger)deltaMs;
+@end
+
+@implementation SLManualMacroTimerScheduler {
+    NSInteger _nowMs;
+    SLMacroTimerToken _nextToken;
+    NSUInteger _nextOrder;
+    NSMutableArray<SLManualScheduledTimer *> *_timers;
+}
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _nextToken = 1;
+        _nextOrder = 1;
+        _timers = [NSMutableArray array];
+    }
+    return self;
+}
+
+- (NSUInteger)pendingCount {
+    return _timers.count;
+}
+
+- (SLMacroTimerToken)scheduleAfterMilliseconds:(NSInteger)delayMs block:(dispatch_block_t)block {
+    SLManualScheduledTimer *entry = [[SLManualScheduledTimer alloc] init];
+    entry.token = _nextToken++;
+    entry.order = _nextOrder++;
+    entry.fireTimeMs = _nowMs + MAX(0, delayMs);
+    entry.block = block;
+    [_timers addObject:entry];
+    return entry.token;
+}
+
+- (void)cancelTimer:(SLMacroTimerToken)token {
+    for (NSUInteger i = 0; i < _timers.count; i++) {
+        if (_timers[i].token == token) {
+            [_timers removeObjectAtIndex:i];
+            return;
+        }
+    }
+}
+
+- (void)cancelAllTimers {
+    [_timers removeAllObjects];
+}
+
+- (void)advanceByMilliseconds:(NSInteger)deltaMs {
+    NSInteger targetTime = _nowMs + MAX(0, deltaMs);
+    while (YES) {
+        SLManualScheduledTimer *next = nil;
+        NSUInteger nextIdx = NSNotFound;
+        for (NSUInteger i = 0; i < _timers.count; i++) {
+            SLManualScheduledTimer *cand = _timers[i];
+            if (cand.fireTimeMs <= targetTime) {
+                if (next == nil ||
+                    cand.fireTimeMs < next.fireTimeMs ||
+                    (cand.fireTimeMs == next.fireTimeMs && cand.order < next.order)) {
+                    next = cand;
+                    nextIdx = i;
+                }
+            }
+        }
+        if (next == nil) {
+            break;
+        }
+        [_timers removeObjectAtIndex:nextIdx];
+        _nowMs = next.fireTimeMs;
+        if (next.block != nil) {
+            next.block();
+        }
+    }
+    _nowMs = targetTime;
+}
+
+@end
+
+#pragma mark - Tests
+
+static void TestJSONRoundTripAndBackwardCompat(void) {
+    // 1) Legacy v1 JSON without "macros" key must load cleanly with empty macros array
+    NSString *legacyJSON =
+        @"{\"version\":1,\"profiles\":{\"landscape\":{\"globalOpacity\":0.75,\"preset\":\"custom\","
+         "\"elements\":{\"a\":{\"cx\":0.85,\"cy\":0.65,\"scale\":1.1,\"opacity\":null,\"visible\":true}}}}}";
+    VirtualGamepadLayout *legacy = [VirtualGamepadLayout layoutFromJSONString:legacyJSON];
+    Require(legacy.landscapeProfile.macros != nil && legacy.landscapeProfile.macros.count == 0,
+            @"Legacy v1 JSON without macros key must produce empty macros array");
+    Require(legacy.portraitProfile.macros != nil && legacy.portraitProfile.macros.count == 0,
+            @"Missing portrait profile must default to empty macros array");
+    Require(NearEqual(legacy.landscapeProfile.globalOpacity, 0.75, 1e-3),
+            @"Legacy globalOpacity must be preserved");
+
+    // 2) Full round-trip of chord & sequence macros
+    VirtualGamepadLayout *layout = [VirtualGamepadLayout defaultLayout];
+    VirtualGamepadMacroButton *chord = [[VirtualGamepadMacroButton alloc] initWithId:@"macro-poe-1"
+                                                                               label:@"副技能1"
+                                                                                mode:VirtualGamepadMacroModeChord
+                                                                         chordInputs:@[@"l2", @"x", @"l2", @"invalid_tok"]
+                                                                      modifierLeadMs:20
+                                                                               steps:nil
+                                                                     repeatWhileHeld:NO
+                                                                   hideSourceButtons:YES
+                                                                                  cx:0.72
+                                                                                  cy:0.42
+                                                                               scale:1.25
+                                                                             opacity:nil
+                                                                             visible:YES];
+    Require([chord.chordInputs isEqualToArray:@[@"l2", @"x"]], @"chordInputs must deduplicate and drop invalid tokens");
+
+    VirtualGamepadMacroStep *step1 = [[VirtualGamepadMacroStep alloc] initWithInputs:@[@"l2", @"b"]
+                                                                              holdMs:60
+                                                                        delayAfterMs:100];
+    VirtualGamepadMacroStep *step2 = [[VirtualGamepadMacroStep alloc] initWithInputs:@[@"x"]
+                                                                              holdMs:80
+                                                                        delayAfterMs:0];
+    VirtualGamepadMacroButton *seq = [[VirtualGamepadMacroButton alloc] initWithId:@"macro-combo-1"
+                                                                             label:@"连招"
+                                                                              mode:VirtualGamepadMacroModeSequence
+                                                                       chordInputs:nil
+                                                                    modifierLeadMs:25
+                                                                             steps:@[step1, step2]
+                                                                   repeatWhileHeld:YES
+                                                                 hideSourceButtons:NO
+                                                                                cx:0.60
+                                                                                cy:0.35
+                                                                             scale:0.9
+                                                                           opacity:@(0.88)
+                                                                           visible:YES];
+
+    Require([layout.landscapeProfile addOrUpdateMacro:chord], @"Should add chord macro");
+    Require([layout.landscapeProfile addOrUpdateMacro:seq], @"Should add sequence macro");
+    Require(layout.landscapeProfile.macros.count == 2, @"Expected 2 macros in landscape profile");
+    Require(layout.portraitProfile.macros.count == 0, @"Portrait profile macros must stay isolated");
+
+    NSString *json = [layout toJSONString];
+    Require(json.length > 0, @"Serialized JSON must not be empty");
+    VirtualGamepadLayout *decoded = [VirtualGamepadLayout layoutFromJSONString:json];
+    Require([decoded isEqual:layout], @"Decoded layout with macros must equal original");
+    Require(decoded.hash == layout.hash, @"Equal layouts must have equal hash");
+
+    VirtualGamepadMacroButton *decodedChord = [decoded.landscapeProfile macroWithId:@"macro-poe-1"];
+    Require(decodedChord != nil, @"Chord macro must survive JSON round-trip");
+    Require([decodedChord.label isEqualToString:@"副技能1"], @"CJK label must survive JSON round-trip");
+    Require(decodedChord.mode == VirtualGamepadMacroModeChord, @"Chord mode mismatch");
+    Require([decodedChord.chordInputs isEqualToArray:@[@"l2", @"x"]], @"Chord inputs mismatch");
+    Require(decodedChord.modifierLeadMs == 20, @"modifierLeadMs mismatch");
+    Require(decodedChord.hideSourceButtons == YES, @"hideSourceButtons mismatch");
+    Require(decodedChord.opacity == nil, @"nil opacity must survive round-trip");
+
+    VirtualGamepadMacroButton *decodedSeq = [decoded.landscapeProfile macroWithId:@"macro-combo-1"];
+    Require(decodedSeq != nil, @"Sequence macro must survive JSON round-trip");
+    Require(decodedSeq.mode == VirtualGamepadMacroModeSequence, @"Sequence mode mismatch");
+    Require(decodedSeq.steps.count == 2, @"Sequence steps count mismatch");
+    Require([decodedSeq.steps[0].inputs isEqualToArray:@[@"l2", @"b"]], @"Step 0 inputs mismatch");
+    Require(decodedSeq.steps[0].holdMs == 60 && decodedSeq.steps[0].delayAfterMs == 100, @"Step 0 timings mismatch");
+    Require(decodedSeq.repeatWhileHeld == YES, @"repeatWhileHeld mismatch");
+    Require(decodedSeq.opacity != nil && NearEqual(decodedSeq.opacity.doubleValue, 0.88, 1e-3), @"Macro opacity mismatch");
+
+    // 3) Clamping & limits (max 12 macros, max 12 steps, label 1..8 chars, lead 0..80, hold 20..2000, delay 0..3000)
+    VirtualGamepadMacroStep *clampedStep = [[VirtualGamepadMacroStep alloc] initWithInputs:@[@"a"] holdMs:5 delayAfterMs:9999];
+    Require(clampedStep.holdMs == 20, @"holdMs must clamp to min 20");
+    Require(clampedStep.delayAfterMs == 3000, @"delayAfterMs must clamp to max 3000");
+    clampedStep.holdMs = 5000;
+    clampedStep.delayAfterMs = -10;
+    Require(clampedStep.holdMs == 2000, @"holdMs must clamp to max 2000");
+    Require(clampedStep.delayAfterMs == 0, @"delayAfterMs must clamp to min 0");
+
+    NSMutableArray<VirtualGamepadMacroStep *> *tooManySteps = [NSMutableArray array];
+    for (int i = 0; i < 20; i++) {
+        [tooManySteps addObject:[[VirtualGamepadMacroStep alloc] initWithInputs:@[@"a"] holdMs:60 delayAfterMs:50]];
+    }
+    VirtualGamepadMacroButton *clampedMacro = [[VirtualGamepadMacroButton alloc] initWithId:@"clamp-id"
+                                                                                      label:@"一二三四五六七八九十"
+                                                                                       mode:VirtualGamepadMacroModeSequence
+                                                                                chordInputs:nil
+                                                                             modifierLeadMs:500
+                                                                                      steps:tooManySteps
+                                                                            repeatWhileHeld:NO
+                                                                          hideSourceButtons:NO
+                                                                                         cx:-2.0
+                                                                                         cy:5.0
+                                                                                      scale:9.0
+                                                                                    opacity:@(0.01)
+                                                                                    visible:YES];
+    Require([clampedMacro.label isEqualToString:@"一二三四五六七八"], @"Label must clamp cleanly to 8 composed chars");
+    Require(clampedMacro.modifierLeadMs == 80, @"modifierLeadMs must clamp to max 80");
+    Require(clampedMacro.steps.count == 12, @"steps must cap at 12");
+    Require(NearEqual(clampedMacro.cx, 0.0, 1e-4) && NearEqual(clampedMacro.cy, 1.0, 1e-4), @"cx/cy must clamp to [0,1]");
+    Require(NearEqual(clampedMacro.scale, kVirtualGamepadMaxScale, 1e-4), @"scale must clamp to max");
+    Require(NearEqual(clampedMacro.opacity.doubleValue, kVirtualGamepadMinOpacity, 1e-4), @"opacity must clamp to min");
+
+    VirtualGamepadMacroButton *blankLabel = [[VirtualGamepadMacroButton alloc] initWithId:nil
+                                                                                    label:@"   \n "
+                                                                                     mode:VirtualGamepadMacroModeChord
+                                                                              chordInputs:@[@"a"]
+                                                                           modifierLeadMs:-5
+                                                                                    steps:nil
+                                                                          repeatWhileHeld:NO
+                                                                        hideSourceButtons:NO
+                                                                                       cx:0.5
+                                                                                       cy:0.5
+                                                                                    scale:1.0
+                                                                                  opacity:nil
+                                                                                  visible:YES];
+    Require(blankLabel.macroId.length > 0, @"Blank macroId must auto-generate UUID");
+    Require([blankLabel.label isEqualToString:@"Macro"], @"Blank label must fall back to Macro");
+    Require(blankLabel.modifierLeadMs == 0, @"Negative modifierLeadMs must clamp to 0");
+
+    // Max 12 macros per profile
+    VirtualGamepadProfile *fullProfile = [VirtualGamepadLayout presetProfile:VirtualGamepadPresetDefault
+                                                              forOrientation:VirtualGamepadOrientationLandscape];
+    for (int i = 0; i < 12; i++) {
+        VirtualGamepadMacroButton *m = [[VirtualGamepadMacroButton alloc] initWithId:[NSString stringWithFormat:@"m-%d", i]
+                                                                               label:[NSString stringWithFormat:@"M%d", i]
+                                                                                mode:VirtualGamepadMacroModeChord
+                                                                         chordInputs:@[@"a"]
+                                                                      modifierLeadMs:20
+                                                                               steps:nil
+                                                                     repeatWhileHeld:NO
+                                                                   hideSourceButtons:NO
+                                                                                  cx:0.5 cy:0.5 scale:1.0 opacity:nil visible:YES];
+        Require([fullProfile addOrUpdateMacro:m], @"Should allow up to 12 macros");
+    }
+    VirtualGamepadMacroButton *thirteenth = [[VirtualGamepadMacroButton alloc] initWithId:@"m-13"
+                                                                                    label:@"M13"
+                                                                                     mode:VirtualGamepadMacroModeChord
+                                                                              chordInputs:@[@"b"]
+                                                                           modifierLeadMs:20
+                                                                                    steps:nil
+                                                                          repeatWhileHeld:NO
+                                                                        hideSourceButtons:NO
+                                                                                       cx:0.5 cy:0.5 scale:1.0 opacity:nil visible:YES];
+    Require(![fullProfile addOrUpdateMacro:thirteenth], @"13th macro must be rejected");
+    Require(fullProfile.macros.count == 12, @"Profile macro count must remain 12");
+
+    // Safe-area geometry clamping
+    CGRect safeBounds = CGRectMake(59, 0, 726, 369);
+    CGRect frame = [VirtualGamepadLayout frameForMacro:clampedMacro inSafeBounds:safeBounds];
+    Require(!CGRectIsEmpty(frame), @"Macro frame must be non-empty");
+    Require(CGRectGetMinX(frame) >= CGRectGetMinX(safeBounds) - 0.05 &&
+            CGRectGetMaxX(frame) <= CGRectGetMaxX(safeBounds) + 0.05 &&
+            CGRectGetMinY(frame) >= CGRectGetMinY(safeBounds) - 0.05 &&
+            CGRectGetMaxY(frame) <= CGRectGetMaxY(safeBounds) + 0.05,
+            @"Macro frame must stay strictly inside safe bounds");
+
+    puts("PASS: TestJSONRoundTripAndBackwardCompat");
+}
+
+static void TestTokensDisplayNamesAndHideSources(void) {
+    Require([VirtualGamepadLayout allCanonicalTokens].count == 17, @"Expected 17 canonical tokens");
+    Require([VirtualGamepadLayout isModifierToken:@"l1"], @"l1 is modifier");
+    Require([VirtualGamepadLayout isModifierToken:@"r1"], @"r1 is modifier");
+    Require([VirtualGamepadLayout isModifierToken:@"l2"], @"l2 is modifier");
+    Require([VirtualGamepadLayout isModifierToken:@"r2"], @"r2 is modifier");
+    Require(![VirtualGamepadLayout isModifierToken:@"x"], @"x is not modifier");
+    Require(![VirtualGamepadLayout isModifierToken:@"dpad_up"], @"dpad_up is not modifier");
+
+    Require([[VirtualGamepadLayout displayNameForToken:@"a" swapABXY:NO] isEqualToString:@"A"], @"A normal");
+    Require([[VirtualGamepadLayout displayNameForToken:@"a" swapABXY:YES] isEqualToString:@"B"], @"A swapped -> B");
+    Require([[VirtualGamepadLayout displayNameForToken:@"b" swapABXY:YES] isEqualToString:@"A"], @"B swapped -> A");
+    Require([[VirtualGamepadLayout displayNameForToken:@"x" swapABXY:YES] isEqualToString:@"Y"], @"X swapped -> Y");
+    Require([[VirtualGamepadLayout displayNameForToken:@"y" swapABXY:YES] isEqualToString:@"X"], @"Y swapped -> X");
+
+    Require([[VirtualGamepadLayout layoutElementKeyForToken:@"dpad_up"] isEqualToString:@"dpad"], @"dpad_up -> dpad");
+    Require([[VirtualGamepadLayout layoutElementKeyForToken:@"dpad_down"] isEqualToString:@"dpad"], @"dpad_down -> dpad");
+    Require([[VirtualGamepadLayout layoutElementKeyForToken:@"dpad_left"] isEqualToString:@"dpad"], @"dpad_left -> dpad");
+    Require([[VirtualGamepadLayout layoutElementKeyForToken:@"dpad_right"] isEqualToString:@"dpad"], @"dpad_right -> dpad");
+    Require([[VirtualGamepadLayout layoutElementKeyForToken:@"l2"] isEqualToString:@"l2"], @"l2 -> l2");
+    Require([VirtualGamepadLayout layoutElementKeyForToken:@"unknown"] == nil, @"unknown token -> nil");
+
+    VirtualGamepadProfile *profile = [VirtualGamepadLayout presetProfile:VirtualGamepadPresetDefault
+                                                          forOrientation:VirtualGamepadOrientationLandscape];
+    Require([profile elementForKey:kVirtualGamepadElementDpad].visible == YES, @"dpad starts visible");
+    Require([profile elementForKey:kVirtualGamepadElementL2].visible == YES, @"l2 starts visible");
+    Require([profile elementForKey:kVirtualGamepadElementX].visible == YES, @"x starts visible");
+    Require([profile elementForKey:kVirtualGamepadElementA].visible == YES, @"a starts visible");
+
+    VirtualGamepadMacroStep *s1 = [[VirtualGamepadMacroStep alloc] initWithInputs:@[@"l2", @"dpad_up"] holdMs:60 delayAfterMs:50];
+    VirtualGamepadMacroStep *s2 = [[VirtualGamepadMacroStep alloc] initWithInputs:@[@"x"] holdMs:60 delayAfterMs:50];
+    VirtualGamepadMacroButton *macro = [[VirtualGamepadMacroButton alloc] initWithId:@"hide-test"
+                                                                               label:@"Test"
+                                                                                mode:VirtualGamepadMacroModeSequence
+                                                                         chordInputs:nil
+                                                                      modifierLeadMs:20
+                                                                               steps:@[s1, s2]
+                                                                     repeatWhileHeld:NO
+                                                                   hideSourceButtons:YES
+                                                                                  cx:0.5 cy:0.5 scale:1.0 opacity:nil visible:YES];
+
+    [VirtualGamepadLayout hideSourceElementsForMacro:macro inProfile:profile];
+    Require([profile elementForKey:kVirtualGamepadElementDpad] != nil &&
+            [profile elementForKey:kVirtualGamepadElementDpad].visible == NO,
+            @"dpad_up must hide dpad element without deleting it");
+    Require([profile elementForKey:kVirtualGamepadElementL2] != nil &&
+            [profile elementForKey:kVirtualGamepadElementL2].visible == NO,
+            @"l2 must be hidden");
+    Require([profile elementForKey:kVirtualGamepadElementX] != nil &&
+            [profile elementForKey:kVirtualGamepadElementX].visible == NO,
+            @"x must be hidden");
+    Require([profile elementForKey:kVirtualGamepadElementA].visible == YES,
+            @"Unreferenced element a must remain visible");
+
+    puts("PASS: TestTokensDisplayNamesAndHideSources");
+}
+
+static void TestChordModeWithModifierLeadAndQuickTap(void) {
+    SLManualMacroTimerScheduler *scheduler = [[SLManualMacroTimerScheduler alloc] init];
+    SLVirtualGamepadMacroEngine *engine = [[SLVirtualGamepadMacroEngine alloc] initWithScheduler:scheduler];
+
+    NSMutableArray<NSValue *> *events = [NSMutableArray array];
+    engine.onOutputStateChanged = ^(SLGamepadOutputState state) {
+        [events addObject:[NSValue valueWithBytes:&state objCType:@encode(SLGamepadOutputState)]];
+    };
+
+    VirtualGamepadMacroButton *chord = [[VirtualGamepadMacroButton alloc] initWithId:@"poe-l2-x"
+                                                                               label:@"副技能1"
+                                                                                mode:VirtualGamepadMacroModeChord
+                                                                         chordInputs:@[@"l2", @"x"]
+                                                                      modifierLeadMs:20
+                                                                               steps:nil
+                                                                     repeatWhileHeld:NO
+                                                                   hideSourceButtons:NO
+                                                                                  cx:0.5 cy:0.5 scale:1.0 opacity:nil visible:YES];
+
+    // Press at t=0 -> l2 presses immediately, x waits 20ms
+    [engine pressMacro:chord];
+    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == 0,
+            @"At t=0 only l2 modifier should be pressed");
+
+    [scheduler advanceByMilliseconds:19];
+    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == 0,
+            @"At t=19ms x must not be pressed yet");
+
+    [scheduler advanceByMilliseconds:1]; // t=20
+    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
+            @"At t=20ms both l2 and x must be pressed");
+
+    // Release at t=100 -> x releases immediately, l2 waits 20ms
+    [scheduler advanceByMilliseconds:80]; // t=100
+    [engine releaseMacroWithId:chord.macroId];
+    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == 0,
+            @"On release x must clear immediately while l2 stays held for 20ms");
+
+    [scheduler advanceByMilliseconds:19]; // t=119
+    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == 0,
+            @"At t=119ms l2 must still be held");
+
+    [scheduler advanceByMilliseconds:1]; // t=120
+    Require(engine.effectiveState.leftTrigger == 0 && engine.effectiveState.buttonFlags == 0,
+            @"At t=120ms l2 must release cleanly");
+    Require(scheduler.pendingCount == 0, @"No timers should remain after chord release");
+    Require([engine macroRefCountForToken:@"l2"] == 0 && [engine macroRefCountForToken:@"x"] == 0,
+            @"Ref counts must return to 0");
+
+    // Quick tap (< 20ms): press at t=120, release at t=130 -> cancels pending x cleanly!
+    [events removeAllObjects];
+    [engine pressMacro:chord];
+    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == 0,
+            @"Quick tap press should press l2");
+    [scheduler advanceByMilliseconds:10];
+    [engine releaseMacroWithId:chord.macroId];
+    Require(engine.effectiveState.leftTrigger == 0 && engine.effectiveState.buttonFlags == 0,
+            @"Quick tap release (<20ms) must immediately release l2");
+    Require(scheduler.pendingCount == 0, @"Quick tap must cancel pending primary timer");
+
+    [scheduler advanceByMilliseconds:100];
+    Require(engine.effectiveState.leftTrigger == 0 && engine.effectiveState.buttonFlags == 0,
+            @"Cancelled primary x must NEVER fire after quick tap");
+    for (NSValue *v in events) {
+        SLGamepadOutputState s;
+        [v getValue:&s];
+        Require((s.buttonFlags & SLGamepadButtonX) == 0, @"X_FLAG must never have been emitted during quick tap");
+    }
+
+    // swapABXY check
+    engine.swapABXY = YES;
+    VirtualGamepadMacroButton *abxyChord = [[VirtualGamepadMacroButton alloc] initWithId:@"swap-chord"
+                                                                                   label:@"Swap"
+                                                                                    mode:VirtualGamepadMacroModeChord
+                                                                             chordInputs:@[@"a", @"x"]
+                                                                          modifierLeadMs:20
+                                                                                   steps:nil
+                                                                         repeatWhileHeld:NO
+                                                                       hideSourceButtons:NO
+                                                                                      cx:0.5 cy:0.5 scale:1.0 opacity:nil visible:YES];
+    [engine pressMacro:abxyChord];
+    Require(engine.effectiveState.buttonFlags == (SLGamepadButtonB | SLGamepadButtonY),
+            @"With swapABXY=YES, canonical a+x must emit B_FLAG|Y_FLAG immediately (no modifiers)");
+    Require(scheduler.pendingCount == 0, @"Homogeneous non-modifier chord must not schedule lead timer");
+    [engine releaseMacroWithId:abxyChord.macroId];
+    Require(engine.effectiveState.buttonFlags == 0, @"Swap chord release must clear all flags");
+
+    puts("PASS: TestChordModeWithModifierLeadAndQuickTap");
+}
+
+static void TestSequenceModeRepeatInterruptAndCancelAll(void) {
+    SLManualMacroTimerScheduler *scheduler = [[SLManualMacroTimerScheduler alloc] init];
+    SLVirtualGamepadMacroEngine *engine = [[SLVirtualGamepadMacroEngine alloc] initWithScheduler:scheduler];
+
+    // 1) Multi-step sequence: step 0 = l2 + b (hold 60, delay 100), step 1 = x (hold 60, delay 100), modifierLeadMs = 20
+    VirtualGamepadMacroStep *step0 = [[VirtualGamepadMacroStep alloc] initWithInputs:@[@"l2", @"b"] holdMs:60 delayAfterMs:100];
+    VirtualGamepadMacroStep *step1 = [[VirtualGamepadMacroStep alloc] initWithInputs:@[@"x"] holdMs:60 delayAfterMs:100];
+    VirtualGamepadMacroButton *seq = [[VirtualGamepadMacroButton alloc] initWithId:@"seq-1"
+                                                                             label:@"连招"
+                                                                              mode:VirtualGamepadMacroModeSequence
+                                                                       chordInputs:nil
+                                                                    modifierLeadMs:20
+                                                                             steps:@[step0, step1]
+                                                                   repeatWhileHeld:NO
+                                                                 hideSourceButtons:NO
+                                                                                cx:0.5 cy:0.5 scale:1.0 opacity:nil visible:YES];
+
+    [engine pressMacro:seq];
+    [engine releaseMacroWithId:seq.macroId]; // one-shot sequence continues after tap release
+    Require([engine isMacroRunning:seq.macroId], @"Sequence should be running after tap");
+    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == 0,
+            @"t=0: l2 down first");
+
+    [scheduler advanceByMilliseconds:20]; // t=20
+    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonB,
+            @"t=20: b down with l2 held");
+
+    [scheduler advanceByMilliseconds:60]; // t=80
+    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == 0,
+            @"t=80: b up first, l2 trails by 20ms");
+
+    [scheduler advanceByMilliseconds:20]; // t=100
+    Require(engine.effectiveState.leftTrigger == 0 && engine.effectiveState.buttonFlags == 0,
+            @"t=100: l2 up, entering 100ms inter-step delay");
+
+    [scheduler advanceByMilliseconds:99]; // t=199
+    Require(engine.effectiveState.buttonFlags == 0, @"t=199: step 1 must not start yet");
+
+    [scheduler advanceByMilliseconds:1]; // t=200
+    Require(engine.effectiveState.buttonFlags == SLGamepadButtonX && engine.effectiveState.leftTrigger == 0,
+            @"t=200: step 1 presses x");
+
+    [scheduler advanceByMilliseconds:60]; // t=260
+    Require(engine.effectiveState.buttonFlags == 0 && engine.effectiveState.leftTrigger == 0,
+            @"t=260: step 1 releases x");
+    Require(![engine isMacroRunning:seq.macroId], @"One-shot sequence must finish after last step");
+    Require(scheduler.pendingCount == 0, @"No timers should remain after sequence finishes");
+
+    // 2) Re-tap interruption mid-step
+    [engine pressMacro:seq];
+    [scheduler advanceByMilliseconds:20]; // l2 + b currently held
+    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonB,
+            @"Expected l2+b held mid-sequence");
+    [engine pressMacro:seq]; // re-tap interrupts!
+    Require(![engine isMacroRunning:seq.macroId], @"Re-tap must interrupt running sequence");
+    Require(engine.effectiveState.leftTrigger == 0 && engine.effectiveState.buttonFlags == 0,
+            @"Re-tap interruption must immediately release all held buttons/triggers");
+    Require(scheduler.pendingCount == 0, @"Re-tap interruption must cancel all pending timers");
+    [scheduler advanceByMilliseconds:500];
+    Require(engine.effectiveState.leftTrigger == 0 && engine.effectiveState.buttonFlags == 0,
+            @"Interrupted sequence must stay completely silent");
+
+    // 3) repeatWhileHeld looping & clean release stop
+    VirtualGamepadMacroStep *loopStep0 = [[VirtualGamepadMacroStep alloc] initWithInputs:@[@"a"] holdMs:40 delayAfterMs:60];
+    VirtualGamepadMacroStep *loopStep1 = [[VirtualGamepadMacroStep alloc] initWithInputs:@[@"y"] holdMs:40 delayAfterMs:60];
+    VirtualGamepadMacroButton *loopSeq = [[VirtualGamepadMacroButton alloc] initWithId:@"seq-loop"
+                                                                                 label:@"循环"
+                                                                                  mode:VirtualGamepadMacroModeSequence
+                                                                           chordInputs:nil
+                                                                        modifierLeadMs:0
+                                                                                 steps:@[loopStep0, loopStep1]
+                                                                       repeatWhileHeld:YES
+                                                                     hideSourceButtons:NO
+                                                                                    cx:0.5 cy:0.5 scale:1.0 opacity:nil visible:YES];
+
+    [engine pressMacro:loopSeq];
+    Require(engine.effectiveState.buttonFlags == SLGamepadButtonA, @"Loop 1 step 0: A down");
+    [scheduler advanceByMilliseconds:40]; // A up
+    Require(engine.effectiveState.buttonFlags == 0, @"Loop 1 step 0: A up");
+    [scheduler advanceByMilliseconds:60]; // Y down
+    Require(engine.effectiveState.buttonFlags == SLGamepadButtonY, @"Loop 1 step 1: Y down");
+    [scheduler advanceByMilliseconds:40]; // Y up
+    Require(engine.effectiveState.buttonFlags == 0, @"Loop 1 step 1: Y up");
+    [scheduler advanceByMilliseconds:60]; // Loop 2 step 0: A down!
+    Require(engine.effectiveState.buttonFlags == SLGamepadButtonA && [engine isMacroRunning:loopSeq.macroId],
+            @"While held, repeatWhileHeld must loop back to step 0");
+
+    // Release finger mid-step 0 of loop 2 -> step 0 finishes cleanly, then stops!
+    [scheduler advanceByMilliseconds:10];
+    [engine releaseMacroWithId:loopSeq.macroId];
+    Require(engine.effectiveState.buttonFlags == SLGamepadButtonA, @"In-flight step should finish cleanly");
+    [scheduler advanceByMilliseconds:30]; // finishes step 0
+    Require(engine.effectiveState.buttonFlags == 0, @"Step 0 must release A cleanly");
+    Require(![engine isMacroRunning:loopSeq.macroId], @"Sequence must stop after current step once unheld");
+    Require(scheduler.pendingCount == 0, @"No timers should remain after repeat loop stops");
+
+    // 4) cancelAll teardown with active chord + active sequence
+    VirtualGamepadMacroButton *chord = [[VirtualGamepadMacroButton alloc] initWithId:@"c-cancel"
+                                                                               label:@"C"
+                                                                                mode:VirtualGamepadMacroModeChord
+                                                                         chordInputs:@[@"r2", @"x"]
+                                                                      modifierLeadMs:20
+                                                                               steps:nil
+                                                                     repeatWhileHeld:NO
+                                                                   hideSourceButtons:NO
+                                                                                  cx:0.5 cy:0.5 scale:1.0 opacity:nil visible:YES];
+    [engine pressMacro:chord];
+    [engine pressMacro:seq];
+    [scheduler advanceByMilliseconds:20];
+    Require(engine.effectiveState.rightTrigger == 255 &&
+            engine.effectiveState.leftTrigger == 255 &&
+            engine.effectiveState.buttonFlags == (SLGamepadButtonX | SLGamepadButtonB),
+            @"Expected concurrent chord + sequence inputs active");
+
+    [engine cancelAll];
+    Require(engine.effectiveState.buttonFlags == 0 &&
+            engine.effectiveState.leftTrigger == 0 &&
+            engine.effectiveState.rightTrigger == 0,
+            @"cancelAll must release every macro-held button and trigger immediately");
+    Require(engine.runningMacroIds.count == 0, @"cancelAll must clear runningMacroIds");
+    Require(scheduler.pendingCount == 0, @"cancelAll must invalidate all pending timers");
+    [scheduler advanceByMilliseconds:1000];
+    Require(engine.effectiveState.buttonFlags == 0 &&
+            engine.effectiveState.leftTrigger == 0 &&
+            engine.effectiveState.rightTrigger == 0,
+            @"Nothing must fire after cancelAll");
+
+    puts("PASS: TestSequenceModeRepeatInterruptAndCancelAll");
+}
+
+static void TestRefCountedMergingWithNativeButtons(void) {
+    SLManualMacroTimerScheduler *scheduler = [[SLManualMacroTimerScheduler alloc] init];
+    SLVirtualGamepadMacroEngine *engine = [[SLVirtualGamepadMacroEngine alloc] initWithScheduler:scheduler];
+
+    VirtualGamepadMacroButton *macro1 = [[VirtualGamepadMacroButton alloc] initWithId:@"m1"
+                                                                                label:@"L2+X"
+                                                                                 mode:VirtualGamepadMacroModeChord
+                                                                          chordInputs:@[@"l2", @"x"]
+                                                                       modifierLeadMs:20
+                                                                                steps:nil
+                                                                      repeatWhileHeld:NO
+                                                                    hideSourceButtons:NO
+                                                                                   cx:0.5 cy:0.5 scale:1.0 opacity:nil visible:YES];
+    VirtualGamepadMacroButton *macro2 = [[VirtualGamepadMacroButton alloc] initWithId:@"m2"
+                                                                                label:@"L2+Y"
+                                                                                 mode:VirtualGamepadMacroModeChord
+                                                                          chordInputs:@[@"l2", @"y"]
+                                                                       modifierLeadMs:20
+                                                                                steps:nil
+                                                                      repeatWhileHeld:NO
+                                                                    hideSourceButtons:NO
+                                                                                   cx:0.5 cy:0.5 scale:1.0 opacity:nil visible:YES];
+
+    // Native L2 and native X are held
+    [engine setNativeLeftTrigger:0xFF];
+    [engine setNativeButtonFlags:SLGamepadButtonX];
+    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
+            @"Native L2 + X should be active");
+
+    // Press macro1 (l2 + x) and release it -> native L2 and native X MUST remain held!
+    [engine pressMacro:macro1];
+    [scheduler advanceByMilliseconds:20];
+    Require([engine macroRefCountForToken:@"l2"] == 1 && [engine macroRefCountForToken:@"x"] == 1,
+            @"Macro1 ref counts should be 1");
+    [engine releaseMacroWithId:macro1.macroId];
+    [scheduler advanceByMilliseconds:20];
+    Require([engine macroRefCountForToken:@"l2"] == 0 && [engine macroRefCountForToken:@"x"] == 0,
+            @"Macro1 ref counts must drop to 0");
+    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
+            @"Releasing macro1 must NEVER prematurely clear native L2 or native X");
+
+    // Release native inputs -> now clears to 0
+    [engine setNativeLeftTrigger:0];
+    [engine clearNativeButtonFlags:SLGamepadButtonX];
+    Require(engine.effectiveState.leftTrigger == 0 && engine.effectiveState.buttonFlags == 0,
+            @"Releasing native inputs must clear to 0");
+
+    // Concurrent macros sharing l2
+    [engine pressMacro:macro1];
+    [engine pressMacro:macro2];
+    [scheduler advanceByMilliseconds:20];
+    Require([engine macroRefCountForToken:@"l2"] == 2, @"Shared l2 ref count must be 2");
+    Require(engine.effectiveState.leftTrigger == 255 &&
+            engine.effectiveState.buttonFlags == (SLGamepadButtonX | SLGamepadButtonY),
+            @"Both macros active together");
+
+    [engine releaseMacroWithId:macro1.macroId];
+    [scheduler advanceByMilliseconds:20];
+    Require([engine macroRefCountForToken:@"l2"] == 1, @"Shared l2 ref count must decrement to 1");
+    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonY,
+            @"Shared l2 must remain held while macro2 is still held");
+
+    [engine releaseMacroWithId:macro2.macroId];
+    [scheduler advanceByMilliseconds:20];
+    Require([engine macroRefCountForToken:@"l2"] == 0, @"Shared l2 ref count must reach 0");
+    Require(engine.effectiveState.leftTrigger == 0 && engine.effectiveState.buttonFlags == 0,
+            @"All buttons/triggers must clear once both macros release");
+
+    puts("PASS: TestRefCountedMergingWithNativeButtons");
+}
+
+int main(void) {
+    @autoreleasepool {
+        TestJSONRoundTripAndBackwardCompat();
+        TestTokensDisplayNamesAndHideSources();
+        TestChordModeWithModifierLeadAndQuickTap();
+        TestSequenceModeRepeatInterruptAndCancelAll();
+        TestRefCountedMergingWithNativeButtons();
+        puts("ALL GAMEPAD MACRO CHECKS PASSED");
+    }
+    return 0;
+}
