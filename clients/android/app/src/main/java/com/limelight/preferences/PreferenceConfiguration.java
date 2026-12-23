@@ -747,7 +747,7 @@ public class PreferenceConfiguration {
     }
 
     public static void saveOscOpacity(Context context, int opacityPercent) {
-        int clamped = Math.max(15, Math.min(100, opacityPercent));
+        int clamped = Math.max(5, Math.min(100, opacityPercent));
         SharedPreferences prefs = PreferenceManager.getDefaultSharedPreferences(context);
         prefs.edit().putInt(OSC_OPACITY_PREF_STRING, clamped).apply();
     }

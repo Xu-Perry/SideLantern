@@ -64,9 +64,17 @@ public final class VirtualControllerZoneHelper {
     }
 
     /**
-     * Returns true if (x, y) falls inside any visible element's expanded bounding rect
-     * or inside a proximate button-cluster deadzone hull (e.g. center/notches of the ABXY
-     * diamond or gap between paired triggers/bumpers).
+     * Returns true if {@code elementId} belongs to a custom macro button rather than a canonical
+     * native control cluster.
+     */
+    public static boolean isMacroElementId(int elementId) {
+        return elementId >= VirtualControllerElement.EID_MACRO_BASE;
+    }
+
+    /**
+     * Returns true if (x, y) falls inside any visible element's (including custom macro buttons)
+     * expanded bounding rect or inside a proximate button-cluster deadzone hull (e.g. center/notches
+     * of the ABXY diamond or gap between paired triggers/bumpers).
      */
     public static boolean isPointInControlOrDeadzone(
             float x,
@@ -79,7 +87,7 @@ public final class VirtualControllerZoneHelper {
         float pad = Math.max(0f, paddingPx);
 
         // 1. Check every individual element's expanded bounds (covers D-Pad, analog sticks,
-        //    individual face buttons, triggers, start/back/guide, and config button).
+        //    individual face buttons, triggers, start/back/guide, and custom macro buttons).
         for (int i = 0; i < elements.size(); i++) {
             ElementBounds b = elements.get(i);
             if (b != null && b.isValid() && containsExpanded(b.left, b.top, b.right, b.bottom, pad, x, y)) {

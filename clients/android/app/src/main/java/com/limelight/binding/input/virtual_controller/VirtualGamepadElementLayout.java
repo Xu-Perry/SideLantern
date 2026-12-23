@@ -11,13 +11,13 @@ public final class VirtualGamepadElementLayout {
     public static final float MAX_COORD = 1.0f;
     public static final float MIN_SCALE = 0.6f;
     public static final float MAX_SCALE = 1.8f;
-    public static final float MIN_OPACITY = 0.15f;
+    public static final float MIN_OPACITY = 0.05f;
     public static final float MAX_OPACITY = 1.0f;
 
     public float cx;
     public float cy;
     public float scale;
-    /** Nullable per-element opacity override in [0.15, 1.0]. Null inherits globalOpacity. */
+    /** Nullable per-element opacity override in [0.05, 1.0]. Null inherits globalOpacity. */
     public Float opacity;
     public boolean visible;
 

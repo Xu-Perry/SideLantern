@@ -15,6 +15,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property (nonatomic, readonly) VirtualGamepadLayout *draftLayout;
 @property (nonatomic, readonly) VirtualGamepadOrientation activeOrientation;
 @property (nonatomic, copy, readonly, nullable) NSString *selectedElementKey;
+@property (nonatomic, copy, readonly, nullable) NSString *selectedMacroId;
 @property (nonatomic) BOOL groupABXYDrag;
 @property (nonatomic) BOOL separateControlsSurface;
 @property (nonatomic, getter=isInspectorCollapsed) BOOL inspectorCollapsed;
@@ -27,7 +28,13 @@ NS_ASSUME_NONNULL_BEGIN
        separateControlsSurface:(BOOL)separateControlsSurface;
 
 - (void)selectElementKey:(nullable NSString *)key;
+- (void)selectMacroId:(nullable NSString *)macroId;
+- (void)presentMacroEditorForMacro:(nullable VirtualGamepadMacroButton *)macro;
+- (void)deleteMacroWithId:(NSString *)macroId;
 - (void)applyPreset:(VirtualGamepadPreset)preset;
+- (BOOL)applyCustomPresetWithId:(NSString *)presetId;
+- (BOOL)deleteCustomPresetWithId:(NSString *)presetId;
+- (BOOL)hasUnsavedChanges;
 - (void)resetCurrentProfile;
 - (void)setSelectedElementHidden:(BOOL)hidden;
 - (void)restoreElementKey:(NSString *)key;

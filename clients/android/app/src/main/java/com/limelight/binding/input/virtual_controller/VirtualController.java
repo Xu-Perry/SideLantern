@@ -9,6 +9,7 @@ import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.view.DisplayCutout;
 import android.view.View;
@@ -17,9 +18,15 @@ import android.widget.FrameLayout;
 
 import com.limelight.LimeLog;
 import com.limelight.binding.input.ControllerHandler;
+import com.limelight.preferences.PreferenceConfiguration;
 
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 
 public class VirtualController {
     public static class ControllerInputContext {
@@ -60,6 +67,7 @@ public class VirtualController {
 
     private final List<VirtualControllerElement> elements = new ArrayList<>();
     private final VirtualControllerTouchTracker touchTracker = new VirtualControllerTouchTracker();
+    private final VirtualGamepadMacroEngine macroEngine;
     private boolean visible = false;
 
     private VirtualGamepadLayoutDocument activeLayout;
@@ -71,6 +79,102 @@ public class VirtualController {
         this.frame_layout = layout;
         this.context = context;
         this.handler = new Handler(Looper.getMainLooper());
+        this.macroEngine = new VirtualGamepadMacroEngine(
+                new VirtualGamepadMacroEngine.Scheduler() {
+                    @Override
+                    public VirtualGamepadMacroEngine.Cancellable schedule(long delayMs, final Runnable task) {
+                        handler.postDelayed(task, delayMs);
+                        return new VirtualGamepadMacroEngine.Cancellable() {
+                            @Override
+                            public void cancel() {
+                                handler.removeCallbacks(task);
+                            }
+                        };
+                    }
+
+                    @Override
+                    public long nowMs() {
+                        return SystemClock.uptimeMillis();
+                    }
+                },
+                new VirtualGamepadMacroEngine.OutputListener() {
+                    @Override
+                    public void onOutputChanged(short inputMap, int leftTrigger, int rightTrigger) {
+                        sendControllerInputContext();
+                    }
+                });
+        this.macroEngine.setMacroStateListener(new VirtualGamepadMacroEngine.MacroStateListener() {
+            @Override
+            public void onMacroActiveChanged(String macroId, boolean active) {
+                updateMacroElementRunningState(macroId, active);
+            }
+        });
+        syncMacroEngineSwapPreference();
+    }
+
+    private void syncMacroEngineSwapPreference() {
+        if (context != null) {
+            PreferenceConfiguration config = PreferenceConfiguration.readPreferences(context);
+            macroEngine.setSwapABXY(config.flipFaceButtons);
+        }
+    }
+
+    private void updateMacroElementRunningState(String macroId, boolean active) {
+        if (macroId == null) {
+            return;
+        }
+        for (int i = 0; i < elements.size(); i++) {
+            VirtualControllerElement el = elements.get(i);
+            if (el instanceof MacroButtonElement) {
+                MacroButtonElement macroEl = (MacroButtonElement) el;
+                if (macroId.equals(macroEl.getMacroId())) {
+                    macroEl.setMacroRunning(active);
+                }
+            }
+        }
+    }
+
+    public VirtualGamepadMacroEngine getMacroEngine() {
+        return macroEngine;
+    }
+
+    void onMacroButtonPressed(VirtualGamepadMacroButton macro) {
+        if (macro == null || !isActiveAndVisible()) {
+            return;
+        }
+        macroEngine.onMacroPress(macro);
+    }
+
+    void onMacroButtonReleased(VirtualGamepadMacroButton macro) {
+        if (macro == null) {
+            return;
+        }
+        macroEngine.onMacroRelease(macro.id);
+    }
+
+    void cancelMacro(String macroId) {
+        if (macroId == null) {
+            return;
+        }
+        macroEngine.cancelMacro(macroId);
+    }
+
+    public void cancelAllMacros() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            cancelAllMacrosInternal();
+        } else {
+            handler.post(this::cancelAllMacrosInternal);
+        }
+    }
+
+    private void cancelAllMacrosInternal() {
+        macroEngine.cancelAll();
+        for (int i = 0; i < elements.size(); i++) {
+            VirtualControllerElement el = elements.get(i);
+            if (el instanceof MacroButtonElement) {
+                el.resetInputState();
+            }
+        }
     }
 
     Handler getHandler() {
@@ -80,6 +184,7 @@ public class VirtualController {
     public void hide() {
         visible = false;
         resetActiveTouches();
+        cancelAllMacrosInternal();
         for (VirtualControllerElement element : elements) {
             element.resetInputState();
             element.setVisibility(element.isLayoutVisible() ? View.INVISIBLE : View.GONE);
@@ -112,6 +217,7 @@ public class VirtualController {
 
     public void removeElements() {
         resetActiveTouches();
+        cancelAllMacrosInternal();
         for (VirtualControllerElement element : elements) {
             element.resetInputState();
             frame_layout.removeView(element);
@@ -298,6 +404,7 @@ public class VirtualController {
 
     public void refreshLayout() {
         removeElements();
+        syncMacroEngineSwapPreference();
 
         List<VirtualControllerElement> created = VirtualControllerConfigurationLoader.createAllElements(this, context);
         for (VirtualControllerElement element : created) {
@@ -356,6 +463,7 @@ public class VirtualController {
             activeLayout = VirtualGamepadLayoutStore.load(context);
         }
         resetActiveTouches();
+        cancelAllMacrosInternal();
         for (VirtualControllerElement element : elements) {
             element.resetInputState();
         }
@@ -396,6 +504,39 @@ public class VirtualController {
         }
     }
 
+    /**
+     * Immediately persists the custom preset library from {@code sourceDoc} into the committed
+     * layout store and {@code activeLayout} so newly saved/updated/deleted presets survive even
+     * if the user later cancels the outer layout editor.
+     */
+    public void persistCustomPresets(VirtualGamepadLayoutDocument sourceDoc) {
+        if (sourceDoc == null) {
+            return;
+        }
+        if (activeLayout == null) {
+            activeLayout = VirtualGamepadLayoutStore.load(context);
+        }
+        activeLayout.setCustomPresets(sourceDoc.getCustomPresets());
+        VirtualGamepadLayoutStore.save(context, activeLayout);
+    }
+
+    /**
+     * Saves and immediately applies a full layout document (e.g. from the in-stream sidebar
+     * custom preset quick-switcher).
+     */
+    public void applySavedLayoutDocument(VirtualGamepadLayoutDocument doc) {
+        if (doc == null) {
+            return;
+        }
+        resetActiveTouches();
+        cancelAllMacrosInternal();
+        VirtualGamepadLayoutStore.save(context, doc);
+        this.activeLayout = doc.copy();
+        if (!elements.isEmpty()) {
+            applyLayoutDocumentInternal(activeLayout);
+        }
+    }
+
     private void applyLayoutDocumentInternal(VirtualGamepadLayoutDocument doc) {
         if (doc == null || elements.isEmpty()) {
             return;
@@ -406,6 +547,9 @@ public class VirtualController {
         boolean editing = isEditingLayout();
 
         for (VirtualControllerElement element : elements) {
+            if (element instanceof MacroButtonElement) {
+                continue;
+            }
             String key = element.getElementKey();
             VirtualGamepadLayoutStore.ElementSpec spec = VirtualGamepadLayoutStore.getSpec(key);
             if (spec == null) {
@@ -419,32 +563,134 @@ public class VirtualController {
             VirtualGamepadLayoutStore.PixelRect rect = VirtualGamepadLayoutStore.resolveElementBounds(
                     safeArea, spec, elemLayout);
 
-            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) element.getLayoutParams();
-            if (lp == null) {
-                lp = new FrameLayout.LayoutParams(rect.width, rect.height);
-            } else {
-                lp.width = rect.width;
-                lp.height = rect.height;
-            }
-            lp.leftMargin = rect.left;
-            lp.topMargin = rect.top;
-            lp.rightMargin = 0;
-            lp.bottomMargin = 0;
-            element.setLayoutParams(lp);
+            applyElementBoundsAndStyle(
+                    element,
+                    rect,
+                    elemLayout.scale,
+                    elemLayout.opacity,
+                    elemLayout.visible,
+                    elemLayout.effectiveOpacity(doc.globalOpacity),
+                    editing);
+        }
 
-            element.setLayoutScale(elemLayout.scale);
-            element.setCustomOpacity(elemLayout.opacity);
-            element.setLayoutVisible(elemLayout.visible);
-            element.setEffectiveOpacity(elemLayout.effectiveOpacity(doc.globalOpacity));
-            element.setEditorMode(editing);
+        syncMacroElements(profile, safeArea, doc.globalOpacity, editing);
+    }
 
-            if (!elemLayout.visible) {
-                element.setVisibility(View.GONE);
-            } else if (visible || editing) {
-                element.setVisibility(View.VISIBLE);
-            } else {
-                element.setVisibility(View.INVISIBLE);
+    private void syncMacroElements(
+            VirtualGamepadLayoutProfile profile,
+            VirtualGamepadLayoutStore.SafeArea safeArea,
+            float globalOpacity,
+            boolean editing) {
+        List<VirtualGamepadMacroButton> desiredMacros = profile.getMacros();
+        Set<String> desiredIds = new HashSet<>(desiredMacros.size());
+        for (int i = 0; i < desiredMacros.size(); i++) {
+            desiredIds.add(desiredMacros.get(i).id);
+        }
+
+        Map<String, MacroButtonElement> existingById = new HashMap<>();
+        Iterator<VirtualControllerElement> it = elements.iterator();
+        while (it.hasNext()) {
+            VirtualControllerElement el = it.next();
+            if (el instanceof MacroButtonElement) {
+                MacroButtonElement macroEl = (MacroButtonElement) el;
+                String id = macroEl.getMacroId();
+                if (id == null || !desiredIds.contains(id)) {
+                    macroEngine.cancelMacro(id);
+                    macroEl.resetInputState();
+                    frame_layout.removeView(macroEl);
+                    it.remove();
+                } else {
+                    existingById.put(id, macroEl);
+                }
             }
+        }
+
+        for (int i = 0; i < desiredMacros.size(); i++) {
+            VirtualGamepadMacroButton macro = desiredMacros.get(i);
+            int elementId = VirtualControllerElement.EID_MACRO_BASE + i;
+            MacroButtonElement macroEl = existingById.get(macro.id);
+            VirtualGamepadLayoutStore.PixelRect rect = VirtualGamepadLayoutStore.resolveMacroBounds(safeArea, macro);
+
+            if (macroEl == null) {
+                macroEl = new MacroButtonElement(this, context, macro, elementId);
+                addMacroElementBelowOverlays(macroEl, rect.left, rect.top, rect.width, rect.height);
+            } else {
+                macroEl.setMacro(macro, elementId);
+            }
+
+            if (!macro.visible) {
+                macroEngine.cancelMacro(macro.id);
+                macroEl.resetInputState();
+            }
+
+            applyElementBoundsAndStyle(
+                    macroEl,
+                    rect,
+                    macro.scale,
+                    macro.opacity,
+                    macro.visible,
+                    macro.effectiveOpacity(globalOpacity),
+                    editing);
+            macroEl.setMacroRunning(!editing && macro.visible && macroEngine.isMacroActive(macro.id));
+        }
+    }
+
+    private void addMacroElementBelowOverlays(
+            MacroButtonElement element,
+            int x,
+            int y,
+            int width,
+            int height) {
+        elements.add(element);
+        FrameLayout.LayoutParams layoutParams = new FrameLayout.LayoutParams(width, height);
+        layoutParams.setMargins(x, y, 0, 0);
+
+        int insertIndex = -1;
+        for (int i = 0; i < frame_layout.getChildCount(); i++) {
+            if (frame_layout.getChildAt(i) instanceof VirtualControllerElement) {
+                insertIndex = i + 1;
+            }
+        }
+        if (insertIndex >= 0 && insertIndex <= frame_layout.getChildCount()) {
+            frame_layout.addView(element, insertIndex, layoutParams);
+        } else {
+            frame_layout.addView(element, layoutParams);
+        }
+    }
+
+    private void applyElementBoundsAndStyle(
+            VirtualControllerElement element,
+            VirtualGamepadLayoutStore.PixelRect rect,
+            float scale,
+            Float customOpacity,
+            boolean layoutVisible,
+            float effectiveOpacity,
+            boolean editing) {
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) element.getLayoutParams();
+        if (lp == null) {
+            lp = new FrameLayout.LayoutParams(rect.width, rect.height);
+        } else {
+            lp.width = rect.width;
+            lp.height = rect.height;
+        }
+        lp.leftMargin = rect.left;
+        lp.topMargin = rect.top;
+        lp.rightMargin = 0;
+        lp.bottomMargin = 0;
+        element.setLayoutParams(lp);
+
+        element.setLayoutScale(scale);
+        element.setCustomOpacity(customOpacity);
+        element.setLayoutVisible(layoutVisible);
+        element.setEffectiveOpacity(effectiveOpacity);
+        element.setEditorMode(editing);
+
+        if (!layoutVisible) {
+            element.setVisibility(View.GONE);
+        } else if (visible || editing) {
+            element.setVisibility(View.VISIBLE);
+        } else {
+            element.setVisibility(View.INVISIBLE);
         }
     }
 
@@ -455,7 +701,8 @@ public class VirtualController {
                 || inputContext.leftStickX != 0
                 || inputContext.leftStickY != 0
                 || inputContext.rightStickX != 0
-                || inputContext.rightStickY != 0;
+                || inputContext.rightStickY != 0
+                || macroEngine.hasMacroOutput();
         inputContext.inputMap = 0;
         inputContext.leftTrigger = 0;
         inputContext.rightTrigger = 0;
@@ -463,6 +710,7 @@ public class VirtualController {
         inputContext.leftStickY = 0;
         inputContext.rightStickX = 0;
         inputContext.rightStickY = 0;
+        macroEngine.updateNativeInputStateQuietly((short) 0, 0, 0);
         if (hadInput) {
             sendControllerInputContext();
         }
@@ -477,21 +725,29 @@ public class VirtualController {
     }
 
     private void sendControllerInputContextInternal() {
-        _DBG("INPUT_MAP + " + inputContext.inputMap);
-        _DBG("LEFT_TRIGGER " + inputContext.leftTrigger);
-        _DBG("RIGHT_TRIGGER " + inputContext.rightTrigger);
+        macroEngine.updateNativeInputStateQuietly(
+                inputContext.inputMap,
+                inputContext.leftTrigger & 0xFF,
+                inputContext.rightTrigger & 0xFF);
+        short mergedInputMap = macroEngine.getMergedInputMap();
+        byte mergedLeftTrigger = (byte) macroEngine.getMergedLeftTrigger();
+        byte mergedRightTrigger = (byte) macroEngine.getMergedRightTrigger();
+
+        _DBG("INPUT_MAP + " + mergedInputMap);
+        _DBG("LEFT_TRIGGER " + mergedLeftTrigger);
+        _DBG("RIGHT_TRIGGER " + mergedRightTrigger);
         _DBG("LEFT STICK X: " + inputContext.leftStickX + " Y: " + inputContext.leftStickY);
         _DBG("RIGHT STICK X: " + inputContext.rightStickX + " Y: " + inputContext.rightStickY);
 
         if (controllerHandler != null) {
             controllerHandler.reportOscState(
-                    inputContext.inputMap,
+                    mergedInputMap,
                     inputContext.leftStickX,
                     inputContext.leftStickY,
                     inputContext.rightStickX,
                     inputContext.rightStickY,
-                    inputContext.leftTrigger,
-                    inputContext.rightTrigger
+                    mergedLeftTrigger,
+                    mergedRightTrigger
             );
         }
     }

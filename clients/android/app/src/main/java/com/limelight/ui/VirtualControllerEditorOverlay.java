@@ -1,5 +1,6 @@
 package com.limelight.ui;
 
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
@@ -8,11 +9,15 @@ import android.graphics.DashPathEffect;
 import android.graphics.Paint;
 import android.graphics.RectF;
 import android.graphics.Typeface;
+import android.text.InputFilter;
+import android.text.InputType;
+import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewGroup;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
@@ -26,8 +31,12 @@ import com.limelight.binding.input.virtual_controller.VirtualGamepadElementLayou
 import com.limelight.binding.input.virtual_controller.VirtualGamepadLayoutDocument;
 import com.limelight.binding.input.virtual_controller.VirtualGamepadLayoutProfile;
 import com.limelight.binding.input.virtual_controller.VirtualGamepadLayoutStore;
+import com.limelight.binding.input.virtual_controller.VirtualGamepadMacroButton;
 import com.limelight.preferences.PreferenceConfiguration;
 
+import org.json.JSONException;
+
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -35,21 +44,26 @@ import java.util.Locale;
  * - Suspends stream touch & zoom while open
  * - Renders alignment grid, safe-area frame, and live selection/drag crosshairs
  * - Supports drag-to-reposition (safe-area clamped), tap-to-select, per-element scale (0.6x-1.8x),
- *   global/selected opacity (15%-100%) with inherit reset, hide/restore chips, presets,
- *   auto-switching Landscape/Portrait profile indicator, collapse/expand & top/bottom dock toggles,
- *   Reset, Cancel, and Save.
+ *   global/selected opacity (5%-100%) with auto-focus & inherit reset, hide/restore chips, presets,
+ *   cross-platform .slgamepad export/import, auto-switching Landscape/Portrait profile indicator,
+ *   collapse/expand & top/bottom dock toggles, Reset, Cancel, and Save.
  */
 public class VirtualControllerEditorOverlay extends FrameLayout {
     public interface Callbacks {
         void onClosed(boolean saved);
+
+        default void onRequestExportPreset(String suggestedFilename, String presetJson) {}
+
+        default void onRequestImportPreset() {}
     }
 
     private static final int SCALE_STEPS = 24; // 0.60 .. 1.80 in 0.05 increments
-    private static final int OPACITY_MIN_PERCENT = 15;
+    private static final int OPACITY_MIN_PERCENT = 5;
     private static final int OPACITY_MAX_PERCENT = 100;
 
     private Callbacks callbacks;
     private VirtualController virtualController;
+    private VirtualGamepadLayoutDocument initialDoc;
     private VirtualGamepadLayoutDocument draftDoc;
     private String selectedKey = null;
     private boolean opacityScopeSelected = false;
@@ -72,6 +86,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
     private final Paint centerAxisPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint safeFramePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint elementOutlinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint macroOutlinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint selectedFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint selectedStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint dragGuidePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -90,6 +105,8 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
     private final LinearLayout selectedSection;
     private final TextView selectedNameView;
     private final TextView scaleValueView;
+    private final TextView editMacroBtn;
+    private final TextView deleteMacroBtn;
     private final SeekBar scaleSeekBar;
     private final TextView opacityScopeGlobalChip;
     private final TextView opacityScopeSelectedChip;
@@ -98,6 +115,8 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
     private final SeekBar opacitySeekBar;
     private final LinearLayout hiddenContainer;
     private final LinearLayout hiddenChipsRow;
+    private AlertDialog activeMacroDialog;
+    private AlertDialog activeUtilityDialog;
 
     public VirtualControllerEditorOverlay(Context context) {
         super(context);
@@ -130,6 +149,8 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         profileBadgeView.setTextSize(11);
         profileBadgeView.setTypeface(null, Typeface.BOLD);
         profileBadgeView.setSingleLine(true);
+        profileBadgeView.setEllipsize(TextUtils.TruncateAt.END);
+        profileBadgeView.setMaxWidth(dp(136));
         profileBadgeView.setPadding(dp(7), dp(4), dp(7), dp(4));
         int gold = SideLanternTheme.accentGold(context);
         profileBadgeView.setTextColor(gold);
@@ -167,7 +188,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
                 context.getString(R.string.sl_cancel),
                 SideLanternTheme.textPrimary(context),
                 SideLanternTheme.surface(context));
-        cancelBtn.setOnClickListener(v -> cancelAndClose());
+        cancelBtn.setOnClickListener(v -> requestCancel());
         addWithLeftMargin(headerRow, cancelBtn, dp(4));
 
         int onAccent = SideLanternTheme.isDarkMode(context) ? 0xFF0E1210 : Color.WHITE;
@@ -190,16 +211,43 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         inspectorCard.addView(inspectorBody, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Row 2: Presets (horizontally scrollable)
+        // Row 2: "+ Macro" action button + horizontally scrollable Presets
+        LinearLayout presetsBar = new LinearLayout(context);
+        presetsBar.setOrientation(LinearLayout.HORIZONTAL);
+        presetsBar.setGravity(Gravity.CENTER_VERTICAL);
+
+        int accentColor = SideLanternTheme.accent(context);
+        TextView addMacroBtn = makeCompactButton(
+                context.getString(R.string.sl_osc_macro_add),
+                accentColor,
+                SideLanternTheme.withAlpha(accentColor, 0x26));
+        addMacroBtn.setTypeface(null, Typeface.BOLD);
+        addMacroBtn.setOnClickListener(v -> openCreateMacroDialog());
+        presetsBar.addView(addMacroBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView savePresetBtn = makeCompactButton(
+                context.getString(R.string.sl_osc_preset_save_btn),
+                gold,
+                SideLanternTheme.withAlpha(gold, 0x26));
+        savePresetBtn.setTypeface(null, Typeface.BOLD);
+        savePresetBtn.setOnClickListener(v -> openSaveCustomPresetDialog());
+        addWithLeftMargin(presetsBar, savePresetBtn, dp(4));
+
         HorizontalScrollView presetScroll = new HorizontalScrollView(context);
         presetScroll.setHorizontalScrollBarEnabled(false);
         presetRow = new LinearLayout(context);
         presetRow.setOrientation(LinearLayout.HORIZONTAL);
         presetScroll.addView(presetRow);
+        LinearLayout.LayoutParams presetScrollLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        presetScrollLp.leftMargin = dp(6);
+        presetsBar.addView(presetScroll, presetScrollLp);
+
         LinearLayout.LayoutParams presetLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         presetLp.topMargin = dp(6);
-        inspectorBody.addView(presetScroll, presetLp);
+        inspectorBody.addView(presetsBar, presetLp);
 
         // Row 3a: Hint when no control selected
         tapHintView = new TextView(context);
@@ -217,6 +265,10 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         selectedSection.setOrientation(LinearLayout.VERTICAL);
         selectedSection.setVisibility(GONE);
 
+        HorizontalScrollView selectedHeaderScroll = new HorizontalScrollView(context);
+        selectedHeaderScroll.setHorizontalScrollBarEnabled(false);
+        selectedHeaderScroll.setFillViewport(true);
+
         LinearLayout selectedHeaderRow = new LinearLayout(context);
         selectedHeaderRow.setOrientation(LinearLayout.HORIZONTAL);
         selectedHeaderRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -226,6 +278,8 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         selectedNameView.setTypeface(null, Typeface.BOLD);
         selectedNameView.setTextColor(SideLanternTheme.accent(context));
         selectedNameView.setSingleLine(true);
+        selectedNameView.setEllipsize(TextUtils.TruncateAt.END);
+        selectedNameView.setMaxWidth(dp(96));
         selectedHeaderRow.addView(selectedNameView);
 
         TextView sizeLabel = new TextView(context);
@@ -243,15 +297,33 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         View selSpacer = new View(context);
         selectedHeaderRow.addView(selSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
+        editMacroBtn = makeCompactButton(
+                context.getString(R.string.sl_osc_macro_edit),
+                accentColor,
+                SideLanternTheme.withAlpha(accentColor, 0x24));
+        editMacroBtn.setOnClickListener(v -> openEditSelectedMacroDialog());
+        editMacroBtn.setVisibility(GONE);
+        addWithLeftMargin(selectedHeaderRow, editMacroBtn, dp(4));
+
         int danger = SideLanternTheme.dangerRed(context);
+        deleteMacroBtn = makeCompactButton(
+                context.getString(R.string.sl_osc_macro_delete),
+                danger,
+                SideLanternTheme.withAlpha(danger, 0x24));
+        deleteMacroBtn.setOnClickListener(v -> deleteSelectedMacro());
+        deleteMacroBtn.setVisibility(GONE);
+        addWithLeftMargin(selectedHeaderRow, deleteMacroBtn, dp(4));
+
         TextView hideBtn = makeCompactButton(
                 context.getString(R.string.sl_osc_editor_hide),
                 danger,
                 SideLanternTheme.withAlpha(danger, 0x24));
         hideBtn.setOnClickListener(v -> hideSelectedControl());
-        addWithLeftMargin(selectedHeaderRow, hideBtn, dp(6));
+        addWithLeftMargin(selectedHeaderRow, hideBtn, dp(4));
 
-        selectedSection.addView(selectedHeaderRow, new LinearLayout.LayoutParams(
+        selectedHeaderScroll.addView(selectedHeaderRow, new ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        selectedSection.addView(selectedHeaderScroll, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         scaleSeekBar = new SeekBar(context);
@@ -411,6 +483,10 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         elementOutlinePaint.setStrokeWidth(Math.max(1f, dp(1f)));
         elementOutlinePaint.setStyle(Paint.Style.STROKE);
 
+        macroOutlinePaint.setColor(SideLanternTheme.withAlpha(accent, 0x88));
+        macroOutlinePaint.setStrokeWidth(Math.max(1.5f, dp(1.25f)));
+        macroOutlinePaint.setStyle(Paint.Style.STROKE);
+
         selectedFillPaint.setColor(SideLanternTheme.withAlpha(accent, 0x26));
         selectedFillPaint.setStyle(Paint.Style.FILL);
 
@@ -446,6 +522,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         }
         this.virtualController = controller;
         this.draftDoc = controller.beginLayoutEdit();
+        this.initialDoc = draftDoc.copy();
         this.selectedKey = null;
         this.opacityScopeSelected = false;
         this.dockedBottom = false;
@@ -460,6 +537,42 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         invalidate();
     }
 
+    public boolean hasUnsavedChanges() {
+        return draftDoc != null && initialDoc != null && !draftDoc.hasSameContentAs(initialDoc);
+    }
+
+    public void requestCancel() {
+        if (!isOpen()) {
+            return;
+        }
+        if (!hasUnsavedChanges()) {
+            cancelAndClose();
+            return;
+        }
+        dismissUtilityDialog();
+        AlertDialog dialog = new AlertDialog.Builder(getContext())
+                .setTitle(R.string.sl_osc_editor_unsaved_title)
+                .setMessage(R.string.sl_osc_editor_unsaved_message)
+                .setPositiveButton(R.string.sl_osc_editor_unsaved_save_exit, (d, which) -> saveAndClose())
+                .setNegativeButton(R.string.sl_osc_editor_unsaved_discard, (d, which) -> cancelAndClose())
+                .setNeutralButton(R.string.sl_osc_editor_unsaved_keep, null)
+                .create();
+        activeUtilityDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (activeUtilityDialog == d) {
+                activeUtilityDialog = null;
+            }
+        });
+        dialog.show();
+    }
+
+    private void dismissUtilityDialog() {
+        if (activeUtilityDialog != null) {
+            activeUtilityDialog.dismiss();
+            activeUtilityDialog = null;
+        }
+    }
+
     public void onHostBoundsChanged() {
         if (!isOpen() || virtualController == null || draftDoc == null) {
             return;
@@ -467,12 +580,9 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         resetDragState();
         virtualController.onContainerSizeChanged();
         VirtualGamepadLayoutProfile activeProfile = getActiveProfile();
-        if (selectedKey != null) {
-            VirtualGamepadElementLayout elem = activeProfile.get(selectedKey);
-            if (elem == null || !elem.visible) {
-                selectedKey = null;
-                opacityScopeSelected = false;
-            }
+        if (selectedKey != null && !isKeyVisible(activeProfile, selectedKey)) {
+            selectedKey = null;
+            opacityScopeSelected = false;
         }
         virtualController.applyPreviewLayout(draftDoc);
         updateInspectorPosition();
@@ -501,9 +611,25 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         closeInternal(false);
     }
 
+    @Override
+    protected void onDetachedFromWindow() {
+        if (activeMacroDialog != null) {
+            activeMacroDialog.dismiss();
+            activeMacroDialog = null;
+        }
+        dismissUtilityDialog();
+        super.onDetachedFromWindow();
+    }
+
     private void closeInternal(boolean saved) {
+        if (activeMacroDialog != null) {
+            activeMacroDialog.dismiss();
+            activeMacroDialog = null;
+        }
+        dismissUtilityDialog();
         setVisibility(GONE);
         draftDoc = null;
+        initialDoc = null;
         selectedKey = null;
         resetDragState();
         if (callbacks != null) {
@@ -553,43 +679,52 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
             return;
         }
         boolean portrait = virtualController.isPortraitOrientation();
-        profileBadgeView.setText(portrait
+        String orientationLabel = getContext().getString(portrait
                 ? R.string.sl_osc_editor_profile_portrait
                 : R.string.sl_osc_editor_profile_landscape);
+        VirtualGamepadLayoutDocument.CustomPreset activeCustomPreset = draftDoc.getActiveCustomPreset();
+        profileBadgeView.setText(activeCustomPreset != null
+                ? (orientationLabel + " · " + activeCustomPreset.name)
+                : orientationLabel);
 
         VirtualGamepadLayoutProfile profile = draftDoc.getProfile(portrait);
         rebuildPresetChips(profile.presetId);
         rebuildHiddenChips(profile);
 
-        VirtualGamepadElementLayout selectedElem = selectedKey != null ? profile.get(selectedKey) : null;
-        if (selectedElem == null || !selectedElem.visible) {
+        boolean hasSelection = selectedKey != null && isKeyVisible(profile, selectedKey);
+        if (!hasSelection) {
             selectedKey = null;
             opacityScopeSelected = false;
-            selectedElem = null;
         }
 
-        if (selectedElem != null) {
+        if (hasSelection) {
+            boolean isMacro = VirtualGamepadMacroButton.isMacroEditorKey(selectedKey);
+            float selectedScale = getKeyScale(profile, selectedKey);
             tapHintView.setVisibility(GONE);
             selectedSection.setVisibility(VISIBLE);
-            selectedNameView.setText(VirtualGamepadLayoutStore.displayNameForKey(selectedKey));
+            selectedNameView.setText(getKeyDisplayName(profile, selectedKey));
+            editMacroBtn.setVisibility(isMacro ? VISIBLE : GONE);
+            deleteMacroBtn.setVisibility(isMacro ? VISIBLE : GONE);
             updatingSeekBars = true;
             int scaleProgress = Math.round(
-                    (selectedElem.scale - VirtualGamepadElementLayout.MIN_SCALE) / 0.05f);
+                    (selectedScale - VirtualGamepadElementLayout.MIN_SCALE) / 0.05f);
             scaleSeekBar.setProgress(Math.max(0, Math.min(SCALE_STEPS, scaleProgress)));
-            scaleValueView.setText(String.format(Locale.US, "%.2fx", selectedElem.scale));
+            scaleValueView.setText(String.format(Locale.US, "%.2fx", selectedScale));
             updatingSeekBars = false;
         } else {
             tapHintView.setVisibility(VISIBLE);
             selectedSection.setVisibility(GONE);
+            editMacroBtn.setVisibility(GONE);
+            deleteMacroBtn.setVisibility(GONE);
         }
 
         // Opacity scope & SeekBar
-        boolean useSelectedScope = opacityScopeSelected && selectedElem != null;
+        boolean useSelectedScope = opacityScopeSelected && hasSelection;
         styleMiniChip(opacityScopeGlobalChip, !useSelectedScope, true);
-        styleMiniChip(opacityScopeSelectedChip, useSelectedScope, selectedElem != null);
+        styleMiniChip(opacityScopeSelectedChip, useSelectedScope, hasSelection);
 
         float displayedOpacity = useSelectedScope
-                ? selectedElem.effectiveOpacity(draftDoc.globalOpacity)
+                ? getKeyEffectiveOpacity(profile, selectedKey, draftDoc.globalOpacity)
                 : draftDoc.globalOpacity;
         int opPercent = VirtualGamepadLayoutStore.opacityToPercent(displayedOpacity);
 
@@ -600,7 +735,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         opacityValueView.setText(opPercent + "%");
         updatingSeekBars = false;
 
-        boolean hasOverride = useSelectedScope && selectedElem.opacity != null;
+        boolean hasOverride = useSelectedScope && getKeyOpacityOverride(profile, selectedKey) != null;
         opacityInheritChip.setVisibility(hasOverride ? VISIBLE : GONE);
         if (hasOverride) {
             styleMiniChip(opacityInheritChip, false, true);
@@ -609,25 +744,335 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
 
     private void rebuildPresetChips(String activePreset) {
         presetRow.removeAllViews();
-        String[][] presets = new String[][]{
-                {VirtualGamepadLayoutStore.PRESET_DEFAULT, getContext().getString(R.string.sl_osc_editor_preset_default)},
-                {VirtualGamepadLayoutStore.PRESET_COMPACT, getContext().getString(R.string.sl_osc_editor_preset_compact)},
-                {VirtualGamepadLayoutStore.PRESET_FPS, getContext().getString(R.string.sl_osc_editor_preset_fps)},
-                {VirtualGamepadLayoutStore.PRESET_MINIMAL, getContext().getString(R.string.sl_osc_editor_preset_minimal)}
-        };
-        for (int i = 0; i < presets.length; i++) {
-            final String presetId = presets[i][0];
-            boolean selected = presetId.equals(activePreset);
-            TextView chip = makeMiniChip(presets[i][1]);
+        Context ctx = getContext();
+        int itemCount = 0;
+
+        VirtualGamepadLayoutDocument.CustomPreset activeCustom = draftDoc != null ? draftDoc.getActiveCustomPreset() : null;
+        if (activeCustom != null) {
+            TextView updateChip = makeMiniChip(ctx.getString(R.string.sl_osc_preset_update_chip, activeCustom.name));
+            int gold = SideLanternTheme.accentGold(ctx);
+            updateChip.setTextColor(gold);
+            updateChip.setBackground(SideLanternTheme.roundedRectBordered(
+                    SideLanternTheme.withAlpha(gold, 0x20),
+                    SideLanternTheme.withAlpha(gold, 0x80),
+                    dp(1), dp(8)));
+            updateChip.setOnClickListener(v -> updateActiveCustomPreset());
+            presetRow.addView(updateChip, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            itemCount++;
+        }
+
+        List<VirtualGamepadLayoutDocument.CustomPreset> customPresets = draftDoc != null
+                ? draftDoc.getCustomPresets()
+                : java.util.Collections.emptyList();
+        for (int i = 0; i < customPresets.size(); i++) {
+            final VirtualGamepadLayoutDocument.CustomPreset preset = customPresets.get(i);
+            boolean selected = preset.id.equals(draftDoc.activeCustomPresetId);
+            TextView chip = makeMiniChip(preset.name);
             styleMiniChip(chip, selected, true);
-            chip.setOnClickListener(v -> applyPreset(presetId));
+            chip.setOnClickListener(v -> applyCustomPreset(preset.id));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            if (i > 0) {
+            if (itemCount > 0) {
                 lp.leftMargin = dp(6);
             }
             presetRow.addView(chip, lp);
+            itemCount++;
         }
+
+        if (!customPresets.isEmpty()) {
+            int danger = SideLanternTheme.dangerRed(ctx);
+            TextView manageChip = makeMiniChip(ctx.getString(R.string.sl_osc_preset_manage_chip));
+            manageChip.setTextColor(danger);
+            manageChip.setBackground(SideLanternTheme.roundedRectBordered(
+                    SideLanternTheme.withAlpha(danger, 0x1A),
+                    SideLanternTheme.withAlpha(danger, 0x55),
+                    dp(1), dp(8)));
+            manageChip.setOnClickListener(v -> openDeleteCustomPresetDialog());
+            LinearLayout.LayoutParams manageLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            manageLp.leftMargin = dp(6);
+            presetRow.addView(manageChip, manageLp);
+            itemCount++;
+        }
+
+        // Cross-platform .slgamepad Export / Import chips
+        int accent = SideLanternTheme.accent(ctx);
+        TextView exportChip = makeMiniChip(ctx.getString(R.string.sl_osc_preset_export_btn));
+        exportChip.setTextColor(SideLanternTheme.textPrimary(ctx));
+        exportChip.setBackground(SideLanternTheme.roundedRectBordered(
+                SideLanternTheme.surface(ctx),
+                SideLanternTheme.divider(ctx),
+                dp(1), dp(8)));
+        exportChip.setOnClickListener(v -> requestExportCurrentPreset());
+        LinearLayout.LayoutParams exportLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        if (itemCount > 0) {
+            exportLp.leftMargin = dp(6);
+        }
+        presetRow.addView(exportChip, exportLp);
+        itemCount++;
+
+        TextView importChip = makeMiniChip(ctx.getString(R.string.sl_osc_preset_import_btn));
+        importChip.setTextColor(accent);
+        importChip.setBackground(SideLanternTheme.roundedRectBordered(
+                SideLanternTheme.withAlpha(accent, 0x1A),
+                SideLanternTheme.withAlpha(accent, 0x66),
+                dp(1), dp(8)));
+        importChip.setOnClickListener(v -> {
+            if (callbacks != null) {
+                callbacks.onRequestImportPreset();
+            }
+        });
+        LinearLayout.LayoutParams importLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        importLp.leftMargin = dp(6);
+        presetRow.addView(importChip, importLp);
+        itemCount++;
+
+        View sep = new View(ctx);
+        sep.setBackgroundColor(SideLanternTheme.divider(ctx));
+        LinearLayout.LayoutParams sepLp = new LinearLayout.LayoutParams(dp(1), dp(18));
+        sepLp.leftMargin = dp(6);
+        sepLp.gravity = Gravity.CENTER_VERTICAL;
+        presetRow.addView(sep, sepLp);
+
+        boolean hasActiveCustom = draftDoc != null && draftDoc.activeCustomPresetId != null;
+        String[][] presets = new String[][]{
+                {VirtualGamepadLayoutStore.PRESET_DEFAULT, ctx.getString(R.string.sl_osc_editor_preset_default)},
+                {VirtualGamepadLayoutStore.PRESET_COMPACT, ctx.getString(R.string.sl_osc_editor_preset_compact)},
+                {VirtualGamepadLayoutStore.PRESET_FPS, ctx.getString(R.string.sl_osc_editor_preset_fps)},
+                {VirtualGamepadLayoutStore.PRESET_MINIMAL, ctx.getString(R.string.sl_osc_editor_preset_minimal)}
+        };
+        for (int i = 0; i < presets.length; i++) {
+            final String presetId = presets[i][0];
+            boolean selected = !hasActiveCustom && presetId.equals(activePreset);
+            TextView chip = makeMiniChip(presets[i][1]);
+            styleMiniChip(chip, selected, true);
+            chip.setOnClickListener(v -> applyPreset(presetId, true));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            if (itemCount > 0 || i > 0) {
+                lp.leftMargin = dp(6);
+            }
+            presetRow.addView(chip, lp);
+            itemCount++;
+        }
+    }
+
+    private void syncPersistedCustomPresets() {
+        if (virtualController == null || draftDoc == null) {
+            return;
+        }
+        virtualController.persistCustomPresets(draftDoc);
+        if (initialDoc != null) {
+            initialDoc.setCustomPresets(draftDoc.getCustomPresets());
+        }
+    }
+
+    public void refreshPreviewAfterForegroundReturn() {
+        if (!isOpen() || virtualController == null || draftDoc == null) {
+            return;
+        }
+        virtualController.show();
+        virtualController.applyPreviewLayout(draftDoc);
+        bringToFront();
+        refreshInspectorUi();
+        invalidate();
+    }
+
+    private void requestExportCurrentPreset() {
+        if (draftDoc == null || callbacks == null) {
+            return;
+        }
+        VirtualGamepadLayoutDocument.CustomPreset active = draftDoc.getActiveCustomPreset();
+        String presetName = active != null ? active.name : "SideLantern";
+        try {
+            String json = VirtualGamepadLayoutDocument.exportPresetToJson(
+                    presetName, draftDoc.landscape, draftDoc.portrait);
+            String filename = VirtualGamepadLayoutDocument.sanitizePresetFilename(presetName);
+            callbacks.onRequestExportPreset(filename, json);
+        } catch (JSONException e) {
+            Toast.makeText(getContext(), R.string.sl_osc_preset_export_failed, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    public void importPresetJson(String jsonString) {
+        if (!isOpen() || draftDoc == null || virtualController == null) {
+            return;
+        }
+        Context ctx = getContext();
+        final VirtualGamepadLayoutDocument.CustomPreset imported;
+        try {
+            imported = VirtualGamepadLayoutDocument.importPresetFromJson(jsonString);
+        } catch (VirtualGamepadLayoutDocument.PresetImportException e) {
+            int msgRes;
+            switch (e.errorCode) {
+                case FILE_TOO_LARGE:
+                    msgRes = R.string.sl_osc_preset_import_error_too_large;
+                    break;
+                case INVALID_FORMAT:
+                    msgRes = R.string.sl_osc_preset_import_error_invalid_format;
+                    break;
+                case UNSUPPORTED_VERSION:
+                    msgRes = R.string.sl_osc_preset_import_error_unsupported_version;
+                    break;
+                case MISSING_PROFILES:
+                    msgRes = R.string.sl_osc_preset_import_error_missing_profiles;
+                    break;
+                case INVALID_JSON:
+                default:
+                    msgRes = R.string.sl_osc_preset_import_error_invalid_json;
+                    break;
+            }
+            Toast.makeText(ctx, msgRes, Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        VirtualGamepadLayoutDocument.ImportResult result = draftDoc.importCustomPreset(imported);
+        if (result == null) {
+            return;
+        }
+        selectedKey = null;
+        opacityScopeSelected = false;
+        if (result.savedToList) {
+            syncPersistedCustomPresets();
+        }
+        virtualController.show();
+        virtualController.applyPreviewLayout(draftDoc);
+        bringToFront();
+        refreshInspectorUi();
+        invalidate();
+
+        String toastMsg = result.savedToList
+                ? ctx.getString(R.string.sl_osc_preset_import_success, result.preset.name)
+                : ctx.getString(R.string.sl_osc_preset_import_cap_reached, result.preset.name);
+        Toast.makeText(ctx, toastMsg, Toast.LENGTH_LONG).show();
+    }
+
+    private void openSaveCustomPresetDialog() {
+        if (draftDoc == null || virtualController == null) {
+            return;
+        }
+        dismissUtilityDialog();
+        Context ctx = getContext();
+        EditText input = new EditText(ctx);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT);
+        input.setHint(R.string.sl_osc_preset_save_hint);
+        input.setFilters(new InputFilter[]{
+                new InputFilter.LengthFilter(VirtualGamepadLayoutDocument.MAX_CUSTOM_PRESET_NAME_LENGTH)
+        });
+        FrameLayout container = new FrameLayout(ctx);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        int padH = dp(20);
+        int padV = dp(8);
+        lp.setMargins(padH, padV, padH, padV);
+        container.addView(input, lp);
+
+        AlertDialog dialog = new AlertDialog.Builder(ctx)
+                .setTitle(R.string.sl_osc_preset_save_title)
+                .setView(container)
+                .setPositiveButton(R.string.sl_osc_editor_save, (d, which) -> {
+                    if (draftDoc == null || virtualController == null) {
+                        return;
+                    }
+                    String rawName = input.getText() != null ? input.getText().toString() : "";
+                    String sanitized = VirtualGamepadLayoutDocument.sanitizeCustomPresetName(rawName, false);
+                    if (sanitized == null) {
+                        Toast.makeText(ctx, R.string.sl_osc_preset_error_empty, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    VirtualGamepadLayoutDocument.CustomPreset saved = draftDoc.saveCurrentAsCustomPreset(sanitized);
+                    if (saved == null) {
+                        Toast.makeText(ctx, R.string.sl_osc_preset_error_limit, Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    syncPersistedCustomPresets();
+                    refreshInspectorUi();
+                    Toast.makeText(ctx, ctx.getString(R.string.sl_osc_preset_saved_toast, saved.name), Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton(R.string.sl_cancel, null)
+                .create();
+        activeUtilityDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (activeUtilityDialog == d) {
+                activeUtilityDialog = null;
+            }
+        });
+        dialog.show();
+    }
+
+    private void updateActiveCustomPreset() {
+        if (draftDoc == null || virtualController == null) {
+            return;
+        }
+        VirtualGamepadLayoutDocument.CustomPreset active = draftDoc.getActiveCustomPreset();
+        if (active == null) {
+            return;
+        }
+        if (draftDoc.updateActiveCustomPreset()) {
+            syncPersistedCustomPresets();
+            refreshInspectorUi();
+            Toast.makeText(getContext(),
+                    getContext().getString(R.string.sl_osc_preset_updated_toast, active.name),
+                    Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void applyCustomPreset(String presetId) {
+        if (draftDoc == null || virtualController == null) {
+            return;
+        }
+        if (!draftDoc.applyCustomPreset(presetId)) {
+            return;
+        }
+        selectedKey = null;
+        opacityScopeSelected = false;
+        virtualController.applyPreviewLayout(draftDoc);
+        bringToFront();
+        refreshInspectorUi();
+        invalidate();
+    }
+
+    private void openDeleteCustomPresetDialog() {
+        if (draftDoc == null || virtualController == null) {
+            return;
+        }
+        List<VirtualGamepadLayoutDocument.CustomPreset> presets = draftDoc.getCustomPresets();
+        if (presets.isEmpty()) {
+            return;
+        }
+        final String[] names = new String[presets.size()];
+        final String[] ids = new String[presets.size()];
+        for (int i = 0; i < presets.size(); i++) {
+            names[i] = presets.get(i).name;
+            ids[i] = presets.get(i).id;
+        }
+        dismissUtilityDialog();
+        Context ctx = getContext();
+        AlertDialog dialog = new AlertDialog.Builder(ctx)
+                .setTitle(R.string.sl_osc_preset_delete_title)
+                .setItems(names, (d, which) -> {
+                    if (draftDoc == null || virtualController == null || which < 0 || which >= ids.length) {
+                        return;
+                    }
+                    if (draftDoc.deleteCustomPreset(ids[which])) {
+                        syncPersistedCustomPresets();
+                        refreshInspectorUi();
+                        Toast.makeText(ctx, ctx.getString(R.string.sl_osc_preset_deleted_toast, names[which]), Toast.LENGTH_SHORT).show();
+                    }
+                })
+                .setNegativeButton(R.string.sl_cancel, null)
+                .create();
+        activeUtilityDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (activeUtilityDialog == d) {
+                activeUtilityDialog = null;
+            }
+        });
+        dialog.show();
     }
 
     private void rebuildHiddenChips(VirtualGamepadLayoutProfile profile) {
@@ -649,21 +1094,44 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
                 hiddenCount++;
             }
         }
+        List<VirtualGamepadMacroButton> macros = profile.getMacros();
+        for (int i = 0; i < macros.size(); i++) {
+            VirtualGamepadMacroButton macro = macros.get(i);
+            if (macro != null && !macro.visible) {
+                TextView chip = makeMiniChip("+ " + macro.label);
+                styleMiniChip(chip, false, true);
+                final String key = VirtualGamepadMacroButton.editorKeyForId(macro.id);
+                chip.setOnClickListener(v -> restoreHiddenControl(key));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (hiddenCount > 0) {
+                    lp.leftMargin = dp(6);
+                }
+                hiddenChipsRow.addView(chip, lp);
+                hiddenCount++;
+            }
+        }
         hiddenContainer.setVisibility(hiddenCount > 0 ? VISIBLE : GONE);
     }
 
-    private void applyPreset(String presetId) {
+    private void applyPreset(String presetId, boolean preserveMacros) {
         if (draftDoc == null || virtualController == null) {
             return;
         }
         boolean portrait = virtualController.isPortraitOrientation();
+        VirtualGamepadLayoutProfile oldProfile = draftDoc.getProfile(portrait);
         PreferenceConfiguration config = PreferenceConfiguration.readPreferences(getContext());
         VirtualGamepadLayoutProfile newProfile = VirtualGamepadLayoutStore.createPresetProfile(
                 presetId, portrait, config.showGuideButton);
+        if (preserveMacros && oldProfile != null && !oldProfile.getMacros().isEmpty()) {
+            newProfile.setMacros(oldProfile.getMacros());
+        }
         draftDoc.setProfile(portrait, newProfile);
+        draftDoc.activeCustomPresetId = null;
         selectedKey = null;
         opacityScopeSelected = false;
         virtualController.applyPreviewLayout(draftDoc);
+        bringToFront();
         refreshInspectorUi();
         invalidate();
     }
@@ -676,7 +1144,127 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         String defaultPreset = config.onlyL3R3
                 ? VirtualGamepadLayoutStore.PRESET_MINIMAL
                 : VirtualGamepadLayoutStore.PRESET_DEFAULT;
-        applyPreset(defaultPreset);
+        applyPreset(defaultPreset, false);
+    }
+
+    private void openCreateMacroDialog() {
+        if (draftDoc == null || virtualController == null) {
+            return;
+        }
+        final boolean targetPortrait = virtualController.isPortraitOrientation();
+        final VirtualGamepadLayoutProfile profile = draftDoc.getProfile(targetPortrait);
+        if (profile.getMacros().size() >= VirtualGamepadMacroButton.MAX_MACROS) {
+            Toast.makeText(getContext(), R.string.sl_osc_macro_error_max_macros, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        int idx = profile.getMacros().size();
+        float defaultCx = Math.min(0.85f, Math.max(0.15f, 0.36f + (idx % 4) * 0.10f));
+        float defaultCy = targetPortrait
+                ? Math.min(0.88f, 0.62f + (idx / 4) * 0.10f)
+                : Math.min(0.80f, 0.36f + (idx / 4) * 0.14f);
+
+        if (activeMacroDialog != null) {
+            activeMacroDialog.dismiss();
+            activeMacroDialog = null;
+        }
+        final AlertDialog dialog = MacroButtonEditorDialog.show(
+                getContext(),
+                null,
+                defaultCx,
+                defaultCy,
+                savedMacro -> {
+                    if (draftDoc == null || virtualController == null) {
+                        return;
+                    }
+                    VirtualGamepadLayoutProfile targetProfile = draftDoc.getProfile(targetPortrait);
+                    if (!targetProfile.addMacro(savedMacro)) {
+                        Toast.makeText(getContext(), R.string.sl_osc_macro_error_max_macros, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (savedMacro.hideSourceButtons) {
+                        VirtualGamepadLayoutStore.hideSourceElementsForMacro(targetProfile, savedMacro);
+                    }
+                    targetProfile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
+                    if (targetPortrait == virtualController.isPortraitOrientation()) {
+                        selectedKey = VirtualGamepadMacroButton.editorKeyForId(savedMacro.id);
+                        opacityScopeSelected = true;
+                    }
+                    virtualController.applyPreviewLayout(draftDoc);
+                    bringToFront();
+                    refreshInspectorUi();
+                    invalidate();
+                });
+        activeMacroDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (activeMacroDialog == d) {
+                activeMacroDialog = null;
+            }
+        });
+    }
+
+    private void openEditSelectedMacroDialog() {
+        if (draftDoc == null || virtualController == null
+                || !VirtualGamepadMacroButton.isMacroEditorKey(selectedKey)) {
+            return;
+        }
+        final boolean targetPortrait = virtualController.isPortraitOrientation();
+        final VirtualGamepadLayoutProfile profile = draftDoc.getProfile(targetPortrait);
+        String macroId = VirtualGamepadMacroButton.macroIdFromEditorKey(selectedKey);
+        VirtualGamepadMacroButton existing = profile.getMacroById(macroId);
+        if (existing == null) {
+            return;
+        }
+        if (activeMacroDialog != null) {
+            activeMacroDialog.dismiss();
+            activeMacroDialog = null;
+        }
+        final AlertDialog dialog = MacroButtonEditorDialog.show(
+                getContext(),
+                existing,
+                existing.cx,
+                existing.cy,
+                savedMacro -> {
+                    if (draftDoc == null || virtualController == null) {
+                        return;
+                    }
+                    VirtualGamepadLayoutProfile targetProfile = draftDoc.getProfile(targetPortrait);
+                    targetProfile.updateMacro(savedMacro);
+                    if (savedMacro.hideSourceButtons) {
+                        VirtualGamepadLayoutStore.hideSourceElementsForMacro(targetProfile, savedMacro);
+                    }
+                    targetProfile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
+                    if (targetPortrait == virtualController.isPortraitOrientation()) {
+                        selectedKey = VirtualGamepadMacroButton.editorKeyForId(savedMacro.id);
+                        opacityScopeSelected = true;
+                    }
+                    virtualController.applyPreviewLayout(draftDoc);
+                    bringToFront();
+                    refreshInspectorUi();
+                    invalidate();
+                });
+        activeMacroDialog = dialog;
+        dialog.setOnDismissListener(d -> {
+            if (activeMacroDialog == d) {
+                activeMacroDialog = null;
+            }
+        });
+    }
+
+    private void deleteSelectedMacro() {
+        if (draftDoc == null || virtualController == null
+                || !VirtualGamepadMacroButton.isMacroEditorKey(selectedKey)) {
+            return;
+        }
+        VirtualGamepadLayoutProfile profile = getActiveProfile();
+        String macroId = VirtualGamepadMacroButton.macroIdFromEditorKey(selectedKey);
+        if (profile.removeMacro(macroId)) {
+            profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
+        }
+        selectedKey = null;
+        opacityScopeSelected = false;
+        virtualController.applyPreviewLayout(draftDoc);
+        refreshInspectorUi();
+        invalidate();
     }
 
     private void applySelectedScale(float scale) {
@@ -684,13 +1272,23 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
             return;
         }
         VirtualGamepadLayoutProfile profile = getActiveProfile();
-        VirtualGamepadElementLayout elem = profile.get(selectedKey);
-        if (elem == null) {
-            return;
+        float clamped = VirtualGamepadElementLayout.clampScale(scale);
+        if (VirtualGamepadMacroButton.isMacroEditorKey(selectedKey)) {
+            VirtualGamepadMacroButton macro = profile.getMacroById(
+                    VirtualGamepadMacroButton.macroIdFromEditorKey(selectedKey));
+            if (macro == null) {
+                return;
+            }
+            macro.scale = clamped;
+        } else {
+            VirtualGamepadElementLayout elem = profile.get(selectedKey);
+            if (elem == null) {
+                return;
+            }
+            elem.scale = clamped;
         }
-        elem.scale = VirtualGamepadElementLayout.clampScale(scale);
         profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
-        scaleValueView.setText(String.format(Locale.US, "%.2fx", elem.scale));
+        scaleValueView.setText(String.format(Locale.US, "%.2fx", clamped));
         virtualController.applyPreviewLayout(draftDoc);
         rebuildPresetChips(profile.presetId);
         invalidate();
@@ -706,9 +1304,22 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
 
         VirtualGamepadLayoutProfile profile = getActiveProfile();
         if (opacityScopeSelected && selectedKey != null) {
-            VirtualGamepadElementLayout elem = profile.get(selectedKey);
-            if (elem != null) {
-                elem.opacity = clamped;
+            boolean updated = false;
+            if (VirtualGamepadMacroButton.isMacroEditorKey(selectedKey)) {
+                VirtualGamepadMacroButton macro = profile.getMacroById(
+                        VirtualGamepadMacroButton.macroIdFromEditorKey(selectedKey));
+                if (macro != null) {
+                    macro.opacity = clamped;
+                    updated = true;
+                }
+            } else {
+                VirtualGamepadElementLayout elem = profile.get(selectedKey);
+                if (elem != null) {
+                    elem.opacity = clamped;
+                    updated = true;
+                }
+            }
+            if (updated) {
                 if (!VirtualGamepadLayoutStore.PRESET_CUSTOM.equals(profile.presetId)) {
                     profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
                     rebuildPresetChips(profile.presetId);
@@ -728,9 +1339,22 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
             return;
         }
         VirtualGamepadLayoutProfile profile = getActiveProfile();
-        VirtualGamepadElementLayout elem = profile.get(selectedKey);
-        if (elem != null) {
-            elem.opacity = null;
+        boolean cleared = false;
+        if (VirtualGamepadMacroButton.isMacroEditorKey(selectedKey)) {
+            VirtualGamepadMacroButton macro = profile.getMacroById(
+                    VirtualGamepadMacroButton.macroIdFromEditorKey(selectedKey));
+            if (macro != null) {
+                macro.opacity = null;
+                cleared = true;
+            }
+        } else {
+            VirtualGamepadElementLayout elem = profile.get(selectedKey);
+            if (elem != null) {
+                elem.opacity = null;
+                cleared = true;
+            }
+        }
+        if (cleared) {
             profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
             virtualController.applyPreviewLayout(draftDoc);
             refreshInspectorUi();
@@ -743,10 +1367,19 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
             return;
         }
         VirtualGamepadLayoutProfile profile = getActiveProfile();
-        VirtualGamepadElementLayout elem = profile.get(selectedKey);
-        if (elem != null) {
-            elem.visible = false;
-            profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
+        if (VirtualGamepadMacroButton.isMacroEditorKey(selectedKey)) {
+            VirtualGamepadMacroButton macro = profile.getMacroById(
+                    VirtualGamepadMacroButton.macroIdFromEditorKey(selectedKey));
+            if (macro != null) {
+                macro.visible = false;
+                profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
+            }
+        } else {
+            VirtualGamepadElementLayout elem = profile.get(selectedKey);
+            if (elem != null) {
+                elem.visible = false;
+                profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
+            }
         }
         selectedKey = null;
         opacityScopeSelected = false;
@@ -760,16 +1393,102 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
             return;
         }
         VirtualGamepadLayoutProfile profile = getActiveProfile();
-        VirtualGamepadElementLayout elem = profile.get(key);
-        if (elem == null) {
-            return;
+        if (VirtualGamepadMacroButton.isMacroEditorKey(key)) {
+            VirtualGamepadMacroButton macro = profile.getMacroById(
+                    VirtualGamepadMacroButton.macroIdFromEditorKey(key));
+            if (macro == null) {
+                return;
+            }
+            macro.visible = true;
+        } else {
+            VirtualGamepadElementLayout elem = profile.get(key);
+            if (elem == null) {
+                return;
+            }
+            elem.visible = true;
         }
-        elem.visible = true;
         profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
         selectedKey = key;
+        opacityScopeSelected = true;
         virtualController.applyPreviewLayout(draftDoc);
+        bringToFront();
         refreshInspectorUi();
         invalidate();
+    }
+
+    private boolean isKeyVisible(VirtualGamepadLayoutProfile profile, String key) {
+        if (profile == null || key == null) {
+            return false;
+        }
+        if (VirtualGamepadMacroButton.isMacroEditorKey(key)) {
+            VirtualGamepadMacroButton m = profile.getMacroById(
+                    VirtualGamepadMacroButton.macroIdFromEditorKey(key));
+            return m != null && m.visible;
+        }
+        VirtualGamepadElementLayout elem = profile.get(key);
+        return elem != null && elem.visible;
+    }
+
+    private float getKeyScale(VirtualGamepadLayoutProfile profile, String key) {
+        if (VirtualGamepadMacroButton.isMacroEditorKey(key)) {
+            VirtualGamepadMacroButton m = profile.getMacroById(
+                    VirtualGamepadMacroButton.macroIdFromEditorKey(key));
+            return m != null ? m.scale : 1.0f;
+        }
+        VirtualGamepadElementLayout elem = profile.get(key);
+        return elem != null ? elem.scale : 1.0f;
+    }
+
+    private Float getKeyOpacityOverride(VirtualGamepadLayoutProfile profile, String key) {
+        if (VirtualGamepadMacroButton.isMacroEditorKey(key)) {
+            VirtualGamepadMacroButton m = profile.getMacroById(
+                    VirtualGamepadMacroButton.macroIdFromEditorKey(key));
+            return m != null ? m.opacity : null;
+        }
+        VirtualGamepadElementLayout elem = profile.get(key);
+        return elem != null ? elem.opacity : null;
+    }
+
+    private float getKeyEffectiveOpacity(VirtualGamepadLayoutProfile profile, String key, float globalOpacity) {
+        if (VirtualGamepadMacroButton.isMacroEditorKey(key)) {
+            VirtualGamepadMacroButton m = profile.getMacroById(
+                    VirtualGamepadMacroButton.macroIdFromEditorKey(key));
+            return m != null ? m.effectiveOpacity(globalOpacity) : globalOpacity;
+        }
+        VirtualGamepadElementLayout elem = profile.get(key);
+        return elem != null ? elem.effectiveOpacity(globalOpacity) : globalOpacity;
+    }
+
+    private String getKeyDisplayName(VirtualGamepadLayoutProfile profile, String key) {
+        if (VirtualGamepadMacroButton.isMacroEditorKey(key)) {
+            VirtualGamepadMacroButton m = profile.getMacroById(
+                    VirtualGamepadMacroButton.macroIdFromEditorKey(key));
+            return m != null ? m.label : "";
+        }
+        return VirtualGamepadLayoutStore.displayNameForKey(key);
+    }
+
+    private VirtualGamepadLayoutStore.PixelRect resolveKeyBounds(
+            VirtualGamepadLayoutStore.SafeArea safe,
+            VirtualGamepadLayoutProfile profile,
+            String key) {
+        if (key == null) {
+            return null;
+        }
+        if (VirtualGamepadMacroButton.isMacroEditorKey(key)) {
+            VirtualGamepadMacroButton m = profile.getMacroById(
+                    VirtualGamepadMacroButton.macroIdFromEditorKey(key));
+            if (m != null && m.visible) {
+                return VirtualGamepadLayoutStore.resolveMacroBounds(safe, m);
+            }
+            return null;
+        }
+        VirtualGamepadLayoutStore.ElementSpec spec = VirtualGamepadLayoutStore.getSpec(key);
+        VirtualGamepadElementLayout elem = profile.get(key);
+        if (spec != null && elem != null && elem.visible) {
+            return VirtualGamepadLayoutStore.resolveElementBounds(safe, spec, elem);
+        }
+        return null;
     }
 
     @Override
@@ -808,9 +1527,9 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         scratchRect.set(safe.left, safe.top, safe.right, safe.bottom);
         canvas.drawRoundRect(scratchRect, dp(8), dp(8), safeFramePaint);
 
-        // 3. Outlines for visible elements and highlight for selected element
+        // 3. Outlines for visible native elements and custom macro buttons
         VirtualGamepadLayoutStore.PixelRect selectedRect = null;
-        VirtualGamepadElementLayout selectedElem = null;
+        float selectedScale = 1.0f;
         for (VirtualGamepadLayoutStore.ElementSpec spec : VirtualGamepadLayoutStore.getAllSpecs()) {
             VirtualGamepadElementLayout elem = profile.get(spec.key);
             if (elem == null || !elem.visible) {
@@ -820,26 +1539,47 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
                     safe, spec, elem);
             if (spec.key.equals(selectedKey)) {
                 selectedRect = r;
-                selectedElem = elem;
+                selectedScale = elem.scale;
             } else {
                 scratchRect.set(r.left, r.top, r.right(), r.bottom());
                 canvas.drawRoundRect(scratchRect, dp(6), dp(6), elementOutlinePaint);
             }
         }
 
-        if (selectedRect != null && selectedElem != null) {
+        List<VirtualGamepadMacroButton> macros = profile.getMacros();
+        for (int i = 0; i < macros.size(); i++) {
+            VirtualGamepadMacroButton macro = macros.get(i);
+            if (macro == null || !macro.visible) {
+                continue;
+            }
+            String macroKey = VirtualGamepadMacroButton.editorKeyForId(macro.id);
+            VirtualGamepadLayoutStore.PixelRect r = VirtualGamepadLayoutStore.resolveMacroBounds(safe, macro);
+            if (macroKey.equals(selectedKey)) {
+                selectedRect = r;
+                selectedScale = macro.scale;
+            } else {
+                scratchRect.set(r.left, r.top, r.right(), r.bottom());
+                float corner = Math.min(r.width, r.height) * 0.45f;
+                canvas.drawRoundRect(scratchRect, corner, corner, macroOutlinePaint);
+            }
+        }
+
+        if (selectedRect != null && selectedKey != null) {
             if (dragging) {
                 canvas.drawLine(safe.left, selectedRect.centerY(), safe.right, selectedRect.centerY(), dragGuidePaint);
                 canvas.drawLine(selectedRect.centerX(), safe.top, selectedRect.centerX(), safe.bottom, dragGuidePaint);
             }
 
             scratchRect.set(selectedRect.left, selectedRect.top, selectedRect.right(), selectedRect.bottom());
-            canvas.drawRoundRect(scratchRect, dp(8), dp(8), selectedFillPaint);
-            canvas.drawRoundRect(scratchRect, dp(8), dp(8), selectedStrokePaint);
+            float selCorner = VirtualGamepadMacroButton.isMacroEditorKey(selectedKey)
+                    ? Math.min(selectedRect.width, selectedRect.height) * 0.45f
+                    : dp(8);
+            canvas.drawRoundRect(scratchRect, selCorner, selCorner, selectedFillPaint);
+            canvas.drawRoundRect(scratchRect, selCorner, selCorner, selectedStrokePaint);
 
             // Label pill above (or below if near top)
             String label = String.format(Locale.US, "%s · %.2fx",
-                    VirtualGamepadLayoutStore.displayNameForKey(selectedKey), selectedElem.scale);
+                    getKeyDisplayName(profile, selectedKey), selectedScale);
             float textW = badgeTextPaint.measureText(label);
             float pillW = textW + dp(14);
             float pillH = dp(20);
@@ -875,17 +1615,18 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
                 String hitKey = findHitElementKey(downX, downY, safe, profile);
                 dragKey = hitKey;
                 if (hitKey != null) {
-                    VirtualGamepadLayoutStore.ElementSpec spec = VirtualGamepadLayoutStore.getSpec(hitKey);
-                    VirtualGamepadElementLayout elem = profile.get(hitKey);
-                    if (spec != null && elem != null) {
-                        VirtualGamepadLayoutStore.PixelRect r = VirtualGamepadLayoutStore.resolveElementBounds(
-                                safe, spec, elem);
+                    VirtualGamepadLayoutStore.PixelRect r = resolveKeyBounds(safe, profile, hitKey);
+                    if (r != null) {
                         dragOffsetX = r.centerX() - downX;
                         dragOffsetY = r.centerY() - downY;
                     }
                     if (!hitKey.equals(selectedKey)) {
                         selectedKey = hitKey;
+                        opacityScopeSelected = true;
                         virtualController.applyPreviewLayout(draftDoc);
+                        refreshInspectorUi();
+                    } else if (!opacityScopeSelected) {
+                        opacityScopeSelected = true;
                         refreshInspectorUi();
                     }
                     invalidate();
@@ -914,13 +1655,29 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
 
                 VirtualGamepadLayoutStore.SafeArea safe = virtualController.computeSafeArea();
                 VirtualGamepadLayoutProfile profile = draftDoc.getProfile(safe.isPortrait());
-                VirtualGamepadLayoutStore.ElementSpec spec = VirtualGamepadLayoutStore.getSpec(dragKey);
-                VirtualGamepadElementLayout elem = profile.get(dragKey);
-                if (spec != null && elem != null) {
-                    float[] norm = VirtualGamepadLayoutStore.pixelCenterToNormalized(
-                            safe, spec, elem.scale, x + dragOffsetX, y + dragOffsetY);
-                    elem.cx = norm[0];
-                    elem.cy = norm[1];
+                boolean moved = false;
+                if (VirtualGamepadMacroButton.isMacroEditorKey(dragKey)) {
+                    VirtualGamepadMacroButton macro = profile.getMacroById(
+                            VirtualGamepadMacroButton.macroIdFromEditorKey(dragKey));
+                    if (macro != null) {
+                        float[] norm = VirtualGamepadLayoutStore.pixelCenterToNormalizedForMacro(
+                                safe, macro.scale, x + dragOffsetX, y + dragOffsetY);
+                        macro.cx = norm[0];
+                        macro.cy = norm[1];
+                        moved = true;
+                    }
+                } else {
+                    VirtualGamepadLayoutStore.ElementSpec spec = VirtualGamepadLayoutStore.getSpec(dragKey);
+                    VirtualGamepadElementLayout elem = profile.get(dragKey);
+                    if (spec != null && elem != null) {
+                        float[] norm = VirtualGamepadLayoutStore.pixelCenterToNormalized(
+                                safe, spec, elem.scale, x + dragOffsetX, y + dragOffsetY);
+                        elem.cx = norm[0];
+                        elem.cy = norm[1];
+                        moved = true;
+                    }
+                }
+                if (moved) {
                     if (!VirtualGamepadLayoutStore.PRESET_CUSTOM.equals(profile.presetId)) {
                         profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
                         rebuildPresetChips(profile.presetId);
@@ -969,21 +1726,37 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         String bestKey = null;
         float bestDistSq = Float.MAX_VALUE;
 
-        // First check if the currently selected element was tapped directly
+        // First check if the currently selected element (native or macro) was tapped directly
         if (selectedKey != null) {
-            VirtualGamepadLayoutStore.ElementSpec selSpec = VirtualGamepadLayoutStore.getSpec(selectedKey);
-            VirtualGamepadElementLayout selElem = profile.get(selectedKey);
-            if (selSpec != null && selElem != null && selElem.visible) {
-                VirtualGamepadLayoutStore.PixelRect r = VirtualGamepadLayoutStore.resolveElementBounds(
-                        safe, selSpec, selElem);
-                if (x >= r.left - cushion && x <= r.right() + cushion
-                        && y >= r.top - cushion && y <= r.bottom() + cushion) {
-                    return selectedKey;
+            VirtualGamepadLayoutStore.PixelRect r = resolveKeyBounds(safe, profile, selectedKey);
+            if (r != null
+                    && x >= r.left - cushion && x <= r.right() + cushion
+                    && y >= r.top - cushion && y <= r.bottom() + cushion) {
+                return selectedKey;
+            }
+        }
+
+        // Check visible macro buttons
+        List<VirtualGamepadMacroButton> macros = profile.getMacros();
+        for (int i = 0; i < macros.size(); i++) {
+            VirtualGamepadMacroButton macro = macros.get(i);
+            if (macro == null || !macro.visible) {
+                continue;
+            }
+            VirtualGamepadLayoutStore.PixelRect r = VirtualGamepadLayoutStore.resolveMacroBounds(safe, macro);
+            if (x >= r.left - cushion && x <= r.right() + cushion
+                    && y >= r.top - cushion && y <= r.bottom() + cushion) {
+                float dx = x - r.centerX();
+                float dy = y - r.centerY();
+                float distSq = dx * dx + dy * dy;
+                if (distSq < bestDistSq) {
+                    bestDistSq = distSq;
+                    bestKey = VirtualGamepadMacroButton.editorKeyForId(macro.id);
                 }
             }
         }
 
-        // Otherwise pick the visible element whose center is closest to the touch point
+        // Check visible canonical native elements
         for (VirtualGamepadLayoutStore.ElementSpec spec : VirtualGamepadLayoutStore.getAllSpecs()) {
             VirtualGamepadElementLayout elem = profile.get(spec.key);
             if (elem == null || !elem.visible) {

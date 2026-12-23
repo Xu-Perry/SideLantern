@@ -5,13 +5,16 @@
 
 #import "OnScreenControlsEditorView.h"
 #import "OnScreenControls.h"
+#import "SLGamepadMacroEditorView.h"
 #import <QuartzCore/QuartzCore.h>
 
 #if !TARGET_OS_TV
 
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+
 static const CGFloat kEditorSeparateTopInset = 64.0;
 static const CGFloat kEditorTouchExpandPadding = 10.0;
-static const CGFloat kNarrowHeaderWidthThreshold = 360.0;
+static const CGFloat kNarrowHeaderWidthThreshold = 420.0;
 
 static NSString *EditorText(NSString *key) {
     return NSLocalizedStringFromTable(key, @"StreamTarget", nil);
@@ -198,10 +201,105 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 
 @end
 
-@interface OnScreenControlsEditorView () <UIGestureRecognizerDelegate>
+@interface EditorMacroNodeView : UIView
+@property (nonatomic, copy) NSString *macroId;
+@property (nonatomic, copy) NSString *macroLabel;
+@property (nonatomic) BOOL selectedNode;
+@property (nonatomic) CGFloat controlOpacity;
+@end
+
+@implementation EditorMacroNodeView {
+    UIView *_pillView;
+    UILabel *_titleLabel;
+    UILabel *_badgeLabel;
+}
+
+- (instancetype)initWithMacroId:(NSString *)macroId label:(NSString *)label {
+    self = [super initWithFrame:CGRectZero];
+    if (self) {
+        _macroId = [macroId copy];
+        _macroLabel = [label copy] ?: @"Macro";
+        _controlOpacity = 1.0;
+        self.userInteractionEnabled = NO;
+        self.backgroundColor = UIColor.clearColor;
+        self.accessibilityIdentifier = [NSString stringWithFormat:@"gamepad-editor-macro-%@", macroId];
+
+        _pillView = [[UIView alloc] initWithFrame:CGRectZero];
+        _pillView.backgroundColor = [UIColor colorWithRed:14.0 / 255.0 green:26.0 / 255.0 blue:24.0 / 255.0 alpha:0.82];
+        _pillView.layer.borderWidth = 1.6;
+        _pillView.layer.borderColor = [UIColor colorWithRed:52.0 / 255.0 green:211.0 / 255.0 blue:153.0 / 255.0 alpha:0.85].CGColor;
+        [self addSubview:_pillView];
+
+        _titleLabel = [[UILabel alloc] initWithFrame:CGRectZero];
+        _titleLabel.text = _macroLabel;
+        _titleLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.96];
+        _titleLabel.textAlignment = NSTextAlignmentCenter;
+        _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        [_pillView addSubview:_titleLabel];
+
+        _badgeLabel = [[UILabel alloc] init];
+        _badgeLabel.text = _macroLabel;
+        _badgeLabel.font = [UIFont systemFontOfSize:10.0 weight:UIFontWeightBold];
+        _badgeLabel.textColor = UIColor.blackColor;
+        _badgeLabel.backgroundColor = EditorAccentColor();
+        _badgeLabel.textAlignment = NSTextAlignmentCenter;
+        _badgeLabel.layer.cornerRadius = 6.0;
+        _badgeLabel.clipsToBounds = YES;
+        _badgeLabel.hidden = YES;
+        [self addSubview:_badgeLabel];
+    }
+    return self;
+}
+
+- (void)setMacroLabel:(NSString *)macroLabel {
+    _macroLabel = [macroLabel copy] ?: @"Macro";
+    _titleLabel.text = _macroLabel;
+    _badgeLabel.text = _macroLabel;
+    [self setNeedsLayout];
+}
+
+- (void)setControlOpacity:(CGFloat)controlOpacity {
+    _controlOpacity = controlOpacity;
+    _pillView.alpha = controlOpacity;
+}
+
+- (void)setSelectedNode:(BOOL)selectedNode {
+    _selectedNode = selectedNode;
+    if (selectedNode) {
+        _pillView.layer.borderWidth = 2.6;
+        _pillView.layer.borderColor = EditorAccentColor().CGColor;
+        _pillView.backgroundColor = [EditorAccentColor() colorWithAlphaComponent:0.24];
+        _badgeLabel.hidden = NO;
+    } else {
+        _pillView.layer.borderWidth = 1.6;
+        _pillView.layer.borderColor = [UIColor colorWithRed:52.0 / 255.0 green:211.0 / 255.0 blue:153.0 / 255.0 alpha:0.85].CGColor;
+        _pillView.backgroundColor = [UIColor colorWithRed:14.0 / 255.0 green:26.0 / 255.0 blue:24.0 / 255.0 alpha:0.82];
+        _badgeLabel.hidden = YES;
+    }
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    CGRect bounds = self.bounds;
+    _pillView.frame = bounds;
+    _pillView.layer.cornerRadius = MIN(bounds.size.width, bounds.size.height) * 0.44;
+    CGFloat fontSize = MAX(10.0, MIN(15.0, bounds.size.height * 0.34));
+    _titleLabel.font = [UIFont systemFontOfSize:fontSize weight:UIFontWeightBold];
+    _titleLabel.frame = CGRectInset(bounds, 6.0, 2.0);
+
+    [_badgeLabel sizeToFit];
+    CGFloat bw = MAX(28.0, _badgeLabel.bounds.size.width + 8.0);
+    CGFloat bh = 15.0;
+    _badgeLabel.frame = CGRectMake((bounds.size.width - bw) * 0.5, -bh - 2.0, bw, bh);
+}
+
+@end
+
+@interface OnScreenControlsEditorView () <UIGestureRecognizerDelegate, UIDocumentPickerDelegate>
 @end
 
 @implementation OnScreenControlsEditorView {
+    VirtualGamepadLayout *_initialLayout;
     VirtualGamepadLayout *_draftLayout;
     VirtualGamepadOrientation _activeOrientation;
     BOOL _swapABXY;
@@ -210,12 +308,18 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     CAShapeLayer *_safeAreaLayer;
     UIView *_canvasView;
     NSMutableDictionary<NSString *, EditorControlNodeView *> *_nodeViews;
+    NSMutableDictionary<NSString *, EditorMacroNodeView *> *_macroNodeViews;
 
     NSString *_selectedElementKey;
+    NSString *_selectedMacroId;
     UITouch *_activeDragTouch;
     NSString *_draggingElementKey;
+    NSString *_draggingMacroId;
     CGPoint _dragStartTouchPoint;
     NSDictionary<NSString *, NSValue *> *_dragStartCenters;
+    CGPoint _dragStartMacroCenter;
+
+    SLGamepadMacroEditorView *_activeMacroEditorModal;
 
     UIVisualEffectView *_inspectorView;
     UIStackView *_inspectorRootStack;
@@ -233,6 +337,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 
     UILabel *_profileBadgeLabel;
     UIButton *_presetButton;
+    UIButton *_addMacroButton;
     UIButton *_collapseButton;
     UIButton *_resetButton;
     UIButton *_cancelButton;
@@ -244,6 +349,9 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     UISlider *_scaleSlider;
     UILabel *_scaleValueLabel;
     UIButton *_groupABXYButton;
+    UIStackView *_macroActionRow;
+    UIButton *_editMacroButton;
+    UIButton *_deleteMacroButton;
     UIButton *_hideButton;
 
     UISegmentedControl *_opacityScopeControl;
@@ -255,7 +363,8 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     UIScrollView *_hiddenChipsScroll;
     UIStackView *_hiddenChipsStack;
     NSMapTable<UIButton *, NSString *> *_restoreChipKeys;
-    NSArray<NSString *> *_lastHiddenKeys;
+    NSMapTable<UIButton *, NSString *> *_restoreChipMacroIds;
+    NSArray<NSString *> *_lastHiddenDescriptors;
 
     BOOL _inspectorManuallyPositioned;
     CGPoint _inspectorManualCenter;
@@ -268,12 +377,15 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     self = [super initWithFrame:CGRectZero];
     if (self) {
         _draftLayout = layout ? [layout copy] : [VirtualGamepadLayout defaultLayout];
+        _initialLayout = [_draftLayout copy];
         _swapABXY = swapABXY;
         _separateControlsSurface = separateControlsSurface;
         _groupABXYDrag = YES;
         _activeOrientation = VirtualGamepadOrientationLandscape;
         _lastSafeBounds = CGRectNull;
         _restoreChipKeys = [NSMapTable weakToStrongObjectsMapTable];
+        _restoreChipMacroIds = [NSMapTable weakToStrongObjectsMapTable];
+        _macroNodeViews = [NSMutableDictionary dictionary];
 
         self.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.44];
         self.multipleTouchEnabled = NO;
@@ -338,6 +450,10 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 
 - (NSString *)selectedElementKey {
     return _selectedElementKey;
+}
+
+- (NSString *)selectedMacroId {
+    return _selectedMacroId;
 }
 
 - (NSString *)layoutKeyForVisualKey:(NSString *)visualKey {
@@ -427,11 +543,13 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     _profileBadgeLabel.textColor = EditorAccentColor();
     _profileBadgeLabel.backgroundColor = [EditorAccentColor() colorWithAlphaComponent:0.16];
     _profileBadgeLabel.textAlignment = NSTextAlignmentCenter;
+    _profileBadgeLabel.lineBreakMode = NSLineBreakByTruncatingTail;
     _profileBadgeLabel.layer.cornerRadius = 8.0;
     _profileBadgeLabel.clipsToBounds = YES;
     _profileBadgeLabel.accessibilityIdentifier = @"gamepad-editor-profile-badge";
-    [_profileBadgeLabel setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
+    [_profileBadgeLabel setContentCompressionResistancePriority:UILayoutPriorityDefaultHigh forAxis:UILayoutConstraintAxisHorizontal];
     [_profileBadgeLabel.widthAnchor constraintGreaterThanOrEqualToConstant:52.0].active = YES;
+    [_profileBadgeLabel.widthAnchor constraintLessThanOrEqualToConstant:150.0].active = YES;
     [_profileBadgeLabel.heightAnchor constraintEqualToConstant:24.0].active = YES;
 
     _presetButton = [self makeCompactButtonWithTitle:EditorText(@"gamepad.layout.presets")
@@ -441,6 +559,12 @@ static NSString *DisplayNameForElementKey(NSString *key) {
                                               action:nil];
     _presetButton.showsMenuAsPrimaryAction = YES;
     _presetButton.menu = [self buildPresetMenu];
+
+    _addMacroButton = [self makeCompactButtonWithTitle:EditorText(@"gamepad.macro.add")
+                                                  tint:EditorAccentColor()
+                                                filled:NO
+                                            identifier:@"gamepad-editor-add-macro"
+                                                action:@selector(addMacroTapped)];
 
     _resetButton = [self makeCompactButtonWithTitle:EditorText(@"gamepad.layout.reset")
                                                tint:UIColor.systemOrangeColor
@@ -539,6 +663,24 @@ static NSString *DisplayNameForElementKey(NSString *key) {
                                         identifier:@"gamepad-editor-hide"
                                             action:@selector(hideSelectedTapped)];
 
+    _editMacroButton = [self makeCompactButtonWithTitle:EditorText(@"gamepad.macro.edit")
+                                                   tint:EditorAccentColor()
+                                                 filled:NO
+                                             identifier:@"gamepad-editor-edit-macro"
+                                                 action:@selector(editSelectedMacroTapped)];
+
+    _deleteMacroButton = [self makeCompactButtonWithTitle:EditorText(@"gamepad.macro.delete")
+                                                     tint:UIColor.systemRedColor
+                                                   filled:NO
+                                               identifier:@"gamepad-editor-delete-macro"
+                                                   action:@selector(deleteSelectedMacroTapped)];
+
+    _macroActionRow = [[UIStackView alloc] initWithArrangedSubviews:@[_editMacroButton, _deleteMacroButton]];
+    _macroActionRow.axis = UILayoutConstraintAxisHorizontal;
+    _macroActionRow.distribution = UIStackViewDistributionFillEqually;
+    _macroActionRow.spacing = 8.0;
+    _macroActionRow.hidden = YES;
+
     UIStackView *selectedTopRow = [[UIStackView alloc] initWithArrangedSubviews:@[
         _selectedNameLabel, sizeTitle, _scaleSlider, _scaleValueLabel, _hideButton
     ]];
@@ -546,13 +688,13 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     selectedTopRow.alignment = UIStackViewAlignmentCenter;
     selectedTopRow.spacing = 6.0;
 
-    UIStackView *selectedContainer = [[UIStackView alloc] initWithArrangedSubviews:@[selectedTopRow, _groupABXYButton]];
+    UIStackView *selectedContainer = [[UIStackView alloc] initWithArrangedSubviews:@[selectedTopRow, _groupABXYButton, _macroActionRow]];
     selectedContainer.axis = UILayoutConstraintAxisVertical;
     selectedContainer.alignment = UIStackViewAlignmentFill;
     selectedContainer.spacing = 6.0;
     _selectedRow = selectedContainer;
 
-    // Row 3: Opacity scope + slider (keep _inheritOpacityButton always in layout so slider never jumps mid-drag)
+    // Row 3: Opacity scope header + full-width slider (keep _inheritOpacityButton on header row so slider never jumps mid-drag)
     _opacityScopeControl = [[UISegmentedControl alloc] initWithItems:@[
         EditorText(@"gamepad.layout.opacity.global"),
         EditorText(@"gamepad.layout.opacity.selected"),
@@ -565,6 +707,29 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     [_opacityScopeControl addTarget:self action:@selector(opacityScopeChanged:) forControlEvents:UIControlEventValueChanged];
     [_opacityScopeControl setContentCompressionResistancePriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
 
+    _inheritOpacityButton = [self makeCompactButtonWithTitle:EditorText(@"gamepad.layout.opacity.inherit")
+                                                        tint:UIColor.whiteColor
+                                                      filled:NO
+                                                  identifier:@"gamepad-editor-opacity-inherit"
+                                                      action:@selector(clearPerElementOpacity)];
+    _inheritOpacityButton.hidden = YES;
+
+    UIView *opacityHeaderSpacer = [[UIView alloc] init];
+    [opacityHeaderSpacer setContentHuggingPriority:UILayoutPriorityDefaultLow forAxis:UILayoutConstraintAxisHorizontal];
+
+    _opacityValueLabel = [[UILabel alloc] init];
+    _opacityValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightSemibold];
+    _opacityValueLabel.textColor = UIColor.whiteColor;
+    _opacityValueLabel.textAlignment = NSTextAlignmentRight;
+    [_opacityValueLabel.widthAnchor constraintEqualToConstant:36.0].active = YES;
+
+    UIStackView *opacityHeaderRow = [[UIStackView alloc] initWithArrangedSubviews:@[
+        _opacityScopeControl, opacityHeaderSpacer, _inheritOpacityButton, _opacityValueLabel
+    ]];
+    opacityHeaderRow.axis = UILayoutConstraintAxisHorizontal;
+    opacityHeaderRow.alignment = UIStackViewAlignmentCenter;
+    opacityHeaderRow.spacing = 6.0;
+
     _opacitySlider = [[UISlider alloc] init];
     _opacitySlider.minimumValue = (float)kVirtualGamepadMinOpacity;
     _opacitySlider.maximumValue = (float)kVirtualGamepadMaxOpacity;
@@ -573,27 +738,12 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     _opacitySlider.accessibilityLabel = EditorText(@"gamepad.layout.opacity");
     [_opacitySlider addTarget:self action:@selector(opacitySliderChanged:) forControlEvents:UIControlEventValueChanged];
 
-    _opacityValueLabel = [[UILabel alloc] init];
-    _opacityValueLabel.font = [UIFont monospacedDigitSystemFontOfSize:11.0 weight:UIFontWeightSemibold];
-    _opacityValueLabel.textColor = UIColor.whiteColor;
-    _opacityValueLabel.textAlignment = NSTextAlignmentRight;
-    [_opacityValueLabel.widthAnchor constraintEqualToConstant:34.0].active = YES;
-
-    _inheritOpacityButton = [self makeCompactButtonWithTitle:@"↺"
-                                                        tint:UIColor.whiteColor
-                                                      filled:NO
-                                                  identifier:@"gamepad-editor-opacity-inherit"
-                                                      action:@selector(clearPerElementOpacity)];
-    [_inheritOpacityButton.widthAnchor constraintEqualToConstant:28.0].active = YES;
-    _inheritOpacityButton.enabled = NO;
-    _inheritOpacityButton.alpha = 0.28;
-
     UIStackView *opacityRow = [[UIStackView alloc] initWithArrangedSubviews:@[
-        _opacityScopeControl, _opacitySlider, _opacityValueLabel, _inheritOpacityButton
+        opacityHeaderRow, _opacitySlider
     ]];
-    opacityRow.axis = UILayoutConstraintAxisHorizontal;
-    opacityRow.alignment = UIStackViewAlignmentCenter;
-    opacityRow.spacing = 6.0;
+    opacityRow.axis = UILayoutConstraintAxisVertical;
+    opacityRow.alignment = UIStackViewAlignmentFill;
+    opacityRow.spacing = 2.0;
 
     // Row 4: Hidden controls restore chips
     UILabel *hiddenTitle = [[UILabel alloc] init];
@@ -687,7 +837,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     }
 
     if (narrow) {
-        for (UIView *v in @[_profileBadgeLabel, _presetButton, _primaryHeaderSpacer, _collapseButton]) {
+        for (UIView *v in @[_profileBadgeLabel, _presetButton, _addMacroButton, _primaryHeaderSpacer, _collapseButton]) {
             [_headerPrimaryRow addArrangedSubview:v];
         }
         for (UIView *v in @[_resetButton, _secondaryHeaderSpacer, _cancelButton, _saveButton]) {
@@ -695,7 +845,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         }
         _headerSecondaryRow.hidden = NO;
     } else {
-        for (UIView *v in @[_profileBadgeLabel, _presetButton, _primaryHeaderSpacer,
+        for (UIView *v in @[_profileBadgeLabel, _presetButton, _addMacroButton, _primaryHeaderSpacer,
                             _resetButton, _cancelButton, _saveButton, _collapseButton]) {
             [_headerPrimaryRow addArrangedSubview:v];
         }
@@ -712,23 +862,129 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 
 - (UIMenu *)buildPresetMenu {
     __weak typeof(self) weakSelf = self;
+    NSMutableArray<UIMenuElement *> *sections = [NSMutableArray array];
+
+    // Section 1: Save actions
+    NSMutableArray<UIAction *> *saveActions = [NSMutableArray array];
+    UIAction *saveNewAction = [UIAction actionWithTitle:EditorText(@"gamepad.preset.save_new")
+                                                  image:[UIImage systemImageNamed:@"plus.circle"]
+                                             identifier:nil
+                                                handler:^(__kindof UIAction * _Nonnull act) {
+        (void)act;
+        [weakSelf promptSaveNewCustomPreset];
+    }];
+    [saveActions addObject:saveNewAction];
+
+    VirtualGamepadCustomPreset *activeCustom = [_draftLayout activeCustomPreset];
+    if (activeCustom != nil) {
+        NSString *updateTitle = [NSString stringWithFormat:EditorText(@"gamepad.preset.update_active"), activeCustom.name];
+        UIAction *updateAction = [UIAction actionWithTitle:updateTitle
+                                                     image:[UIImage systemImageNamed:@"square.and.arrow.down"]
+                                                identifier:nil
+                                                   handler:^(__kindof UIAction * _Nonnull act) {
+            (void)act;
+            [weakSelf updateActiveCustomPresetTapped];
+        }];
+        [saveActions addObject:updateAction];
+    }
+    [sections addObject:[UIMenu menuWithTitle:@""
+                                        image:nil
+                                   identifier:nil
+                                      options:UIMenuOptionsDisplayInline
+                                     children:saveActions]];
+
+    // Section 1b: Cross-platform .slgamepad Export / Import
+    UIAction *exportAction = [UIAction actionWithTitle:EditorText(@"gamepad.preset.export")
+                                                 image:[UIImage systemImageNamed:@"square.and.arrow.up"]
+                                            identifier:nil
+                                               handler:^(__kindof UIAction * _Nonnull act) {
+        (void)act;
+        [weakSelf exportCurrentPresetTapped];
+    }];
+    UIAction *importAction = [UIAction actionWithTitle:EditorText(@"gamepad.preset.import")
+                                                 image:[UIImage systemImageNamed:@"tray.and.arrow.down"]
+                                            identifier:nil
+                                               handler:^(__kindof UIAction * _Nonnull act) {
+        (void)act;
+        [weakSelf importPresetTapped];
+    }];
+    [sections addObject:[UIMenu menuWithTitle:@""
+                                        image:nil
+                                   identifier:nil
+                                      options:UIMenuOptionsDisplayInline
+                                     children:@[exportAction, importAction]]];
+
+    // Section 2: Saved custom presets + delete submenu
+    if (_draftLayout.customPresets.count > 0) {
+        NSMutableArray<UIMenuElement *> *customElements = [NSMutableArray array];
+        NSMutableArray<UIAction *> *deleteActions = [NSMutableArray array];
+        for (VirtualGamepadCustomPreset *preset in _draftLayout.customPresets) {
+            NSString *presetId = [preset.presetId copy];
+            BOOL isActive = (_draftLayout.activeCustomPresetId != nil &&
+                             [_draftLayout.activeCustomPresetId isEqualToString:presetId]);
+            UIAction *applyAction = [UIAction actionWithTitle:preset.name
+                                                        image:nil
+                                                   identifier:nil
+                                                      handler:^(__kindof UIAction * _Nonnull act) {
+                (void)act;
+                [weakSelf applyCustomPresetWithId:presetId];
+            }];
+            applyAction.state = isActive ? UIMenuElementStateOn : UIMenuElementStateOff;
+            [customElements addObject:applyAction];
+
+            UIAction *deleteAction = [UIAction actionWithTitle:preset.name
+                                                         image:[UIImage systemImageNamed:@"trash"]
+                                                    identifier:nil
+                                                       handler:^(__kindof UIAction * _Nonnull act) {
+                (void)act;
+                [weakSelf deleteCustomPresetWithId:presetId];
+            }];
+            deleteAction.attributes = UIMenuElementAttributesDestructive;
+            [deleteActions addObject:deleteAction];
+        }
+        UIMenu *deleteSubmenu = [UIMenu menuWithTitle:EditorText(@"gamepad.preset.delete_menu")
+                                                image:[UIImage systemImageNamed:@"trash"]
+                                           identifier:nil
+                                              options:UIMenuOptionsDestructive
+                                             children:deleteActions];
+        [customElements addObject:deleteSubmenu];
+
+        [sections addObject:[UIMenu menuWithTitle:EditorText(@"gamepad.preset.my_presets")
+                                            image:nil
+                                       identifier:nil
+                                          options:UIMenuOptionsDisplayInline
+                                         children:customElements]];
+    }
+
+    // Section 3: Built-in templates (preserve current macros)
+    VirtualGamepadProfile *currentProfile = [self currentProfile];
     NSArray<NSDictionary *> *presets = @[
         @{@"preset": @(VirtualGamepadPresetDefault), @"title": EditorText(@"gamepad.layout.preset.default")},
         @{@"preset": @(VirtualGamepadPresetCompact), @"title": EditorText(@"gamepad.layout.preset.compact")},
         @{@"preset": @(VirtualGamepadPresetFPSAction), @"title": EditorText(@"gamepad.layout.preset.fps_action")},
         @{@"preset": @(VirtualGamepadPresetMinimal), @"title": EditorText(@"gamepad.layout.preset.minimal")},
     ];
-    NSMutableArray<UIAction *> *actions = [NSMutableArray arrayWithCapacity:presets.count];
+    NSMutableArray<UIAction *> *builtinActions = [NSMutableArray arrayWithCapacity:presets.count];
     for (NSDictionary *entry in presets) {
         VirtualGamepadPreset preset = (VirtualGamepadPreset)[entry[@"preset"] integerValue];
         NSString *title = entry[@"title"];
+        NSString *presetKey = [VirtualGamepadLayout presetIdentifierForPreset:preset];
+        BOOL isSelected = (_draftLayout.activeCustomPresetId == nil &&
+                           [currentProfile.presetIdentifier isEqualToString:presetKey]);
         UIAction *action = [UIAction actionWithTitle:title image:nil identifier:nil handler:^(__kindof UIAction * _Nonnull act) {
             (void)act;
             [weakSelf applyPreset:preset];
         }];
-        [actions addObject:action];
+        action.state = isSelected ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [builtinActions addObject:action];
     }
-    return [UIMenu menuWithTitle:EditorText(@"gamepad.layout.presets") children:actions];
+    [sections addObject:[UIMenu menuWithTitle:EditorText(@"gamepad.preset.builtin_templates")
+                                        image:nil
+                                   identifier:nil
+                                      options:UIMenuOptionsDisplayInline
+                                     children:builtinActions]];
+
+    return [UIMenu menuWithTitle:EditorText(@"gamepad.layout.presets") children:sections];
 }
 
 #pragma mark - Layout & Rendering
@@ -736,6 +992,9 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 - (void)layoutSubviews {
     [super layoutSubviews];
     _canvasView.frame = self.bounds;
+    if (_activeMacroEditorModal != nil) {
+        _activeMacroEditorModal.frame = self.bounds;
+    }
 
     VirtualGamepadOrientation nextOrientation = [VirtualGamepadLayout orientationForSize:self.bounds.size];
     BOOL orientationChanged = (nextOrientation != _activeOrientation);
@@ -744,7 +1003,10 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         _inspectorManuallyPositioned = NO;
         _activeDragTouch = nil;
         _draggingElementKey = nil;
+        _draggingMacroId = nil;
         _dragStartCenters = nil;
+        _selectedElementKey = nil;
+        _selectedMacroId = nil;
     }
 
     CGRect safeBounds = [self safeLayoutBounds];
@@ -809,50 +1071,111 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         node.controlOpacity = [elem effectiveOpacityWithGlobalOpacity:profile.globalOpacity];
         node.selectedNode = (_selectedElementKey != nil && [_selectedElementKey isEqualToString:visualKey]);
     }
+
+    NSMutableSet<NSString *> *activeMacroIds = [NSMutableSet setWithCapacity:profile.macros.count];
+    for (VirtualGamepadMacroButton *macro in profile.macros) {
+        [activeMacroIds addObject:macro.macroId];
+        EditorMacroNodeView *node = _macroNodeViews[macro.macroId];
+        if (node == nil) {
+            node = [[EditorMacroNodeView alloc] initWithMacroId:macro.macroId label:macro.label];
+            _macroNodeViews[macro.macroId] = node;
+            [_canvasView addSubview:node];
+        } else {
+            node.macroLabel = macro.label;
+            [_canvasView bringSubviewToFront:node];
+        }
+        if (!macro.visible || CGRectIsEmpty(safeBounds)) {
+            node.hidden = YES;
+            node.frame = CGRectZero;
+            node.selectedNode = NO;
+            continue;
+        }
+        node.hidden = NO;
+        node.frame = [VirtualGamepadLayout frameForMacro:macro inSafeBounds:safeBounds];
+        node.controlOpacity = [macro effectiveOpacityWithGlobalOpacity:profile.globalOpacity];
+        node.selectedNode = (_selectedMacroId != nil && [_selectedMacroId isEqualToString:macro.macroId]);
+    }
+
+    for (NSString *existingId in _macroNodeViews.allKeys.copy) {
+        if (![activeMacroIds containsObject:existingId]) {
+            EditorMacroNodeView *stale = _macroNodeViews[existingId];
+            [stale removeFromSuperview];
+            [_macroNodeViews removeObjectForKey:existingId];
+        }
+    }
 }
 
 - (void)updateSliderReadoutsAndInheritButton {
     VirtualGamepadProfile *profile = [self currentProfile];
     VirtualGamepadElementLayout *selectedElem = nil;
-    if (_selectedElementKey != nil) {
+    VirtualGamepadMacroButton *selectedMacro = nil;
+    if (_selectedMacroId != nil) {
+        selectedMacro = [profile macroWithId:_selectedMacroId];
+    } else if (_selectedElementKey != nil) {
         selectedElem = [profile elementForKey:[self layoutKeyForVisualKey:_selectedElementKey]];
     }
-    if (selectedElem != nil) {
+
+    if (selectedMacro != nil) {
+        _scaleValueLabel.text = [NSString stringWithFormat:@"%.1fx", selectedMacro.scale];
+    } else if (selectedElem != nil) {
         _scaleValueLabel.text = [NSString stringWithFormat:@"%.1fx", selectedElem.scale];
     }
 
-    BOOL editSelectedOpacity = (selectedElem != nil) && (_opacityScopeControl.selectedSegmentIndex == 1);
-    CGFloat activeOpacity = editSelectedOpacity
-        ? [selectedElem effectiveOpacityWithGlobalOpacity:profile.globalOpacity]
-        : profile.globalOpacity;
+    BOOL hasSelection = (selectedMacro != nil || selectedElem != nil);
+    BOOL editSelectedOpacity = hasSelection && (_opacityScopeControl.selectedSegmentIndex == 1);
+    CGFloat activeOpacity = profile.globalOpacity;
+    BOOL hasPerItemOpacity = NO;
+    if (editSelectedOpacity) {
+        if (selectedMacro != nil) {
+            activeOpacity = [selectedMacro effectiveOpacityWithGlobalOpacity:profile.globalOpacity];
+            hasPerItemOpacity = (selectedMacro.opacity != nil);
+        } else if (selectedElem != nil) {
+            activeOpacity = [selectedElem effectiveOpacityWithGlobalOpacity:profile.globalOpacity];
+            hasPerItemOpacity = (selectedElem.opacity != nil);
+        }
+    }
     _opacityValueLabel.text = [NSString stringWithFormat:@"%ld%%", (long)llround(activeOpacity * 100.0)];
 
-    BOOL canInherit = editSelectedOpacity && (selectedElem.opacity != nil);
+    BOOL canInherit = editSelectedOpacity && hasPerItemOpacity;
+    _inheritOpacityButton.hidden = !canInherit;
     _inheritOpacityButton.enabled = canInherit;
-    _inheritOpacityButton.alpha = canInherit ? 1.0 : 0.28;
+    _inheritOpacityButton.alpha = 1.0;
 }
 
 - (void)rebuildHiddenChipsIfNeeded {
     VirtualGamepadProfile *profile = [self currentProfile];
     NSMutableArray<NSString *> *hiddenKeys = [NSMutableArray array];
+    NSMutableArray<VirtualGamepadMacroButton *> *hiddenMacros = [NSMutableArray array];
+    NSMutableArray<NSString *> *descriptors = [NSMutableArray array];
+
     for (NSString *visualKey in [VirtualGamepadLayout allElementKeys]) {
         NSString *layoutKey = [self layoutKeyForVisualKey:visualKey];
         VirtualGamepadElementLayout *elem = [profile elementForKey:layoutKey];
         if (elem != nil && !elem.visible) {
             [hiddenKeys addObject:visualKey];
+            [descriptors addObject:[NSString stringWithFormat:@"e:%@", visualKey]];
         }
     }
-    if (_lastHiddenKeys != nil && [_lastHiddenKeys isEqualToArray:hiddenKeys]) {
+    for (VirtualGamepadMacroButton *macro in profile.macros) {
+        if (!macro.visible) {
+            [hiddenMacros addObject:macro];
+            [descriptors addObject:[NSString stringWithFormat:@"m:%@:%@", macro.macroId, macro.label]];
+        }
+    }
+
+    if (_lastHiddenDescriptors != nil && [_lastHiddenDescriptors isEqualToArray:descriptors]) {
         return;
     }
-    _lastHiddenKeys = [hiddenKeys copy];
+    _lastHiddenDescriptors = [descriptors copy];
 
     [_restoreChipKeys removeAllObjects];
+    [_restoreChipMacroIds removeAllObjects];
     for (UIView *sub in _hiddenChipsStack.arrangedSubviews.copy) {
         [_hiddenChipsStack removeArrangedSubview:sub];
         [sub removeFromSuperview];
     }
-    _hiddenRow.hidden = (hiddenKeys.count == 0);
+    _hiddenRow.hidden = (descriptors.count == 0);
+
     for (NSString *visualKey in hiddenKeys) {
         NSString *title = [NSString stringWithFormat:@"+ %@", DisplayNameForElementKey(visualKey)];
         UIButton *chip = [self makeCompactButtonWithTitle:title
@@ -864,16 +1187,47 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         [_restoreChipKeys setObject:visualKey forKey:chip];
         [_hiddenChipsStack addArrangedSubview:chip];
     }
+    for (VirtualGamepadMacroButton *macro in hiddenMacros) {
+        NSString *title = [NSString stringWithFormat:@"+ %@", macro.label];
+        UIButton *chip = [self makeCompactButtonWithTitle:title
+                                                     tint:EditorAccentColor()
+                                                   filled:NO
+                                               identifier:[NSString stringWithFormat:@"gamepad-editor-restore-macro-%@", macro.macroId]
+                                                   action:@selector(restoreChipTapped:)];
+        chip.accessibilityLabel = title;
+        [_restoreChipMacroIds setObject:macro.macroId forKey:chip];
+        [_hiddenChipsStack addArrangedSubview:chip];
+    }
 }
 
 - (void)refreshInspectorUI {
     VirtualGamepadProfile *profile = [self currentProfile];
-    _profileBadgeLabel.text = (_activeOrientation == VirtualGamepadOrientationPortrait)
+    NSString *orientationTitle = (_activeOrientation == VirtualGamepadOrientationPortrait)
         ? EditorText(@"gamepad.layout.profile.portrait")
         : EditorText(@"gamepad.layout.profile.landscape");
+    VirtualGamepadCustomPreset *activeCustomPreset = [_draftLayout activeCustomPreset];
+    if (activeCustomPreset != nil) {
+        _profileBadgeLabel.text = [NSString stringWithFormat:@" %@ · %@ ", orientationTitle, activeCustomPreset.name];
+    } else {
+        _profileBadgeLabel.text = [NSString stringWithFormat:@" %@ ", orientationTitle];
+    }
+    _presetButton.menu = [self buildPresetMenu];
+
+    BOOL canAddMacro = (profile.macros.count < kVirtualGamepadMaxMacrosPerProfile);
+    _addMacroButton.enabled = canAddMacro;
+    _addMacroButton.alpha = canAddMacro ? 1.0 : 0.4;
+
+    VirtualGamepadMacroButton *selectedMacro = nil;
+    if (_selectedMacroId != nil) {
+        selectedMacro = [profile macroWithId:_selectedMacroId];
+        if (selectedMacro == nil || !selectedMacro.visible) {
+            _selectedMacroId = nil;
+            selectedMacro = nil;
+        }
+    }
 
     VirtualGamepadElementLayout *selectedElem = nil;
-    if (_selectedElementKey != nil) {
+    if (selectedMacro == nil && _selectedElementKey != nil) {
         selectedElem = [profile elementForKey:[self layoutKeyForVisualKey:_selectedElementKey]];
         if (selectedElem == nil || !selectedElem.visible) {
             _selectedElementKey = nil;
@@ -881,7 +1235,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         }
     }
 
-    BOOL hasSelection = (selectedElem != nil);
+    BOOL hasSelection = (selectedMacro != nil || selectedElem != nil);
     _hintLabel.hidden = hasSelection;
     _selectedRow.hidden = !hasSelection;
     [_opacityScopeControl setEnabled:hasSelection forSegmentAtIndex:1];
@@ -889,9 +1243,15 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         _opacityScopeControl.selectedSegmentIndex = 0;
     }
 
-    if (hasSelection) {
+    if (selectedMacro != nil) {
+        _selectedNameLabel.text = selectedMacro.label;
+        _scaleSlider.value = (float)selectedMacro.scale;
+        _groupABXYButton.hidden = YES;
+        _macroActionRow.hidden = NO;
+    } else if (selectedElem != nil) {
         _selectedNameLabel.text = DisplayNameForElementKey(_selectedElementKey);
         _scaleSlider.value = (float)selectedElem.scale;
+        _macroActionRow.hidden = YES;
 
         BOOL isABXY = [[VirtualGamepadLayout abxyElementKeys] containsObject:_selectedElementKey];
         _groupABXYButton.hidden = !isABXY;
@@ -906,12 +1266,20 @@ static NSString *DisplayNameForElementKey(NSString *key) {
             }
             _groupABXYButton.configuration = cfg;
         }
+    } else {
+        _groupABXYButton.hidden = YES;
+        _macroActionRow.hidden = YES;
     }
 
     BOOL editSelectedOpacity = hasSelection && (_opacityScopeControl.selectedSegmentIndex == 1);
-    CGFloat activeOpacity = editSelectedOpacity
-        ? [selectedElem effectiveOpacityWithGlobalOpacity:profile.globalOpacity]
-        : profile.globalOpacity;
+    CGFloat activeOpacity = profile.globalOpacity;
+    if (editSelectedOpacity) {
+        if (selectedMacro != nil) {
+            activeOpacity = [selectedMacro effectiveOpacityWithGlobalOpacity:profile.globalOpacity];
+        } else if (selectedElem != nil) {
+            activeOpacity = [selectedElem effectiveOpacityWithGlobalOpacity:profile.globalOpacity];
+        }
+    }
     _opacitySlider.value = (float)activeOpacity;
 
     [self updateCollapseAppearance];
@@ -924,7 +1292,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         return;
     }
     CGFloat availableWidth = MAX(240.0, safeBounds.size.width - 16.0);
-    CGFloat width = MIN(availableWidth, 460.0);
+    CGFloat width = MIN(availableWidth, 480.0);
     if (safeBounds.size.width > 8.0) {
         width = MIN(width, safeBounds.size.width - 8.0);
     }
@@ -963,7 +1331,12 @@ static NSString *DisplayNameForElementKey(NSString *key) {
         targetCenter = _inspectorManualCenter;
     } else {
         BOOL placeBottom = NO;
-        if (_selectedElementKey != nil) {
+        if (_selectedMacroId != nil) {
+            EditorMacroNodeView *mNode = _macroNodeViews[_selectedMacroId];
+            if (!mNode.hidden && !CGRectIsEmpty(mNode.frame)) {
+                placeBottom = (CGRectGetMidY(mNode.frame) < CGRectGetMidY(safeBounds));
+            }
+        } else if (_selectedElementKey != nil) {
             EditorControlNodeView *node = _nodeViews[_selectedElementKey];
             if (!node.hidden && !CGRectIsEmpty(node.frame)) {
                 placeBottom = (CGRectGetMidY(node.frame) < CGRectGetMidY(safeBounds));
@@ -985,10 +1358,372 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 #pragma mark - Public Actions & Inspector Handlers
 
 - (void)selectElementKey:(nullable NSString *)key {
+    _selectedMacroId = nil;
     _selectedElementKey = [key copy];
+    _opacityScopeControl.selectedSegmentIndex = (_selectedElementKey != nil) ? 1 : 0;
     [self refreshControlNodes];
     [self refreshInspectorUI];
     [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
+}
+
+- (void)selectMacroId:(nullable NSString *)macroId {
+    _selectedElementKey = nil;
+    _selectedMacroId = [macroId copy];
+    _opacityScopeControl.selectedSegmentIndex = (_selectedMacroId != nil) ? 1 : 0;
+    [self refreshControlNodes];
+    [self refreshInspectorUI];
+    [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
+}
+
+- (void)presentMacroEditorForMacro:(nullable VirtualGamepadMacroButton *)macro {
+    if (_activeMacroEditorModal != nil) {
+        return;
+    }
+    VirtualGamepadOrientation targetOrientation = _activeOrientation;
+    VirtualGamepadProfile *profile = [_draftLayout profileForOrientation:targetOrientation];
+    if (macro == nil && profile.macros.count >= kVirtualGamepadMaxMacrosPerProfile) {
+        return;
+    }
+    NSUInteger count = profile.macros.count;
+    CGFloat offsetX = ((CGFloat)(count % 3) - 1.0) * 0.12;
+    CGFloat offsetY = (CGFloat)((count / 3) % 3) * 0.11;
+    CGPoint defaultCenter = CGPointMake(MIN(0.84, MAX(0.16, 0.50 + offsetX)),
+                                        MIN(0.76, MAX(0.24, 0.36 + offsetY)));
+
+    SLGamepadMacroEditorView *modal = [[SLGamepadMacroEditorView alloc] initWithMacro:macro
+                                                                             swapABXY:_swapABXY
+                                                                        defaultCenter:defaultCenter];
+    modal.frame = self.bounds;
+    modal.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+
+    __weak typeof(self) weakSelf = self;
+    modal.onCancel = ^{
+        [weakSelf dismissMacroEditorModal];
+    };
+    modal.onSave = ^(VirtualGamepadMacroButton *savedMacro) {
+        [weakSelf handleMacroEditorSaved:savedMacro forOrientation:targetOrientation];
+    };
+
+    _activeMacroEditorModal = modal;
+    [self addSubview:modal];
+    [self bringSubviewToFront:modal];
+}
+
+- (void)dismissMacroEditorModal {
+    [_activeMacroEditorModal removeFromSuperview];
+    _activeMacroEditorModal = nil;
+}
+
+- (void)handleMacroEditorSaved:(VirtualGamepadMacroButton *)savedMacro
+                forOrientation:(VirtualGamepadOrientation)targetOrientation {
+    [self dismissMacroEditorModal];
+    if (savedMacro == nil) return;
+    VirtualGamepadProfile *profile = [_draftLayout profileForOrientation:targetOrientation];
+    if (![profile addOrUpdateMacro:savedMacro]) {
+        return;
+    }
+    if (savedMacro.hideSourceButtons) {
+        [VirtualGamepadLayout hideSourceElementsForMacro:savedMacro inProfile:profile];
+    }
+    profile.presetIdentifier = @"custom";
+    if (targetOrientation == _activeOrientation) {
+        _selectedElementKey = nil;
+        _selectedMacroId = [savedMacro.macroId copy];
+        _opacityScopeControl.selectedSegmentIndex = 1;
+    }
+    [self refreshControlNodes];
+    [self refreshInspectorUI];
+    [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
+}
+
+- (void)deleteMacroWithId:(NSString *)macroId {
+    if (macroId.length == 0) return;
+    VirtualGamepadProfile *profile = [self currentProfile];
+    [profile removeMacroWithId:macroId];
+    profile.presetIdentifier = @"custom";
+    if ([_selectedMacroId isEqualToString:macroId]) {
+        _selectedMacroId = nil;
+    }
+    [self refreshControlNodes];
+    [self refreshInspectorUI];
+    [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
+}
+
+- (nullable UIViewController *)presentingViewController {
+    UIResponder *responder = self.nextResponder;
+    while (responder != nil) {
+        if ([responder isKindOfClass:UIViewController.class]) {
+            UIViewController *vc = (UIViewController *)responder;
+            while (vc.presentedViewController != nil && !vc.presentedViewController.isBeingDismissed) {
+                vc = vc.presentedViewController;
+            }
+            return vc;
+        }
+        responder = responder.nextResponder;
+    }
+    UIViewController *root = self.window.rootViewController;
+    while (root.presentedViewController != nil && !root.presentedViewController.isBeingDismissed) {
+        root = root.presentedViewController;
+    }
+    return root;
+}
+
+- (BOOL)hasUnsavedChanges {
+    return ![_draftLayout isEqual:_initialLayout];
+}
+
+- (void)persistCustomPresetsToStore {
+    VirtualGamepadLayoutStore *store = [VirtualGamepadLayoutStore sharedStore];
+    VirtualGamepadLayout *stored = [store loadLayout];
+    NSMutableArray<VirtualGamepadCustomPreset *> *presetsCopy = [NSMutableArray arrayWithCapacity:_draftLayout.customPresets.count];
+    for (VirtualGamepadCustomPreset *preset in _draftLayout.customPresets) {
+        [presetsCopy addObject:[preset copy]];
+    }
+    stored.customPresets = presetsCopy;
+    if (stored.activeCustomPresetId != nil && [stored customPresetWithId:stored.activeCustomPresetId] == nil) {
+        stored.activeCustomPresetId = nil;
+    }
+    [store saveLayout:stored];
+
+    NSMutableArray<VirtualGamepadCustomPreset *> *initialCopy = [NSMutableArray arrayWithCapacity:_draftLayout.customPresets.count];
+    for (VirtualGamepadCustomPreset *preset in _draftLayout.customPresets) {
+        [initialCopy addObject:[preset copy]];
+    }
+    _initialLayout.customPresets = initialCopy;
+    if (_initialLayout.activeCustomPresetId != nil &&
+        [_initialLayout customPresetWithId:_initialLayout.activeCustomPresetId] == nil) {
+        _initialLayout.activeCustomPresetId = nil;
+    }
+}
+
+- (void)promptSaveNewCustomPreset {
+    UIViewController *presenter = [self presentingViewController];
+    if (presenter == nil) return;
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:EditorText(@"gamepad.preset.save_title")
+                                                                   message:EditorText(@"gamepad.preset.save_message")
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField * _Nonnull textField) {
+        textField.placeholder = EditorText(@"gamepad.preset.name_placeholder");
+        textField.clearButtonMode = UITextFieldViewModeWhileEditing;
+        textField.autocorrectionType = UITextAutocorrectionTypeNo;
+        textField.returnKeyType = UIReturnKeyDone;
+    }];
+
+    [alert addAction:[UIAlertAction actionWithTitle:EditorText(@"gamepad.layout.cancel")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:EditorText(@"gamepad.layout.save")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction * _Nonnull action) {
+        (void)action;
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf == nil) return;
+        NSString *rawName = alert.textFields.firstObject.text ?: @"";
+        NSString *trimmed = [rawName stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+        if (trimmed.length == 0) {
+            return;
+        }
+        VirtualGamepadCustomPreset *saved = [strongSelf->_draftLayout saveCurrentAsCustomPresetNamed:trimmed];
+        if (saved == nil) {
+            UIViewController *limitPresenter = [strongSelf presentingViewController];
+            if (limitPresenter != nil) {
+                UIAlertController *limitAlert = [UIAlertController alertControllerWithTitle:EditorText(@"gamepad.preset.save_title")
+                                                                                    message:EditorText(@"gamepad.preset.limit_reached")
+                                                                             preferredStyle:UIAlertControllerStyleAlert];
+                [limitAlert addAction:[UIAlertAction actionWithTitle:EditorText(@"gamepad.preset.ok")
+                                                               style:UIAlertActionStyleDefault
+                                                             handler:nil]];
+                [limitPresenter presentViewController:limitAlert animated:YES completion:nil];
+            }
+            return;
+        }
+        [strongSelf persistCustomPresetsToStore];
+        [strongSelf refreshInspectorUI];
+        [strongSelf positionInspectorInSafeBounds:[strongSelf safeLayoutBounds]];
+    }]];
+
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)updateActiveCustomPresetTapped {
+    if ([_draftLayout updateActiveCustomPreset]) {
+        [self persistCustomPresetsToStore];
+        [self refreshInspectorUI];
+        [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
+    }
+}
+
+- (BOOL)applyCustomPresetWithId:(NSString *)presetId {
+    if (![_draftLayout applyCustomPresetWithId:presetId]) {
+        return NO;
+    }
+    _selectedElementKey = nil;
+    _selectedMacroId = nil;
+    [self refreshControlNodes];
+    [self refreshInspectorUI];
+    [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
+    return YES;
+}
+
+- (BOOL)deleteCustomPresetWithId:(NSString *)presetId {
+    if (![_draftLayout deleteCustomPresetWithId:presetId]) {
+        return NO;
+    }
+    [self persistCustomPresetsToStore];
+    [self refreshInspectorUI];
+    [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
+    return YES;
+}
+
+- (void)presentNoticeAlertWithTitle:(NSString *)title message:(NSString *)message {
+    UIViewController *presenter = [self presentingViewController];
+    if (presenter == nil) {
+        return;
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:EditorText(@"gamepad.preset.ok")
+                                              style:UIAlertActionStyleDefault
+                                            handler:nil]];
+    [presenter presentViewController:alert animated:YES completion:nil];
+}
+
+- (NSString *)localizedImportErrorMessageForError:(nullable NSError *)error {
+    if (error != nil && [error.domain isEqualToString:VirtualGamepadPresetErrorDomain]) {
+        switch ((VirtualGamepadPresetErrorCode)error.code) {
+            case VirtualGamepadPresetErrorFileTooLarge:
+                return EditorText(@"gamepad.preset.import.error_too_large");
+            case VirtualGamepadPresetErrorInvalidJSON:
+                return EditorText(@"gamepad.preset.import.error_invalid_json");
+            case VirtualGamepadPresetErrorInvalidFormat:
+                return EditorText(@"gamepad.preset.import.error_invalid_format");
+            case VirtualGamepadPresetErrorUnsupportedVersion:
+                return EditorText(@"gamepad.preset.import.error_unsupported_version");
+            case VirtualGamepadPresetErrorMissingProfiles:
+                return EditorText(@"gamepad.preset.import.error_missing_profiles");
+        }
+    }
+    return EditorText(@"gamepad.preset.import.error_invalid_json");
+}
+
+- (void)exportCurrentPresetTapped {
+    UIViewController *presenter = [self presentingViewController];
+    if (presenter == nil) {
+        return;
+    }
+    VirtualGamepadCustomPreset *activeCustom = [_draftLayout activeCustomPreset];
+    NSString *presetName = activeCustom != nil ? activeCustom.name : @"SideLantern";
+    NSData *exportData = [VirtualGamepadCustomPreset exportDataFromPresetName:presetName
+                                                                    landscape:_draftLayout.landscapeProfile
+                                                                     portrait:_draftLayout.portraitProfile];
+    if (exportData == nil) {
+        [self presentNoticeAlertWithTitle:EditorText(@"gamepad.preset.export_title")
+                                  message:EditorText(@"gamepad.preset.export.error")];
+        return;
+    }
+
+    NSString *filename = [VirtualGamepadCustomPreset sanitizedFilenameForPresetName:presetName];
+    NSURL *tempDir = [NSURL fileURLWithPath:NSTemporaryDirectory() isDirectory:YES];
+    NSURL *fileURL = [tempDir URLByAppendingPathComponent:filename];
+    NSError *writeError = nil;
+    if (![exportData writeToURL:fileURL options:NSDataWritingAtomic error:&writeError]) {
+        [self presentNoticeAlertWithTitle:EditorText(@"gamepad.preset.export_title")
+                                  message:EditorText(@"gamepad.preset.export.error")];
+        return;
+    }
+
+    UIActivityViewController *activityVC = [[UIActivityViewController alloc] initWithActivityItems:@[fileURL]
+                                                                             applicationActivities:nil];
+    activityVC.completionWithItemsHandler = ^(UIActivityType _Nullable activityType,
+                                              BOOL completed,
+                                              NSArray * _Nullable returnedItems,
+                                              NSError * _Nullable activityError) {
+        (void)activityType;
+        (void)completed;
+        (void)returnedItems;
+        (void)activityError;
+        [[NSFileManager defaultManager] removeItemAtURL:fileURL error:nil];
+    };
+    if (activityVC.popoverPresentationController != nil) {
+        activityVC.popoverPresentationController.sourceView = _presetButton;
+        activityVC.popoverPresentationController.sourceRect = _presetButton.bounds;
+        activityVC.popoverPresentationController.permittedArrowDirections = UIPopoverArrowDirectionAny;
+    }
+    [presenter presentViewController:activityVC animated:YES completion:nil];
+}
+
+- (void)importPresetTapped {
+    UIViewController *presenter = [self presentingViewController];
+    if (presenter == nil) {
+        return;
+    }
+    NSArray<UTType *> *types = @[UTTypeData, UTTypeJSON];
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types
+                                                                                                         asCopy:YES];
+    picker.delegate = self;
+    picker.allowsMultipleSelection = NO;
+    [presenter presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    (void)controller;
+    NSURL *fileURL = urls.firstObject;
+    if (fileURL == nil) {
+        return;
+    }
+
+    BOOL accessed = [fileURL startAccessingSecurityScopedResource];
+    NSError *readError = nil;
+    NSData *data = nil;
+    NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:fileURL error:&readError];
+    if (handle != nil) {
+        data = [handle readDataUpToLength:(kVirtualGamepadPresetFileMaxBytes + 1) error:&readError];
+        [handle closeAndReturnError:nil];
+    }
+    if (accessed) {
+        [fileURL stopAccessingSecurityScopedResource];
+    }
+
+    if (readError != nil || data == nil) {
+        [self presentNoticeAlertWithTitle:EditorText(@"gamepad.preset.import_title")
+                                  message:EditorText(@"gamepad.preset.import.error_read")];
+        return;
+    }
+
+    NSError *importError = nil;
+    VirtualGamepadCustomPreset *imported = [VirtualGamepadCustomPreset importFromJSONData:data error:&importError];
+    if (imported == nil) {
+        [self presentNoticeAlertWithTitle:EditorText(@"gamepad.preset.import_title")
+                                  message:[self localizedImportErrorMessageForError:importError]];
+        return;
+    }
+
+    BOOL savedToList = NO;
+    VirtualGamepadCustomPreset *applied = [_draftLayout importCustomPreset:imported savedToList:&savedToList];
+    if (applied == nil) {
+        return;
+    }
+
+    _selectedElementKey = nil;
+    _selectedMacroId = nil;
+    _opacityScopeControl.selectedSegmentIndex = 0;
+
+    if (savedToList) {
+        [self persistCustomPresetsToStore];
+    }
+    [self refreshControlNodes];
+    [self refreshInspectorUI];
+    [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
+
+    NSString *msgKey = savedToList
+        ? @"gamepad.preset.import.success"
+        : @"gamepad.preset.import.success_cap_reached";
+    NSString *message = [NSString stringWithFormat:EditorText(msgKey), applied.name];
+    [self presentNoticeAlertWithTitle:EditorText(@"gamepad.preset.import_title") message:message];
 }
 
 - (void)applyPreset:(VirtualGamepadPreset)preset {
@@ -1001,14 +1736,28 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 - (void)resetCurrentProfile {
     [_draftLayout resetProfileForOrientation:_activeOrientation];
     _selectedElementKey = nil;
+    _selectedMacroId = nil;
     [self refreshControlNodes];
     [self refreshInspectorUI];
     [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
 }
 
 - (void)setSelectedElementHidden:(BOOL)hidden {
-    if (_selectedElementKey == nil) return;
     VirtualGamepadProfile *profile = [self currentProfile];
+    if (_selectedMacroId != nil) {
+        VirtualGamepadMacroButton *macro = [profile macroWithId:_selectedMacroId];
+        if (macro == nil) return;
+        macro.visible = !hidden;
+        profile.presetIdentifier = @"custom";
+        if (hidden) {
+            _selectedMacroId = nil;
+        }
+        [self refreshControlNodes];
+        [self refreshInspectorUI];
+        [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
+        return;
+    }
+    if (_selectedElementKey == nil) return;
     NSString *layoutKey = [self layoutKeyForVisualKey:_selectedElementKey];
     VirtualGamepadElementLayout *elem = [profile elementForKey:layoutKey];
     if (elem == nil) return;
@@ -1030,10 +1779,44 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     if (elem == nil) return;
     elem.visible = YES;
     profile.presetIdentifier = @"custom";
+    _selectedMacroId = nil;
     _selectedElementKey = [key copy];
+    _opacityScopeControl.selectedSegmentIndex = 1;
     [self refreshControlNodes];
     [self refreshInspectorUI];
     [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
+}
+
+- (void)restoreMacroWithId:(NSString *)macroId {
+    if (macroId.length == 0) return;
+    VirtualGamepadProfile *profile = [self currentProfile];
+    VirtualGamepadMacroButton *macro = [profile macroWithId:macroId];
+    if (macro == nil) return;
+    macro.visible = YES;
+    profile.presetIdentifier = @"custom";
+    _selectedElementKey = nil;
+    _selectedMacroId = [macroId copy];
+    _opacityScopeControl.selectedSegmentIndex = 1;
+    [self refreshControlNodes];
+    [self refreshInspectorUI];
+    [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
+}
+
+- (void)addMacroTapped {
+    [self presentMacroEditorForMacro:nil];
+}
+
+- (void)editSelectedMacroTapped {
+    if (_selectedMacroId == nil) return;
+    VirtualGamepadMacroButton *macro = [[self currentProfile] macroWithId:_selectedMacroId];
+    if (macro != nil) {
+        [self presentMacroEditorForMacro:macro];
+    }
+}
+
+- (void)deleteSelectedMacroTapped {
+    if (_selectedMacroId == nil) return;
+    [self deleteMacroWithId:_selectedMacroId];
 }
 
 - (void)toggleCollapseTapped {
@@ -1045,9 +1828,42 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 }
 
 - (void)cancelTapped {
-    if (self.onCancel) {
-        self.onCancel();
+    if (![self hasUnsavedChanges]) {
+        if (self.onCancel) {
+            self.onCancel();
+        }
+        return;
     }
+    UIViewController *presenter = [self presentingViewController];
+    if (presenter == nil) {
+        if (self.onCancel) {
+            self.onCancel();
+        }
+        return;
+    }
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:EditorText(@"gamepad.layout.unsaved.title")
+                                                                   message:EditorText(@"gamepad.layout.unsaved.message")
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:EditorText(@"gamepad.layout.unsaved.save_exit")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction * _Nonnull action) {
+        (void)action;
+        [weakSelf saveTapped];
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:EditorText(@"gamepad.layout.unsaved.discard")
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction * _Nonnull action) {
+        (void)action;
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (strongSelf != nil && strongSelf.onCancel) {
+            strongSelf.onCancel();
+        }
+    }]];
+    [alert addAction:[UIAlertAction actionWithTitle:EditorText(@"gamepad.layout.unsaved.keep_editing")
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [presenter presentViewController:alert animated:YES completion:nil];
 }
 
 - (void)saveTapped {
@@ -1066,6 +1882,11 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 }
 
 - (void)restoreChipTapped:(UIButton *)sender {
+    NSString *macroId = [_restoreChipMacroIds objectForKey:sender];
+    if (macroId.length > 0) {
+        [self restoreMacroWithId:macroId];
+        return;
+    }
     NSString *key = [_restoreChipKeys objectForKey:sender];
     if (key.length > 0) {
         [self restoreElementKey:key];
@@ -1073,8 +1894,17 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 }
 
 - (void)scaleSliderChanged:(UISlider *)slider {
-    if (_selectedElementKey == nil) return;
     VirtualGamepadProfile *profile = [self currentProfile];
+    if (_selectedMacroId != nil) {
+        VirtualGamepadMacroButton *macro = [profile macroWithId:_selectedMacroId];
+        if (macro == nil) return;
+        macro.scale = slider.value;
+        profile.presetIdentifier = @"custom";
+        [self refreshControlNodes];
+        [self updateSliderReadoutsAndInheritButton];
+        return;
+    }
+    if (_selectedElementKey == nil) return;
     NSString *layoutKey = [self layoutKeyForVisualKey:_selectedElementKey];
     VirtualGamepadElementLayout *elem = [profile elementForKey:layoutKey];
     if (elem == nil) return;
@@ -1091,7 +1921,13 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 
 - (void)opacitySliderChanged:(UISlider *)slider {
     VirtualGamepadProfile *profile = [self currentProfile];
-    if (_opacityScopeControl.selectedSegmentIndex == 1 && _selectedElementKey != nil) {
+    if (_opacityScopeControl.selectedSegmentIndex == 1 && _selectedMacroId != nil) {
+        VirtualGamepadMacroButton *macro = [profile macroWithId:_selectedMacroId];
+        if (macro != nil) {
+            macro.opacity = @(slider.value);
+            profile.presetIdentifier = @"custom";
+        }
+    } else if (_opacityScopeControl.selectedSegmentIndex == 1 && _selectedElementKey != nil) {
         NSString *layoutKey = [self layoutKeyForVisualKey:_selectedElementKey];
         VirtualGamepadElementLayout *elem = [profile elementForKey:layoutKey];
         if (elem != nil) {
@@ -1107,8 +1943,16 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 }
 
 - (void)clearPerElementOpacity {
-    if (_selectedElementKey == nil) return;
     VirtualGamepadProfile *profile = [self currentProfile];
+    if (_selectedMacroId != nil) {
+        VirtualGamepadMacroButton *macro = [profile macroWithId:_selectedMacroId];
+        if (macro == nil) return;
+        macro.opacity = nil;
+        [self refreshControlNodes];
+        [self refreshInspectorUI];
+        return;
+    }
+    if (_selectedElementKey == nil) return;
     NSString *layoutKey = [self layoutKeyForVisualKey:_selectedElementKey];
     VirtualGamepadElementLayout *elem = [profile elementForKey:layoutKey];
     if (elem == nil) return;
@@ -1146,7 +1990,41 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 
 #pragma mark - Direct Touch Selection & Dragging
 
-- (nullable NSString *)hitTestControlKeyAtPoint:(CGPoint)point {
+- (nullable NSString *)hitTestExactMacroIdAtPoint:(CGPoint)point {
+    VirtualGamepadProfile *profile = [self currentProfile];
+    for (NSInteger i = (NSInteger)profile.macros.count - 1; i >= 0; i--) {
+        VirtualGamepadMacroButton *macro = profile.macros[i];
+        EditorMacroNodeView *node = _macroNodeViews[macro.macroId];
+        if (node != nil && !node.hidden && !CGRectIsEmpty(node.frame) && CGRectContainsPoint(node.frame, point)) {
+            return macro.macroId;
+        }
+    }
+    return nil;
+}
+
+- (nullable NSString *)hitTestExpandedMacroIdAtPoint:(CGPoint)point distanceOut:(CGFloat *)distanceOut {
+    VirtualGamepadProfile *profile = [self currentProfile];
+    NSString *closestId = nil;
+    CGFloat bestDistance = CGFLOAT_MAX;
+    for (VirtualGamepadMacroButton *macro in profile.macros) {
+        EditorMacroNodeView *node = _macroNodeViews[macro.macroId];
+        if (node == nil || node.hidden || CGRectIsEmpty(node.frame)) continue;
+        CGRect expanded = CGRectInset(node.frame, -kEditorTouchExpandPadding, -kEditorTouchExpandPadding);
+        if (CGRectContainsPoint(expanded, point)) {
+            CGFloat dist = hypot(point.x - CGRectGetMidX(node.frame), point.y - CGRectGetMidY(node.frame));
+            if (dist < bestDistance) {
+                bestDistance = dist;
+                closestId = macro.macroId;
+            }
+        }
+    }
+    if (distanceOut != NULL) {
+        *distanceOut = bestDistance;
+    }
+    return closestId;
+}
+
+- (nullable NSString *)hitTestExactControlKeyAtPoint:(CGPoint)point {
     NSArray<NSString *> *keys = [VirtualGamepadLayout allElementKeys];
     for (NSInteger i = (NSInteger)keys.count - 1; i >= 0; i--) {
         NSString *key = keys[i];
@@ -1155,6 +2033,11 @@ static NSString *DisplayNameForElementKey(NSString *key) {
             return key;
         }
     }
+    return nil;
+}
+
+- (nullable NSString *)hitTestExpandedControlKeyAtPoint:(CGPoint)point distanceOut:(CGFloat *)distanceOut {
+    NSArray<NSString *> *keys = [VirtualGamepadLayout allElementKeys];
     NSString *closestKey = nil;
     CGFloat bestDistance = CGFLOAT_MAX;
     for (NSString *key in keys) {
@@ -1169,25 +2052,64 @@ static NSString *DisplayNameForElementKey(NSString *key) {
             }
         }
     }
+    if (distanceOut != NULL) {
+        *distanceOut = bestDistance;
+    }
     return closestKey;
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
-    if (_activeDragTouch != nil) return;
+    if (_activeMacroEditorModal != nil || _activeDragTouch != nil) return;
     UITouch *touch = touches.anyObject;
     if (touch == nil) return;
     CGPoint point = [touch locationInView:self];
     if (CGRectContainsPoint(_inspectorView.frame, point)) {
         return;
     }
-    NSString *hitKey = [self hitTestControlKeyAtPoint:point];
+
+    // Hit-test priority: exact macro -> exact native control -> expanded 10pt fallback
+    // so native controls positioned near macros remain directly selectable.
+    NSString *hitMacroId = [self hitTestExactMacroIdAtPoint:point];
+    NSString *hitKey = nil;
+    if (hitMacroId == nil) {
+        hitKey = [self hitTestExactControlKeyAtPoint:point];
+    }
+    if (hitMacroId == nil && hitKey == nil) {
+        CGFloat macroDist = CGFLOAT_MAX;
+        CGFloat keyDist = CGFLOAT_MAX;
+        NSString *expandedMacroId = [self hitTestExpandedMacroIdAtPoint:point distanceOut:&macroDist];
+        NSString *expandedKey = [self hitTestExpandedControlKeyAtPoint:point distanceOut:&keyDist];
+        if (expandedMacroId != nil && (expandedKey == nil || macroDist <= keyDist)) {
+            hitMacroId = expandedMacroId;
+        } else {
+            hitKey = expandedKey;
+        }
+    }
+
+    if (hitMacroId != nil) {
+        EditorMacroNodeView *node = _macroNodeViews[hitMacroId];
+        _activeDragTouch = touch;
+        _draggingMacroId = [hitMacroId copy];
+        _draggingElementKey = nil;
+        _dragStartTouchPoint = point;
+        _dragStartMacroCenter = CGPointMake(CGRectGetMidX(node.frame), CGRectGetMidY(node.frame));
+        _selectedElementKey = nil;
+        _selectedMacroId = [hitMacroId copy];
+        _opacityScopeControl.selectedSegmentIndex = 1;
+        [self refreshControlNodes];
+        [self refreshInspectorUI];
+        [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
+        return;
+    }
+
     if (hitKey == nil) {
         [self selectElementKey:nil];
         return;
     }
 
     _activeDragTouch = touch;
+    _draggingMacroId = nil;
     _draggingElementKey = [hitKey copy];
     _dragStartTouchPoint = point;
 
@@ -1202,7 +2124,9 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     }
     _dragStartCenters = [centers copy];
 
+    _selectedMacroId = nil;
     _selectedElementKey = [hitKey copy];
+    _opacityScopeControl.selectedSegmentIndex = 1;
     [self refreshControlNodes];
     [self refreshInspectorUI];
     [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
@@ -1210,7 +2134,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
-    if (_activeDragTouch == nil || ![touches containsObject:_activeDragTouch] || _draggingElementKey == nil) {
+    if (_activeDragTouch == nil || ![touches containsObject:_activeDragTouch]) {
         return;
     }
     CGRect safeBounds = [self safeLayoutBounds];
@@ -1221,6 +2145,26 @@ static NSString *DisplayNameForElementKey(NSString *key) {
     CGFloat dy = point.y - _dragStartTouchPoint.y;
 
     VirtualGamepadProfile *profile = [self currentProfile];
+
+    if (_draggingMacroId != nil) {
+        VirtualGamepadMacroButton *macro = [profile macroWithId:_draggingMacroId];
+        if (macro != nil) {
+            CGSize size = [VirtualGamepadLayout scaledSizeForMacro:macro inSafeBounds:safeBounds];
+            CGPoint targetCenter = CGPointMake(_dragStartMacroCenter.x + dx, _dragStartMacroCenter.y + dy);
+            CGPoint norm = [VirtualGamepadLayout normalizedCenterForCenterPoint:targetCenter
+                                                                    elementSize:size
+                                                                   inSafeBounds:safeBounds];
+            macro.cx = norm.x;
+            macro.cy = norm.y;
+            profile.presetIdentifier = @"custom";
+            [self refreshControlNodes];
+        }
+        return;
+    }
+
+    if (_draggingElementKey == nil) {
+        return;
+    }
 
     if (_dragStartCenters.count > 1) {
         CGFloat minDx = -CGFLOAT_MAX, maxDx = CGFLOAT_MAX;
@@ -1280,6 +2224,7 @@ static NSString *DisplayNameForElementKey(NSString *key) {
 - (void)finishDrag {
     _activeDragTouch = nil;
     _draggingElementKey = nil;
+    _draggingMacroId = nil;
     _dragStartCenters = nil;
     [self positionInspectorInSafeBounds:[self safeLayoutBounds]];
 }

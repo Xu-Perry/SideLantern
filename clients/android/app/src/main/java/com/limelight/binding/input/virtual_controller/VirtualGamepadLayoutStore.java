@@ -64,6 +64,10 @@ public final class VirtualGamepadLayoutStore {
 
     private static final float MIN_ELEMENT_PX = 24f;
 
+    /** Shared sizing spec for custom macro buttons (rounded pill accommodating 1-8 char labels). */
+    public static final ElementSpec MACRO_ELEMENT_SPEC = new ElementSpec(
+            "macro", VirtualControllerElement.EID_MACRO_BASE, "Macro", 0.17f, 0.12f);
+
     public static final class ElementSpec {
         public final String key;
         public final int elementId;
@@ -323,8 +327,63 @@ public final class VirtualGamepadLayoutStore {
     }
 
     /**
-     * Builds VirtualControllerZoneHelper.ElementBounds ONLY for visible elements in a profile,
-     * guaranteeing hidden elements are completely excluded from deadzones.
+     * Resolves a custom macro button's normalized coordinates and scale into safe-area-clamped
+     * pixel bounds.
+     */
+    public static PixelRect resolveMacroBounds(
+            SafeArea safeArea,
+            VirtualGamepadMacroButton macro) {
+        VirtualGamepadElementLayout proxy = macro != null
+                ? new VirtualGamepadElementLayout(macro.cx, macro.cy, macro.scale, macro.opacity, macro.visible)
+                : new VirtualGamepadElementLayout(0.5f, 0.5f, 1.0f, null, true);
+        return resolveElementBounds(safeArea, MACRO_ELEMENT_SPEC, proxy);
+    }
+
+    /**
+     * Converts a pixel center for a custom macro button back to safe-area-clamped normalized
+     * coordinates [cx, cy] in [0.0, 1.0].
+     */
+    public static float[] pixelCenterToNormalizedForMacro(
+            SafeArea safeArea,
+            float scale,
+            float centerX,
+            float centerY) {
+        return pixelCenterToNormalized(safeArea, MACRO_ELEMENT_SPEC, scale, centerX, centerY);
+    }
+
+    /**
+     * Sets {@code visible = false} on every canonical native element referenced by {@code macro}
+     * ({@code dpad_*} maps to {@link #KEY_DPAD}; all other tokens map 1:1) without deleting the
+     * elements so users can restore them anytime from the Hidden list.
+     *
+     * @return number of canonical native elements marked hidden.
+     */
+    public static int hideSourceElementsForMacro(
+            VirtualGamepadLayoutProfile profile,
+            VirtualGamepadMacroButton macro) {
+        if (profile == null || macro == null) {
+            return 0;
+        }
+        int hiddenCount = 0;
+        List<String> referencedTokens = macro.getReferencedTokens();
+        for (int i = 0; i < referencedTokens.size(); i++) {
+            String elementKey = VirtualGamepadMacroButton.canonicalElementKeyForToken(referencedTokens.get(i));
+            if (elementKey == null) {
+                continue;
+            }
+            VirtualGamepadElementLayout elem = profile.get(elementKey);
+            if (elem != null && elem.visible) {
+                elem.visible = false;
+                hiddenCount++;
+            }
+        }
+        return hiddenCount;
+    }
+
+    /**
+     * Builds VirtualControllerZoneHelper.ElementBounds ONLY for visible elements and visible
+     * custom macro buttons in a profile, guaranteeing hidden elements are completely excluded
+     * from deadzones while visible macro buttons never leak touches to trackpad/touchscreen.
      */
     public static List<VirtualControllerZoneHelper.ElementBounds> buildVisibleElementBounds(
             VirtualGamepadLayoutProfile profile,
@@ -341,6 +400,17 @@ public final class VirtualGamepadLayoutStore {
             PixelRect rect = resolveElementBounds(safeArea, spec, elem);
             result.add(new VirtualControllerZoneHelper.ElementBounds(
                     spec.elementId, rect.left, rect.top, rect.right(), rect.bottom()));
+        }
+        List<VirtualGamepadMacroButton> macros = profile.getMacros();
+        for (int i = 0; i < macros.size(); i++) {
+            VirtualGamepadMacroButton macro = macros.get(i);
+            if (macro == null || !macro.visible) {
+                continue;
+            }
+            PixelRect rect = resolveMacroBounds(safeArea, macro);
+            result.add(new VirtualControllerZoneHelper.ElementBounds(
+                    VirtualControllerElement.EID_MACRO_BASE + i,
+                    rect.left, rect.top, rect.right(), rect.bottom()));
         }
         return result;
     }
@@ -716,6 +786,6 @@ public final class VirtualGamepadLayoutStore {
 
     public static int opacityToPercent(float opacity) {
         float clamped = VirtualGamepadElementLayout.clampOpacity(opacity);
-        return Math.max(15, Math.min(100, Math.round(clamped * 100f)));
+        return Math.max(5, Math.min(100, Math.round(clamped * 100f)));
     }
 }
