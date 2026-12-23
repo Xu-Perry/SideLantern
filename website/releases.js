@@ -19,8 +19,8 @@ window.SIDELANTERN_RELEASE = {
       filename: "SideLantern-0.0.5-rc.4-arm64.dmg",
       size: "189 MB",
       url: "https://dl.sidelantern.com/v0.0.5-rc.4/SideLantern-0.0.5-rc.4-arm64.dmg",
-      noteZh: "主控 + 被控双角色，含原生虚拟屏、双向剪贴板同步、SDL3 硬解播放器与内置 Tailscale / EasyTier",
-      noteEn: "Dual-role host & client with native virtual display, bidirectional clipboard sync, SDL3 player & built-in Tailscale / EasyTier"
+      noteZh: "双角色桌面端，含原生虚拟屏",
+      noteEn: "Host & client, native virtual display"
     },
     windows: {
       id: "windows",
@@ -32,8 +32,8 @@ window.SIDELANTERN_RELEASE = {
       filename: "SideLantern-0.0.5-rc.4-win-x64-setup.exe",
       size: "197 MB",
       url: "https://dl.sidelantern.com/v0.0.5-rc.4/SideLantern-0.0.5-rc.4-win-x64-setup.exe",
-      noteZh: "主控 + 被控双角色，含 MttVDD 虚拟屏、ViGEmBus 驱动、双向剪贴板同步、文件传输与内置 Tailscale / EasyTier",
-      noteEn: "Dual-role host & client with MttVDD virtual display, ViGEmBus, bidirectional clipboard sync, file transfer & built-in Tailscale / EasyTier"
+      noteZh: "双角色桌面端，含 MttVDD 虚拟屏",
+      noteEn: "Host & client, MttVDD virtual display"
     },
     ios: {
       id: "ios",
@@ -48,8 +48,8 @@ window.SIDELANTERN_RELEASE = {
       secondaryUrl: "https://dl.sidelantern.com/v0.0.5-rc.4/SideLantern-0.0.5-rc.4-ios-unsigned.ipa",
       secondaryLabelZh: "未签名 IPA (16.9 MB)",
       secondaryLabelEn: "Unsigned IPA (16.9 MB)",
-      noteZh: "客户端，内置 Tailscale / EasyTier、双向剪贴板同步、退后台保活恢复、草稿输入条与 Windows 文件传输",
-      noteEn: "Client with built-in Tailscale / EasyTier, clipboard sync, background keep-alive resume, compose bar & Windows file transfer"
+      noteZh: "移动客户端，含触控板与远程 P2P",
+      noteEn: "Client with trackpad gestures & P2P"
     },
     android: {
       id: "android",
@@ -61,8 +61,8 @@ window.SIDELANTERN_RELEASE = {
       filename: "SideLantern-0.0.5-rc.4-android.apk",
       size: "50.9 MB",
       url: "https://dl.sidelantern.com/v0.0.5-rc.4/SideLantern-0.0.5-rc.4-android.apk",
-      noteZh: "客户端，内置 Tailscale / EasyTier、双向剪贴板同步、退后台保活恢复、草稿输入条与 Windows 文件传输",
-      noteEn: "Client with built-in Tailscale / EasyTier, clipboard sync, background keep-alive resume, compose bar & Windows file transfer"
+      noteZh: "手机、平板与 Android TV 客户端",
+      noteEn: "One APK for phone, tablet & TV"
     }
   }
 };
