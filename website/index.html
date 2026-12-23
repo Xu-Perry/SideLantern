@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SideLantern — 低延迟远程桌面、游戏串流与无线副屏</title>
-  <meta name="description" content="SideLantern 是面向 Windows、macOS、iOS / iPadOS 与 Android / Android TV 的一体化低延迟远程桌面、游戏串流与无线扩展副屏套件。内置远程组网与跨端麦克风透传，开箱即连，开源免费。">
-  <meta property="og:title" content="SideLantern — 低延迟远程桌面、游戏串流与无线副屏">
-  <meta property="og:description" content="Windows、macOS、iOS / iPadOS 与 Android / Android TV 全端互通，内置远程直连、无线扩展副屏与跨端麦克风透传。">
+  <title>SideLantern | 低延迟远程桌面、游戏串流与无线副屏</title>
+  <meta name="description" content="SideLantern 是基于 Sunshine 与 Moonlight 构建的开源远程桌面、游戏串流与无线副屏工具，支持 Windows、macOS、iOS / iPadOS 与 Android / Android TV，自带虚拟屏配置、可选内置 Tailscale / EasyTier 与跨端麦克风透传。">
+  <meta property="og:title" content="SideLantern | 低延迟远程桌面、游戏串流与无线副屏">
+  <meta property="og:description" content="基于 Sunshine 与 Moonlight 构建，支持 Windows、macOS、iOS / iPadOS 与 Android / Android TV，含双角色桌面端、虚拟屏、内置 Tailscale / EasyTier 与跨端麦克风透传。">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://sidelantern.com/">
   <link rel="canonical" href="https://sidelantern.com/">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
-  <link rel="stylesheet" href="./styles.css?v=4">
+  <link rel="stylesheet" href="./styles.css?v=5">
   <script src="./releases.js?v=10" defer></script>
-  <script src="./app.js?v=4" defer></script>
+  <script src="./app.js?v=5" defer></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" class="svg-defs" aria-hidden="true">
@@ -43,7 +43,7 @@
         <span>SideLantern</span>
       </a>
       <nav class="header-nav" aria-label="Main Navigation">
-        <a href="#features" data-i18n="navFeatures">核心特性</a>
+        <a href="#features" data-i18n="navFeatures">功能说明</a>
         <a href="#download" data-i18n="navDownload">下载安装</a>
         <a href="#quickstart" data-i18n="navQuickstart">快速上手</a>
         <a href="#faq" data-i18n="navFaq">常见问题</a>
@@ -57,7 +57,7 @@
         <a class="ghost-btn" id="header-github" href="https://github.com/Xu-Perry/SideLantern" target="_blank" rel="noopener" aria-label="GitHub">
           <svg class="icon" aria-hidden="true"><use href="#i-github"/></svg>
         </a>
-        <a class="btn btn-primary btn-sm" href="#download" data-i18n="navDownloadCta">立即下载</a>
+        <a class="btn btn-primary btn-sm" href="#download" data-i18n="navDownloadCta">下载</a>
       </div>
     </div>
     <div class="scroll-progress" id="scroll-progress" aria-hidden="true"></div>
@@ -65,25 +65,22 @@
 
   <main>
     <section class="hero">
-      <canvas id="lantern-canvas" aria-hidden="true"></canvas>
-      <div class="hero-orb hero-orb-a" aria-hidden="true"></div>
-      <div class="hero-orb hero-orb-b" aria-hidden="true"></div>
       <div class="container hero-inner">
         <div class="hero-copy">
           <div class="pill-badge">
             <span class="pill-dot" aria-hidden="true"></span>
-            <span data-i18n="heroPill">v0.0.3-rc · 开源免费 · GPLv3</span>
+            <span data-i18n="heroPill">v0.0.5-rc.4 · 开源免费 · GPLv3</span>
           </div>
           <h1 class="hero-title">
-            <span data-i18n="heroTitlePrefix">把每一块屏幕，连成你的</span><span class="accent-word" data-i18n="heroTitleAccent">低延迟工作台</span>
+            <span data-i18n="heroTitlePrefix">远程桌面、游戏串流与</span><span class="accent-word" data-i18n="heroTitleAccent">无线副屏</span>
           </h1>
-          <p class="hero-subtitle" data-i18n="heroSubtitle"></p>
+          <p class="hero-subtitle" data-i18n="heroSubtitle">基于 Sunshine 与 Moonlight 构建，覆盖 Windows、macOS、iOS / iPadOS 与 Android / Android TV。桌面端单应用兼顾主机与客户端，自带虚拟屏配置、可选内置 Tailscale / EasyTier、跨端麦克风透传与剪贴板同步。</p>
           <div class="hero-cta">
             <a class="btn btn-primary" id="hero-primary-btn" href="#download">
               <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>
-              <span id="hero-primary-label">立即下载 SideLantern</span>
+              <span id="hero-primary-label">下载 SideLantern</span>
             </a>
-            <a class="btn btn-secondary" href="#download" data-i18n="heroSecondary">查看四端下载</a>
+            <a class="btn btn-secondary" href="#download" data-i18n="heroSecondary">查看各平台下载</a>
           </div>
           <div class="hero-meta">
             <span><svg class="icon" aria-hidden="true"><use href="#i-check"/></svg><em style="font-style:normal" data-i18n="heroMeta1"></em></span>
@@ -126,7 +123,7 @@
         </div>
 
         <div class="scenarios-grid">
-          <article class="scenario-card glow-card reveal" style="--delay:0ms">
+          <article class="scenario-card">
             <div class="scenario-top">
               <span class="scenario-route" data-i18n="sc1Route"></span>
               <svg class="icon" style="color:var(--accent)" aria-hidden="true"><use href="#i-globe"/></svg>
@@ -134,7 +131,7 @@
             <h3 data-i18n="sc1Title"></h3>
             <p data-i18n="sc1Desc"></p>
           </article>
-          <article class="scenario-card glow-card reveal" style="--delay:90ms">
+          <article class="scenario-card">
             <div class="scenario-top">
               <span class="scenario-route" data-i18n="sc2Route"></span>
               <svg class="icon" style="color:var(--accent)" aria-hidden="true"><use href="#i-monitor"/></svg>
@@ -142,7 +139,7 @@
             <h3 data-i18n="sc2Title"></h3>
             <p data-i18n="sc2Desc"></p>
           </article>
-          <article class="scenario-card glow-card reveal" style="--delay:180ms">
+          <article class="scenario-card">
             <div class="scenario-top">
               <span class="scenario-route" data-i18n="sc3Route"></span>
               <svg class="icon" style="color:var(--accent)" aria-hidden="true"><use href="#i-layers"/></svg>
@@ -156,55 +153,55 @@
 
     <section class="section" id="features">
       <div class="container">
-        <div class="section-head reveal">
+        <div class="section-head">
           <span class="section-eyebrow" data-i18n="eyebrowFeatures"></span>
           <h2 class="section-title" data-i18n="featuresTitle"></h2>
           <p class="section-desc" data-i18n="featuresDesc"></p>
         </div>
         <div class="features-grid">
-          <article class="feature-card glow-card reveal" style="--delay:0ms">
+          <article class="feature-card">
             <div class="feature-icon"><svg class="icon"><use href="#i-globe"/></svg></div>
             <h3 data-i18n="f1Title"></h3>
             <p data-i18n="f1Desc"></p>
             <span class="feature-scope" data-i18n="f1Scope"></span>
           </article>
-          <article class="feature-card glow-card reveal" style="--delay:70ms">
+          <article class="feature-card">
             <div class="feature-icon"><svg class="icon"><use href="#i-monitor"/></svg></div>
             <h3 data-i18n="f2Title"></h3>
             <p data-i18n="f2Desc"></p>
             <span class="feature-scope" data-i18n="f2Scope"></span>
           </article>
-          <article class="feature-card glow-card reveal" style="--delay:140ms">
+          <article class="feature-card">
             <div class="feature-icon"><svg class="icon"><use href="#i-zap"/></svg></div>
             <h3 data-i18n="f3Title"></h3>
             <p data-i18n="f3Desc"></p>
             <span class="feature-scope" data-i18n="f3Scope"></span>
           </article>
-          <article class="feature-card glow-card reveal" style="--delay:0ms">
+          <article class="feature-card">
             <div class="feature-icon"><svg class="icon"><use href="#i-layers"/></svg></div>
             <h3 data-i18n="f4Title"></h3>
             <p data-i18n="f4Desc"></p>
             <span class="feature-scope" data-i18n="f4Scope"></span>
           </article>
-          <article class="feature-card glow-card reveal" style="--delay:70ms">
+          <article class="feature-card">
             <div class="feature-icon"><svg class="icon"><use href="#i-folder"/></svg></div>
             <h3 data-i18n="f5Title"></h3>
             <p data-i18n="f5Desc"></p>
             <span class="feature-scope" data-i18n="f5Scope"></span>
           </article>
-          <article class="feature-card glow-card reveal" style="--delay:140ms">
+          <article class="feature-card">
             <div class="feature-icon"><svg class="icon"><use href="#i-plug"/></svg></div>
             <h3 data-i18n="f6Title"></h3>
             <p data-i18n="f6Desc"></p>
             <span class="feature-scope" data-i18n="f6Scope"></span>
           </article>
         </div>
-        <article class="feature-spotlight mic-spotlight glow-card reveal" style="--delay:60ms">
+        <article class="feature-spotlight mic-spotlight">
           <div class="feature-icon spotlight-icon"><svg class="icon"><use href="#i-mic"/></svg></div>
           <div class="spotlight-body">
             <div class="spotlight-head">
               <h3 data-i18n="micTitle">跨端麦克风透传与远程语音输入</h3>
-              <span class="spotlight-pill" data-i18n="micBadge">全新特性</span>
+              <span class="spotlight-pill" data-i18n="micBadge">语音输入</span>
             </div>
             <p data-i18n="micDesc"></p>
           </div>
@@ -224,11 +221,11 @@
             </div>
           </div>
         </article>
-        <article class="feature-spotlight tv-spotlight glow-card reveal" style="--delay:120ms">
+        <article class="feature-spotlight tv-spotlight">
           <div class="feature-icon spotlight-icon"><svg class="icon"><use href="#i-tv"/></svg></div>
           <div class="spotlight-body">
             <div class="spotlight-head">
-              <h3 data-i18n="tvTitle">Android TV 客厅大屏体验</h3>
+              <h3 data-i18n="tvTitle">Android TV 客厅大屏适配</h3>
               <span class="spotlight-pill" data-i18n="tvBadge">TV 适配</span>
             </div>
             <p data-i18n="tvDesc"></p>
@@ -240,14 +237,14 @@
 
     <section class="section section-alt" id="download">
       <div class="container">
-        <div class="section-head reveal">
+        <div class="section-head">
           <span class="section-eyebrow" data-i18n="eyebrowDownload"></span>
           <h2 class="section-title" data-i18n="downloadTitle"></h2>
           <p class="section-desc" data-i18n="downloadDesc"></p>
         </div>
         <div class="download-grid" id="download-grid"></div>
 
-        <div class="matrix-wrap reveal">
+        <div class="matrix-wrap">
           <table class="matrix-table">
             <thead>
               <tr>
@@ -262,7 +259,7 @@
           </table>
         </div>
 
-        <div class="download-footer reveal">
+        <div class="download-footer">
           <span data-i18n="dlFooterText"></span>
           <div class="download-footer-links">
             <a id="checksums-link" href="#" target="_blank" rel="noopener" data-i18n="dlFooterChecksums"></a>
@@ -274,22 +271,22 @@
 
     <section class="section" id="quickstart">
       <div class="container">
-        <div class="section-head reveal">
+        <div class="section-head">
           <span class="section-eyebrow" data-i18n="eyebrowQuickstart"></span>
           <h2 class="section-title" data-i18n="quickstartTitle"></h2>
         </div>
         <div class="steps-grid">
-          <article class="step-card glow-card reveal" style="--delay:0ms">
+          <article class="step-card">
             <span class="step-num">01</span>
             <h3 data-i18n="s1Title"></h3>
             <p data-i18n="s1Desc"></p>
           </article>
-          <article class="step-card glow-card reveal" style="--delay:90ms">
+          <article class="step-card">
             <span class="step-num">02</span>
             <h3 data-i18n="s2Title"></h3>
             <p data-i18n="s2Desc"></p>
           </article>
-          <article class="step-card glow-card reveal" style="--delay:180ms">
+          <article class="step-card">
             <span class="step-num">03</span>
             <h3 data-i18n="s3Title"></h3>
             <p data-i18n="s3Desc"></p>
@@ -300,32 +297,32 @@
 
     <section class="section section-alt" id="faq">
       <div class="container">
-        <div class="section-head reveal">
+        <div class="section-head">
           <span class="section-eyebrow" data-i18n="eyebrowFaq"></span>
           <h2 class="section-title" data-i18n="faqTitle"></h2>
         </div>
         <div class="faq-list">
-          <details class="faq-item reveal" style="--delay:0ms" open>
+          <details class="faq-item" open>
             <summary data-i18n="q1"></summary>
             <div class="faq-body" data-i18n-html="a1"></div>
           </details>
-          <details class="faq-item reveal" style="--delay:50ms">
+          <details class="faq-item">
             <summary data-i18n="q2"></summary>
             <div class="faq-body" data-i18n-html="a2"></div>
           </details>
-          <details class="faq-item reveal" style="--delay:100ms">
+          <details class="faq-item">
             <summary data-i18n="q3"></summary>
             <div class="faq-body" data-i18n-html="a3"></div>
           </details>
-          <details class="faq-item reveal" style="--delay:150ms">
+          <details class="faq-item">
             <summary data-i18n="q4"></summary>
             <div class="faq-body" data-i18n-html="a4"></div>
           </details>
-          <details class="faq-item reveal" style="--delay:200ms">
+          <details class="faq-item">
             <summary data-i18n="q5"></summary>
             <div class="faq-body" data-i18n-html="a5"></div>
           </details>
-          <details class="faq-item reveal" style="--delay:250ms">
+          <details class="faq-item">
             <summary data-i18n="q6"></summary>
             <div class="faq-body" data-i18n-html="a6"></div>
           </details>
@@ -335,12 +332,12 @@
 
     <section class="section" id="sponsor">
       <div class="container">
-        <div class="sponsor-card glow-card reveal">
+        <div class="sponsor-card">
           <div class="sponsor-copy">
             <span class="section-eyebrow" data-i18n="eyebrowSponsor">赞赏支持</span>
-            <h2 class="section-title" data-i18n="sponsorTitle">如果 SideLantern 帮到了你，欢迎请作者喝杯咖啡</h2>
-            <p class="sponsor-desc" data-i18n="sponsorDesc">SideLantern 坚持开源免费，覆盖 Windows、macOS、iOS / iPadOS 与 Android / TV 全端持续打磨。你的每一份鼓励都会化作继续折腾低延迟串流与贡献 Token 的动力。</p>
-            <p class="sponsor-note" data-i18n="sponsorNote">说明：赞赏完全出于自愿无偿鼓励，不附带任何付费功能、授权许可或额外服务承诺；所有功能对全部用户永久开放。</p>
+            <h2 class="section-title" data-i18n="sponsorTitle">如果 SideLantern 对你有帮助，欢迎请喝杯咖啡</h2>
+            <p class="sponsor-desc" data-i18n="sponsorDesc">SideLantern 完全开源免费，支持 Windows、macOS、iOS / iPadOS 与 Android / Android TV。如果你觉得它省下了不少折腾时间，欢迎随缘请喝杯咖啡。</p>
+            <p class="sponsor-note" data-i18n="sponsorNote">说明：赞赏完全出于自愿无偿支持，不附带任何付费功能、授权许可或额外服务承诺；所有功能对全部用户永久开放。</p>
           </div>
           <div class="sponsor-qr-wrap">
             <div class="sponsor-qr-box">
@@ -354,7 +351,7 @@
               >
             </div>
             <div class="sponsor-qr-label" data-i18n="sponsorQrLabel">微信扫一扫 · 赞赏码</div>
-            <div class="sponsor-qr-sub" data-i18n="sponsorQrSub">“感谢老板贡献 token”</div>
+            <div class="sponsor-qr-sub" data-i18n="sponsorQrSub">欢迎请喝杯咖啡</div>
           </div>
         </div>
       </div>
