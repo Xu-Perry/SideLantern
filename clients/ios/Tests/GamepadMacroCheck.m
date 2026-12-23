@@ -4,6 +4,7 @@
 #import <stdio.h>
 #import "VirtualGamepadLayout.h"
 #import "SLVirtualGamepadMacroEngine.h"
+#import "SLVirtualGamepadArt.h"
 
 static void Require(BOOL condition, NSString *message) {
     if (!condition) {
@@ -1171,6 +1172,187 @@ static void TestPresetFileExportImportAndMinOpacity(void) {
     puts("PASS: TestPresetFileExportImportAndMinOpacity");
 }
 
+static NSData *CopyRGBADataFromCGImage(CGImageRef image) {
+    if (image == NULL) {
+        return nil;
+    }
+    size_t w = CGImageGetWidth(image);
+    size_t h = CGImageGetHeight(image);
+    if (w == 0 || h == 0) {
+        return nil;
+    }
+    NSMutableData *data = [NSMutableData dataWithLength:w * h * 4];
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    CGContextRef ctx = CGBitmapContextCreate(data.mutableBytes, w, h, 8, w * 4, space,
+                                             (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+    CGColorSpaceRelease(space);
+    if (ctx == NULL) {
+        return nil;
+    }
+    CGContextDrawImage(ctx, CGRectMake(0, 0, (CGFloat)w, (CGFloat)h), image);
+    CGContextRelease(ctx);
+    return data;
+}
+
+static BOOL ImageDataHasNonZeroPixels(NSData *data) {
+    if (data.length == 0) return NO;
+    const uint8_t *bytes = (const uint8_t *)data.bytes;
+    for (NSUInteger i = 3; i < data.length; i += 4) {
+        if (bytes[i] > 0) {
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static void TestVirtualGamepadArtRenderer(void) {
+    [SLVirtualGamepadArt clearCache];
+
+    // 1) Palette constants match Android PR #67 1:1
+    Require(kSLGamepadColorIdleFill == 0x94101614u, @"Idle fill must match Android 0x94101614");
+    Require(kSLGamepadColorPressedFill == 0xB8206850u, @"Pressed fill must match Android 0xB8206850");
+    Require(kSLGamepadColorPressedRim == 0xCC34D399u, @"Pressed rim must match Android 0xCC34D399");
+    Require(kSLGamepadFaceAAccentRGB == 0x34D399u, @"A accent must be emerald 0x34D399");
+    Require(kSLGamepadFaceBAccentRGB == 0xF87171u, @"B accent must be coral 0xF87171");
+    Require(kSLGamepadFaceXAccentRGB == 0x60A5FAu, @"X accent must be sky 0x60A5FA");
+    Require(kSLGamepadFaceYAccentRGB == 0xFBBF24u, @"Y accent must be amber 0xFBBF24");
+
+    // 2) swapABXY displayed label & face accent mapping
+    Require([[SLVirtualGamepadArt displayedLabelForElementKey:kVirtualGamepadElementA swapABXY:NO] isEqualToString:@"A"], @"A unswapped");
+    Require([[SLVirtualGamepadArt displayedLabelForElementKey:kVirtualGamepadElementA swapABXY:YES] isEqualToString:@"B"], @"A swapped -> B");
+    Require([[SLVirtualGamepadArt displayedLabelForElementKey:kVirtualGamepadElementB swapABXY:YES] isEqualToString:@"A"], @"B swapped -> A");
+    Require([[SLVirtualGamepadArt displayedLabelForElementKey:kVirtualGamepadElementX swapABXY:YES] isEqualToString:@"Y"], @"X swapped -> Y");
+    Require([[SLVirtualGamepadArt displayedLabelForElementKey:kVirtualGamepadElementY swapABXY:YES] isEqualToString:@"X"], @"Y swapped -> X");
+
+    Require([SLVirtualGamepadArt faceAccentRGBForDisplayedLabel:@"A"] == 0x34D399u, @"Label A -> emerald");
+    Require([SLVirtualGamepadArt faceAccentRGBForDisplayedLabel:@"B"] == 0xF87171u, @"Label B -> coral");
+    Require([SLVirtualGamepadArt faceAccentRGBForDisplayedLabel:@"X"] == 0x60A5FAu, @"Label X -> sky");
+    Require([SLVirtualGamepadArt faceAccentRGBForDisplayedLabel:@"Y"] == 0xFBBF24u, @"Label Y -> amber");
+    Require([SLVirtualGamepadArt facePressedFillARGBForDisplayedLabel:@"B"] == 0xB86B2429u, @"Label B pressed fill");
+    Require([SLVirtualGamepadArt facePressedFillARGBForDisplayedLabel:@"X"] == 0xB81E4976u, @"Label X pressed fill");
+    Require([SLVirtualGamepadArt facePressedFillARGBForDisplayedLabel:@"Y"] == 0xB86E4F14u, @"Label Y pressed fill");
+
+    // 3) Every native discrete button renders non-NULL, non-empty idle & pressed images that visually differ
+    NSArray<NSString *> *buttonKeys = @[
+        kVirtualGamepadElementA, kVirtualGamepadElementB, kVirtualGamepadElementX, kVirtualGamepadElementY,
+        kVirtualGamepadElementL1, kVirtualGamepadElementR1, kVirtualGamepadElementL2, kVirtualGamepadElementR2,
+        kVirtualGamepadElementL3, kVirtualGamepadElementR3,
+        kVirtualGamepadElementStart, kVirtualGamepadElementSelect, kVirtualGamepadElementGuide,
+    ];
+    for (NSString *key in buttonKeys) {
+        CGSize sz = ([key isEqualToString:kVirtualGamepadElementStart] || [key isEqualToString:kVirtualGamepadElementSelect])
+            ? CGSizeMake(64.0, 28.0)
+            : CGSizeMake(52.0, 52.0);
+        CGImageRef idleImg = [SLVirtualGamepadArt copyButtonCGImageForElementKey:key size:sz scale:2.0 pressed:NO swapABXY:NO];
+        CGImageRef pressedImg = [SLVirtualGamepadArt copyButtonCGImageForElementKey:key size:sz scale:2.0 pressed:YES swapABXY:NO];
+        Require(idleImg != NULL && pressedImg != NULL, [NSString stringWithFormat:@"Button %@ must render idle and pressed", key]);
+        Require(CGImageGetWidth(idleImg) == (size_t)llround(sz.width * 2.0) &&
+                CGImageGetHeight(idleImg) == (size_t)llround(sz.height * 2.0),
+                @"Rendered pixel dimensions must match size * scale");
+        NSData *idlePixels = CopyRGBADataFromCGImage(idleImg);
+        NSData *pressedPixels = CopyRGBADataFromCGImage(pressedImg);
+        Require(ImageDataHasNonZeroPixels(idlePixels), @"Idle button must have visible pixels");
+        Require(ImageDataHasNonZeroPixels(pressedPixels), @"Pressed button must have visible pixels");
+        Require(![idlePixels isEqualToData:pressedPixels],
+                [NSString stringWithFormat:@"Button %@ pressed image must visually differ from idle", key]);
+        CGImageRelease(idleImg);
+        CGImageRelease(pressedImg);
+    }
+
+    // 4) Swapped A renders identical accent+glyph pixels to unswapped B
+    CGImageRef swappedA = [SLVirtualGamepadArt copyButtonCGImageForElementKey:kVirtualGamepadElementA
+                                                                         size:CGSizeMake(50, 50)
+                                                                        scale:2.0
+                                                                      pressed:YES
+                                                                     swapABXY:YES];
+    CGImageRef normalB = [SLVirtualGamepadArt copyButtonCGImageForElementKey:kVirtualGamepadElementB
+                                                                        size:CGSizeMake(50, 50)
+                                                                       scale:2.0
+                                                                     pressed:YES
+                                                                    swapABXY:NO];
+    Require(swappedA != NULL && normalB != NULL, @"Swapped A and normal B must render");
+    Require([CopyRGBADataFromCGImage(swappedA) isEqualToData:CopyRGBADataFromCGImage(normalB)],
+            @"Face button rendering with swapABXY=YES must match displayed letter's accent & label");
+    CGImageRelease(swappedA);
+    CGImageRelease(normalB);
+
+    // 5) Unified rounded cross D-pad: idle, cardinals, and diagonals
+    SLDpadDirectionMask dpadMasks[] = {
+        SLDpadDirectionNone,
+        SLDpadDirectionUp,
+        SLDpadDirectionDown,
+        SLDpadDirectionLeft,
+        SLDpadDirectionRight,
+        SLDpadDirectionUp | SLDpadDirectionLeft,
+        SLDpadDirectionUp | SLDpadDirectionRight,
+        SLDpadDirectionDown | SLDpadDirectionLeft,
+        SLDpadDirectionDown | SLDpadDirectionRight,
+    };
+    CGImageRef idleDpad = [SLVirtualGamepadArt copyDpadCGImageForSize:CGSizeMake(100, 100) scale:2.0 directionMask:SLDpadDirectionNone];
+    Require(idleDpad != NULL, @"Idle D-pad must render");
+    NSData *idleDpadData = CopyRGBADataFromCGImage(idleDpad);
+    Require(ImageDataHasNonZeroPixels(idleDpadData), @"Idle D-pad must have visible pixels");
+    CGImageRelease(idleDpad);
+
+    for (NSUInteger i = 1; i < sizeof(dpadMasks) / sizeof(*dpadMasks); i++) {
+        CGImageRef activeDpad = [SLVirtualGamepadArt copyDpadCGImageForSize:CGSizeMake(100, 100) scale:2.0 directionMask:dpadMasks[i]];
+        Require(activeDpad != NULL, @"Active D-pad must render");
+        NSData *activeData = CopyRGBADataFromCGImage(activeDpad);
+        Require(ImageDataHasNonZeroPixels(activeData), @"Active D-pad must have visible pixels");
+        Require(![activeData isEqualToData:idleDpadData], @"Active D-pad arm/diagonal must visually differ from idle");
+        CGImageRelease(activeDpad);
+    }
+
+    // 6) Sculpted Analog Stick base & cap across idle / active / clicked states
+    CGFloat stickOuter = 90.0;
+    CGFloat stickCap = stickOuter * kSLAnalogStickCapLayerRatio;
+    CGFloat maxTravel = [SLVirtualGamepadArt analogStickMaxVisualTravelForOuterSize:stickOuter];
+    Require(maxTravel > 10.0 && maxTravel < stickOuter * 0.5, @"Analog stick visual travel must stay inside outer base");
+
+    CGImageRef baseIdle = [SLVirtualGamepadArt copyAnalogStickBaseCGImageForSize:CGSizeMake(stickOuter, stickOuter) scale:2.0 state:SLAnalogStickVisualStateIdle];
+    CGImageRef baseActive = [SLVirtualGamepadArt copyAnalogStickBaseCGImageForSize:CGSizeMake(stickOuter, stickOuter) scale:2.0 state:SLAnalogStickVisualStateActive];
+    CGImageRef baseClicked = [SLVirtualGamepadArt copyAnalogStickBaseCGImageForSize:CGSizeMake(stickOuter, stickOuter) scale:2.0 state:SLAnalogStickVisualStateClicked];
+    Require(baseIdle != NULL && baseActive != NULL && baseClicked != NULL, @"All stick base states must render");
+    NSData *baseIdleData = CopyRGBADataFromCGImage(baseIdle);
+    NSData *baseActiveData = CopyRGBADataFromCGImage(baseActive);
+    NSData *baseClickedData = CopyRGBADataFromCGImage(baseClicked);
+    Require(![baseIdleData isEqualToData:baseActiveData] && ![baseActiveData isEqualToData:baseClickedData],
+            @"Stick base idle/active/clicked states must visually differ");
+    CGImageRelease(baseIdle);
+    CGImageRelease(baseActive);
+    CGImageRelease(baseClicked);
+
+    CGImageRef capIdle = [SLVirtualGamepadArt copyAnalogStickCapCGImageForSize:CGSizeMake(stickCap, stickCap) scale:2.0 state:SLAnalogStickVisualStateIdle];
+    CGImageRef capActive = [SLVirtualGamepadArt copyAnalogStickCapCGImageForSize:CGSizeMake(stickCap, stickCap) scale:2.0 state:SLAnalogStickVisualStateActive];
+    CGImageRef capClicked = [SLVirtualGamepadArt copyAnalogStickCapCGImageForSize:CGSizeMake(stickCap, stickCap) scale:2.0 state:SLAnalogStickVisualStateClicked];
+    Require(capIdle != NULL && capActive != NULL && capClicked != NULL, @"All stick cap states must render");
+    NSData *capIdleData = CopyRGBADataFromCGImage(capIdle);
+    NSData *capActiveData = CopyRGBADataFromCGImage(capActive);
+    NSData *capClickedData = CopyRGBADataFromCGImage(capClicked);
+    Require(![capIdleData isEqualToData:capActiveData] && ![capActiveData isEqualToData:capClickedData],
+            @"Stick cap idle/active/clicked states must visually differ");
+    CGImageRelease(capIdle);
+    CGImageRelease(capActive);
+    CGImageRelease(capClicked);
+
+    // 7) Cache hit verification & degenerate size safety
+    CGImageRef firstA = [SLVirtualGamepadArt copyButtonCGImageForElementKey:kVirtualGamepadElementA size:CGSizeMake(48, 48) scale:3.0 pressed:NO swapABXY:NO];
+    CGImageRef secondA = [SLVirtualGamepadArt copyButtonCGImageForElementKey:kVirtualGamepadElementA size:CGSizeMake(48, 48) scale:3.0 pressed:NO swapABXY:NO];
+    Require(firstA != NULL && firstA == secondA, @"Repeated identical requests must hit image cache");
+    CGImageRelease(firstA);
+    CGImageRelease(secondA);
+
+    Require([SLVirtualGamepadArt copyButtonCGImageForElementKey:kVirtualGamepadElementA size:CGSizeZero scale:2.0 pressed:NO swapABXY:NO] == NULL,
+            @"Zero size must safely return NULL");
+    Require([SLVirtualGamepadArt copyDpadCGImageForSize:CGSizeMake(-10, 50) scale:2.0 directionMask:SLDpadDirectionUp] == NULL,
+            @"Negative size must safely return NULL");
+    Require([SLVirtualGamepadArt copyAnalogStickBaseCGImageForSize:CGSizeMake(NAN, 80) scale:2.0 state:SLAnalogStickVisualStateIdle] == NULL,
+            @"NaN size must safely return NULL");
+
+    [SLVirtualGamepadArt clearCache];
+    puts("PASS: TestVirtualGamepadArtRenderer");
+}
+
 int main(void) {
     @autoreleasepool {
         TestJSONRoundTripAndBackwardCompat();
@@ -1180,6 +1362,7 @@ int main(void) {
         TestRefCountedMergingWithNativeButtons();
         TestCustomPresetsAndMacroPreservation();
         TestPresetFileExportImportAndMinOpacity();
+        TestVirtualGamepadArtRenderer();
         puts("ALL GAMEPAD MACRO CHECKS PASSED");
     }
     return 0;

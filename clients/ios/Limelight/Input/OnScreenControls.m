@@ -11,6 +11,7 @@
 #import "ControllerSupport.h"
 #import "Controller.h"
 #import "SLVirtualGamepadMacroEngine.h"
+#import "SLVirtualGamepadArt.h"
 #include "Limelight.h"
 #import <QuartzCore/QuartzCore.h>
 
@@ -33,12 +34,19 @@ _Static_assert(SLGamepadButtonY == Y_FLAG, "SLGamepadButtonY mismatch");
 static const CGFloat kDeadZonePadding = 15.0;
 static const double kStickClickRateMs = 100.0;
 static const float kStickDeadZone = 0.1f;
-static const CGFloat kStickInnerRatio = 0.60;
 static const CGFloat kSeparateControlsTopInset = 64.0;
 static NSString *const kMacroPulseAnimationKey = @"SLMacroSequencePulse";
 
 static UIColor *MacroEmeraldAccentColor(void) {
     return [UIColor colorWithRed:52.0 / 255.0 green:211.0 / 255.0 blue:153.0 / 255.0 alpha:1.0];
+}
+
+static UIColor *MacroDarkGlassIdleFillColor(void) {
+    return [UIColor colorWithRed:16.0 / 255.0 green:22.0 / 255.0 blue:20.0 / 255.0 alpha:0.65];
+}
+
+static UIColor *MacroDarkGlassPressedFillColor(void) {
+    return [UIColor colorWithRed:32.0 / 255.0 green:104.0 / 255.0 blue:80.0 / 255.0 alpha:0.72];
 }
 
 static CGRect UnscaledLayerFrame(CALayer * _Nullable layer) {
@@ -80,10 +88,7 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
     SLControlHitB,
     SLControlHitX,
     SLControlHitY,
-    SLControlHitUp,
-    SLControlHitDown,
-    SLControlHitLeft,
-    SLControlHitRight,
+    SLControlHitDpad,
     SLControlHitStart,
     SLControlHitSelect,
     SLControlHitGuide,
@@ -121,11 +126,11 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
         // Keep press scale on an internal visual container so SLMacroButtonLayer.frame never shrinks during rapid taps.
         _visualLayer = [CALayer layer];
         _visualLayer.masksToBounds = NO;
-        _visualLayer.backgroundColor = [UIColor colorWithRed:14.0 / 255.0 green:26.0 / 255.0 blue:24.0 / 255.0 alpha:0.80].CGColor;
-        _visualLayer.borderWidth = 1.6;
-        _visualLayer.borderColor = [MacroEmeraldAccentColor() colorWithAlphaComponent:0.82].CGColor;
+        _visualLayer.backgroundColor = MacroDarkGlassIdleFillColor().CGColor;
+        _visualLayer.borderWidth = 1.5;
+        _visualLayer.borderColor = [MacroEmeraldAccentColor() colorWithAlphaComponent:0.80].CGColor;
         _visualLayer.shadowColor = UIColor.blackColor.CGColor;
-        _visualLayer.shadowOpacity = 0.35f;
+        _visualLayer.shadowOpacity = 0.30f;
         _visualLayer.shadowRadius = 4.0;
         _visualLayer.shadowOffset = CGSizeMake(0.0, 2.0);
         [self addSublayer:_visualLayer];
@@ -203,19 +208,19 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     if (_pressedState) {
-        _visualLayer.backgroundColor = [MacroEmeraldAccentColor() colorWithAlphaComponent:0.36].CGColor;
-        _visualLayer.borderColor = MacroEmeraldAccentColor().CGColor;
-        _visualLayer.borderWidth = 2.4;
-        _visualLayer.transform = CATransform3DMakeScale(0.95, 0.95, 1.0);
-    } else if (_runningSequence) {
-        _visualLayer.backgroundColor = [UIColor colorWithRed:16.0 / 255.0 green:42.0 / 255.0 blue:34.0 / 255.0 alpha:0.86].CGColor;
+        _visualLayer.backgroundColor = MacroDarkGlassPressedFillColor().CGColor;
         _visualLayer.borderColor = MacroEmeraldAccentColor().CGColor;
         _visualLayer.borderWidth = 2.0;
+        _visualLayer.transform = CATransform3DMakeScale(0.95, 0.95, 1.0);
+    } else if (_runningSequence) {
+        _visualLayer.backgroundColor = [UIColor colorWithRed:20.0 / 255.0 green:56.0 / 255.0 blue:44.0 / 255.0 alpha:0.78].CGColor;
+        _visualLayer.borderColor = MacroEmeraldAccentColor().CGColor;
+        _visualLayer.borderWidth = 1.9;
         _visualLayer.transform = CATransform3DIdentity;
     } else {
-        _visualLayer.backgroundColor = [UIColor colorWithRed:14.0 / 255.0 green:26.0 / 255.0 blue:24.0 / 255.0 alpha:0.80].CGColor;
-        _visualLayer.borderColor = [MacroEmeraldAccentColor() colorWithAlphaComponent:0.82].CGColor;
-        _visualLayer.borderWidth = 1.6;
+        _visualLayer.backgroundColor = MacroDarkGlassIdleFillColor().CGColor;
+        _visualLayer.borderColor = [MacroEmeraldAccentColor() colorWithAlphaComponent:0.80].CGColor;
+        _visualLayer.borderWidth = 1.5;
         _visualLayer.transform = CATransform3DIdentity;
     }
     [CATransaction commit];
@@ -248,10 +253,7 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
     CALayer* _bButton;
     CALayer* _xButton;
     CALayer* _yButton;
-    CALayer* _upButton;
-    CALayer* _downButton;
-    CALayer* _leftButton;
-    CALayer* _rightButton;
+    CALayer* _dpadLayer;
     CALayer* _leftStickBackground;
     CALayer* _leftStick;
     CALayer* _rightStickBackground;
@@ -265,6 +267,10 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
     CALayer* _l2Button;
     CALayer* _l3Button;
     CALayer* _guideButton;
+
+    SLDpadDirectionMask _dpadDirectionMask;
+    BOOL _lsDoubleClickActive;
+    BOOL _rsDoubleClickActive;
 
     NSMutableArray<SLMacroButtonLayer *> *_macroLayers;
     NSMutableDictionary<NSString *, SLMacroButtonLayer *> *_macroLayersById;
@@ -322,54 +328,11 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
 }
 
 + (UIImage *)guideButtonImage {
-    static UIImage *cachedImage = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        CGSize size = CGSizeMake(80.0, 80.0);
-        UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
-        format.opaque = NO;
-        format.scale = 3.0;
-        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
-        cachedImage = [renderer imageWithActions:^(UIGraphicsImageRendererContext * _Nonnull rendererContext) {
-            CGRect bounds = CGRectMake(3.0, 3.0, size.width - 6.0, size.height - 6.0);
-            UIBezierPath *circle = [UIBezierPath bezierPathWithOvalInRect:bounds];
-            [[UIColor colorWithWhite:0.12 alpha:0.78] setFill];
-            [circle fill];
-            [[UIColor colorWithWhite:1.0 alpha:0.72] setStroke];
-            circle.lineWidth = 3.0;
-            [circle stroke];
-
-            UIImage *symbol = nil;
-            if (@available(iOS 13.0, tvOS 13.0, *)) {
-                UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:30.0 weight:UIImageSymbolWeightSemibold];
-                symbol = [[UIImage systemImageNamed:@"gamecontroller.fill" withConfiguration:config]
-                          imageWithTintColor:[UIColor colorWithWhite:1.0 alpha:0.95]
-                          renderingMode:UIImageRenderingModeAlwaysOriginal];
-            }
-            if (symbol != nil) {
-                CGSize symSize = symbol.size;
-                CGFloat maxSide = 40.0;
-                CGFloat scale = MIN(maxSide / MAX(1.0, symSize.width), maxSide / MAX(1.0, symSize.height));
-                CGSize drawSize = CGSizeMake(symSize.width * scale, symSize.height * scale);
-                CGRect drawRect = CGRectMake((size.width - drawSize.width) * 0.5,
-                                             (size.height - drawSize.height) * 0.5,
-                                             drawSize.width,
-                                             drawSize.height);
-                [symbol drawInRect:drawRect];
-            } else {
-                NSDictionary *attrs = @{
-                    NSFontAttributeName: [UIFont boldSystemFontOfSize:30.0],
-                    NSForegroundColorAttributeName: [UIColor colorWithWhite:1.0 alpha:0.95],
-                };
-                NSString *glyph = @"G";
-                CGSize textSize = [glyph sizeWithAttributes:attrs];
-                [glyph drawAtPoint:CGPointMake((size.width - textSize.width) * 0.5,
-                                               (size.height - textSize.height) * 0.5)
-                    withAttributes:attrs];
-            }
-        }];
-    });
-    return cachedImage;
+    return [SLVirtualGamepadArt buttonImageForElementKey:kVirtualGamepadElementGuide
+                                                    size:CGSizeMake(80.0, 80.0)
+                                                   scale:3.0
+                                                 pressed:NO
+                                                swapABXY:NO];
 }
 
 + (NSString *)effectiveLayoutKeyForElementKey:(NSString *)key swapABXY:(BOOL)swapABXY {
@@ -400,10 +363,7 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
         _bButton = [CALayer layer];
         _xButton = [CALayer layer];
         _yButton = [CALayer layer];
-        _upButton = [CALayer layer];
-        _downButton = [CALayer layer];
-        _leftButton = [CALayer layer];
-        _rightButton = [CALayer layer];
+        _dpadLayer = [CALayer layer];
         _l1Button = [CALayer layer];
         _r1Button = [CALayer layer];
         _l2Button = [CALayer layer];
@@ -584,11 +544,13 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
     if (l3Set || r3Set) {
         [_macroEngine clearNativeButtonFlags:SLGamepadButtonLSClick | SLGamepadButtonRSClick];
         l3Set = r3Set = NO;
-        _l3Button.borderWidth = 0.0f;
-        _r3Button.borderWidth = 0.0f;
     }
+    _lsDoubleClickActive = NO;
+    _rsDoubleClickActive = NO;
+    _dpadDirectionMask = SLDpadDirectionNone;
     [_macroEngine clearAllNativeInputs];
     [_macroEngine endBatchUpdates];
+    [self refreshAllNativeButtonVisuals];
     [self updateMacroVisualStates];
 }
 
@@ -713,10 +675,21 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
     [_visibleMacrosById removeAllObjects];
 }
 
+- (CGFloat)currentContentsScale {
+    CGFloat screenScale = _view.window.screen.scale;
+    if (screenScale <= 0.0) {
+        screenScale = UIScreen.mainScreen.scale;
+    }
+    if (screenScale <= 0.0) {
+        screenScale = 2.0;
+    }
+    return screenScale;
+}
+
 - (void)hideAllControls {
     CALayer *allLayers[] = {
         _aButton, _bButton, _xButton, _yButton,
-        _upButton, _downButton, _leftButton, _rightButton,
+        _dpadLayer,
         _startButton, _selectButton, _guideButton,
         _l1Button, _r1Button, _l2Button, _r2Button,
         _l3Button, _r3Button,
@@ -729,6 +702,9 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
     [self hideAllMacroLayers];
     [_macroTouches removeAllObjects];
     [_macroEngine cancelAll];
+    _dpadDirectionMask = SLDpadDirectionNone;
+    _lsDoubleClickActive = NO;
+    _rsDoubleClickActive = NO;
     _lsCenter = CGPointZero;
     _lsOuterSize = 0.0;
     _lsInnerSize = 0.0;
@@ -737,13 +713,124 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
     _rsInnerSize = 0.0;
 }
 
+- (void)updateButtonVisual:(CALayer *)layer elementKey:(NSString *)key pressed:(BOOL)pressed {
+    if (layer == nil || layer.superlayer == nil) {
+        return;
+    }
+    CGSize size = layer.bounds.size;
+    if (size.width <= 0.5 || size.height <= 0.5) {
+        return;
+    }
+    CGFloat scale = [self currentContentsScale];
+    UIImage *img = [SLVirtualGamepadArt buttonImageForElementKey:key
+                                                            size:size
+                                                           scale:scale
+                                                         pressed:pressed
+                                                        swapABXY:NO];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    layer.contents = (id)img.CGImage;
+    layer.contentsScale = scale;
+    [CATransaction commit];
+}
+
+- (void)updateDpadVisual {
+    if (_dpadLayer.superlayer == nil) {
+        return;
+    }
+    CGSize size = _dpadLayer.bounds.size;
+    if (size.width <= 0.5 || size.height <= 0.5) {
+        return;
+    }
+    CGFloat scale = [self currentContentsScale];
+    UIImage *img = [SLVirtualGamepadArt dpadImageForSize:size
+                                                   scale:scale
+                                           directionMask:_dpadDirectionMask];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    _dpadLayer.contents = (id)img.CGImage;
+    _dpadLayer.contentsScale = scale;
+    [CATransaction commit];
+}
+
+- (SLAnalogStickVisualState)leftStickVisualState {
+    if (l3Set || _lsDoubleClickActive) {
+        return SLAnalogStickVisualStateClicked;
+    }
+    if (_lsTouch != nil) {
+        return SLAnalogStickVisualStateActive;
+    }
+    return SLAnalogStickVisualStateIdle;
+}
+
+- (SLAnalogStickVisualState)rightStickVisualState {
+    if (r3Set || _rsDoubleClickActive) {
+        return SLAnalogStickVisualStateClicked;
+    }
+    if (_rsTouch != nil) {
+        return SLAnalogStickVisualStateActive;
+    }
+    return SLAnalogStickVisualStateIdle;
+}
+
+- (void)updateStickVisualForBgLayer:(CALayer *)bgLayer
+                          knobLayer:(CALayer *)knobLayer
+                              state:(SLAnalogStickVisualState)state {
+    if (bgLayer.superlayer == nil || knobLayer.superlayer == nil) {
+        return;
+    }
+    CGSize bgSize = bgLayer.bounds.size;
+    CGSize knobSize = knobLayer.bounds.size;
+    if (bgSize.width <= 0.5 || bgSize.height <= 0.5 || knobSize.width <= 0.5 || knobSize.height <= 0.5) {
+        return;
+    }
+    CGFloat scale = [self currentContentsScale];
+    UIImage *baseImg = [SLVirtualGamepadArt analogStickBaseImageForSize:bgSize scale:scale state:state];
+    UIImage *capImg = [SLVirtualGamepadArt analogStickCapImageForSize:knobSize scale:scale state:state];
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    bgLayer.contents = (id)baseImg.CGImage;
+    bgLayer.contentsScale = scale;
+    knobLayer.contents = (id)capImg.CGImage;
+    knobLayer.contentsScale = scale;
+    [CATransaction commit];
+}
+
+- (void)updateLeftStickVisual {
+    [self updateStickVisualForBgLayer:_leftStickBackground
+                            knobLayer:_leftStick
+                                state:[self leftStickVisualState]];
+}
+
+- (void)updateRightStickVisual {
+    [self updateStickVisualForBgLayer:_rightStickBackground
+                            knobLayer:_rightStick
+                                state:[self rightStickVisualState]];
+}
+
+- (void)refreshAllNativeButtonVisuals {
+    [self updateButtonVisual:_aButton elementKey:kVirtualGamepadElementA pressed:(_aTouch != nil)];
+    [self updateButtonVisual:_bButton elementKey:kVirtualGamepadElementB pressed:(_bTouch != nil)];
+    [self updateButtonVisual:_xButton elementKey:kVirtualGamepadElementX pressed:(_xTouch != nil)];
+    [self updateButtonVisual:_yButton elementKey:kVirtualGamepadElementY pressed:(_yTouch != nil)];
+    [self updateButtonVisual:_startButton elementKey:kVirtualGamepadElementStart pressed:(_startTouch != nil)];
+    [self updateButtonVisual:_selectButton elementKey:kVirtualGamepadElementSelect pressed:(_selectTouch != nil)];
+    [self updateButtonVisual:_guideButton elementKey:kVirtualGamepadElementGuide pressed:(_guideTouch != nil)];
+    [self updateButtonVisual:_l1Button elementKey:kVirtualGamepadElementL1 pressed:(_l1Touch != nil)];
+    [self updateButtonVisual:_r1Button elementKey:kVirtualGamepadElementR1 pressed:(_r1Touch != nil)];
+    [self updateButtonVisual:_l2Button elementKey:kVirtualGamepadElementL2 pressed:(_l2Touch != nil)];
+    [self updateButtonVisual:_r2Button elementKey:kVirtualGamepadElementR2 pressed:(_r2Touch != nil)];
+    [self updateButtonVisual:_l3Button elementKey:kVirtualGamepadElementL3 pressed:(l3Set || _l3Touch != nil)];
+    [self updateButtonVisual:_r3Button elementKey:kVirtualGamepadElementR3 pressed:(r3Set || _r3Touch != nil)];
+    [self updateDpadVisual];
+    [self updateLeftStickVisual];
+    [self updateRightStickVisual];
+}
+
 - (void)applyButtonLayer:(CALayer *)layer
               elementKey:(NSString *)key
-               imageName:(NSString *)imageName
-                   image:(UIImage *)directImage
                  profile:(VirtualGamepadProfile *)profile
-                circular:(BOOL)circular
-             activeState:(BOOL)activeState {
+                 pressed:(BOOL)pressed {
     if (![self shouldRenderElementKey:key inProfile:profile]) {
         [self hideLayer:layer];
         return;
@@ -755,16 +842,19 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
         [self hideLayer:layer];
         return;
     }
-    UIImage *img = directImage ?: [UIImage imageNamed:imageName];
+    CGFloat scale = [self currentContentsScale];
+    UIImage *img = [SLVirtualGamepadArt buttonImageForElementKey:key
+                                                            size:frame.size
+                                                           scale:scale
+                                                         pressed:pressed
+                                                        swapABXY:NO];
     layer.contents = (id)img.CGImage;
-    layer.contentsGravity = kCAGravityResizeAspect;
+    layer.contentsScale = scale;
+    layer.contentsGravity = kCAGravityResize;
     layer.frame = frame;
     layer.opacity = (float)[elem effectiveOpacityWithGlobalOpacity:profile.globalOpacity];
-    if (circular) {
-        layer.cornerRadius = frame.size.width * 0.5;
-        layer.borderColor = [UIColor colorWithRed:15.f/255 green:160.f/255 blue:40.f/255 alpha:1.f].CGColor;
-        layer.borderWidth = activeState ? 2.0f : 0.0f;
-    }
+    layer.cornerRadius = 0.0;
+    layer.borderWidth = 0.0;
     if (layer.superlayer != _view.layer) {
         [_view.layer addSublayer:layer];
     }
@@ -772,61 +862,34 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
 
 - (void)applyDpadWithProfile:(VirtualGamepadProfile *)profile {
     if (![self shouldRenderElementKey:kVirtualGamepadElementDpad inProfile:profile]) {
-        [self hideLayer:_upButton];
-        [self hideLayer:_downButton];
-        [self hideLayer:_leftButton];
-        [self hideLayer:_rightButton];
+        [self hideLayer:_dpadLayer];
         return;
     }
     VirtualGamepadElementLayout *elem = [profile elementForKey:kVirtualGamepadElementDpad];
     CGRect dpadFrame = [VirtualGamepadLayout frameForElement:elem key:kVirtualGamepadElementDpad inSafeBounds:_controlArea];
     if (CGRectIsEmpty(dpadFrame)) {
-        [self hideLayer:_upButton];
-        [self hideLayer:_downButton];
-        [self hideLayer:_leftButton];
-        [self hideLayer:_rightButton];
+        [self hideLayer:_dpadLayer];
         return;
     }
 
-    CGFloat side = MIN(dpadFrame.size.width, dpadFrame.size.height);
-    CGFloat midX = CGRectGetMidX(dpadFrame);
-    CGFloat midY = CGRectGetMidY(dpadFrame);
-    CGFloat armLong = side * 0.395;
-    CGFloat armShort = side * 0.318;
-    CGFloat gap = side * 0.105;
-    float opacity = (float)[elem effectiveOpacityWithGlobalOpacity:profile.globalOpacity];
-
-    _upButton.contents = (id)[UIImage imageNamed:@"UpButton"].CGImage;
-    _upButton.contentsGravity = kCAGravityResizeAspect;
-    _upButton.frame = CGRectMake(midX - armShort * 0.5, midY - gap - armLong, armShort, armLong);
-    _upButton.opacity = opacity;
-
-    _downButton.contents = (id)[UIImage imageNamed:@"DownButton"].CGImage;
-    _downButton.contentsGravity = kCAGravityResizeAspect;
-    _downButton.frame = CGRectMake(midX - armShort * 0.5, midY + gap, armShort, armLong);
-    _downButton.opacity = opacity;
-
-    _leftButton.contents = (id)[UIImage imageNamed:@"LeftButton"].CGImage;
-    _leftButton.contentsGravity = kCAGravityResizeAspect;
-    _leftButton.frame = CGRectMake(midX - gap - armLong, midY - armShort * 0.5, armLong, armShort);
-    _leftButton.opacity = opacity;
-
-    _rightButton.contents = (id)[UIImage imageNamed:@"RightButton"].CGImage;
-    _rightButton.contentsGravity = kCAGravityResizeAspect;
-    _rightButton.frame = CGRectMake(midX + gap, midY - armShort * 0.5, armLong, armShort);
-    _rightButton.opacity = opacity;
-
-    CALayer *dpadLayers[] = {_upButton, _downButton, _leftButton, _rightButton};
-    for (NSUInteger i = 0; i < 4; i++) {
-        if (dpadLayers[i].superlayer != _view.layer) {
-            [_view.layer addSublayer:dpadLayers[i]];
-        }
+    CGFloat scale = [self currentContentsScale];
+    UIImage *img = [SLVirtualGamepadArt dpadImageForSize:dpadFrame.size
+                                                   scale:scale
+                                           directionMask:_dpadDirectionMask];
+    _dpadLayer.contents = (id)img.CGImage;
+    _dpadLayer.contentsScale = scale;
+    _dpadLayer.contentsGravity = kCAGravityResize;
+    _dpadLayer.frame = dpadFrame;
+    _dpadLayer.opacity = (float)[elem effectiveOpacityWithGlobalOpacity:profile.globalOpacity];
+    if (_dpadLayer.superlayer != _view.layer) {
+        [_view.layer addSublayer:_dpadLayer];
     }
 }
 
 - (void)applyStickWithKey:(NSString *)key
                   bgLayer:(CALayer *)bgLayer
                 knobLayer:(CALayer *)knobLayer
+                    state:(SLAnalogStickVisualState)state
                 centerOut:(CGPoint *)centerOut
              outerSizeOut:(CGFloat *)outerSizeOut
              innerSizeOut:(CGFloat *)innerSizeOut
@@ -850,21 +913,30 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
         return;
     }
     CGFloat outerSize = MIN(outerFrame.size.width, outerFrame.size.height);
-    CGFloat innerSize = outerSize * kStickInnerRatio;
+    CGFloat innerSize = outerSize * kSLAnalogStickCapLayerRatio;
     CGPoint center = CGPointMake(CGRectGetMidX(outerFrame), CGRectGetMidY(outerFrame));
     float opacity = (float)[elem effectiveOpacityWithGlobalOpacity:profile.globalOpacity];
+    CGFloat scale = [self currentContentsScale];
 
     *centerOut = center;
     *outerSizeOut = outerSize;
     *innerSizeOut = innerSize;
 
-    bgLayer.contents = (id)[UIImage imageNamed:@"StickOuter"].CGImage;
-    bgLayer.contentsGravity = kCAGravityResizeAspect;
+    UIImage *baseImg = [SLVirtualGamepadArt analogStickBaseImageForSize:CGSizeMake(outerSize, outerSize)
+                                                                  scale:scale
+                                                                  state:state];
+    bgLayer.contents = (id)baseImg.CGImage;
+    bgLayer.contentsScale = scale;
+    bgLayer.contentsGravity = kCAGravityResize;
     bgLayer.frame = CGRectMake(center.x - outerSize * 0.5, center.y - outerSize * 0.5, outerSize, outerSize);
     bgLayer.opacity = opacity;
 
-    knobLayer.contents = (id)[UIImage imageNamed:@"StickInner"].CGImage;
-    knobLayer.contentsGravity = kCAGravityResizeAspect;
+    UIImage *capImg = [SLVirtualGamepadArt analogStickCapImageForSize:CGSizeMake(innerSize, innerSize)
+                                                                scale:scale
+                                                                state:state];
+    knobLayer.contents = (id)capImg.CGImage;
+    knobLayer.contentsScale = scale;
+    knobLayer.contentsGravity = kCAGravityResize;
     knobLayer.frame = CGRectMake(center.x - innerSize * 0.5, center.y - innerSize * 0.5, innerSize, innerSize);
     knobLayer.opacity = opacity;
 
@@ -891,28 +963,29 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
     }
     VirtualGamepadProfile *profile = [_layout profileForOrientation:_activeOrientation];
 
-    [self applyButtonLayer:_aButton elementKey:kVirtualGamepadElementA imageName:@"AButton" image:nil profile:profile circular:NO activeState:NO];
-    [self applyButtonLayer:_bButton elementKey:kVirtualGamepadElementB imageName:@"BButton" image:nil profile:profile circular:NO activeState:NO];
-    [self applyButtonLayer:_xButton elementKey:kVirtualGamepadElementX imageName:@"XButton" image:nil profile:profile circular:NO activeState:NO];
-    [self applyButtonLayer:_yButton elementKey:kVirtualGamepadElementY imageName:@"YButton" image:nil profile:profile circular:NO activeState:NO];
+    [self applyButtonLayer:_aButton elementKey:kVirtualGamepadElementA profile:profile pressed:(_aTouch != nil)];
+    [self applyButtonLayer:_bButton elementKey:kVirtualGamepadElementB profile:profile pressed:(_bTouch != nil)];
+    [self applyButtonLayer:_xButton elementKey:kVirtualGamepadElementX profile:profile pressed:(_xTouch != nil)];
+    [self applyButtonLayer:_yButton elementKey:kVirtualGamepadElementY profile:profile pressed:(_yTouch != nil)];
 
     [self applyDpadWithProfile:profile];
 
-    [self applyButtonLayer:_startButton elementKey:kVirtualGamepadElementStart imageName:@"StartButton" image:nil profile:profile circular:NO activeState:NO];
-    [self applyButtonLayer:_selectButton elementKey:kVirtualGamepadElementSelect imageName:@"SelectButton" image:nil profile:profile circular:NO activeState:NO];
-    [self applyButtonLayer:_guideButton elementKey:kVirtualGamepadElementGuide imageName:nil image:[OnScreenControls guideButtonImage] profile:profile circular:NO activeState:NO];
+    [self applyButtonLayer:_startButton elementKey:kVirtualGamepadElementStart profile:profile pressed:(_startTouch != nil)];
+    [self applyButtonLayer:_selectButton elementKey:kVirtualGamepadElementSelect profile:profile pressed:(_selectTouch != nil)];
+    [self applyButtonLayer:_guideButton elementKey:kVirtualGamepadElementGuide profile:profile pressed:(_guideTouch != nil)];
 
-    [self applyButtonLayer:_l1Button elementKey:kVirtualGamepadElementL1 imageName:@"L1" image:nil profile:profile circular:NO activeState:NO];
-    [self applyButtonLayer:_r1Button elementKey:kVirtualGamepadElementR1 imageName:@"R1" image:nil profile:profile circular:NO activeState:NO];
-    [self applyButtonLayer:_l2Button elementKey:kVirtualGamepadElementL2 imageName:@"L2" image:nil profile:profile circular:NO activeState:NO];
-    [self applyButtonLayer:_r2Button elementKey:kVirtualGamepadElementR2 imageName:@"R2" image:nil profile:profile circular:NO activeState:NO];
+    [self applyButtonLayer:_l1Button elementKey:kVirtualGamepadElementL1 profile:profile pressed:(_l1Touch != nil)];
+    [self applyButtonLayer:_r1Button elementKey:kVirtualGamepadElementR1 profile:profile pressed:(_r1Touch != nil)];
+    [self applyButtonLayer:_l2Button elementKey:kVirtualGamepadElementL2 profile:profile pressed:(_l2Touch != nil)];
+    [self applyButtonLayer:_r2Button elementKey:kVirtualGamepadElementR2 profile:profile pressed:(_r2Touch != nil)];
 
-    [self applyButtonLayer:_l3Button elementKey:kVirtualGamepadElementL3 imageName:@"L3" image:nil profile:profile circular:YES activeState:l3Set];
-    [self applyButtonLayer:_r3Button elementKey:kVirtualGamepadElementR3 imageName:@"R3" image:nil profile:profile circular:YES activeState:r3Set];
+    [self applyButtonLayer:_l3Button elementKey:kVirtualGamepadElementL3 profile:profile pressed:(l3Set || _l3Touch != nil)];
+    [self applyButtonLayer:_r3Button elementKey:kVirtualGamepadElementR3 profile:profile pressed:(r3Set || _r3Touch != nil)];
 
     [self applyStickWithKey:kVirtualGamepadElementLS
                     bgLayer:_leftStickBackground
                   knobLayer:_leftStick
+                      state:[self leftStickVisualState]
                   centerOut:&_lsCenter
                outerSizeOut:&_lsOuterSize
                innerSizeOut:&_lsInnerSize
@@ -921,6 +994,7 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
     [self applyStickWithKey:kVirtualGamepadElementRS
                     bgLayer:_rightStickBackground
                   knobLayer:_rightStick
+                      state:[self rightStickVisualState]
                   centerOut:&_rsCenter
                outerSizeOut:&_rsOuterSize
                innerSizeOut:&_rsInnerSize
@@ -979,14 +1053,39 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
 }
 
 - (CGRect)dpadBoundingFrame {
-    if (_upButton.superlayer == nil || _downButton.superlayer == nil ||
-        _leftButton.superlayer == nil || _rightButton.superlayer == nil) {
-        return CGRectZero;
+    return UnscaledLayerFrame(_dpadLayer);
+}
+
+- (SLDpadDirectionMask)dpadDirectionMaskForPoint:(CGPoint)point {
+    CGRect dpadFrame = UnscaledLayerFrame(_dpadLayer);
+    if (CGRectIsEmpty(dpadFrame)) {
+        return SLDpadDirectionNone;
     }
-    CGRect frame = CGRectUnion(_upButton.frame, _downButton.frame);
-    frame = CGRectUnion(frame, _leftButton.frame);
-    frame = CGRectUnion(frame, _rightButton.frame);
-    return frame;
+    CGFloat relX = (point.x - CGRectGetMinX(dpadFrame)) / dpadFrame.size.width;
+    CGFloat relY = (point.y - CGRectGetMinY(dpadFrame)) / dpadFrame.size.height;
+    SLDpadDirectionMask mask = SLDpadDirectionNone;
+    if (relX < 0.33) {
+        mask |= SLDpadDirectionLeft;
+    }
+    if (relX > 0.66) {
+        mask |= SLDpadDirectionRight;
+    }
+    if (relY < 0.33) {
+        mask |= SLDpadDirectionUp;
+    }
+    if (relY > 0.66) {
+        mask |= SLDpadDirectionDown;
+    }
+    return mask;
+}
+
+- (uint32_t)buttonFlagsForDpadMask:(SLDpadDirectionMask)mask {
+    uint32_t flags = 0;
+    if ((mask & SLDpadDirectionUp) != 0) flags |= SLGamepadButtonUp;
+    if ((mask & SLDpadDirectionDown) != 0) flags |= SLGamepadButtonDown;
+    if ((mask & SLDpadDirectionLeft) != 0) flags |= SLGamepadButtonLeft;
+    if ((mask & SLDpadDirectionRight) != 0) flags |= SLGamepadButtonRight;
+    return flags;
 }
 
 - (CGRect)frameForElementKey:(NSString *)key {
@@ -1110,9 +1209,22 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
     CGFloat xLoc = MIN(MAX(touchLocation.x, _lsCenter.x - halfOuter), _lsCenter.x + halfOuter);
     CGFloat yLoc = MIN(MAX(touchLocation.y, _lsCenter.y - halfOuter), _lsCenter.y + halfOuter);
 
+    // Keep visual cap cleanly inside the circular outer base ring at 100% deflection
+    CGFloat dx = touchLocation.x - _lsCenter.x;
+    CGFloat dy = touchLocation.y - _lsCenter.y;
+    CGFloat dist = hypot(dx, dy);
+    CGFloat maxVisualTravel = [SLVirtualGamepadArt analogStickMaxVisualTravelForOuterSize:_lsOuterSize];
+    CGFloat visX = _lsCenter.x;
+    CGFloat visY = _lsCenter.y;
+    if (dist > 0.001 && maxVisualTravel > 0.0) {
+        CGFloat visualDist = MIN(dist / halfOuter, 1.0) * maxVisualTravel;
+        visX = _lsCenter.x + (dx / dist) * visualDist;
+        visY = _lsCenter.y + (dy / dist) * visualDist;
+    }
+
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    _leftStick.frame = CGRectMake(xLoc - _lsInnerSize * 0.5, yLoc - _lsInnerSize * 0.5, _lsInnerSize, _lsInnerSize);
+    _leftStick.frame = CGRectMake(visX - _lsInnerSize * 0.5, visY - _lsInnerSize * 0.5, _lsInnerSize, _lsInnerSize);
     [CATransaction commit];
 
     float xStickVal = (float)((xLoc - _lsCenter.x) / halfOuter);
@@ -1133,9 +1245,22 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
     CGFloat xLoc = MIN(MAX(touchLocation.x, _rsCenter.x - halfOuter), _rsCenter.x + halfOuter);
     CGFloat yLoc = MIN(MAX(touchLocation.y, _rsCenter.y - halfOuter), _rsCenter.y + halfOuter);
 
+    // Keep visual cap cleanly inside the circular outer base ring at 100% deflection
+    CGFloat dx = touchLocation.x - _rsCenter.x;
+    CGFloat dy = touchLocation.y - _rsCenter.y;
+    CGFloat dist = hypot(dx, dy);
+    CGFloat maxVisualTravel = [SLVirtualGamepadArt analogStickMaxVisualTravelForOuterSize:_rsOuterSize];
+    CGFloat visX = _rsCenter.x;
+    CGFloat visY = _rsCenter.y;
+    if (dist > 0.001 && maxVisualTravel > 0.0) {
+        CGFloat visualDist = MIN(dist / halfOuter, 1.0) * maxVisualTravel;
+        visX = _rsCenter.x + (dx / dist) * visualDist;
+        visY = _rsCenter.y + (dy / dist) * visualDist;
+    }
+
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    _rightStick.frame = CGRectMake(xLoc - _rsInnerSize * 0.5, yLoc - _rsInnerSize * 0.5, _rsInnerSize, _rsInnerSize);
+    _rightStick.frame = CGRectMake(visX - _rsInnerSize * 0.5, visY - _rsInnerSize * 0.5, _rsInnerSize, _rsInnerSize);
     [CATransaction commit];
 
     float xStickVal = (float)((xLoc - _rsCenter.x) / halfOuter);
@@ -1215,7 +1340,7 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
     }
     CALayer *buttonLayers[] = {
         _aButton, _bButton, _xButton, _yButton,
-        _upButton, _downButton, _leftButton, _rightButton,
+        _dpadLayer,
         _startButton, _selectButton, _guideButton,
         _l1Button, _r1Button, _l2Button, _r2Button,
         _l3Button, _r3Button
@@ -1224,10 +1349,6 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
         if ([self hitTestLayer:buttonLayers[i] atPoint:point padding:kDeadZonePadding]) {
             return YES;
         }
-    }
-    CGRect dpadFrame = [self dpadBoundingFrame];
-    if (!CGRectIsEmpty(dpadFrame) && CGRectContainsPoint(CGRectInset(dpadFrame, -kDeadZonePadding, -kDeadZonePadding), point)) {
-        return YES;
     }
     return [self hitTestLeftStickAtPoint:point] || [self hitTestRightStickAtPoint:point];
 }
@@ -1257,7 +1378,7 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
     }
     CALayer *buttonLayers[] = {
         _aButton, _bButton, _xButton, _yButton,
-        _upButton, _downButton, _leftButton, _rightButton,
+        _dpadLayer,
         _startButton, _selectButton, _guideButton,
         _l1Button, _r1Button, _l2Button, _r2Button,
         _l3Button, _r3Button
@@ -1266,10 +1387,6 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
         if ([self hitTestLayer:buttonLayers[i] atPoint:point padding:kDeadZonePadding]) {
             return YES;
         }
-    }
-    CGRect dpadFrame = [self dpadBoundingFrame];
-    if (!CGRectIsEmpty(dpadFrame) && CGRectContainsPoint(CGRectInset(dpadFrame, -kDeadZonePadding, -kDeadZonePadding), point)) {
-        return YES;
     }
     if (_leftStickBackground.superlayer != nil && !CGRectIsEmpty(_leftStickBackground.frame) &&
         CGRectContainsPoint(CGRectInset(_leftStickBackground.frame, -kDeadZonePadding, -kDeadZonePadding), point)) {
@@ -1329,25 +1446,17 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
                 buttonTouch = YES;
             }
         } else if (touch == _dpadTouch) {
-            [_macroEngine clearNativeButtonFlags:SLGamepadButtonUp | SLGamepadButtonDown | SLGamepadButtonLeft | SLGamepadButtonRight];
-
-            // Allow the user to slide their finger to another d-pad button
-            if ([self hitTestLayer:_upButton atPoint:touchLocation padding:0]) {
-                [_macroEngine setNativeButtonFlags:SLGamepadButtonUp];
-                dpadUpdated = YES;
-            } else if ([self hitTestLayer:_downButton atPoint:touchLocation padding:0]) {
-                [_macroEngine setNativeButtonFlags:SLGamepadButtonDown];
-                dpadUpdated = YES;
-            } else if ([self hitTestLayer:_leftButton atPoint:touchLocation padding:0]) {
-                [_macroEngine setNativeButtonFlags:SLGamepadButtonLeft];
-                dpadUpdated = YES;
-            } else if ([self hitTestLayer:_rightButton atPoint:touchLocation padding:0]) {
-                [_macroEngine setNativeButtonFlags:SLGamepadButtonRight];
-                dpadUpdated = YES;
-            } else {
-                dpadUpdated = YES;
+            SLDpadDirectionMask newMask = [self dpadDirectionMaskForPoint:touchLocation];
+            if (newMask != _dpadDirectionMask) {
+                [_macroEngine clearNativeButtonFlags:SLGamepadButtonUp | SLGamepadButtonDown | SLGamepadButtonLeft | SLGamepadButtonRight];
+                uint32_t flags = [self buttonFlagsForDpadMask:newMask];
+                if (flags != 0) {
+                    [_macroEngine setNativeButtonFlags:flags];
+                }
+                _dpadDirectionMask = newMask;
+                [self updateDpadVisual];
             }
-
+            dpadUpdated = YES;
             buttonTouch = YES;
         } else if (touch == _aTouch || touch == _bTouch || touch == _xTouch || touch == _yTouch ||
                    touch == _startTouch || touch == _selectTouch || touch == _guideTouch ||
@@ -1384,11 +1493,7 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
         case SLControlHitB: return _bTouch != nil;
         case SLControlHitX: return _xTouch != nil;
         case SLControlHitY: return _yTouch != nil;
-        case SLControlHitUp:
-        case SLControlHitDown:
-        case SLControlHitLeft:
-        case SLControlHitRight:
-            return _dpadTouch != nil;
+        case SLControlHitDpad: return _dpadTouch != nil;
         case SLControlHitStart: return _startTouch != nil;
         case SLControlHitSelect: return _selectTouch != nil;
         case SLControlHitGuide: return _guideTouch != nil;
@@ -1421,10 +1526,7 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
     if ([self hitTestLayer:_bButton atPoint:point padding:0]) return SLControlHitB;
     if ([self hitTestLayer:_xButton atPoint:point padding:0]) return SLControlHitX;
     if ([self hitTestLayer:_yButton atPoint:point padding:0]) return SLControlHitY;
-    if ([self hitTestLayer:_upButton atPoint:point padding:0]) return SLControlHitUp;
-    if ([self hitTestLayer:_downButton atPoint:point padding:0]) return SLControlHitDown;
-    if ([self hitTestLayer:_leftButton atPoint:point padding:0]) return SLControlHitLeft;
-    if ([self hitTestLayer:_rightButton atPoint:point padding:0]) return SLControlHitRight;
+    if ([self hitTestLayer:_dpadLayer atPoint:point padding:0]) return SLControlHitDpad;
     if ([self hitTestLayer:_startButton atPoint:point padding:0]) return SLControlHitStart;
     if ([self hitTestLayer:_selectButton atPoint:point padding:0]) return SLControlHitSelect;
     if ([self hitTestLayer:_guideButton atPoint:point padding:0]) return SLControlHitGuide;
@@ -1488,15 +1590,12 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
         considerCandidate(SLControlHitMacro, layer, UnscaledLayerFrame(layer));
     }
 
-    // Visible native discrete buttons & D-pad directions
+    // Visible native discrete buttons & unified D-pad
     considerCandidate(SLControlHitA, nil, UnscaledLayerFrame(_aButton));
     considerCandidate(SLControlHitB, nil, UnscaledLayerFrame(_bButton));
     considerCandidate(SLControlHitX, nil, UnscaledLayerFrame(_xButton));
     considerCandidate(SLControlHitY, nil, UnscaledLayerFrame(_yButton));
-    considerCandidate(SLControlHitUp, nil, UnscaledLayerFrame(_upButton));
-    considerCandidate(SLControlHitDown, nil, UnscaledLayerFrame(_downButton));
-    considerCandidate(SLControlHitLeft, nil, UnscaledLayerFrame(_leftButton));
-    considerCandidate(SLControlHitRight, nil, UnscaledLayerFrame(_rightButton));
+    considerCandidate(SLControlHitDpad, nil, UnscaledLayerFrame(_dpadLayer));
     considerCandidate(SLControlHitStart, nil, UnscaledLayerFrame(_startButton));
     considerCandidate(SLControlHitSelect, nil, UnscaledLayerFrame(_selectButton));
     considerCandidate(SLControlHitGuide, nil, UnscaledLayerFrame(_guideButton));
@@ -1539,6 +1638,7 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
             if (_aTouch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonA];
                 _aTouch = touch;
+                [self updateButtonVisual:_aButton elementKey:kVirtualGamepadElementA pressed:YES];
             } else {
                 [_deadTouches addObject:touch];
             }
@@ -1547,6 +1647,7 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
             if (_bTouch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonB];
                 _bTouch = touch;
+                [self updateButtonVisual:_bButton elementKey:kVirtualGamepadElementB pressed:YES];
             } else {
                 [_deadTouches addObject:touch];
             }
@@ -1555,6 +1656,7 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
             if (_xTouch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonX];
                 _xTouch = touch;
+                [self updateButtonVisual:_xButton elementKey:kVirtualGamepadElementX pressed:YES];
             } else {
                 [_deadTouches addObject:touch];
             }
@@ -1563,38 +1665,21 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
             if (_yTouch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonY];
                 _yTouch = touch;
+                [self updateButtonVisual:_yButton elementKey:kVirtualGamepadElementY pressed:YES];
             } else {
                 [_deadTouches addObject:touch];
             }
             break;
-        case SLControlHitUp:
+        case SLControlHitDpad:
             if (_dpadTouch == nil) {
-                [_macroEngine setNativeButtonFlags:SLGamepadButtonUp];
+                SLDpadDirectionMask mask = [self dpadDirectionMaskForPoint:touchLocation];
+                uint32_t flags = [self buttonFlagsForDpadMask:mask];
+                if (flags != 0) {
+                    [_macroEngine setNativeButtonFlags:flags];
+                }
                 _dpadTouch = touch;
-            } else {
-                [_deadTouches addObject:touch];
-            }
-            break;
-        case SLControlHitDown:
-            if (_dpadTouch == nil) {
-                [_macroEngine setNativeButtonFlags:SLGamepadButtonDown];
-                _dpadTouch = touch;
-            } else {
-                [_deadTouches addObject:touch];
-            }
-            break;
-        case SLControlHitLeft:
-            if (_dpadTouch == nil) {
-                [_macroEngine setNativeButtonFlags:SLGamepadButtonLeft];
-                _dpadTouch = touch;
-            } else {
-                [_deadTouches addObject:touch];
-            }
-            break;
-        case SLControlHitRight:
-            if (_dpadTouch == nil) {
-                [_macroEngine setNativeButtonFlags:SLGamepadButtonRight];
-                _dpadTouch = touch;
+                _dpadDirectionMask = mask;
+                [self updateDpadVisual];
             } else {
                 [_deadTouches addObject:touch];
             }
@@ -1603,6 +1688,7 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
             if (_startTouch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonPlay];
                 _startTouch = touch;
+                [self updateButtonVisual:_startButton elementKey:kVirtualGamepadElementStart pressed:YES];
             } else {
                 [_deadTouches addObject:touch];
             }
@@ -1611,6 +1697,7 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
             if (_selectTouch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonBack];
                 _selectTouch = touch;
+                [self updateButtonVisual:_selectButton elementKey:kVirtualGamepadElementSelect pressed:YES];
             } else {
                 [_deadTouches addObject:touch];
             }
@@ -1619,6 +1706,7 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
             if (_guideTouch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonSpecial];
                 _guideTouch = touch;
+                [self updateButtonVisual:_guideButton elementKey:kVirtualGamepadElementGuide pressed:YES];
             } else {
                 [_deadTouches addObject:touch];
             }
@@ -1627,6 +1715,7 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
             if (_l1Touch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonLB];
                 _l1Touch = touch;
+                [self updateButtonVisual:_l1Button elementKey:kVirtualGamepadElementL1 pressed:YES];
             } else {
                 [_deadTouches addObject:touch];
             }
@@ -1635,6 +1724,7 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
             if (_r1Touch == nil) {
                 [_macroEngine setNativeButtonFlags:SLGamepadButtonRB];
                 _r1Touch = touch;
+                [self updateButtonVisual:_r1Button elementKey:kVirtualGamepadElementR1 pressed:YES];
             } else {
                 [_deadTouches addObject:touch];
             }
@@ -1643,6 +1733,7 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
             if (_l2Touch == nil) {
                 [_macroEngine setNativeLeftTrigger:0xFF];
                 _l2Touch = touch;
+                [self updateButtonVisual:_l2Button elementKey:kVirtualGamepadElementL2 pressed:YES];
             } else {
                 [_deadTouches addObject:touch];
             }
@@ -1651,6 +1742,7 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
             if (_r2Touch == nil) {
                 [_macroEngine setNativeRightTrigger:0xFF];
                 _r2Touch = touch;
+                [self updateButtonVisual:_r2Button elementKey:kVirtualGamepadElementR2 pressed:YES];
             } else {
                 [_deadTouches addObject:touch];
             }
@@ -1659,13 +1751,13 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
             if (_l3Touch == nil) {
                 if (l3Set) {
                     [_macroEngine clearNativeButtonFlags:SLGamepadButtonLSClick];
-                    _l3Button.borderWidth = 0.0f;
                 } else {
                     [_macroEngine setNativeButtonFlags:SLGamepadButtonLSClick];
-                    _l3Button.borderWidth = 2.0f;
                 }
                 l3Set = !l3Set;
                 _l3Touch = touch;
+                [self updateButtonVisual:_l3Button elementKey:kVirtualGamepadElementL3 pressed:YES];
+                [self updateLeftStickVisual];
             } else {
                 [_deadTouches addObject:touch];
             }
@@ -1674,26 +1766,29 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
             if (_r3Touch == nil) {
                 if (r3Set) {
                     [_macroEngine clearNativeButtonFlags:SLGamepadButtonRSClick];
-                    _r3Button.borderWidth = 0.0f;
                 } else {
                     [_macroEngine setNativeButtonFlags:SLGamepadButtonRSClick];
-                    _r3Button.borderWidth = 2.0f;
                 }
                 r3Set = !r3Set;
                 _r3Touch = touch;
+                [self updateButtonVisual:_r3Button elementKey:kVirtualGamepadElementR3 pressed:YES];
+                [self updateRightStickVisual];
             } else {
                 [_deadTouches addObject:touch];
             }
             break;
         case SLControlHitLeftStick:
             if (_lsTouch == nil) {
+                _lsDoubleClickActive = NO;
                 if (l3TouchStart != nil) {
                     double l3TouchTime = [l3TouchStart timeIntervalSinceNow] * -1000.0;
                     if (l3TouchTime < kStickClickRateMs) {
                         [_macroEngine setNativeButtonFlags:SLGamepadButtonLSClick];
+                        _lsDoubleClickActive = YES;
                     }
                 }
                 _lsTouch = touch;
+                [self updateLeftStickVisual];
                 if ([self updateLeftStickForPoint:touchLocation]) {
                     *stickUpdated = YES;
                 }
@@ -1703,13 +1798,16 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
             break;
         case SLControlHitRightStick:
             if (_rsTouch == nil) {
+                _rsDoubleClickActive = NO;
                 if (r3TouchStart != nil) {
                     double r3TouchTime = [r3TouchStart timeIntervalSinceNow] * -1000.0;
                     if (r3TouchTime < kStickClickRateMs) {
                         [_macroEngine setNativeButtonFlags:SLGamepadButtonRSClick];
+                        _rsDoubleClickActive = YES;
                     }
                 }
                 _rsTouch = touch;
+                [self updateRightStickVisual];
                 if ([self updateRightStickForPoint:touchLocation]) {
                     *stickUpdated = YES;
                 }
@@ -1814,50 +1912,63 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
         } else if (touch == _aTouch) {
             [_macroEngine clearNativeButtonFlags:SLGamepadButtonA];
             _aTouch = nil;
+            [self updateButtonVisual:_aButton elementKey:kVirtualGamepadElementA pressed:NO];
             touched = YES;
         } else if (touch == _bTouch) {
             [_macroEngine clearNativeButtonFlags:SLGamepadButtonB];
             _bTouch = nil;
+            [self updateButtonVisual:_bButton elementKey:kVirtualGamepadElementB pressed:NO];
             touched = YES;
         } else if (touch == _xTouch) {
             [_macroEngine clearNativeButtonFlags:SLGamepadButtonX];
             _xTouch = nil;
+            [self updateButtonVisual:_xButton elementKey:kVirtualGamepadElementX pressed:NO];
             touched = YES;
         } else if (touch == _yTouch) {
             [_macroEngine clearNativeButtonFlags:SLGamepadButtonY];
             _yTouch = nil;
+            [self updateButtonVisual:_yButton elementKey:kVirtualGamepadElementY pressed:NO];
             touched = YES;
         } else if (touch == _dpadTouch) {
             [_macroEngine clearNativeButtonFlags:SLGamepadButtonUp | SLGamepadButtonDown | SLGamepadButtonLeft | SLGamepadButtonRight];
             _dpadTouch = nil;
+            _dpadDirectionMask = SLDpadDirectionNone;
+            [self updateDpadVisual];
             touched = YES;
         } else if (touch == _startTouch) {
             [_macroEngine clearNativeButtonFlags:SLGamepadButtonPlay];
             _startTouch = nil;
+            [self updateButtonVisual:_startButton elementKey:kVirtualGamepadElementStart pressed:NO];
             touched = YES;
         } else if (touch == _selectTouch) {
             [_macroEngine clearNativeButtonFlags:SLGamepadButtonBack];
             _selectTouch = nil;
+            [self updateButtonVisual:_selectButton elementKey:kVirtualGamepadElementSelect pressed:NO];
             touched = YES;
         } else if (touch == _guideTouch) {
             [_macroEngine clearNativeButtonFlags:SLGamepadButtonSpecial];
             _guideTouch = nil;
+            [self updateButtonVisual:_guideButton elementKey:kVirtualGamepadElementGuide pressed:NO];
             touched = YES;
         } else if (touch == _l1Touch) {
             [_macroEngine clearNativeButtonFlags:SLGamepadButtonLB];
             _l1Touch = nil;
+            [self updateButtonVisual:_l1Button elementKey:kVirtualGamepadElementL1 pressed:NO];
             touched = YES;
         } else if (touch == _r1Touch) {
             [_macroEngine clearNativeButtonFlags:SLGamepadButtonRB];
             _r1Touch = nil;
+            [self updateButtonVisual:_r1Button elementKey:kVirtualGamepadElementR1 pressed:NO];
             touched = YES;
         } else if (touch == _l2Touch) {
             [_macroEngine setNativeLeftTrigger:0];
             _l2Touch = nil;
+            [self updateButtonVisual:_l2Button elementKey:kVirtualGamepadElementL2 pressed:NO];
             touched = YES;
         } else if (touch == _r2Touch) {
             [_macroEngine setNativeRightTrigger:0];
             _r2Touch = nil;
+            [self updateButtonVisual:_r2Button elementKey:kVirtualGamepadElementR2 pressed:NO];
             touched = YES;
         } else if (touch == _lsTouch) {
             [CATransaction begin];
@@ -1870,6 +1981,8 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
             }
             l3TouchStart = [NSDate date];
             _lsTouch = nil;
+            _lsDoubleClickActive = NO;
+            [self updateLeftStickVisual];
             stickUpdated = YES;
         } else if (touch == _rsTouch) {
             [CATransaction begin];
@@ -1882,12 +1995,16 @@ typedef NS_ENUM(NSInteger, SLControlHitTarget) {
             }
             r3TouchStart = [NSDate date];
             _rsTouch = nil;
+            _rsDoubleClickActive = NO;
+            [self updateRightStickVisual];
             stickUpdated = YES;
         } else if (touch == _l3Touch) {
             _l3Touch = nil;
+            [self updateButtonVisual:_l3Button elementKey:kVirtualGamepadElementL3 pressed:l3Set];
             touched = YES;
         } else if (touch == _r3Touch) {
             _r3Touch = nil;
+            [self updateButtonVisual:_r3Button elementKey:kVirtualGamepadElementR3 pressed:r3Set];
             touched = YES;
         }
         if ([_deadTouches containsObject:touch]) {
