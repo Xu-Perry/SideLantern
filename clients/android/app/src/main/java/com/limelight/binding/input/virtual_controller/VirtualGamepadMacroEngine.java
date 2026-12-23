@@ -13,17 +13,24 @@ import java.util.Set;
  * Pure JVM-testable virtual gamepad macro execution engine with:
  * - Injectable {@link Scheduler} (zero Android framework dependency)
  * - Ref-counted token merging across concurrent macros and native virtual controller inputs
- * - Chord mode with optional modifier-lead press/release staging and early-release cancellation
+ * - Chord mode with optional modifier-lead press/release staging and minimum primary hold floor
  * - Multi-step Sequence mode supporting combo steps, repeat-while-held looping, and clean re-tap interruption
  * - {@link #cancelAll()} guarantee leaving zero pending callbacks or stuck buttons/triggers
  */
 public final class VirtualGamepadMacroEngine {
+    /**
+     * Minimum hold duration (ms) guaranteed for chord primaries (and no-lead chords) so quick taps
+     * (~3 frames at 60 fps) never drop before a game polls controller state.
+     */
+    public static final long CHORD_MIN_PRIMARY_HOLD_MS = 50L;
+
     public interface Cancellable {
         void cancel();
     }
 
     public interface Scheduler {
         Cancellable schedule(long delayMs, Runnable task);
+        long nowMs();
     }
 
     public interface OutputListener {
@@ -325,6 +332,8 @@ public final class VirtualGamepadMacroEngine {
         notifyMacroActive(macro.id, true);
 
         if (!useLead) {
+            run.primariesPressed = true;
+            run.primariesPressedAtMs = scheduler.nowMs();
             run.acquire(sanitized);
             emitIfChanged();
         } else {
@@ -335,40 +344,65 @@ public final class VirtualGamepadMacroEngine {
                 @Override
                 public void run() {
                     run.waitingForPrimaryPress = false;
-                    if (run.cancelled || !run.buttonHeld) {
+                    if (run.cancelled || activeRuns.get(run.macroId) != run) {
                         return;
                     }
+                    run.primariesPressed = true;
+                    run.primariesPressedAtMs = scheduler.nowMs();
                     run.acquire(run.primaries);
                     emitIfChanged();
+                    if (run.releasePending) {
+                        scheduleDeferredChordRelease(run, CHORD_MIN_PRIMARY_HOLD_MS);
+                    }
                 }
             });
         }
     }
 
     private void releaseChordRun(final ChordRun run) {
-        if (!run.buttonHeld) {
+        if (run.releasePending) {
             return;
         }
         run.buttonHeld = false;
+        run.releasePending = true;
         if (run.visuallyActive) {
             run.visuallyActive = false;
             notifyMacroActive(run.macroId, false);
         }
 
-        if (run.waitingForPrimaryPress) {
-            // Released before modifierLeadMs elapsed: cancel pending primary press and
-            // release modifiers immediately (zero stuck keys!).
-            run.waitingForPrimaryPress = false;
-            run.cancelTimerOnly();
-            run.releaseAll();
-            activeRuns.remove(run.macroId);
-            emitIfChanged();
+        if (run.waitingForPrimaryPress || !run.primariesPressed) {
+            // Quick tap (< modifierLeadMs): keep the pending primary press timer alive so
+            // primaries still fire and hold for CHORD_MIN_PRIMARY_HOLD_MS before releasing.
             return;
         }
 
+        long elapsedMs = Math.max(0L, scheduler.nowMs() - run.primariesPressedAtMs);
+        long remainingHoldMs = Math.max(0L, CHORD_MIN_PRIMARY_HOLD_MS - elapsedMs);
+        if (remainingHoldMs > 0L) {
+            scheduleDeferredChordRelease(run, remainingHoldMs);
+        } else {
+            finishChordPrimaryRelease(run);
+        }
+    }
+
+    private void scheduleDeferredChordRelease(final ChordRun run, long delayMs) {
+        run.scheduleNext(delayMs, new Runnable() {
+            @Override
+            public void run() {
+                if (run.cancelled || activeRuns.get(run.macroId) != run) {
+                    return;
+                }
+                finishChordPrimaryRelease(run);
+            }
+        });
+    }
+
+    private void finishChordPrimaryRelease(final ChordRun run) {
+        if (run.cancelled || activeRuns.get(run.macroId) != run) {
+            return;
+        }
         if (run.useLead) {
-            // Primaries were already pressed: release primaries immediately, then release
-            // modifiers after modifierLeadMs.
+            // Release primaries now, then release modifiers after modifierLeadMs.
             run.release(run.primaries);
             emitIfChanged();
             run.scheduleNext(run.modifierLeadMs, new Runnable() {
@@ -386,7 +420,9 @@ public final class VirtualGamepadMacroEngine {
             });
         } else {
             run.releaseAll();
-            activeRuns.remove(run.macroId);
+            if (activeRuns.get(run.macroId) == run) {
+                activeRuns.remove(run.macroId);
+            }
             emitIfChanged();
         }
     }
@@ -717,6 +753,9 @@ public final class VirtualGamepadMacroEngine {
         final int modifierLeadMs;
         final boolean useLead;
         boolean waitingForPrimaryPress = false;
+        boolean primariesPressed = false;
+        long primariesPressedAtMs = 0L;
+        boolean releasePending = false;
 
         ChordRun(
                 String macroId,

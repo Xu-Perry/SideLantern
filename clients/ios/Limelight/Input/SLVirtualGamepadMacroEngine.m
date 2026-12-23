@@ -5,6 +5,8 @@
 
 #import "SLVirtualGamepadMacroEngine.h"
 
+const NSInteger kSLChordMinPrimaryHoldMs = 50;
+
 #pragma mark - SLGCDMacroTimerScheduler
 
 @implementation SLGCDMacroTimerScheduler {
@@ -29,6 +31,10 @@
 
 - (void)dealloc {
     [self cancelAllTimers];
+}
+
+- (int64_t)nowMilliseconds {
+    return (int64_t)(NSProcessInfo.processInfo.systemUptime * 1000.0);
 }
 
 - (SLMacroTimerToken)scheduleAfterMilliseconds:(NSInteger)delayMs block:(dispatch_block_t)block {
@@ -103,7 +109,8 @@ typedef NS_ENUM(NSInteger, SLSequencePhase) {
 @property (nonatomic, copy) NSArray<NSString *> *primaries;
 @property (nonatomic) NSInteger modifierLeadMs;
 @property (nonatomic) BOOL primariesPressed;
-@property (nonatomic) BOOL releasing;
+@property (nonatomic) int64_t primariesPressedAtMs;
+@property (nonatomic) BOOL releasePending;
 @property (nonatomic) SLMacroTimerToken pendingTimer;
 @property (nonatomic, strong) NSMutableSet<NSString *> *heldTokens;
 @end
@@ -505,15 +512,20 @@ static void PartitionTokens(NSArray<NSString *> *tokens,
         exec.pendingTimer = [_scheduler scheduleAfterMilliseconds:exec.modifierLeadMs block:^{
             SLVirtualGamepadMacroEngine *strongSelf = weakSelf;
             SLActiveChordExecution *strongExec = weakExec;
-            if (strongSelf == nil || strongExec == nil || strongSelf->_activeChords[strongExec.macroId] != strongExec || strongExec.releasing) {
+            if (strongSelf == nil || strongExec == nil || strongSelf->_activeChords[strongExec.macroId] != strongExec) {
                 return;
             }
             strongExec.pendingTimer = 0;
             strongExec.primariesPressed = YES;
+            strongExec.primariesPressedAtMs = [strongSelf->_scheduler nowMilliseconds];
             [strongSelf acquireTokens:strongExec.primaries intoHeldSet:strongExec.heldTokens];
+            if (strongExec.releasePending) {
+                [strongSelf scheduleDeferredChordRelease:strongExec delayMs:kSLChordMinPrimaryHoldMs];
+            }
         }];
     } else {
         exec.primariesPressed = YES;
+        exec.primariesPressedAtMs = [_scheduler nowMilliseconds];
         NSMutableArray<NSString *> *all = [NSMutableArray arrayWithArray:modifiers];
         [all addObjectsFromArray:primaries];
         [self acquireTokens:all intoHeldSet:exec.heldTokens];
@@ -523,18 +535,59 @@ static void PartitionTokens(NSArray<NSString *> *tokens,
 }
 
 - (void)releaseChordExecution:(SLActiveChordExecution *)exec {
-    if (exec.releasing) {
+    if (exec.releasePending) {
         return;
     }
-    exec.releasing = YES;
+    exec.releasePending = YES;
 
+    if (!exec.primariesPressed) {
+        // Quick tap (< modifierLeadMs): keep the pending primary press timer alive so primaries
+        // still fire and hold for kSLChordMinPrimaryHoldMs before releasing.
+        return;
+    }
+
+    int64_t nowMs = [_scheduler nowMilliseconds];
+    int64_t elapsedMs = MAX((int64_t)0, nowMs - exec.primariesPressedAtMs);
+    NSInteger remainingHoldMs = (elapsedMs >= kSLChordMinPrimaryHoldMs)
+        ? 0
+        : (NSInteger)(kSLChordMinPrimaryHoldMs - elapsedMs);
+
+    if (remainingHoldMs > 0) {
+        [self scheduleDeferredChordRelease:exec delayMs:remainingHoldMs];
+    } else {
+        [self finishChordPrimaryRelease:exec];
+    }
+}
+
+- (void)scheduleDeferredChordRelease:(SLActiveChordExecution *)exec delayMs:(NSInteger)delayMs {
+    if (exec.pendingTimer != 0) {
+        [_scheduler cancelTimer:exec.pendingTimer];
+        exec.pendingTimer = 0;
+    }
+    __weak typeof(self) weakSelf = self;
+    __weak SLActiveChordExecution *weakExec = exec;
+    exec.pendingTimer = [_scheduler scheduleAfterMilliseconds:delayMs block:^{
+        SLVirtualGamepadMacroEngine *strongSelf = weakSelf;
+        SLActiveChordExecution *strongExec = weakExec;
+        if (strongSelf == nil || strongExec == nil || strongSelf->_activeChords[strongExec.macroId] != strongExec) {
+            return;
+        }
+        strongExec.pendingTimer = 0;
+        [strongSelf finishChordPrimaryRelease:strongExec];
+    }];
+}
+
+- (void)finishChordPrimaryRelease:(SLActiveChordExecution *)exec {
+    if (_activeChords[exec.macroId] != exec) {
+        return;
+    }
     if (exec.pendingTimer != 0) {
         [_scheduler cancelTimer:exec.pendingTimer];
         exec.pendingTimer = 0;
     }
 
-    if (exec.modifierLeadMs > 0 && exec.primariesPressed && exec.modifiers.count > 0) {
-        // Release primaries immediately, then release modifiers after modifierLeadMs.
+    if (exec.modifierLeadMs > 0 && exec.modifiers.count > 0) {
+        // Release primaries now, then release modifiers after modifierLeadMs.
         [self releaseTokens:exec.primaries fromHeldSet:exec.heldTokens];
         __weak typeof(self) weakSelf = self;
         __weak SLActiveChordExecution *weakExec = exec;
@@ -549,7 +602,7 @@ static void PartitionTokens(NSArray<NSString *> *tokens,
             [strongSelf releaseAllTokensInHeldSet:strongExec.heldTokens];
         }];
     } else {
-        // Quick tap (< modifierLeadMs) or no modifier-lead: release everything immediately.
+        // No modifier-lead: release everything now.
         [_activeChords removeObjectForKey:exec.macroId];
         [self releaseAllTokensInHeldSet:exec.heldTokens];
     }

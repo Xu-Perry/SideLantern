@@ -55,6 +55,10 @@ static BOOL NearEqual(CGFloat a, CGFloat b, CGFloat eps) {
     return _timers.count;
 }
 
+- (int64_t)nowMilliseconds {
+    return (int64_t)_nowMs;
+}
+
 - (SLMacroTimerToken)scheduleAfterMilliseconds:(NSInteger)delayMs block:(dispatch_block_t)block {
     SLManualScheduledTimer *entry = [[SLManualScheduledTimer alloc] init];
     entry.token = _nextToken++;
@@ -366,67 +370,153 @@ static void TestChordModeWithModifierLeadAndQuickTap(void) {
         [events addObject:[NSValue valueWithBytes:&state objCType:@encode(SLGamepadOutputState)]];
     };
 
-    VirtualGamepadMacroButton *chord = [[VirtualGamepadMacroButton alloc] initWithId:@"poe-l2-x"
+    VirtualGamepadMacroButton *chord = [[VirtualGamepadMacroButton alloc] initWithId:@"poe-r2-x"
                                                                                label:@"副技能1"
                                                                                 mode:VirtualGamepadMacroModeChord
-                                                                         chordInputs:@[@"l2", @"x"]
+                                                                         chordInputs:@[@"r2", @"x"]
                                                                       modifierLeadMs:20
                                                                                steps:nil
                                                                      repeatWhileHeld:NO
                                                                    hideSourceButtons:NO
                                                                                   cx:0.5 cy:0.5 scale:1.0 opacity:nil visible:YES];
 
-    // Press at t=0 -> l2 presses immediately, x waits 20ms
+    // 1) Long hold (200ms): x releases immediately at t=200ms (0ms extra wait), r2 at t=220ms
     [engine pressMacro:chord];
-    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == 0,
-            @"At t=0 only l2 modifier should be pressed");
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == 0,
+            @"At t=0 only r2 modifier should be pressed");
 
     [scheduler advanceByMilliseconds:19];
-    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == 0,
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == 0,
             @"At t=19ms x must not be pressed yet");
 
     [scheduler advanceByMilliseconds:1]; // t=20
-    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
-            @"At t=20ms both l2 and x must be pressed");
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
+            @"At t=20ms both r2 and x must be pressed");
 
-    // Release at t=100 -> x releases immediately, l2 waits 20ms
-    [scheduler advanceByMilliseconds:80]; // t=100
+    [scheduler advanceByMilliseconds:180]; // t=200 (x held 180ms >= 50ms)
     [engine releaseMacroWithId:chord.macroId];
-    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == 0,
-            @"On release x must clear immediately while l2 stays held for 20ms");
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == 0,
+            @"Long hold release at t=200ms must clear x immediately with 0ms extra wait while r2 trails 20ms");
 
-    [scheduler advanceByMilliseconds:19]; // t=119
-    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == 0,
-            @"At t=119ms l2 must still be held");
+    [scheduler advanceByMilliseconds:19]; // t=219
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == 0,
+            @"At t=219ms r2 must still be held");
 
-    [scheduler advanceByMilliseconds:1]; // t=120
-    Require(engine.effectiveState.leftTrigger == 0 && engine.effectiveState.buttonFlags == 0,
-            @"At t=120ms l2 must release cleanly");
+    [scheduler advanceByMilliseconds:1]; // t=220
+    Require(engine.effectiveState.rightTrigger == 0 && engine.effectiveState.buttonFlags == 0,
+            @"At t=220ms r2 must release cleanly");
     Require(scheduler.pendingCount == 0, @"No timers should remain after chord release");
-    Require([engine macroRefCountForToken:@"l2"] == 0 && [engine macroRefCountForToken:@"x"] == 0,
+    Require([engine macroRefCountForToken:@"r2"] == 0 && [engine macroRefCountForToken:@"x"] == 0,
             @"Ref counts must return to 0");
 
-    // Quick tap (< 20ms): press at t=120, release at t=130 -> cancels pending x cleanly!
+    // 2) Ultra-quick tap (10ms < 20ms modifierLeadMs): x STILL presses at t+20, holds 50ms (t+20..t+70), releases at t+70, r2 releases at t+90
     [events removeAllObjects];
+    [engine pressMacro:chord]; // t=0 (relative)
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == 0,
+            @"Ultra-quick tap press should press r2 immediately");
+    [scheduler advanceByMilliseconds:10]; // t=10
+    [engine releaseMacroWithId:chord.macroId];
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == 0,
+            @"Ultra-quick tap release at t=10ms must keep r2 held and NOT cancel pending x press");
+    Require(scheduler.pendingCount == 1, @"Pending primary press timer must stay scheduled");
+
+    [scheduler advanceByMilliseconds:9]; // t=19
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == 0,
+            @"At t=19ms x must still wait for modifierLeadMs");
+
+    [scheduler advanceByMilliseconds:1]; // t=20
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
+            @"At t=20ms x MUST press despite finger already lifted at t=10ms");
+
+    [scheduler advanceByMilliseconds:49]; // t=69
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
+            @"At t=69ms x must still be held for full 50ms minimum floor");
+
+    [scheduler advanceByMilliseconds:1]; // t=70
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == 0,
+            @"At t=70ms x must release while r2 trails 20ms");
+
+    [scheduler advanceByMilliseconds:19]; // t=89
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == 0,
+            @"At t=89ms r2 must still be held");
+
+    [scheduler advanceByMilliseconds:1]; // t=90
+    Require(engine.effectiveState.rightTrigger == 0 && engine.effectiveState.buttonFlags == 0,
+            @"At t=90ms r2 must release cleanly");
+    Require(scheduler.pendingCount == 0, @"No timers should remain after ultra-quick tap completes");
+
+    // 3) Short tap (30ms, so x held only 10ms): defers x release by 40ms (total 50ms hold), then r2 releases 20ms later
+    [engine pressMacro:chord]; // t=0 (relative)
+    [scheduler advanceByMilliseconds:20]; // t=20: x pressed
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
+            @"Short tap: r2+x pressed at t=20ms");
+    [scheduler advanceByMilliseconds:10]; // t=30: x held 10ms
+    [engine releaseMacroWithId:chord.macroId];
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
+            @"Short tap release at t=30ms must keep x held for remaining 40ms");
+
+    [scheduler advanceByMilliseconds:39]; // t=69
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
+            @"Short tap: x must remain held through t=69ms");
+
+    [scheduler advanceByMilliseconds:1]; // t=70
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == 0,
+            @"Short tap: x must release at t=70ms after full 50ms hold");
+
+    [scheduler advanceByMilliseconds:20]; // t=90
+    Require(engine.effectiveState.rightTrigger == 0 && engine.effectiveState.buttonFlags == 0,
+            @"Short tap: r2 must release 20ms after x at t=90ms");
+    Require(scheduler.pendingCount == 0, @"No timers should remain after short tap completes");
+
+    // 4) cancelAll() mid-quick-tap cancels immediately with 0 stuck buttons/triggers
+    // 4a) Cancel during pre-primary quick-tap window (t=15ms)
     [engine pressMacro:chord];
-    Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == 0,
-            @"Quick tap press should press l2");
     [scheduler advanceByMilliseconds:10];
     [engine releaseMacroWithId:chord.macroId];
-    Require(engine.effectiveState.leftTrigger == 0 && engine.effectiveState.buttonFlags == 0,
-            @"Quick tap release (<20ms) must immediately release l2");
-    Require(scheduler.pendingCount == 0, @"Quick tap must cancel pending primary timer");
+    [scheduler advanceByMilliseconds:5]; // t=15
+    [engine cancelAll];
+    Require(engine.effectiveState.rightTrigger == 0 && engine.effectiveState.buttonFlags == 0,
+            @"cancelAll mid-quick-tap (pre-primary) must clear immediately");
+    Require(scheduler.pendingCount == 0, @"cancelAll must cancel pending quick-tap timers");
+    [scheduler advanceByMilliseconds:200];
+    Require(engine.effectiveState.rightTrigger == 0 && engine.effectiveState.buttonFlags == 0,
+            @"Nothing may fire after cancelAll mid-quick-tap");
 
-    [scheduler advanceByMilliseconds:100];
-    Require(engine.effectiveState.leftTrigger == 0 && engine.effectiveState.buttonFlags == 0,
-            @"Cancelled primary x must NEVER fire after quick tap");
-    for (NSValue *v in events) {
-        SLGamepadOutputState s;
-        [v getValue:&s];
-        Require((s.buttonFlags & SLGamepadButtonX) == 0, @"X_FLAG must never have been emitted during quick tap");
-    }
+    // 4b) Cancel during deferred 50ms primary hold floor (t=40ms)
+    [engine pressMacro:chord];
+    [scheduler advanceByMilliseconds:30];
+    [engine releaseMacroWithId:chord.macroId];
+    [scheduler advanceByMilliseconds:10]; // t=40 (in deferred 40ms hold tail)
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
+            @"Expected r2+x held during deferred release tail before cancelAll");
+    [engine cancelAll];
+    Require(engine.effectiveState.rightTrigger == 0 && engine.effectiveState.buttonFlags == 0,
+            @"cancelAll mid-quick-tap (deferred hold tail) must release all buttons/triggers immediately");
+    Require(scheduler.pendingCount == 0, @"cancelAll must leave zero pending timers");
+    [scheduler advanceByMilliseconds:200];
+    Require(engine.effectiveState.rightTrigger == 0 && engine.effectiveState.buttonFlags == 0,
+            @"Nothing may fire after cancelAll during deferred hold tail");
 
-    // swapABXY check
+    // 5) Re-pressing same chord during quick-tap tail cancels previous cleanly without modifier flicker
+    [events removeAllObjects];
+    [engine pressMacro:chord];
+    [scheduler advanceByMilliseconds:10];
+    [engine releaseMacroWithId:chord.macroId];
+    [scheduler advanceByMilliseconds:5]; // t=15, r2 held
+    [engine pressMacro:chord]; // re-press resets lead cleanly while keeping r2 seamless
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == 0,
+            @"Re-press mid-quick-tap must keep r2 held seamlessly");
+    [scheduler advanceByMilliseconds:20];
+    Require(engine.effectiveState.rightTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
+            @"Re-pressed chord must press x after fresh modifierLeadMs");
+    [scheduler advanceByMilliseconds:50];
+    [engine releaseMacroWithId:chord.macroId];
+    [scheduler advanceByMilliseconds:20];
+    Require(engine.effectiveState.rightTrigger == 0 && engine.effectiveState.buttonFlags == 0,
+            @"Re-pressed chord must release cleanly");
+    Require(scheduler.pendingCount == 0, @"No timers should remain after re-pressed chord completes");
+
+    // 6) No-lead chord + swapABXY check: quick tap honors 50ms floor, long hold releases immediately
     engine.swapABXY = YES;
     VirtualGamepadMacroButton *abxyChord = [[VirtualGamepadMacroButton alloc] initWithId:@"swap-chord"
                                                                                    label:@"Swap"
@@ -441,8 +531,23 @@ static void TestChordModeWithModifierLeadAndQuickTap(void) {
     Require(engine.effectiveState.buttonFlags == (SLGamepadButtonB | SLGamepadButtonY),
             @"With swapABXY=YES, canonical a+x must emit B_FLAG|Y_FLAG immediately (no modifiers)");
     Require(scheduler.pendingCount == 0, @"Homogeneous non-modifier chord must not schedule lead timer");
+    [scheduler advanceByMilliseconds:10];
     [engine releaseMacroWithId:abxyChord.macroId];
-    Require(engine.effectiveState.buttonFlags == 0, @"Swap chord release must clear all flags");
+    Require(engine.effectiveState.buttonFlags == (SLGamepadButtonB | SLGamepadButtonY),
+            @"No-lead chord quick tap (10ms) must stay held for remaining 40ms");
+    [scheduler advanceByMilliseconds:39];
+    Require(engine.effectiveState.buttonFlags == (SLGamepadButtonB | SLGamepadButtonY),
+            @"No-lead chord must stay held through 49ms");
+    [scheduler advanceByMilliseconds:1];
+    Require(engine.effectiveState.buttonFlags == 0, @"No-lead chord must release at 50ms");
+    Require(scheduler.pendingCount == 0, @"No timers after no-lead quick tap completes");
+
+    // No-lead chord long hold (>= 50ms) releases immediately on lift
+    [engine pressMacro:abxyChord];
+    [scheduler advanceByMilliseconds:50];
+    [engine releaseMacroWithId:abxyChord.macroId];
+    Require(engine.effectiveState.buttonFlags == 0, @"No-lead chord held >= 50ms must release immediately on lift");
+    Require(scheduler.pendingCount == 0, @"No timers after no-lead long hold release");
 
     puts("PASS: TestChordModeWithModifierLeadAndQuickTap");
 }
@@ -606,9 +711,9 @@ static void TestRefCountedMergingWithNativeButtons(void) {
     Require(engine.effectiveState.leftTrigger == 255 && engine.effectiveState.buttonFlags == SLGamepadButtonX,
             @"Native L2 + X should be active");
 
-    // Press macro1 (l2 + x) and release it -> native L2 and native X MUST remain held!
+    // Press macro1 (l2 + x) and release it after holding >= 50ms -> native L2 and native X MUST remain held!
     [engine pressMacro:macro1];
-    [scheduler advanceByMilliseconds:20];
+    [scheduler advanceByMilliseconds:70];
     Require([engine macroRefCountForToken:@"l2"] == 1 && [engine macroRefCountForToken:@"x"] == 1,
             @"Macro1 ref counts should be 1");
     [engine releaseMacroWithId:macro1.macroId];
@@ -627,7 +732,7 @@ static void TestRefCountedMergingWithNativeButtons(void) {
     // Concurrent macros sharing l2
     [engine pressMacro:macro1];
     [engine pressMacro:macro2];
-    [scheduler advanceByMilliseconds:20];
+    [scheduler advanceByMilliseconds:70];
     Require([engine macroRefCountForToken:@"l2"] == 2, @"Shared l2 ref count must be 2");
     Require(engine.effectiveState.leftTrigger == 255 &&
             engine.effectiveState.buttonFlags == (SLGamepadButtonX | SLGamepadButtonY),

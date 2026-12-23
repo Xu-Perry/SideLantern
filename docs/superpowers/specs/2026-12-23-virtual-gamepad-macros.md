@@ -213,12 +213,10 @@ Given an input set `S` and `lead = clamp(modifierLeadMs, 0, 80)`:
 - Partition `S` into modifier tokens `M = S ∩ {l1, r1, l2, r2}` and primary tokens `P = S \ M`.
 - **Mixed set (`M ≠ ∅` and `P ≠ ∅` and `lead > 0`)**:
   - **Press**: Acquire `M` at `t = 0`; schedule acquisition of `P` at `t = +lead`.
-  - **Release**:
-    - If `P` has **not** yet been acquired (quick tap `< lead`): cancel the pending `P` timer and release `M` immediately at `t = 0`. `P` never fires.
-    - If `P` **has** been acquired: release `P` immediately at `t = 0` and schedule release of `M` at `t = +lead`.
+  - **Release**: Release `P` first (subject to Chord Mode's `50ms` minimum hold floor in §4.2), then schedule release of `M` at `+lead`.
 - **Homogeneous set (`M == ∅` or `P == ∅`) or `lead == 0`**:
   - **Press**: Acquire all tokens in `S` immediately at `t = 0`.
-  - **Release**: Release all tokens in `S` immediately at `t = 0`.
+  - **Release**: Release all tokens in `S` together (subject to Chord Mode's `50ms` minimum hold floor in §4.2).
 
 Example (`l2 + x`, `modifierLeadMs = 20`):
 - Touch down at `t = 0`: `LT = 255` (`l2` down).
@@ -228,9 +226,14 @@ Example (`l2 + x`, `modifierLeadMs = 20`):
 
 ### 4.2 Chord Mode
 
-- **Press**: If a previous release tail for the same `macro.id` is still pending, cancel that tail and release its held tokens before acquiring the new press (batched so shared modifiers stay seamlessly held without flicker). Execute Press per §4.1.
-- **Release**: Execute Release per §4.1.
-- **Cancel**: Immediately invalidate any pending press/release timer and release all tokens currently held by this macro instance.
+Chord macros enforce a **`50ms` minimum primary hold floor** (`CHORD_MIN_PRIMARY_HOLD_MS = 50`, ~3 frames at 60 fps) so quick taps never drop the primary button before a game polls controller state:
+- **Press**: If a previous execution or release tail for the same `macro.id` is still pending, cancel that tail and release its held tokens before acquiring the new press (batched so shared modifiers stay seamlessly held without flicker). Execute Press per §4.1.
+- **Release**:
+  - **Before `modifierLeadMs` elapses (quick tap `< lead`)**: Do **not** cancel the pending `P` press timer; mark `releasePending = true`. When the lead timer fires, acquire `P`, hold `P` for `50ms`, then release `P` and trail `M` by `modifierLeadMs`.
+  - **After `P` pressed, held `< 50ms`**: Defer `P` release by `50 - (nowMs - primariesPressedAtMs)` ms, then trail `M` by `modifierLeadMs` (if lead is active).
+  - **After `P` pressed, held `>= 50ms`**: Release `P` immediately on lift (zero added latency), then trail `M` by `modifierLeadMs` (if lead is active).
+  - **No-lead chords (`modifierLeadMs == 0` or homogeneous set)**: Apply the same `50ms` minimum hold floor on ultra-quick taps (`< 50ms`) and release immediately when held `>= 50ms`.
+- **Cancel (`cancelAll()` / `cancelMacro()`)**: Immediately invalidate any pending press/release timer and release all tokens currently held by this macro instance with zero stuck buttons.
 
 ### 4.3 Sequence Mode
 

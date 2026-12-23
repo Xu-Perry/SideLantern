@@ -9,6 +9,7 @@ import android.content.res.Configuration;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.DisplayMetrics;
 import android.view.DisplayCutout;
 import android.view.View;
@@ -89,6 +90,11 @@ public class VirtualController {
                                 handler.removeCallbacks(task);
                             }
                         };
+                    }
+
+                    @Override
+                    public long nowMs() {
+                        return SystemClock.uptimeMillis();
                     }
                 },
                 new VirtualGamepadMacroEngine.OutputListener() {

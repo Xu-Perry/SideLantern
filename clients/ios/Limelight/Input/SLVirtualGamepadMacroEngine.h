@@ -42,7 +42,10 @@ static inline BOOL SLGamepadOutputStateEqual(SLGamepadOutputState a, SLGamepadOu
 
 typedef NSUInteger SLMacroTimerToken;
 
+extern const NSInteger kSLChordMinPrimaryHoldMs;
+
 @protocol SLMacroTimerScheduler <NSObject>
+- (int64_t)nowMilliseconds;
 - (SLMacroTimerToken)scheduleAfterMilliseconds:(NSInteger)delayMs block:(dispatch_block_t)block;
 - (void)cancelTimer:(SLMacroTimerToken)token;
 - (void)cancelAllTimers;
