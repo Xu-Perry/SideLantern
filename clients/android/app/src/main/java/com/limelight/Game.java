@@ -894,6 +894,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             cancelAllTouches();
             resetLocalGestureState();
             if (virtualController != null) {
+                virtualController.cancelAllMacros();
                 virtualController.resetActiveTouches();
             }
             releaseLockedModifiers();
@@ -1406,6 +1407,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     @Override
     protected void onPause() {
         isForegroundResumed = false;
+        if (virtualController != null) {
+            virtualController.cancelAllMacros();
+        }
         if (trackpadGestureEngine != null) {
             trackpadGestureEngine.cancel();
         }
@@ -3074,6 +3078,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         stopDirectUpgradeObservation(true);
         cancelAllTouches();
         releaseLockedModifiers();
+        if (virtualController != null) {
+            virtualController.cancelAllMacros();
+        }
         if (utf8TextSender != null) {
             utf8TextSender.cancelPending();
         }
@@ -3193,6 +3200,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private void handleConnectionTerminatedForGen(final int gen, final int errorCode) {
         if (gen != connectionGeneration) {
             return;
+        }
+        if (virtualController != null) {
+            virtualController.cancelAllMacros();
         }
         if (backgroundStateMachine.shouldSuppressDisconnectError()) {
             runOnUiThread(() -> {

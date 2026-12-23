@@ -1,0 +1,680 @@
+package com.limelight;
+
+import com.limelight.binding.input.virtual_controller.VirtualControllerElement;
+import com.limelight.binding.input.virtual_controller.VirtualControllerZoneHelper;
+import com.limelight.binding.input.virtual_controller.VirtualGamepadElementLayout;
+import com.limelight.binding.input.virtual_controller.VirtualGamepadLayoutDocument;
+import com.limelight.binding.input.virtual_controller.VirtualGamepadLayoutProfile;
+import com.limelight.binding.input.virtual_controller.VirtualGamepadLayoutStore;
+import com.limelight.binding.input.virtual_controller.VirtualGamepadMacroButton;
+import com.limelight.binding.input.virtual_controller.VirtualGamepadMacroEngine;
+import com.limelight.nvstream.input.ControllerPacket;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Test;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+import java.util.PriorityQueue;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+public class VirtualGamepadMacroTest {
+
+    // ---- Deterministic fake clock / scheduler for pure-JVM engine tests ----
+
+    private static final class FakeScheduler implements VirtualGamepadMacroEngine.Scheduler {
+        private static final class ScheduledTask implements Comparable<ScheduledTask>, VirtualGamepadMacroEngine.Cancellable {
+            final long runAtMs;
+            final long seq;
+            final Runnable runnable;
+            boolean cancelled = false;
+
+            ScheduledTask(long runAtMs, long seq, Runnable runnable) {
+                this.runAtMs = runAtMs;
+                this.seq = seq;
+                this.runnable = runnable;
+            }
+
+            @Override
+            public void cancel() {
+                cancelled = true;
+            }
+
+            @Override
+            public int compareTo(ScheduledTask other) {
+                int cmp = Long.compare(this.runAtMs, other.runAtMs);
+                return cmp != 0 ? cmp : Long.compare(this.seq, other.seq);
+            }
+        }
+
+        private long nowMs = 0;
+        private long nextSeq = 0;
+        private final PriorityQueue<ScheduledTask> queue = new PriorityQueue<>();
+
+        long now() {
+            return nowMs;
+        }
+
+        int pendingCount() {
+            int count = 0;
+            for (ScheduledTask t : queue) {
+                if (!t.cancelled) {
+                    count++;
+                }
+            }
+            return count;
+        }
+
+        @Override
+        public VirtualGamepadMacroEngine.Cancellable schedule(long delayMs, Runnable task) {
+            ScheduledTask item = new ScheduledTask(nowMs + Math.max(0L, delayMs), nextSeq++, task);
+            queue.add(item);
+            return item;
+        }
+
+        void advanceBy(long deltaMs) {
+            long target = nowMs + Math.max(0L, deltaMs);
+            while (!queue.isEmpty() && queue.peek().runAtMs <= target) {
+                ScheduledTask next = queue.poll();
+                if (next.cancelled) {
+                    continue;
+                }
+                nowMs = next.runAtMs;
+                next.runnable.run();
+            }
+            nowMs = target;
+        }
+    }
+
+    private static final class OutputEvent {
+        final long timeMs;
+        final short inputMap;
+        final int leftTrigger;
+        final int rightTrigger;
+
+        OutputEvent(long timeMs, short inputMap, int leftTrigger, int rightTrigger) {
+            this.timeMs = timeMs;
+            this.inputMap = inputMap;
+            this.leftTrigger = leftTrigger;
+            this.rightTrigger = rightTrigger;
+        }
+    }
+
+    private static final class RecordingOutput implements VirtualGamepadMacroEngine.OutputListener {
+        private final FakeScheduler scheduler;
+        final List<OutputEvent> events = new ArrayList<>();
+
+        RecordingOutput(FakeScheduler scheduler) {
+            this.scheduler = scheduler;
+        }
+
+        @Override
+        public void onOutputChanged(short inputMap, int leftTrigger, int rightTrigger) {
+            events.add(new OutputEvent(scheduler.now(), inputMap, leftTrigger, rightTrigger));
+        }
+
+        OutputEvent last() {
+            return events.isEmpty() ? null : events.get(events.size() - 1);
+        }
+    }
+
+    // ---- 1. JSON round-trip, backward compatibility & validation ----
+
+    @Test
+    public void legacyV1JsonWithoutMacrosLoadsCleanlyAsEmptyList() {
+        String legacyJson = "{"
+                + "\"version\":1,"
+                + "\"globalOpacity\":0.8,"
+                + "\"profiles\":{"
+                + "  \"landscape\":{"
+                + "    \"preset\":\"custom\","
+                + "    \"elements\":{\"a\":{\"cx\":0.85,\"cy\":0.52,\"scale\":1.0,\"opacity\":null,\"visible\":true}}"
+                + "  },"
+                + "  \"portrait\":{"
+                + "    \"preset\":\"default\","
+                + "    \"elements\":{}"
+                + "  }"
+                + "}}";
+
+        VirtualGamepadLayoutDocument doc = VirtualGamepadLayoutDocument.fromJsonString(legacyJson, 0.9f, false);
+        assertNotNull(doc);
+        assertTrue(doc.landscape.getMacros().isEmpty());
+        assertTrue(doc.portrait.getMacros().isEmpty());
+        assertEquals(VirtualGamepadLayoutStore.PRESET_CUSTOM, doc.landscape.presetId);
+    }
+
+    @Test
+    public void macroJsonRoundTripPreservesChordAndSequenceFieldsAndClampsBounds() throws Exception {
+        VirtualGamepadLayoutDocument doc = VirtualGamepadLayoutStore.createDefaultDocument(0.85f, false, false);
+
+        VirtualGamepadMacroButton chord = new VirtualGamepadMacroButton(
+                "m_skill1",
+                "副技能1",
+                VirtualGamepadMacroButton.MODE_CHORD,
+                Arrays.asList("l2", "x", "x", "INVALID_TOKEN"),
+                20,
+                Collections.emptyList(),
+                false,
+                true,
+                0.42f,
+                0.35f,
+                1.25f,
+                0.70f,
+                true);
+
+        List<VirtualGamepadMacroButton.Step> steps = Arrays.asList(
+                new VirtualGamepadMacroButton.Step(Arrays.asList("l2", "b"), 60, 100),
+                new VirtualGamepadMacroButton.Step(Arrays.asList("dpad_up", "x"), 80, 150)
+        );
+        VirtualGamepadMacroButton seq = new VirtualGamepadMacroButton(
+                "m_combo",
+                "连招",
+                VirtualGamepadMacroButton.MODE_SEQUENCE,
+                Collections.emptyList(),
+                25,
+                steps,
+                true,
+                false,
+                0.58f,
+                0.62f,
+                0.95f,
+                null,
+                false);
+
+        assertTrue(doc.landscape.addMacro(chord));
+        assertTrue(doc.landscape.addMacro(seq));
+
+        String json = doc.toJsonString();
+        JSONObject raw = new JSONObject(json);
+        JSONArray rawMacros = raw.getJSONObject("profiles").getJSONObject("landscape").getJSONArray("macros");
+        assertEquals(2, rawMacros.length());
+
+        VirtualGamepadLayoutDocument restored = VirtualGamepadLayoutDocument.fromJsonString(json, 0.90f, false);
+        assertEquals(2, restored.landscape.getMacros().size());
+        assertTrue(restored.portrait.getMacros().isEmpty());
+
+        VirtualGamepadMacroButton rChord = restored.landscape.getMacroById("m_skill1");
+        assertNotNull(rChord);
+        assertEquals("副技能1", rChord.label);
+        assertEquals(VirtualGamepadMacroButton.MODE_CHORD, rChord.mode);
+        assertEquals(Arrays.asList("l2", "x"), rChord.chordInputs);
+        assertEquals(20, rChord.modifierLeadMs);
+        assertFalse(rChord.repeatWhileHeld);
+        assertTrue(rChord.hideSourceButtons);
+        assertEquals(0.42f, rChord.cx, 0.001f);
+        assertEquals(0.35f, rChord.cy, 0.001f);
+        assertEquals(1.25f, rChord.scale, 0.001f);
+        assertNotNull(rChord.opacity);
+        assertEquals(0.70f, rChord.opacity, 0.001f);
+        assertTrue(rChord.visible);
+
+        VirtualGamepadMacroButton rSeq = restored.landscape.getMacroById("m_combo");
+        assertNotNull(rSeq);
+        assertEquals("连招", rSeq.label);
+        assertEquals(VirtualGamepadMacroButton.MODE_SEQUENCE, rSeq.mode);
+        assertEquals(25, rSeq.modifierLeadMs);
+        assertTrue(rSeq.repeatWhileHeld);
+        assertFalse(rSeq.hideSourceButtons);
+        assertEquals(2, rSeq.steps.size());
+        assertEquals(Arrays.asList("l2", "b"), rSeq.steps.get(0).inputs);
+        assertEquals(60, rSeq.steps.get(0).holdMs);
+        assertEquals(100, rSeq.steps.get(0).delayAfterMs);
+        assertEquals(Arrays.asList("dpad_up", "x"), rSeq.steps.get(1).inputs);
+        assertEquals(80, rSeq.steps.get(1).holdMs);
+        assertEquals(150, rSeq.steps.get(1).delayAfterMs);
+        assertNull(rSeq.opacity);
+        assertFalse(rSeq.visible);
+
+        // Enforce max 12 macros per profile & field clamping
+        VirtualGamepadLayoutProfile p = new VirtualGamepadLayoutProfile(VirtualGamepadLayoutStore.PRESET_CUSTOM);
+        for (int i = 0; i < 15; i++) {
+            VirtualGamepadMacroButton m = VirtualGamepadMacroButton.createChord(
+                    "m_" + i, "VeryLongLabelName", Collections.singletonList("a"), 999, false, -1f, 5f);
+            boolean added = p.addMacro(m);
+            assertEquals(i < VirtualGamepadMacroButton.MAX_MACROS, added);
+            assertEquals(VirtualGamepadMacroButton.MAX_LABEL_LENGTH, m.label.length());
+            assertEquals(VirtualGamepadMacroButton.MAX_MODIFIER_LEAD_MS, m.modifierLeadMs);
+            assertEquals(0f, m.cx, 0.0001f);
+            assertEquals(1f, m.cy, 0.0001f);
+        }
+        assertEquals(VirtualGamepadMacroButton.MAX_MACROS, p.getMacros().size());
+
+        // Enforce max 12 steps and hold/delay clamping
+        List<VirtualGamepadMacroButton.Step> tooManySteps = new ArrayList<>();
+        for (int i = 0; i < 16; i++) {
+            tooManySteps.add(new VirtualGamepadMacroButton.Step(Collections.singletonList("a"), 5, 99999));
+        }
+        VirtualGamepadMacroButton clampedSeq = VirtualGamepadMacroButton.createSequence(
+                "seq_max", "Seq", tooManySteps, -10, false, false, 0.5f, 0.5f);
+        assertEquals(VirtualGamepadMacroButton.MAX_STEPS, clampedSeq.steps.size());
+        assertEquals(0, clampedSeq.modifierLeadMs);
+        assertEquals(VirtualGamepadMacroButton.MIN_HOLD_MS, clampedSeq.steps.get(0).holdMs);
+        assertEquals(VirtualGamepadMacroButton.MAX_DELAY_AFTER_MS, clampedSeq.steps.get(0).delayAfterMs);
+    }
+
+    // ---- 2. Chord mode with modifier-lead ----
+
+    @Test
+    public void chordModeModifierLeadStagesPressAndReleaseOrderCleanly() {
+        FakeScheduler scheduler = new FakeScheduler();
+        RecordingOutput output = new RecordingOutput(scheduler);
+        VirtualGamepadMacroEngine engine = new VirtualGamepadMacroEngine(scheduler, output);
+
+        VirtualGamepadMacroButton macro = VirtualGamepadMacroButton.createChord(
+                "poe_skill", "副技能1", Arrays.asList("l2", "x"), 20, false, 0.5f, 0.5f);
+
+        // Press at t=0 -> modifier l2 presses immediately, primary x waits 20ms
+        engine.onMacroPress(macro);
+        assertTrue(engine.isMacroActive("poe_skill"));
+        assertEquals(255, engine.getMergedLeftTrigger());
+        assertEquals(0, engine.getMergedInputMap());
+        assertEquals(1, output.events.size());
+        assertEquals(0L, output.events.get(0).timeMs);
+
+        // At t=19ms -> x still not pressed
+        scheduler.advanceBy(19);
+        assertEquals(255, engine.getMergedLeftTrigger());
+        assertEquals(0, engine.getMergedInputMap());
+
+        // At t=20ms -> x presses while l2 stays held
+        scheduler.advanceBy(1);
+        assertEquals(255, engine.getMergedLeftTrigger());
+        assertEquals((short) ControllerPacket.X_FLAG, engine.getMergedInputMap());
+        assertEquals(2, output.events.size());
+        assertEquals(20L, output.events.get(1).timeMs);
+
+        // Release at t=50ms -> primary x releases immediately, modifier l2 holds for 20ms
+        scheduler.advanceBy(30);
+        engine.onMacroRelease("poe_skill");
+        assertFalse(engine.isMacroActive("poe_skill"));
+        assertEquals(0, engine.getMergedInputMap());
+        assertEquals(255, engine.getMergedLeftTrigger());
+        assertEquals(3, output.events.size());
+        assertEquals(50L, output.events.get(2).timeMs);
+
+        // At t=69ms -> l2 still held
+        scheduler.advanceBy(19);
+        assertEquals(255, engine.getMergedLeftTrigger());
+
+        // At t=70ms -> l2 releases cleanly, zero stuck buttons, zero pending tasks
+        scheduler.advanceBy(1);
+        assertEquals(0, engine.getMergedLeftTrigger());
+        assertEquals(0, engine.getMergedInputMap());
+        assertEquals(4, output.events.size());
+        assertEquals(70L, output.events.get(3).timeMs);
+        assertEquals(0, scheduler.pendingCount());
+        assertFalse(engine.hasActiveMacros());
+    }
+
+    @Test
+    public void chordModeEarlyReleaseBeforeModifierLeadCancelsPrimaryPressWithZeroStuckKeys() {
+        FakeScheduler scheduler = new FakeScheduler();
+        RecordingOutput output = new RecordingOutput(scheduler);
+        VirtualGamepadMacroEngine engine = new VirtualGamepadMacroEngine(scheduler, output);
+
+        VirtualGamepadMacroButton macro = VirtualGamepadMacroButton.createChord(
+                "early", "LT+X", Arrays.asList("l2", "x"), 20, false, 0.5f, 0.5f);
+
+        engine.onMacroPress(macro);
+        assertEquals(255, engine.getMergedLeftTrigger());
+        assertEquals(0, engine.getMergedInputMap());
+
+        // Release at t=10ms (< 20ms modifierLeadMs)
+        scheduler.advanceBy(10);
+        engine.onMacroRelease("early");
+
+        // Modifiers released immediately, primary never fires
+        assertEquals(0, engine.getMergedLeftTrigger());
+        assertEquals(0, engine.getMergedInputMap());
+        assertEquals(0, scheduler.pendingCount());
+        assertFalse(engine.hasActiveMacros());
+
+        // Advancing well past 20ms emits nothing and keeps everything released
+        int eventsAfterRelease = output.events.size();
+        scheduler.advanceBy(200);
+        assertEquals(eventsAfterRelease, output.events.size());
+        assertEquals(0, engine.getMergedLeftTrigger());
+        assertEquals(0, engine.getMergedInputMap());
+    }
+
+    // ---- 3. Sequence mode: combo step, repeatWhileHeld, re-tap interrupt, cancelAll ----
+
+    @Test
+    public void sequenceModePlaysComboStepThenDelayThenNextStepWithExactTimings() {
+        FakeScheduler scheduler = new FakeScheduler();
+        RecordingOutput output = new RecordingOutput(scheduler);
+        VirtualGamepadMacroEngine engine = new VirtualGamepadMacroEngine(scheduler, output);
+
+        VirtualGamepadMacroButton seq = VirtualGamepadMacroButton.createSequence(
+                "combo1",
+                "连招",
+                Arrays.asList(
+                        new VirtualGamepadMacroButton.Step(Arrays.asList("l2", "b"), 60, 100),
+                        new VirtualGamepadMacroButton.Step(Collections.singletonList("x"), 60, 0)
+                ),
+                20,
+                false,
+                false,
+                0.5f,
+                0.5f);
+
+        // Quick tap (press + release at t=5ms) should still play full non-repeating sequence
+        engine.onMacroPress(seq);
+        assertTrue(engine.isMacroActive("combo1"));
+        assertEquals(255, engine.getMergedLeftTrigger());
+        assertEquals(0, engine.getMergedInputMap());
+
+        scheduler.advanceBy(5);
+        engine.onMacroRelease("combo1");
+        assertTrue(engine.isMacroActive("combo1"));
+
+        // t=20: b presses alongside l2
+        scheduler.advanceBy(15);
+        assertEquals(255, engine.getMergedLeftTrigger());
+        assertEquals((short) ControllerPacket.B_FLAG, engine.getMergedInputMap());
+
+        // t=80 (20 + 60): b releases, l2 trails for 20ms
+        scheduler.advanceBy(60);
+        assertEquals(255, engine.getMergedLeftTrigger());
+        assertEquals(0, engine.getMergedInputMap());
+
+        // t=100 (80 + 20): l2 releases, 100ms delay begins
+        scheduler.advanceBy(20);
+        assertEquals(0, engine.getMergedLeftTrigger());
+        assertEquals(0, engine.getMergedInputMap());
+
+        // t=199: still waiting in delayAfterMs
+        scheduler.advanceBy(99);
+        assertEquals(0, engine.getMergedInputMap());
+
+        // t=200: step 1 (x) presses
+        scheduler.advanceBy(1);
+        assertEquals((short) ControllerPacket.X_FLAG, engine.getMergedInputMap());
+        assertEquals(0, engine.getMergedLeftTrigger());
+
+        // t=260: step 1 (x) releases, sequence complete!
+        scheduler.advanceBy(60);
+        assertEquals(0, engine.getMergedInputMap());
+        assertEquals(0, engine.getMergedLeftTrigger());
+        assertFalse(engine.isMacroActive("combo1"));
+        assertFalse(engine.hasActiveMacros());
+        assertEquals(0, scheduler.pendingCount());
+    }
+
+    @Test
+    public void sequenceModeRepeatWhileHeldLoopsUntilReleased() {
+        FakeScheduler scheduler = new FakeScheduler();
+        RecordingOutput output = new RecordingOutput(scheduler);
+        VirtualGamepadMacroEngine engine = new VirtualGamepadMacroEngine(scheduler, output);
+
+        VirtualGamepadMacroButton loop = VirtualGamepadMacroButton.createSequence(
+                "turbo_a",
+                "连点A",
+                Collections.singletonList(new VirtualGamepadMacroButton.Step(Collections.singletonList("a"), 40, 60)),
+                0,
+                true,
+                false,
+                0.5f,
+                0.5f);
+
+        engine.onMacroPress(loop);
+        // Pass 1: press at t=0, release at t=40
+        assertEquals((short) ControllerPacket.A_FLAG, engine.getMergedInputMap());
+        scheduler.advanceBy(40);
+        assertEquals(0, engine.getMergedInputMap());
+        assertTrue(engine.isMacroActive("turbo_a"));
+
+        // Delay 60ms -> Pass 2 presses at t=100
+        scheduler.advanceBy(60);
+        assertEquals((short) ControllerPacket.A_FLAG, engine.getMergedInputMap());
+
+        // Release finger during Pass 2 hold (at t=120) -> Pass 2 finishes at t=140 and stops
+        scheduler.advanceBy(20);
+        engine.onMacroRelease("turbo_a");
+        scheduler.advanceBy(20); // t=140
+        assertEquals(0, engine.getMergedInputMap());
+        assertFalse(engine.isMacroActive("turbo_a"));
+        assertEquals(0, scheduler.pendingCount());
+
+        // Advancing further does NOT trigger a Pass 3
+        int countAfterStop = output.events.size();
+        scheduler.advanceBy(500);
+        assertEquals(countAfterStop, output.events.size());
+        assertEquals(0, engine.getMergedInputMap());
+    }
+
+    @Test
+    public void sequenceModeRetapInterruptsCleanlyWithoutOverlappingTimersOrStuckButtons() {
+        FakeScheduler scheduler = new FakeScheduler();
+        RecordingOutput output = new RecordingOutput(scheduler);
+        VirtualGamepadMacroEngine engine = new VirtualGamepadMacroEngine(scheduler, output);
+
+        VirtualGamepadMacroButton seq = VirtualGamepadMacroButton.createSequence(
+                "combo_retap",
+                "连招",
+                Arrays.asList(
+                        new VirtualGamepadMacroButton.Step(Collections.singletonList("a"), 50, 50),
+                        new VirtualGamepadMacroButton.Step(Collections.singletonList("y"), 80, 0)
+                ),
+                0,
+                false,
+                false,
+                0.5f,
+                0.5f);
+
+        // Tap 1: step 0 (A) at t=0..50, delay 50..100, step 1 (Y) starts at t=100..180
+        engine.onMacroPress(seq);
+        engine.onMacroRelease("combo_retap");
+        scheduler.advanceBy(120); // mid-way through step 1 (Y held!)
+        assertEquals((short) ControllerPacket.Y_FLAG, engine.getMergedInputMap());
+
+        // Re-tap at t=120 -> interrupts step 1 (releases Y immediately) and starts fresh step 0 (A)!
+        engine.onMacroPress(seq);
+        engine.onMacroRelease("combo_retap");
+        assertEquals((short) ControllerPacket.A_FLAG, engine.getMergedInputMap());
+        assertEquals(0, engine.getTokenRefCount("y"));
+        assertEquals(1, engine.getTokenRefCount("a"));
+
+        // Fresh step 0 ends at t=170 (NOT interfered with by old step 1's cancelled t=180 timer!)
+        scheduler.advanceBy(50); // t=170
+        assertEquals(0, engine.getMergedInputMap());
+
+        // t=180 (old step 1 end time) -> nothing happens
+        scheduler.advanceBy(10);
+        assertEquals(0, engine.getMergedInputMap());
+
+        // Fresh step 1 (Y) runs at t=220..300
+        scheduler.advanceBy(40); // t=220
+        assertEquals((short) ControllerPacket.Y_FLAG, engine.getMergedInputMap());
+        scheduler.advanceBy(80); // t=300
+        assertEquals(0, engine.getMergedInputMap());
+        assertFalse(engine.hasActiveMacros());
+        assertEquals(0, scheduler.pendingCount());
+    }
+
+    @Test
+    public void cancelAllReleasesAllActiveChordsAndSequencesWithZeroStuckButtons() {
+        FakeScheduler scheduler = new FakeScheduler();
+        RecordingOutput output = new RecordingOutput(scheduler);
+        VirtualGamepadMacroEngine engine = new VirtualGamepadMacroEngine(scheduler, output);
+
+        VirtualGamepadMacroButton chord = VirtualGamepadMacroButton.createChord(
+                "c1", "LT+X", Arrays.asList("l2", "x"), 20, false, 0.3f, 0.5f);
+        VirtualGamepadMacroButton seq = VirtualGamepadMacroButton.createSequence(
+                "s1",
+                "Combo",
+                Arrays.asList(
+                        new VirtualGamepadMacroButton.Step(Arrays.asList("r2", "b"), 100, 100),
+                        new VirtualGamepadMacroButton.Step(Collections.singletonList("y"), 100, 0)
+                ),
+                20,
+                true,
+                false,
+                0.7f,
+                0.5f);
+
+        engine.onMacroPress(chord);
+        engine.onMacroPress(seq);
+        scheduler.advanceBy(20);
+
+        assertEquals(255, engine.getMergedLeftTrigger());
+        assertEquals(255, engine.getMergedRightTrigger());
+        assertEquals((short) (ControllerPacket.X_FLAG | ControllerPacket.B_FLAG), engine.getMergedInputMap());
+
+        // Cancel everything mid-flight
+        engine.cancelAll();
+        assertEquals(0, engine.getMergedInputMap());
+        assertEquals(0, engine.getMergedLeftTrigger());
+        assertEquals(0, engine.getMergedRightTrigger());
+        assertFalse(engine.hasActiveMacros());
+        assertEquals(0, scheduler.pendingCount());
+
+        // Advancing time afterwards fires nothing
+        int eventsCount = output.events.size();
+        scheduler.advanceBy(1000);
+        assertEquals(eventsCount, output.events.size());
+        assertEquals(0, engine.getMergedInputMap());
+        assertEquals(0, engine.getMergedLeftTrigger());
+        assertEquals(0, engine.getMergedRightTrigger());
+    }
+
+    // ---- 4. Ref-counted merging with native buttons, swapABXY, hideSourceElements & deadzones ----
+
+    @Test
+    public void refCountedMergingNeverPrematurelyReleasesSharedButtonsOrTriggers() {
+        FakeScheduler scheduler = new FakeScheduler();
+        RecordingOutput output = new RecordingOutput(scheduler);
+        VirtualGamepadMacroEngine engine = new VirtualGamepadMacroEngine(scheduler, output);
+
+        VirtualGamepadMacroButton macro1 = VirtualGamepadMacroButton.createChord(
+                "m1", "LT+X", Arrays.asList("l2", "x"), 20, false, 0.4f, 0.4f);
+        VirtualGamepadMacroButton macro2 = VirtualGamepadMacroButton.createChord(
+                "m2", "LT+Y", Arrays.asList("l2", "y"), 20, false, 0.6f, 0.4f);
+
+        // Native LT and native X are held first
+        engine.setNativeTokenPressed("l2", true);
+        engine.setNativeTokenPressed("x", true);
+        assertEquals(255, engine.getMergedLeftTrigger());
+        assertEquals((short) ControllerPacket.X_FLAG, engine.getMergedInputMap());
+
+        // Press macro1 (l2 + x) and macro2 (l2 + y)
+        engine.onMacroPress(macro1);
+        engine.onMacroPress(macro2);
+        scheduler.advanceBy(20);
+        assertEquals(2, engine.getTokenRefCount("l2"));
+        assertEquals(1, engine.getTokenRefCount("x"));
+        assertEquals(1, engine.getTokenRefCount("y"));
+        assertEquals((short) (ControllerPacket.X_FLAG | ControllerPacket.Y_FLAG), engine.getMergedInputMap());
+
+        // Release native X while macro1 still holds X -> X MUST stay pressed!
+        engine.setNativeTokenPressed("x", false);
+        assertEquals((short) (ControllerPacket.X_FLAG | ControllerPacket.Y_FLAG), engine.getMergedInputMap());
+
+        // Release macro1 completely -> X releases, but LT stays pressed (both native LT and macro2 hold it!)
+        engine.onMacroRelease("m1");
+        scheduler.advanceBy(20);
+        assertEquals((short) ControllerPacket.Y_FLAG, engine.getMergedInputMap());
+        assertEquals(255, engine.getMergedLeftTrigger());
+        assertEquals(1, engine.getTokenRefCount("l2"));
+
+        // Release macro2 completely -> Y releases, but native LT STILL holds leftTrigger=255!
+        engine.onMacroRelease("m2");
+        scheduler.advanceBy(20);
+        assertEquals(0, engine.getMergedInputMap());
+        assertEquals(255, engine.getMergedLeftTrigger());
+        assertEquals(0, engine.getTokenRefCount("l2"));
+
+        // Finally release native LT -> leftTrigger drops to 0
+        engine.setNativeTokenPressed("l2", false);
+        assertEquals(0, engine.getMergedLeftTrigger());
+        assertEquals(0, engine.getMergedInputMap());
+    }
+
+    @Test
+    public void swapABXYMapsFaceButtonTokensConsistently() {
+        FakeScheduler scheduler = new FakeScheduler();
+        RecordingOutput output = new RecordingOutput(scheduler);
+        VirtualGamepadMacroEngine engine = new VirtualGamepadMacroEngine(scheduler, output);
+        engine.setSwapABXY(true);
+
+        VirtualGamepadMacroButton chord = VirtualGamepadMacroButton.createChord(
+                "swap_test", "A+X", Arrays.asList("a", "x"), 0, false, 0.5f, 0.5f);
+        engine.onMacroPress(chord);
+        assertEquals((short) (ControllerPacket.B_FLAG | ControllerPacket.Y_FLAG), engine.getMergedInputMap());
+
+        engine.onMacroRelease("swap_test");
+        assertEquals(0, engine.getMergedInputMap());
+    }
+
+    @Test
+    public void hideSourceElementsForMacroHidesReferencedCanonicalControlsWithoutDeletingThem() {
+        VirtualGamepadLayoutProfile profile = VirtualGamepadLayoutStore.createPresetProfile(
+                VirtualGamepadLayoutStore.PRESET_DEFAULT, false, true);
+
+        VirtualGamepadMacroButton seq = VirtualGamepadMacroButton.createSequence(
+                "hide_test",
+                "Combo",
+                Arrays.asList(
+                        new VirtualGamepadMacroButton.Step(Arrays.asList("l2", "x"), 60, 80),
+                        new VirtualGamepadMacroButton.Step(Arrays.asList("dpad_up", "dpad_left"), 60, 0)
+                ),
+                20,
+                false,
+                true,
+                0.5f,
+                0.5f);
+
+        int hidden = VirtualGamepadLayoutStore.hideSourceElementsForMacro(profile, seq);
+        assertEquals(3, hidden); // l2, x, dpad
+
+        // Referenced native elements exist in profile with visible = false
+        VirtualGamepadElementLayout l2 = profile.get(VirtualGamepadLayoutStore.KEY_L2);
+        VirtualGamepadElementLayout x = profile.get(VirtualGamepadLayoutStore.KEY_X);
+        VirtualGamepadElementLayout dpad = profile.get(VirtualGamepadLayoutStore.KEY_DPAD);
+        assertNotNull(l2);
+        assertNotNull(x);
+        assertNotNull(dpad);
+        assertFalse(l2.visible);
+        assertFalse(x.visible);
+        assertFalse(dpad.visible);
+
+        // Unrelated native controls stay visible
+        assertTrue(profile.get(VirtualGamepadLayoutStore.KEY_A).visible);
+        assertTrue(profile.get(VirtualGamepadLayoutStore.KEY_R2).visible);
+        assertTrue(profile.get(VirtualGamepadLayoutStore.KEY_LS).visible);
+    }
+
+    @Test
+    public void visibleMacroButtonsAreIncludedInDeadzoneBoundsAndHiddenMacrosAreExcluded() {
+        VirtualGamepadLayoutStore.SafeArea safe = new VirtualGamepadLayoutStore.SafeArea(0, 0, 1920, 1080);
+        VirtualGamepadLayoutProfile profile = VirtualGamepadLayoutStore.createPresetProfile(
+                VirtualGamepadLayoutStore.PRESET_MINIMAL, false, false);
+
+        VirtualGamepadMacroButton visibleMacro = VirtualGamepadMacroButton.createChord(
+                "m_vis", "Skill1", Arrays.asList("l2", "x"), 20, false, 0.50f, 0.50f);
+        profile.addMacro(visibleMacro);
+
+        VirtualGamepadLayoutStore.PixelRect rect = VirtualGamepadLayoutStore.resolveMacroBounds(safe, visibleMacro);
+        List<VirtualControllerZoneHelper.ElementBounds> bounds =
+                VirtualGamepadLayoutStore.buildVisibleElementBounds(profile, safe);
+
+        // Touch inside visible macro center MUST be guarded by deadzone
+        assertTrue(VirtualControllerZoneHelper.isPointInControlOrDeadzone(
+                rect.centerX(), rect.centerY(), 24f, bounds));
+
+        // Hiding macro excludes it from deadzone immediately
+        visibleMacro.visible = false;
+        List<VirtualControllerZoneHelper.ElementBounds> updatedBounds =
+                VirtualGamepadLayoutStore.buildVisibleElementBounds(profile, safe);
+        assertFalse(VirtualControllerZoneHelper.isPointInControlOrDeadzone(
+                rect.centerX(), rect.centerY(), 24f, updatedBounds));
+    }
+}

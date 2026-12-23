@@ -36,9 +36,11 @@ public abstract class VirtualControllerElement extends View {
     public static final int EID_LSB = 14;
     public static final int EID_RSB = 15;
     public static final int EID_GDB = 16;
+    /** Base element ID for custom macro buttons (isolated from native button clusters). */
+    public static final int EID_MACRO_BASE = 1000;
 
     protected VirtualController virtualController;
-    protected final int elementId;
+    protected int elementId;
     private final String elementKey;
 
     private float layoutScale = 1.0f;
@@ -69,15 +71,29 @@ public abstract class VirtualControllerElement extends View {
     private Mode currentMode = Mode.Normal;
 
     protected VirtualControllerElement(VirtualController controller, Context context, int elementId) {
+        this(controller, context, elementId, VirtualGamepadLayoutStore.keyForElementId(elementId));
+    }
+
+    protected VirtualControllerElement(
+            VirtualController controller,
+            Context context,
+            int elementId,
+            String elementKey) {
         super(context);
 
         this.virtualController = controller;
         this.elementId = elementId;
-        this.elementKey = VirtualGamepadLayoutStore.keyForElementId(elementId);
+        this.elementKey = elementKey != null
+                ? elementKey
+                : VirtualGamepadLayoutStore.keyForElementId(elementId);
     }
 
     public int getElementId() {
         return elementId;
+    }
+
+    protected void setElementId(int elementId) {
+        this.elementId = elementId;
     }
 
     public String getElementKey() {

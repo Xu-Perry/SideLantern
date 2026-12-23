@@ -1,5 +1,6 @@
 package com.limelight.ui;
 
+import android.app.AlertDialog;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.graphics.Canvas;
@@ -26,8 +27,10 @@ import com.limelight.binding.input.virtual_controller.VirtualGamepadElementLayou
 import com.limelight.binding.input.virtual_controller.VirtualGamepadLayoutDocument;
 import com.limelight.binding.input.virtual_controller.VirtualGamepadLayoutProfile;
 import com.limelight.binding.input.virtual_controller.VirtualGamepadLayoutStore;
+import com.limelight.binding.input.virtual_controller.VirtualGamepadMacroButton;
 import com.limelight.preferences.PreferenceConfiguration;
 
+import java.util.List;
 import java.util.Locale;
 
 /**
@@ -72,6 +75,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
     private final Paint centerAxisPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint safeFramePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint elementOutlinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint macroOutlinePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint selectedFillPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint selectedStrokePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint dragGuidePaint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -90,6 +94,8 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
     private final LinearLayout selectedSection;
     private final TextView selectedNameView;
     private final TextView scaleValueView;
+    private final TextView editMacroBtn;
+    private final TextView deleteMacroBtn;
     private final SeekBar scaleSeekBar;
     private final TextView opacityScopeGlobalChip;
     private final TextView opacityScopeSelectedChip;
@@ -98,6 +104,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
     private final SeekBar opacitySeekBar;
     private final LinearLayout hiddenContainer;
     private final LinearLayout hiddenChipsRow;
+    private AlertDialog activeMacroDialog;
 
     public VirtualControllerEditorOverlay(Context context) {
         super(context);
@@ -190,16 +197,35 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         inspectorCard.addView(inspectorBody, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Row 2: Presets (horizontally scrollable)
+        // Row 2: "+ Macro" action button + horizontally scrollable Presets
+        LinearLayout presetsBar = new LinearLayout(context);
+        presetsBar.setOrientation(LinearLayout.HORIZONTAL);
+        presetsBar.setGravity(Gravity.CENTER_VERTICAL);
+
+        int accentColor = SideLanternTheme.accent(context);
+        TextView addMacroBtn = makeCompactButton(
+                context.getString(R.string.sl_osc_macro_add),
+                accentColor,
+                SideLanternTheme.withAlpha(accentColor, 0x26));
+        addMacroBtn.setTypeface(null, Typeface.BOLD);
+        addMacroBtn.setOnClickListener(v -> openCreateMacroDialog());
+        presetsBar.addView(addMacroBtn, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
         HorizontalScrollView presetScroll = new HorizontalScrollView(context);
         presetScroll.setHorizontalScrollBarEnabled(false);
         presetRow = new LinearLayout(context);
         presetRow.setOrientation(LinearLayout.HORIZONTAL);
         presetScroll.addView(presetRow);
+        LinearLayout.LayoutParams presetScrollLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        presetScrollLp.leftMargin = dp(6);
+        presetsBar.addView(presetScroll, presetScrollLp);
+
         LinearLayout.LayoutParams presetLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         presetLp.topMargin = dp(6);
-        inspectorBody.addView(presetScroll, presetLp);
+        inspectorBody.addView(presetsBar, presetLp);
 
         // Row 3a: Hint when no control selected
         tapHintView = new TextView(context);
@@ -243,13 +269,29 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         View selSpacer = new View(context);
         selectedHeaderRow.addView(selSpacer, new LinearLayout.LayoutParams(0, 1, 1f));
 
+        editMacroBtn = makeCompactButton(
+                context.getString(R.string.sl_osc_macro_edit),
+                accentColor,
+                SideLanternTheme.withAlpha(accentColor, 0x24));
+        editMacroBtn.setOnClickListener(v -> openEditSelectedMacroDialog());
+        editMacroBtn.setVisibility(GONE);
+        addWithLeftMargin(selectedHeaderRow, editMacroBtn, dp(4));
+
         int danger = SideLanternTheme.dangerRed(context);
+        deleteMacroBtn = makeCompactButton(
+                context.getString(R.string.sl_osc_macro_delete),
+                danger,
+                SideLanternTheme.withAlpha(danger, 0x24));
+        deleteMacroBtn.setOnClickListener(v -> deleteSelectedMacro());
+        deleteMacroBtn.setVisibility(GONE);
+        addWithLeftMargin(selectedHeaderRow, deleteMacroBtn, dp(4));
+
         TextView hideBtn = makeCompactButton(
                 context.getString(R.string.sl_osc_editor_hide),
                 danger,
                 SideLanternTheme.withAlpha(danger, 0x24));
         hideBtn.setOnClickListener(v -> hideSelectedControl());
-        addWithLeftMargin(selectedHeaderRow, hideBtn, dp(6));
+        addWithLeftMargin(selectedHeaderRow, hideBtn, dp(4));
 
         selectedSection.addView(selectedHeaderRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -411,6 +453,10 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         elementOutlinePaint.setStrokeWidth(Math.max(1f, dp(1f)));
         elementOutlinePaint.setStyle(Paint.Style.STROKE);
 
+        macroOutlinePaint.setColor(SideLanternTheme.withAlpha(accent, 0x88));
+        macroOutlinePaint.setStrokeWidth(Math.max(1.5f, dp(1.25f)));
+        macroOutlinePaint.setStyle(Paint.Style.STROKE);
+
         selectedFillPaint.setColor(SideLanternTheme.withAlpha(accent, 0x26));
         selectedFillPaint.setStyle(Paint.Style.FILL);
 
@@ -467,12 +513,9 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         resetDragState();
         virtualController.onContainerSizeChanged();
         VirtualGamepadLayoutProfile activeProfile = getActiveProfile();
-        if (selectedKey != null) {
-            VirtualGamepadElementLayout elem = activeProfile.get(selectedKey);
-            if (elem == null || !elem.visible) {
-                selectedKey = null;
-                opacityScopeSelected = false;
-            }
+        if (selectedKey != null && !isKeyVisible(activeProfile, selectedKey)) {
+            selectedKey = null;
+            opacityScopeSelected = false;
         }
         virtualController.applyPreviewLayout(draftDoc);
         updateInspectorPosition();
@@ -502,6 +545,10 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
     }
 
     private void closeInternal(boolean saved) {
+        if (activeMacroDialog != null) {
+            activeMacroDialog.dismiss();
+            activeMacroDialog = null;
+        }
         setVisibility(GONE);
         draftDoc = null;
         selectedKey = null;
@@ -561,35 +608,40 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         rebuildPresetChips(profile.presetId);
         rebuildHiddenChips(profile);
 
-        VirtualGamepadElementLayout selectedElem = selectedKey != null ? profile.get(selectedKey) : null;
-        if (selectedElem == null || !selectedElem.visible) {
+        boolean hasSelection = selectedKey != null && isKeyVisible(profile, selectedKey);
+        if (!hasSelection) {
             selectedKey = null;
             opacityScopeSelected = false;
-            selectedElem = null;
         }
 
-        if (selectedElem != null) {
+        if (hasSelection) {
+            boolean isMacro = VirtualGamepadMacroButton.isMacroEditorKey(selectedKey);
+            float selectedScale = getKeyScale(profile, selectedKey);
             tapHintView.setVisibility(GONE);
             selectedSection.setVisibility(VISIBLE);
-            selectedNameView.setText(VirtualGamepadLayoutStore.displayNameForKey(selectedKey));
+            selectedNameView.setText(getKeyDisplayName(profile, selectedKey));
+            editMacroBtn.setVisibility(isMacro ? VISIBLE : GONE);
+            deleteMacroBtn.setVisibility(isMacro ? VISIBLE : GONE);
             updatingSeekBars = true;
             int scaleProgress = Math.round(
-                    (selectedElem.scale - VirtualGamepadElementLayout.MIN_SCALE) / 0.05f);
+                    (selectedScale - VirtualGamepadElementLayout.MIN_SCALE) / 0.05f);
             scaleSeekBar.setProgress(Math.max(0, Math.min(SCALE_STEPS, scaleProgress)));
-            scaleValueView.setText(String.format(Locale.US, "%.2fx", selectedElem.scale));
+            scaleValueView.setText(String.format(Locale.US, "%.2fx", selectedScale));
             updatingSeekBars = false;
         } else {
             tapHintView.setVisibility(VISIBLE);
             selectedSection.setVisibility(GONE);
+            editMacroBtn.setVisibility(GONE);
+            deleteMacroBtn.setVisibility(GONE);
         }
 
         // Opacity scope & SeekBar
-        boolean useSelectedScope = opacityScopeSelected && selectedElem != null;
+        boolean useSelectedScope = opacityScopeSelected && hasSelection;
         styleMiniChip(opacityScopeGlobalChip, !useSelectedScope, true);
-        styleMiniChip(opacityScopeSelectedChip, useSelectedScope, selectedElem != null);
+        styleMiniChip(opacityScopeSelectedChip, useSelectedScope, hasSelection);
 
         float displayedOpacity = useSelectedScope
-                ? selectedElem.effectiveOpacity(draftDoc.globalOpacity)
+                ? getKeyEffectiveOpacity(profile, selectedKey, draftDoc.globalOpacity)
                 : draftDoc.globalOpacity;
         int opPercent = VirtualGamepadLayoutStore.opacityToPercent(displayedOpacity);
 
@@ -600,7 +652,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         opacityValueView.setText(opPercent + "%");
         updatingSeekBars = false;
 
-        boolean hasOverride = useSelectedScope && selectedElem.opacity != null;
+        boolean hasOverride = useSelectedScope && getKeyOpacityOverride(profile, selectedKey) != null;
         opacityInheritChip.setVisibility(hasOverride ? VISIBLE : GONE);
         if (hasOverride) {
             styleMiniChip(opacityInheritChip, false, true);
@@ -620,7 +672,7 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
             boolean selected = presetId.equals(activePreset);
             TextView chip = makeMiniChip(presets[i][1]);
             styleMiniChip(chip, selected, true);
-            chip.setOnClickListener(v -> applyPreset(presetId));
+            chip.setOnClickListener(v -> applyPreset(presetId, true));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             if (i > 0) {
@@ -649,21 +701,43 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
                 hiddenCount++;
             }
         }
+        List<VirtualGamepadMacroButton> macros = profile.getMacros();
+        for (int i = 0; i < macros.size(); i++) {
+            VirtualGamepadMacroButton macro = macros.get(i);
+            if (macro != null && !macro.visible) {
+                TextView chip = makeMiniChip("+ " + macro.label);
+                styleMiniChip(chip, false, true);
+                final String key = VirtualGamepadMacroButton.editorKeyForId(macro.id);
+                chip.setOnClickListener(v -> restoreHiddenControl(key));
+                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                if (hiddenCount > 0) {
+                    lp.leftMargin = dp(6);
+                }
+                hiddenChipsRow.addView(chip, lp);
+                hiddenCount++;
+            }
+        }
         hiddenContainer.setVisibility(hiddenCount > 0 ? VISIBLE : GONE);
     }
 
-    private void applyPreset(String presetId) {
+    private void applyPreset(String presetId, boolean preserveMacros) {
         if (draftDoc == null || virtualController == null) {
             return;
         }
         boolean portrait = virtualController.isPortraitOrientation();
+        VirtualGamepadLayoutProfile oldProfile = draftDoc.getProfile(portrait);
         PreferenceConfiguration config = PreferenceConfiguration.readPreferences(getContext());
         VirtualGamepadLayoutProfile newProfile = VirtualGamepadLayoutStore.createPresetProfile(
                 presetId, portrait, config.showGuideButton);
+        if (preserveMacros && oldProfile != null && !oldProfile.getMacros().isEmpty()) {
+            newProfile.setMacros(oldProfile.getMacros());
+        }
         draftDoc.setProfile(portrait, newProfile);
         selectedKey = null;
         opacityScopeSelected = false;
         virtualController.applyPreviewLayout(draftDoc);
+        bringToFront();
         refreshInspectorUi();
         invalidate();
     }
@@ -676,7 +750,108 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         String defaultPreset = config.onlyL3R3
                 ? VirtualGamepadLayoutStore.PRESET_MINIMAL
                 : VirtualGamepadLayoutStore.PRESET_DEFAULT;
-        applyPreset(defaultPreset);
+        applyPreset(defaultPreset, false);
+    }
+
+    private void openCreateMacroDialog() {
+        if (draftDoc == null || virtualController == null) {
+            return;
+        }
+        final VirtualGamepadLayoutProfile profile = getActiveProfile();
+        if (profile.getMacros().size() >= VirtualGamepadMacroButton.MAX_MACROS) {
+            Toast.makeText(getContext(), R.string.sl_osc_macro_error_max_macros, Toast.LENGTH_SHORT).show();
+            return;
+        }
+        boolean portrait = virtualController.isPortraitOrientation();
+        int idx = profile.getMacros().size();
+        float defaultCx = Math.min(0.85f, Math.max(0.15f, 0.36f + (idx % 4) * 0.10f));
+        float defaultCy = portrait
+                ? Math.min(0.88f, 0.62f + (idx / 4) * 0.10f)
+                : Math.min(0.80f, 0.36f + (idx / 4) * 0.14f);
+
+        if (activeMacroDialog != null) {
+            activeMacroDialog.dismiss();
+        }
+        activeMacroDialog = MacroButtonEditorDialog.show(
+                getContext(),
+                null,
+                defaultCx,
+                defaultCy,
+                savedMacro -> {
+                    activeMacroDialog = null;
+                    if (draftDoc == null || virtualController == null) {
+                        return;
+                    }
+                    VirtualGamepadLayoutProfile curProfile = getActiveProfile();
+                    if (!curProfile.addMacro(savedMacro)) {
+                        Toast.makeText(getContext(), R.string.sl_osc_macro_error_max_macros, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (savedMacro.hideSourceButtons) {
+                        VirtualGamepadLayoutStore.hideSourceElementsForMacro(curProfile, savedMacro);
+                    }
+                    curProfile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
+                    selectedKey = VirtualGamepadMacroButton.editorKeyForId(savedMacro.id);
+                    virtualController.applyPreviewLayout(draftDoc);
+                    bringToFront();
+                    refreshInspectorUi();
+                    invalidate();
+                });
+    }
+
+    private void openEditSelectedMacroDialog() {
+        if (draftDoc == null || virtualController == null
+                || !VirtualGamepadMacroButton.isMacroEditorKey(selectedKey)) {
+            return;
+        }
+        final VirtualGamepadLayoutProfile profile = getActiveProfile();
+        String macroId = VirtualGamepadMacroButton.macroIdFromEditorKey(selectedKey);
+        VirtualGamepadMacroButton existing = profile.getMacroById(macroId);
+        if (existing == null) {
+            return;
+        }
+        if (activeMacroDialog != null) {
+            activeMacroDialog.dismiss();
+        }
+        activeMacroDialog = MacroButtonEditorDialog.show(
+                getContext(),
+                existing,
+                existing.cx,
+                existing.cy,
+                savedMacro -> {
+                    activeMacroDialog = null;
+                    if (draftDoc == null || virtualController == null) {
+                        return;
+                    }
+                    VirtualGamepadLayoutProfile curProfile = getActiveProfile();
+                    curProfile.updateMacro(savedMacro);
+                    if (savedMacro.hideSourceButtons) {
+                        VirtualGamepadLayoutStore.hideSourceElementsForMacro(curProfile, savedMacro);
+                    }
+                    curProfile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
+                    selectedKey = VirtualGamepadMacroButton.editorKeyForId(savedMacro.id);
+                    virtualController.applyPreviewLayout(draftDoc);
+                    bringToFront();
+                    refreshInspectorUi();
+                    invalidate();
+                });
+    }
+
+    private void deleteSelectedMacro() {
+        if (draftDoc == null || virtualController == null
+                || !VirtualGamepadMacroButton.isMacroEditorKey(selectedKey)) {
+            return;
+        }
+        VirtualGamepadLayoutProfile profile = getActiveProfile();
+        String macroId = VirtualGamepadMacroButton.macroIdFromEditorKey(selectedKey);
+        if (profile.removeMacro(macroId)) {
+            profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
+        }
+        selectedKey = null;
+        opacityScopeSelected = false;
+        virtualController.applyPreviewLayout(draftDoc);
+        refreshInspectorUi();
+        invalidate();
     }
 
     private void applySelectedScale(float scale) {
@@ -684,13 +859,23 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
             return;
         }
         VirtualGamepadLayoutProfile profile = getActiveProfile();
-        VirtualGamepadElementLayout elem = profile.get(selectedKey);
-        if (elem == null) {
-            return;
+        float clamped = VirtualGamepadElementLayout.clampScale(scale);
+        if (VirtualGamepadMacroButton.isMacroEditorKey(selectedKey)) {
+            VirtualGamepadMacroButton macro = profile.getMacroById(
+                    VirtualGamepadMacroButton.macroIdFromEditorKey(selectedKey));
+            if (macro == null) {
+                return;
+            }
+            macro.scale = clamped;
+        } else {
+            VirtualGamepadElementLayout elem = profile.get(selectedKey);
+            if (elem == null) {
+                return;
+            }
+            elem.scale = clamped;
         }
-        elem.scale = VirtualGamepadElementLayout.clampScale(scale);
         profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
-        scaleValueView.setText(String.format(Locale.US, "%.2fx", elem.scale));
+        scaleValueView.setText(String.format(Locale.US, "%.2fx", clamped));
         virtualController.applyPreviewLayout(draftDoc);
         rebuildPresetChips(profile.presetId);
         invalidate();
@@ -706,9 +891,22 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
 
         VirtualGamepadLayoutProfile profile = getActiveProfile();
         if (opacityScopeSelected && selectedKey != null) {
-            VirtualGamepadElementLayout elem = profile.get(selectedKey);
-            if (elem != null) {
-                elem.opacity = clamped;
+            boolean updated = false;
+            if (VirtualGamepadMacroButton.isMacroEditorKey(selectedKey)) {
+                VirtualGamepadMacroButton macro = profile.getMacroById(
+                        VirtualGamepadMacroButton.macroIdFromEditorKey(selectedKey));
+                if (macro != null) {
+                    macro.opacity = clamped;
+                    updated = true;
+                }
+            } else {
+                VirtualGamepadElementLayout elem = profile.get(selectedKey);
+                if (elem != null) {
+                    elem.opacity = clamped;
+                    updated = true;
+                }
+            }
+            if (updated) {
                 if (!VirtualGamepadLayoutStore.PRESET_CUSTOM.equals(profile.presetId)) {
                     profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
                     rebuildPresetChips(profile.presetId);
@@ -728,9 +926,22 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
             return;
         }
         VirtualGamepadLayoutProfile profile = getActiveProfile();
-        VirtualGamepadElementLayout elem = profile.get(selectedKey);
-        if (elem != null) {
-            elem.opacity = null;
+        boolean cleared = false;
+        if (VirtualGamepadMacroButton.isMacroEditorKey(selectedKey)) {
+            VirtualGamepadMacroButton macro = profile.getMacroById(
+                    VirtualGamepadMacroButton.macroIdFromEditorKey(selectedKey));
+            if (macro != null) {
+                macro.opacity = null;
+                cleared = true;
+            }
+        } else {
+            VirtualGamepadElementLayout elem = profile.get(selectedKey);
+            if (elem != null) {
+                elem.opacity = null;
+                cleared = true;
+            }
+        }
+        if (cleared) {
             profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
             virtualController.applyPreviewLayout(draftDoc);
             refreshInspectorUi();
@@ -743,10 +954,19 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
             return;
         }
         VirtualGamepadLayoutProfile profile = getActiveProfile();
-        VirtualGamepadElementLayout elem = profile.get(selectedKey);
-        if (elem != null) {
-            elem.visible = false;
-            profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
+        if (VirtualGamepadMacroButton.isMacroEditorKey(selectedKey)) {
+            VirtualGamepadMacroButton macro = profile.getMacroById(
+                    VirtualGamepadMacroButton.macroIdFromEditorKey(selectedKey));
+            if (macro != null) {
+                macro.visible = false;
+                profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
+            }
+        } else {
+            VirtualGamepadElementLayout elem = profile.get(selectedKey);
+            if (elem != null) {
+                elem.visible = false;
+                profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
+            }
         }
         selectedKey = null;
         opacityScopeSelected = false;
@@ -760,16 +980,101 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
             return;
         }
         VirtualGamepadLayoutProfile profile = getActiveProfile();
-        VirtualGamepadElementLayout elem = profile.get(key);
-        if (elem == null) {
-            return;
+        if (VirtualGamepadMacroButton.isMacroEditorKey(key)) {
+            VirtualGamepadMacroButton macro = profile.getMacroById(
+                    VirtualGamepadMacroButton.macroIdFromEditorKey(key));
+            if (macro == null) {
+                return;
+            }
+            macro.visible = true;
+        } else {
+            VirtualGamepadElementLayout elem = profile.get(key);
+            if (elem == null) {
+                return;
+            }
+            elem.visible = true;
         }
-        elem.visible = true;
         profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
         selectedKey = key;
         virtualController.applyPreviewLayout(draftDoc);
+        bringToFront();
         refreshInspectorUi();
         invalidate();
+    }
+
+    private boolean isKeyVisible(VirtualGamepadLayoutProfile profile, String key) {
+        if (profile == null || key == null) {
+            return false;
+        }
+        if (VirtualGamepadMacroButton.isMacroEditorKey(key)) {
+            VirtualGamepadMacroButton m = profile.getMacroById(
+                    VirtualGamepadMacroButton.macroIdFromEditorKey(key));
+            return m != null && m.visible;
+        }
+        VirtualGamepadElementLayout elem = profile.get(key);
+        return elem != null && elem.visible;
+    }
+
+    private float getKeyScale(VirtualGamepadLayoutProfile profile, String key) {
+        if (VirtualGamepadMacroButton.isMacroEditorKey(key)) {
+            VirtualGamepadMacroButton m = profile.getMacroById(
+                    VirtualGamepadMacroButton.macroIdFromEditorKey(key));
+            return m != null ? m.scale : 1.0f;
+        }
+        VirtualGamepadElementLayout elem = profile.get(key);
+        return elem != null ? elem.scale : 1.0f;
+    }
+
+    private Float getKeyOpacityOverride(VirtualGamepadLayoutProfile profile, String key) {
+        if (VirtualGamepadMacroButton.isMacroEditorKey(key)) {
+            VirtualGamepadMacroButton m = profile.getMacroById(
+                    VirtualGamepadMacroButton.macroIdFromEditorKey(key));
+            return m != null ? m.opacity : null;
+        }
+        VirtualGamepadElementLayout elem = profile.get(key);
+        return elem != null ? elem.opacity : null;
+    }
+
+    private float getKeyEffectiveOpacity(VirtualGamepadLayoutProfile profile, String key, float globalOpacity) {
+        if (VirtualGamepadMacroButton.isMacroEditorKey(key)) {
+            VirtualGamepadMacroButton m = profile.getMacroById(
+                    VirtualGamepadMacroButton.macroIdFromEditorKey(key));
+            return m != null ? m.effectiveOpacity(globalOpacity) : globalOpacity;
+        }
+        VirtualGamepadElementLayout elem = profile.get(key);
+        return elem != null ? elem.effectiveOpacity(globalOpacity) : globalOpacity;
+    }
+
+    private String getKeyDisplayName(VirtualGamepadLayoutProfile profile, String key) {
+        if (VirtualGamepadMacroButton.isMacroEditorKey(key)) {
+            VirtualGamepadMacroButton m = profile.getMacroById(
+                    VirtualGamepadMacroButton.macroIdFromEditorKey(key));
+            return m != null ? m.label : "";
+        }
+        return VirtualGamepadLayoutStore.displayNameForKey(key);
+    }
+
+    private VirtualGamepadLayoutStore.PixelRect resolveKeyBounds(
+            VirtualGamepadLayoutStore.SafeArea safe,
+            VirtualGamepadLayoutProfile profile,
+            String key) {
+        if (key == null) {
+            return null;
+        }
+        if (VirtualGamepadMacroButton.isMacroEditorKey(key)) {
+            VirtualGamepadMacroButton m = profile.getMacroById(
+                    VirtualGamepadMacroButton.macroIdFromEditorKey(key));
+            if (m != null && m.visible) {
+                return VirtualGamepadLayoutStore.resolveMacroBounds(safe, m);
+            }
+            return null;
+        }
+        VirtualGamepadLayoutStore.ElementSpec spec = VirtualGamepadLayoutStore.getSpec(key);
+        VirtualGamepadElementLayout elem = profile.get(key);
+        if (spec != null && elem != null && elem.visible) {
+            return VirtualGamepadLayoutStore.resolveElementBounds(safe, spec, elem);
+        }
+        return null;
     }
 
     @Override
@@ -808,9 +1113,9 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         scratchRect.set(safe.left, safe.top, safe.right, safe.bottom);
         canvas.drawRoundRect(scratchRect, dp(8), dp(8), safeFramePaint);
 
-        // 3. Outlines for visible elements and highlight for selected element
+        // 3. Outlines for visible native elements and custom macro buttons
         VirtualGamepadLayoutStore.PixelRect selectedRect = null;
-        VirtualGamepadElementLayout selectedElem = null;
+        float selectedScale = 1.0f;
         for (VirtualGamepadLayoutStore.ElementSpec spec : VirtualGamepadLayoutStore.getAllSpecs()) {
             VirtualGamepadElementLayout elem = profile.get(spec.key);
             if (elem == null || !elem.visible) {
@@ -820,26 +1125,47 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
                     safe, spec, elem);
             if (spec.key.equals(selectedKey)) {
                 selectedRect = r;
-                selectedElem = elem;
+                selectedScale = elem.scale;
             } else {
                 scratchRect.set(r.left, r.top, r.right(), r.bottom());
                 canvas.drawRoundRect(scratchRect, dp(6), dp(6), elementOutlinePaint);
             }
         }
 
-        if (selectedRect != null && selectedElem != null) {
+        List<VirtualGamepadMacroButton> macros = profile.getMacros();
+        for (int i = 0; i < macros.size(); i++) {
+            VirtualGamepadMacroButton macro = macros.get(i);
+            if (macro == null || !macro.visible) {
+                continue;
+            }
+            String macroKey = VirtualGamepadMacroButton.editorKeyForId(macro.id);
+            VirtualGamepadLayoutStore.PixelRect r = VirtualGamepadLayoutStore.resolveMacroBounds(safe, macro);
+            if (macroKey.equals(selectedKey)) {
+                selectedRect = r;
+                selectedScale = macro.scale;
+            } else {
+                scratchRect.set(r.left, r.top, r.right(), r.bottom());
+                float corner = Math.min(r.width, r.height) * 0.45f;
+                canvas.drawRoundRect(scratchRect, corner, corner, macroOutlinePaint);
+            }
+        }
+
+        if (selectedRect != null && selectedKey != null) {
             if (dragging) {
                 canvas.drawLine(safe.left, selectedRect.centerY(), safe.right, selectedRect.centerY(), dragGuidePaint);
                 canvas.drawLine(selectedRect.centerX(), safe.top, selectedRect.centerX(), safe.bottom, dragGuidePaint);
             }
 
             scratchRect.set(selectedRect.left, selectedRect.top, selectedRect.right(), selectedRect.bottom());
-            canvas.drawRoundRect(scratchRect, dp(8), dp(8), selectedFillPaint);
-            canvas.drawRoundRect(scratchRect, dp(8), dp(8), selectedStrokePaint);
+            float selCorner = VirtualGamepadMacroButton.isMacroEditorKey(selectedKey)
+                    ? Math.min(selectedRect.width, selectedRect.height) * 0.45f
+                    : dp(8);
+            canvas.drawRoundRect(scratchRect, selCorner, selCorner, selectedFillPaint);
+            canvas.drawRoundRect(scratchRect, selCorner, selCorner, selectedStrokePaint);
 
             // Label pill above (or below if near top)
             String label = String.format(Locale.US, "%s · %.2fx",
-                    VirtualGamepadLayoutStore.displayNameForKey(selectedKey), selectedElem.scale);
+                    getKeyDisplayName(profile, selectedKey), selectedScale);
             float textW = badgeTextPaint.measureText(label);
             float pillW = textW + dp(14);
             float pillH = dp(20);
@@ -875,11 +1201,8 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
                 String hitKey = findHitElementKey(downX, downY, safe, profile);
                 dragKey = hitKey;
                 if (hitKey != null) {
-                    VirtualGamepadLayoutStore.ElementSpec spec = VirtualGamepadLayoutStore.getSpec(hitKey);
-                    VirtualGamepadElementLayout elem = profile.get(hitKey);
-                    if (spec != null && elem != null) {
-                        VirtualGamepadLayoutStore.PixelRect r = VirtualGamepadLayoutStore.resolveElementBounds(
-                                safe, spec, elem);
+                    VirtualGamepadLayoutStore.PixelRect r = resolveKeyBounds(safe, profile, hitKey);
+                    if (r != null) {
                         dragOffsetX = r.centerX() - downX;
                         dragOffsetY = r.centerY() - downY;
                     }
@@ -914,13 +1237,29 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
 
                 VirtualGamepadLayoutStore.SafeArea safe = virtualController.computeSafeArea();
                 VirtualGamepadLayoutProfile profile = draftDoc.getProfile(safe.isPortrait());
-                VirtualGamepadLayoutStore.ElementSpec spec = VirtualGamepadLayoutStore.getSpec(dragKey);
-                VirtualGamepadElementLayout elem = profile.get(dragKey);
-                if (spec != null && elem != null) {
-                    float[] norm = VirtualGamepadLayoutStore.pixelCenterToNormalized(
-                            safe, spec, elem.scale, x + dragOffsetX, y + dragOffsetY);
-                    elem.cx = norm[0];
-                    elem.cy = norm[1];
+                boolean moved = false;
+                if (VirtualGamepadMacroButton.isMacroEditorKey(dragKey)) {
+                    VirtualGamepadMacroButton macro = profile.getMacroById(
+                            VirtualGamepadMacroButton.macroIdFromEditorKey(dragKey));
+                    if (macro != null) {
+                        float[] norm = VirtualGamepadLayoutStore.pixelCenterToNormalizedForMacro(
+                                safe, macro.scale, x + dragOffsetX, y + dragOffsetY);
+                        macro.cx = norm[0];
+                        macro.cy = norm[1];
+                        moved = true;
+                    }
+                } else {
+                    VirtualGamepadLayoutStore.ElementSpec spec = VirtualGamepadLayoutStore.getSpec(dragKey);
+                    VirtualGamepadElementLayout elem = profile.get(dragKey);
+                    if (spec != null && elem != null) {
+                        float[] norm = VirtualGamepadLayoutStore.pixelCenterToNormalized(
+                                safe, spec, elem.scale, x + dragOffsetX, y + dragOffsetY);
+                        elem.cx = norm[0];
+                        elem.cy = norm[1];
+                        moved = true;
+                    }
+                }
+                if (moved) {
                     if (!VirtualGamepadLayoutStore.PRESET_CUSTOM.equals(profile.presetId)) {
                         profile.presetId = VirtualGamepadLayoutStore.PRESET_CUSTOM;
                         rebuildPresetChips(profile.presetId);
@@ -969,21 +1308,37 @@ public class VirtualControllerEditorOverlay extends FrameLayout {
         String bestKey = null;
         float bestDistSq = Float.MAX_VALUE;
 
-        // First check if the currently selected element was tapped directly
+        // First check if the currently selected element (native or macro) was tapped directly
         if (selectedKey != null) {
-            VirtualGamepadLayoutStore.ElementSpec selSpec = VirtualGamepadLayoutStore.getSpec(selectedKey);
-            VirtualGamepadElementLayout selElem = profile.get(selectedKey);
-            if (selSpec != null && selElem != null && selElem.visible) {
-                VirtualGamepadLayoutStore.PixelRect r = VirtualGamepadLayoutStore.resolveElementBounds(
-                        safe, selSpec, selElem);
-                if (x >= r.left - cushion && x <= r.right() + cushion
-                        && y >= r.top - cushion && y <= r.bottom() + cushion) {
-                    return selectedKey;
+            VirtualGamepadLayoutStore.PixelRect r = resolveKeyBounds(safe, profile, selectedKey);
+            if (r != null
+                    && x >= r.left - cushion && x <= r.right() + cushion
+                    && y >= r.top - cushion && y <= r.bottom() + cushion) {
+                return selectedKey;
+            }
+        }
+
+        // Check visible macro buttons
+        List<VirtualGamepadMacroButton> macros = profile.getMacros();
+        for (int i = 0; i < macros.size(); i++) {
+            VirtualGamepadMacroButton macro = macros.get(i);
+            if (macro == null || !macro.visible) {
+                continue;
+            }
+            VirtualGamepadLayoutStore.PixelRect r = VirtualGamepadLayoutStore.resolveMacroBounds(safe, macro);
+            if (x >= r.left - cushion && x <= r.right() + cushion
+                    && y >= r.top - cushion && y <= r.bottom() + cushion) {
+                float dx = x - r.centerX();
+                float dy = y - r.centerY();
+                float distSq = dx * dx + dy * dy;
+                if (distSq < bestDistSq) {
+                    bestDistSq = distSq;
+                    bestKey = VirtualGamepadMacroButton.editorKeyForId(macro.id);
                 }
             }
         }
 
-        // Otherwise pick the visible element whose center is closest to the touch point
+        // Check visible canonical native elements
         for (VirtualGamepadLayoutStore.ElementSpec spec : VirtualGamepadLayoutStore.getAllSpecs()) {
             VirtualGamepadElementLayout elem = profile.get(spec.key);
             if (elem == null || !elem.visible) {

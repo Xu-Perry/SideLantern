@@ -336,6 +336,29 @@
     <string name="sl_osc_editor_hidden_label">Hidden</string>
     <string name="sl_osc_editor_tap_hint">Drag to move · Tap a control to edit</string>
     <string name="sl_osc_editor_saved_toast">Gamepad layout saved</string>
+    <string name="sl_osc_macro_add">+ Macro</string>
+    <string name="sl_osc_macro_edit">Edit</string>
+    <string name="sl_osc_macro_delete">Delete</string>
+    <string name="sl_osc_macro_dialog_new">New Macro Button</string>
+    <string name="sl_osc_macro_dialog_edit">Edit Macro Button</string>
+    <string name="sl_osc_macro_label_title">Button Label (1–8 chars)</string>
+    <string name="sl_osc_macro_label_hint">e.g. Skill 1, Combo</string>
+    <string name="sl_osc_macro_mode_title">Macro Mode</string>
+    <string name="sl_osc_macro_mode_chord">Chord</string>
+    <string name="sl_osc_macro_mode_sequence">Sequence</string>
+    <string name="sl_osc_macro_chord_buttons">Select Buttons</string>
+    <string name="sl_osc_macro_modifier_lead">Modifier lead 20ms (LT/RT/LB/RB first)</string>
+    <string name="sl_osc_macro_repeat_while_held">Repeat while held</string>
+    <string name="sl_osc_macro_steps_title">Sequence Steps</string>
+    <string name="sl_osc_macro_step_header">Step %1$d</string>
+    <string name="sl_osc_macro_step_add">+ Add Step</string>
+    <string name="sl_osc_macro_step_hold_ms">Hold (ms)</string>
+    <string name="sl_osc_macro_step_delay_ms">Delay (ms)</string>
+    <string name="sl_osc_macro_hide_source">Hide source buttons on save</string>
+    <string name="sl_osc_macro_error_no_inputs">Select at least one button</string>
+    <string name="sl_osc_macro_error_max_macros">Up to 12 macro buttons per layout</string>
+    <string name="sl_osc_macro_error_max_steps">Up to 12 steps per sequence</string>
+    <string name="sl_osc_macro_preview_empty">No buttons selected</string>
 
     <!-- App Settings & About -->
     <string name="sl_back">Back</string>

@@ -336,6 +336,29 @@
     <string name="sl_osc_editor_hidden_label">已隐藏</string>
     <string name="sl_osc_editor_tap_hint">拖动移动位置 · 点击按键调整大小和透明度</string>
     <string name="sl_osc_editor_saved_toast">手柄布局已保存</string>
+    <string name="sl_osc_macro_add">+ 宏按键</string>
+    <string name="sl_osc_macro_edit">编辑宏</string>
+    <string name="sl_osc_macro_delete">删除</string>
+    <string name="sl_osc_macro_dialog_new">新建宏按键</string>
+    <string name="sl_osc_macro_dialog_edit">编辑宏按键</string>
+    <string name="sl_osc_macro_label_title">按键名称（1–8 字）</string>
+    <string name="sl_osc_macro_label_hint">如：副技能1、连招</string>
+    <string name="sl_osc_macro_mode_title">触发模式</string>
+    <string name="sl_osc_macro_mode_chord">组合键</string>
+    <string name="sl_osc_macro_mode_sequence">顺序连招</string>
+    <string name="sl_osc_macro_chord_buttons">选择组合按键</string>
+    <string name="sl_osc_macro_modifier_lead">修饰键前置 20ms（优先触发 LT/RT/LB/RB）</string>
+    <string name="sl_osc_macro_repeat_while_held">按住循环</string>
+    <string name="sl_osc_macro_steps_title">连招步骤</string>
+    <string name="sl_osc_macro_step_header">步骤 %1$d</string>
+    <string name="sl_osc_macro_step_add">+ 添加步骤</string>
+    <string name="sl_osc_macro_step_hold_ms">按住 (ms)</string>
+    <string name="sl_osc_macro_step_delay_ms">间隔 (ms)</string>
+    <string name="sl_osc_macro_hide_source">保存时隐藏涉及的原按键</string>
+    <string name="sl_osc_macro_error_no_inputs">请至少选择一个按键</string>
+    <string name="sl_osc_macro_error_max_macros">每个布局最多添加 12 个宏按键</string>
+    <string name="sl_osc_macro_error_max_steps">每个顺序连招最多添加 12 个步骤</string>
+    <string name="sl_osc_macro_preview_empty">尚未选择按键</string>
 
     <!-- App Settings & About -->
     <string name="sl_back">返回</string>
