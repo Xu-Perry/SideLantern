@@ -52,7 +52,8 @@ namespace {
       // The fake encoder allocates no driver resources to release.
     }
 
-    nvenc::nvenc_encoded_frame encode_frame(std::uint64_t frame_index, bool force_idr) override {
+    nvenc::nvenc_encoded_frame encode_frame(std::uint64_t frame_index, bool force_idr, bool recovery_idr = false) override {
+      (void) recovery_idr;
       return {{}, frame_index, force_idr, false};
     }
 

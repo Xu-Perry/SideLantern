@@ -1059,19 +1059,21 @@ namespace rtsp_stream {
 
   namespace {
     /**
-     * @brief Clamp client-requested RTP packet size against host limits and overlay MTU caps.
+     * @brief Clamp client-requested RTP packet size against host limits, overlay MTU caps, and WAN MTU caps.
      *
      * @param requested Packet size requested by the Moonlight client.
      * @param configured_limit Host-configured `stream.packetsize` limit (0 = unset).
-     * @param via_overlay True when the session uses an embedded mesh overlay proxy.
+     * @param via_overlay True when the session uses an embedded mesh overlay proxy or encrypted overlay peer.
      * @param overlay_max_packetsize Maximum packet size in bytes for the active overlay (<= 0 uses default).
+     * @param is_wan_peer True when the RTSP peer address is classified as public WAN (`net::WAN`).
      * @return Effective RTP packet size in bytes.
      */
     int effective_packetsize(
       int requested,
       int configured_limit,
       bool via_overlay,
-      int overlay_max_packetsize = DEFAULT_OVERLAY_MAX_PACKETSIZE
+      int overlay_max_packetsize = DEFAULT_OVERLAY_MAX_PACKETSIZE,
+      bool is_wan_peer = false
     ) {
       int result = requested;
       if (configured_limit && configured_limit < result) {
@@ -1093,6 +1095,10 @@ namespace rtsp_stream {
       if (via_overlay && result > effective_overlay_cap) {
         BOOST_LOG(info) << "Overlay MTU packetsize clamp: "sv << result << " -> "sv << effective_overlay_cap << " bytes"sv;
         result = effective_overlay_cap;
+      }
+      if (is_wan_peer && result > DEFAULT_WAN_MAX_PACKETSIZE) {
+        BOOST_LOG(info) << "WAN MTU packetsize clamp: "sv << result << " -> "sv << DEFAULT_WAN_MAX_PACKETSIZE << " bytes"sv;
+        result = DEFAULT_WAN_MAX_PACKETSIZE;
       }
       return result;
     }
@@ -1139,8 +1145,8 @@ namespace rtsp_stream {
       server.remove(session);
     }
 
-    int clamp_packetsize(int requested, int configured_limit, bool via_overlay, int overlay_max_packetsize) {
-      return effective_packetsize(requested, configured_limit, via_overlay, overlay_max_packetsize);
+    int clamp_packetsize(int requested, int configured_limit, bool via_overlay, int overlay_max_packetsize, bool is_wan_peer) {
+      return effective_packetsize(requested, configured_limit, via_overlay, overlay_max_packetsize, is_wan_peer);
     }
 
     void configure_manual_video_settings(
@@ -1549,11 +1555,15 @@ namespace rtsp_stream {
         util::from_view(args.at("x-nv-audio.surround.AudioQuality"sv));
 
       config.controlProtocolType = (int) util::from_view(args.at("x-nv-general.useReliableUdp"sv));
+      const auto remote_addr = sock.remote_endpoint().address();
+      const bool via_overlay_or_overlay_peer = session.via_overlay || net::is_encrypted_overlay_address(remote_addr);
+      const bool is_wan_peer = !via_overlay_or_overlay_peer && net::from_address(remote_addr.to_string()) == net::net_e::WAN;
       config.packetsize = effective_packetsize(
         (int) util::from_view(args.at("x-nv-video[0].packetSize"sv)),
         config::stream.packetsize,
-        session.via_overlay,
-        session.overlay_max_packetsize
+        via_overlay_or_overlay_peer,
+        session.overlay_max_packetsize,
+        is_wan_peer
       );
       config.minRequiredFecPackets = std::max(0, (int) util::from_view(args.at("x-nv-vqos[0].fec.minRequiredFecPackets"sv)));
       config.mlFeatureFlags = (int) util::from_view(args.at("x-ml-general.featureFlags"sv));

@@ -189,10 +189,12 @@ TEST(RtspDescribeTest, SurroundParamsCompensateClientRotationForEveryStreamConfi
 
 TEST(RtspPacketsizeTest, ClampsOverlayToMtuSafeCeilingWithoutLoweringSmallerLimits) {
   using rtsp_stream::DEFAULT_OVERLAY_MAX_PACKETSIZE;
+  using rtsp_stream::DEFAULT_WAN_MAX_PACKETSIZE;
   using rtsp_stream::TAILSCALE_MAX_PACKETSIZE;
   using rtsp_stream::test_support::clamp_packetsize;
 
   EXPECT_EQ(TAILSCALE_MAX_PACKETSIZE, DEFAULT_OVERLAY_MAX_PACKETSIZE);
+  EXPECT_EQ(DEFAULT_WAN_MAX_PACKETSIZE, 1024);
   EXPECT_EQ(clamp_packetsize(1392, 0, false), 1392);
   EXPECT_EQ(clamp_packetsize(1392, 0, true), DEFAULT_OVERLAY_MAX_PACKETSIZE);
   EXPECT_EQ(clamp_packetsize(1024, 0, true), 1024);
@@ -200,6 +202,9 @@ TEST(RtspPacketsizeTest, ClampsOverlayToMtuSafeCeilingWithoutLoweringSmallerLimi
   EXPECT_EQ(clamp_packetsize(1392, 1300, true), DEFAULT_OVERLAY_MAX_PACKETSIZE);
   EXPECT_EQ(clamp_packetsize(1392, 0, true, 1200), 1200);
   EXPECT_EQ(clamp_packetsize(1392, 0, true, 0), DEFAULT_OVERLAY_MAX_PACKETSIZE);
+  EXPECT_EQ(clamp_packetsize(1392, 0, false, DEFAULT_OVERLAY_MAX_PACKETSIZE, true), DEFAULT_WAN_MAX_PACKETSIZE);
+  EXPECT_EQ(clamp_packetsize(1024, 0, false, DEFAULT_OVERLAY_MAX_PACKETSIZE, true), 1024);
+  EXPECT_EQ(clamp_packetsize(1392, 900, false, DEFAULT_OVERLAY_MAX_PACKETSIZE, true), 900);
 }
 
 TEST(RtspLifecycleTest, TerminateSessionsClearsPendingLaunchAndReleasesDisplayClaim) {

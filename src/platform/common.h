@@ -713,9 +713,10 @@ namespace platf {
      *
      * @param frame_index Frame index to associate with the encoded output.
      * @param force_idr Whether the frame must be encoded as an IDR frame.
+     * @param recovery_idr True when this forced IDR is a mid-stream packet-loss recovery IDR.
      * @return Encoded frame; `dropped == true` indicates a benign rate-controller drop (empty `data`), while `data.empty() && !dropped` indicates a fatal error.
      */
-    virtual vt_encoded_frame encode_frame(uint64_t frame_index, bool force_idr) = 0;
+    virtual vt_encoded_frame encode_frame(uint64_t frame_index, bool force_idr, bool recovery_idr = false) = 0;
   };
 
   /**

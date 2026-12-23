@@ -36,6 +36,7 @@ namespace platf {
 namespace rtsp_stream {
   constexpr auto RTSP_SETUP_PORT = 21;  ///< GameStream base-port offset used for the RTSP setup listener.
   constexpr int DEFAULT_OVERLAY_MAX_PACKETSIZE = 1168;  ///< Default video RTP packet size cap avoiding fragmentation across 1280-byte overlay MTUs.
+  constexpr int DEFAULT_WAN_MAX_PACKETSIZE = 1024;  ///< Safe video RTP packet size cap for public WAN routes (PPPoE/cellular/VPN MTU headroom).
   constexpr int TAILSCALE_MAX_PACKETSIZE = DEFAULT_OVERLAY_MAX_PACKETSIZE;  ///< Backward-compatible alias for `DEFAULT_OVERLAY_MAX_PACKETSIZE`.
 
 #pragma pack(push, 1)
@@ -227,19 +228,21 @@ namespace rtsp_stream {
     void remove_session(const std::shared_ptr<stream::session_t> &session);
 
     /**
-     * @brief Compute effective video RTP packet size for host limits and overlay MTU clamping.
+     * @brief Compute effective video RTP packet size for host limits, overlay MTU clamping, and WAN clamping.
      *
      * @param requested Packet size requested by the Moonlight client.
      * @param configured_limit Host-configured `stream.packetsize` limit (0 = unset).
-     * @param via_overlay True when the session uses an embedded mesh overlay proxy.
+     * @param via_overlay True when the session uses an embedded mesh overlay proxy or encrypted overlay peer.
      * @param overlay_max_packetsize Maximum packet size in bytes for the active overlay (<= 0 uses default).
+     * @param is_wan_peer True when the RTSP peer address is classified as public WAN (`net::WAN`).
      * @return Effective RTP packet size in bytes.
      */
     int clamp_packetsize(
       int requested,
       int configured_limit,
       bool via_overlay,
-      int overlay_max_packetsize = DEFAULT_OVERLAY_MAX_PACKETSIZE
+      int overlay_max_packetsize = DEFAULT_OVERLAY_MAX_PACKETSIZE,
+      bool is_wan_peer = false
     );
 
     /**

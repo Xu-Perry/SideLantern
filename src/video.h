@@ -173,6 +173,7 @@ namespace video {
     std::string required_display_id {};  ///< An explicit capture target that must never fall back to another display.
     std::shared_ptr<manual_video_settings_t> manual_settings {};  ///< Optional client-controlled settings for this session.
     std::shared_ptr<stream::congestion_controller_t> congestion {};  ///< Optional per-session adaptive FEC and ABR controller.
+    bool is_wan_or_overlay = false;  ///< True when the session traverses WAN, an encrypted overlay, or an embedded mesh overlay proxy.
   };
 
   /** @brief Check whether the selected encoder can replace a live video stream. @return True if supported. */
@@ -648,6 +649,19 @@ namespace video {
      * @brief Mark the frame as a request for an IDR frame.
      */
     virtual void request_idr_frame() = 0;
+
+    /**
+     * @brief Mark the next frame as a mid-stream packet-loss recovery IDR frame.
+     *
+     * Encoders on WAN/overlay routes may apply recovery IDR burst-size caps and intra QP floors
+     * strictly to this frame before restoring normal steady-state encoding on subsequent P-frames.
+     *
+     * @return True when a recovery IDR was scheduled; false when suppressed by WAN anti-storm cooldown.
+     */
+    virtual bool request_recovery_idr_frame() {
+      request_idr_frame();
+      return true;
+    }
 
     /**
      * @brief Mark the frame as a request for a normal inter frame.

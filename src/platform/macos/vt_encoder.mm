@@ -23,8 +23,10 @@
 #include "src/logging.h"
 #include "src/platform/macos/av_img_t.h"
 #include "src/platform/macos/vt_encoder.h"
+#include "src/stream_congestion.h"
 #include "src/utility.h"
 #include "src/video.h"
+#include "src/video_idr_policy.h"
 
 namespace {
   using namespace std::literals;
@@ -61,6 +63,7 @@ namespace {
       height = config.height;
       framerate = config.framerate;
       drop_tracker.reset();
+      recovery_idr_guard.reset();
       need_idr = false;
       last_drop_log_time = {};
       suppressed_drop_logs = 0;
@@ -79,9 +82,10 @@ namespace {
      * @param pixel_buffer Captured pixel buffer to encode.
      * @param frame_index Monotonic frame index assigned by the video pipeline.
      * @param force_idr Whether the frame must be encoded as an IDR frame.
+     * @param recovery_idr True when this forced IDR is a mid-stream packet-loss recovery IDR.
      * @return Encoded frame; `dropped == true` indicates a benign rate-controller drop, while empty `data` with `dropped == false` indicates a fatal error.
      */
-    platf::vt_encoded_frame encode(CVPixelBufferRef pixel_buffer, uint64_t frame_index, bool force_idr) {
+    platf::vt_encoded_frame encode(CVPixelBufferRef pixel_buffer, uint64_t frame_index, bool force_idr, bool recovery_idr = false) {
       if (!session) {
         return {};
       }
@@ -102,6 +106,7 @@ namespace {
         encode_input = scaled_input;
       }
 
+      const bool is_recovery_idr = force_idr && recovery_idr;
       {
         std::lock_guard lg {mutex};
         if (need_idr || keyframe_tracker.should_force_idr()) {
@@ -112,6 +117,60 @@ namespace {
         dropped = false;
         annexb.clear();
       }
+
+      int effective_bitrate_kbps = steady_bitrate_kbps;
+      if (session_config.congestion) {
+        if (const int active_kbps = session_config.congestion->active_encoder_bitrate_kbps(); active_kbps > 0) {
+          effective_bitrate_kbps = active_kbps;
+        }
+      }
+      const auto recovery_policy = video::compute_recovery_idr_policy(
+        session_config.is_wan_or_overlay,
+        effective_bitrate_kbps,
+        framerate,
+        video::recovery_idr_codec_from_video_format(session_config.videoFormat),
+        is_recovery_idr,
+        recovery_idr_guard.consecutive_count()
+      );
+
+      bool min_qp_applied = false;
+      bool std_rc_applied = false;
+      if (recovery_policy.active) {
+        if (@available(macOS 13.0, *)) {
+          if (recovery_policy.min_intra_qp > 0) {
+            min_qp_applied = set_int_property(
+              kVTCompressionPropertyKey_MinAllowedFrameQP,
+              static_cast<int>(recovery_policy.min_intra_qp),
+              "MinAllowedFrameQP"sv
+            );
+          }
+        }
+        // Under standard rate control (which ignores MinAllowedFrameQP on Apple Silicon),
+        // temporarily tighten AverageBitRate + DataRateLimits for this single recovery IDR.
+        // Never lower AverageBitRate under low-latency rate control, where Apple Silicon
+        // enforces a resolution-dependent minimum bitrate floor and drops frames below it.
+        if (!low_latency_active && recovery_policy.recovery_bitrate_kbps > 0 && recovery_policy.recovery_bitrate_kbps < steady_bitrate_kbps) {
+          set_int_property(kVTCompressionPropertyKey_AverageBitRate, recovery_policy.recovery_bitrate_kbps * 1000, "AverageBitRate"sv);
+          set_data_rate_limit(static_cast<std::int64_t>(recovery_policy.recovery_bitrate_kbps) * 1000 / 8);
+          std_rc_applied = true;
+        }
+      }
+
+      auto restore_recovery_props = util::fail_guard([&] {
+        if (!session) {
+          return;
+        }
+        if (min_qp_applied) {
+          if (@available(macOS 13.0, *)) {
+            // Setting 0 restores unrestricted QP on Apple Silicon VideoToolbox (unlike -1 or kCFNull).
+            set_int_property(kVTCompressionPropertyKey_MinAllowedFrameQP, 0, "MinAllowedFrameQP"sv);
+          }
+        }
+        if (std_rc_applied) {
+          set_int_property(kVTCompressionPropertyKey_AverageBitRate, steady_bitrate_kbps * 1000, "AverageBitRate"sv);
+          set_data_rate_limit(static_cast<std::int64_t>(steady_bitrate_kbps) * 1000 / 8);
+        }
+      });
 
       CFDictionaryRef frame_options = nullptr;
       if (force_idr) {
@@ -152,6 +211,8 @@ namespace {
           BOOST_LOG(warning) << "VideoToolbox dropped "sv << recent_drop_count << " frames in the last "sv
                              << platf::vt::low_latency_drop_tracker_t::WINDOW_SIZE
                              << " attempts under low-latency rate control; falling back to standard rate control"sv;
+          min_qp_applied = false;
+          std_rc_applied = false;
           destroy_compression_session();
           if (!configure_session(false)) {
             BOOST_LOG(error) << "VideoToolbox failed to recreate compression session with standard rate control"sv;
@@ -176,6 +237,13 @@ namespace {
       }
       if (idr_out) {
         need_idr = false;
+        if (recovery_policy.active) {
+          recovery_idr_guard.record_recovery_idr_emitted();
+          BOOST_LOG(debug) << "VideoToolbox: WAN/overlay recovery IDR frame "sv << frame_index
+                           << " size="sv << (annexb.size() / 1000.) << " kB"sv
+                           << " budget="sv << (recovery_policy.max_frame_bytes / 1000.) << " kB"sv
+                           << " min_intra_qp="sv << recovery_policy.min_intra_qp;
+        }
       }
       keyframe_tracker.record_encoded(idr_out);
 
@@ -246,6 +314,7 @@ namespace {
 
       // Honor the host-side bitrate ceiling, matching the avcodec path
       const int bitrate_kbps = config::video.max_bitrate > 0 ? std::min(session_config.bitrate, config::video.max_bitrate) : session_config.bitrate;
+      steady_bitrate_kbps = bitrate_kbps;
       // Omit DataRateLimits under low-latency rate control to avoid hard byte-window drops.
       // On Apple Silicon, EnableLowLatencyRateControl still enforces a resolution-dependent
       // minimum bitrate floor (e.g. ~20 Mbps at 4K60, ~15 Mbps at 3440x1440@60, ~8-10 Mbps at
@@ -526,10 +595,12 @@ namespace {
     int width = 0;
     int height = 0;
     int framerate = 60;
+    int steady_bitrate_kbps = 0;  ///< Steady-state clamped session bitrate in kbps used to restore after recovery IDRs.
     uint64_t next_pts = 0;  ///< Monotonic presentation timestamp counter per compression session.
     bool low_latency_active = false;  ///< Whether the current VTCompressionSession uses low-latency rate control.
     platf::vt::low_latency_drop_tracker_t drop_tracker;  ///< Sliding-window drop tracker for low-latency fallback.
     platf::vt::keyframe_interval_tracker_t keyframe_tracker;  ///< Bounded GOP tracker and software periodic-IDR backstop.
+    video::recovery_idr_guard_t recovery_idr_guard {};  ///< Tracks recent WAN/overlay recovery IDRs for storm escalation.
     std::chrono::steady_clock::time_point last_drop_log_time {};  ///< Timestamp of the most recent drop warning log.
     uint64_t suppressed_drop_logs = 0;  ///< Count of rate-limited drop logs since `last_drop_log_time`.
 
@@ -606,11 +677,11 @@ namespace {
       return 0;
     }
 
-    platf::vt_encoded_frame encode_frame(uint64_t frame_index, bool force_idr) override {
+    platf::vt_encoded_frame encode_frame(uint64_t frame_index, bool force_idr, bool recovery_idr = false) override {
       if (!session || !pixel_buffer) {
         return {};
       }
-      return session->encode(pixel_buffer->buf, frame_index, force_idr);
+      return session->encode(pixel_buffer->buf, frame_index, force_idr, recovery_idr);
     }
 
   private:

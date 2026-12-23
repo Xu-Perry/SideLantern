@@ -274,8 +274,17 @@ namespace {
     int reconfig_calls = 0;  ///< Number of NvEncReconfigureEncoder() invocations.
     NVENCSTATUS first_reconfig_status = NV_ENC_SUCCESS;  ///< Status returned by the first reconfigure attempt.
     NVENCSTATUS retry_reconfig_status = NV_ENC_SUCCESS;  ///< Status returned by subsequent reconfigure attempts.
+    std::uint32_t last_enable_min_qp = 0;  ///< enableMinQP flag passed to the last NvEncReconfigureEncoder().
+    std::uint32_t last_min_qp_intra = 0;  ///< minQP.qpIntra value passed to the last NvEncReconfigureEncoder().
+    std::uint32_t encode_avg_bitrate = 0;  ///< Active averageBitRate observed when NvEncEncodePicture() ran.
+    std::uint32_t encode_enable_min_qp = 0;  ///< Active enableMinQP observed when NvEncEncodePicture() ran.
+    std::uint32_t encode_min_qp_intra = 0;  ///< Active minQP.qpIntra observed when NvEncEncodePicture() ran.
+    std::uint32_t last_encode_pic_flags = 0;  ///< encodePicFlags passed to the last NvEncEncodePicture().
+    std::array<std::uint8_t, 8> dummy_packet {0x00, 0x00, 0x00, 0x01, 0x65, 0x88, 0x84, 0x00};  ///< Synthetic encoded payload.
     int dummy_bitstream = 0;  ///< Synthetic output bitstream handle.
     int dummy_input = 0;  ///< Synthetic registered input resource handle.
+    int dummy_mapped_input = 0;  ///< Synthetic mapped input resource handle.
+    std::uint64_t last_timestamp = 0;  ///< Timestamp captured from NvEncEncodePicture().
   };
 
   reconfigure_driver_state_t reconfig_driver;  ///< Fake driver state for bitrate reconfiguration tests.
@@ -350,9 +359,39 @@ namespace {
         ++reconfig_driver.reconfig_calls;
         reconfig_driver.reconfig_avg_bitrate = params->reInitEncodeParams.encodeConfig->rcParams.averageBitRate;
         reconfig_driver.reconfig_vbv_size = params->reInitEncodeParams.encodeConfig->rcParams.vbvBufferSize;
+        reconfig_driver.last_enable_min_qp = params->reInitEncodeParams.encodeConfig->rcParams.enableMinQP;
+        reconfig_driver.last_min_qp_intra = params->reInitEncodeParams.encodeConfig->rcParams.minQP.qpIntra;
         reconfig_driver.last_force_idr = params->forceIDR;
         reconfig_driver.last_reset_encoder = params->resetEncoder;
         return reconfig_driver.reconfig_calls == 1 ? reconfig_driver.first_reconfig_status : reconfig_driver.retry_reconfig_status;
+      };
+      nvenc->nvEncMapInputResource = [](void *, NV_ENC_MAP_INPUT_RESOURCE *params) {
+        params->mappedResource = &reconfig_driver.dummy_mapped_input;
+        params->mappedBufferFmt = NV_ENC_BUFFER_FORMAT_NV12;
+        return NV_ENC_SUCCESS;
+      };
+      nvenc->nvEncUnmapInputResource = [](void *, NV_ENC_INPUT_PTR) {
+        return NV_ENC_SUCCESS;
+      };
+      nvenc->nvEncEncodePicture = [](void *, NV_ENC_PIC_PARAMS *params) {
+        reconfig_driver.encode_avg_bitrate = reconfig_driver.reconfig_avg_bitrate;
+        reconfig_driver.encode_enable_min_qp = reconfig_driver.last_enable_min_qp;
+        reconfig_driver.encode_min_qp_intra = reconfig_driver.last_min_qp_intra;
+        reconfig_driver.last_encode_pic_flags = params->encodePicFlags;
+        reconfig_driver.last_timestamp = params->inputTimeStamp;
+        return NV_ENC_SUCCESS;
+      };
+      nvenc->nvEncLockBitstream = [](void *, NV_ENC_LOCK_BITSTREAM *params) {
+        params->bitstreamBufferPtr = reconfig_driver.dummy_packet.data();
+        params->bitstreamSizeInBytes = static_cast<std::uint32_t>(reconfig_driver.dummy_packet.size());
+        params->outputTimeStamp = reconfig_driver.last_timestamp;
+        params->pictureType = (reconfig_driver.last_encode_pic_flags & NV_ENC_PIC_FLAG_FORCEIDR) ?
+                                NV_ENC_PIC_TYPE_IDR :
+                                NV_ENC_PIC_TYPE_P;
+        return NV_ENC_SUCCESS;
+      };
+      nvenc->nvEncUnlockBitstream = [](void *, NV_ENC_OUTPUT_PTR) {
+        return NV_ENC_SUCCESS;
       };
       constexpr std::uintptr_t device_address = 0x1234;
       device = std::bit_cast<ID3D11Device *>(device_address);
@@ -476,5 +515,81 @@ TEST(NvencBitrateReconfigureTest, AutoPresetResolvesHardwareTierAndPreservesReso
   EXPECT_EQ(reconfig_driver.reconfig_vbv_size, 325000U);
   EXPECT_EQ(reconfig_driver.last_force_idr, 0U);
   EXPECT_EQ(reconfig_driver.last_reset_encoder, 0U);
+}
+
+/**
+ * @brief Verify WAN/overlay recovery IDRs apply temporary minQP/bitrate tightening and restore steady-state RC, while LAN and initial IDRs stay untouched.
+ */
+TEST(NvencBitrateReconfigureTest, RecoveryIdrAppliesTemporaryCapOnWanAndRestoresImmediately) {
+  using namespace nvenc_1301;
+  const int saved_max_bitrate = config::video.max_bitrate;
+  auto restore_max_bitrate = util::fail_guard([&] {
+    config::video.max_bitrate = saved_max_bitrate;
+  });
+  config::video.max_bitrate = 0;
+
+  // 1. LAN session: recovery IDR must never call NvEncReconfigureEncoder().
+  reconfig_driver = {};
+  {
+    fake_reconfigure_encoder_t lan_encoder;
+    nvenc::nvenc_config nv_config {};
+    video::config_t lan_cfg {};
+    lan_cfg.width = 1920;
+    lan_cfg.height = 1080;
+    lan_cfg.framerate = 60;
+    lan_cfg.bitrate = 15000;
+    lan_cfg.videoFormat = 0;
+    lan_cfg.is_wan_or_overlay = false;
+    const auto colorspace = video::colorspace_from_client_config(lan_cfg, false);
+    ASSERT_TRUE(lan_encoder.create_encoder(nv_config, lan_cfg, colorspace, platf::pix_fmt_e::nv12));
+
+    const auto lan_idr = lan_encoder.encode_frame(1, true, true);
+    EXPECT_TRUE(lan_idr.idr);
+    EXPECT_EQ(reconfig_driver.reconfig_calls, 0);
+  }
+
+  // 2. WAN session: initial IDR is untouched; mid-stream recovery IDR applies minQP+bitrate override and restores.
+  reconfig_driver = {};
+  {
+    fake_reconfigure_encoder_t wan_encoder;
+    nvenc::nvenc_config nv_config {};
+    video::config_t wan_cfg {};
+    wan_cfg.width = 1920;
+    wan_cfg.height = 1080;
+    wan_cfg.framerate = 60;
+    wan_cfg.bitrate = 15000;
+    wan_cfg.videoFormat = 0;
+    wan_cfg.is_wan_or_overlay = true;
+    const auto colorspace = video::colorspace_from_client_config(wan_cfg, false);
+    ASSERT_TRUE(wan_encoder.create_encoder(nv_config, wan_cfg, colorspace, platf::pix_fmt_e::nv12));
+
+    const auto init_idr = wan_encoder.encode_frame(1, true, false);
+    EXPECT_TRUE(init_idr.idr);
+    EXPECT_EQ(reconfig_driver.reconfig_calls, 0);
+
+    const auto rec_idr = wan_encoder.encode_frame(2, true, true);
+    EXPECT_TRUE(rec_idr.idr);
+    EXPECT_EQ(reconfig_driver.reconfig_calls, 2);  // apply before encode + restore after encode
+    EXPECT_EQ(reconfig_driver.encode_enable_min_qp, 1U);
+    EXPECT_GE(reconfig_driver.encode_min_qp_intra, 30U);
+    EXPECT_EQ(reconfig_driver.encode_avg_bitrate, 4500000U);
+    // Restored to exact steady-state RC without triggering resetEncoder or forceIDR.
+    EXPECT_EQ(reconfig_driver.reconfig_avg_bitrate, 15000000U);
+    EXPECT_EQ(reconfig_driver.last_enable_min_qp, 0U);
+    EXPECT_EQ(reconfig_driver.last_force_idr, 0U);
+    EXPECT_EQ(reconfig_driver.last_reset_encoder, 0U);
+
+    // 3. Fallback when driver rejects enableMinQP toggle without resetEncoder: retries bitrate/VBV-only and restores.
+    reconfig_driver.reconfig_calls = 0;
+    reconfig_driver.first_reconfig_status = NV_ENC_ERR_INVALID_PARAM;
+    reconfig_driver.retry_reconfig_status = NV_ENC_SUCCESS;
+    const auto fallback_idr = wan_encoder.encode_frame(3, true, true);
+    EXPECT_TRUE(fallback_idr.idr);
+    EXPECT_EQ(reconfig_driver.reconfig_calls, 3);  // failed minQP attempt + bitrate-only retry + restore
+    EXPECT_EQ(reconfig_driver.encode_enable_min_qp, 0U);
+    EXPECT_LT(reconfig_driver.encode_avg_bitrate, 15000000U);
+    EXPECT_EQ(reconfig_driver.reconfig_avg_bitrate, 15000000U);
+    EXPECT_EQ(reconfig_driver.last_reset_encoder, 0U);
+  }
 }
 #endif

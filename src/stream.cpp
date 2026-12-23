@@ -2445,6 +2445,15 @@ namespace stream {
     auto address = session->video.peer.address();
     session->video.peer_scope = net::from_address(address.to_string());
     session->video.is_overlay_peer = net::is_encrypted_overlay_address(address);
+    const int effective_bitrate_kbps = nvenc::clamp_bitrate_kbps(session->config.monitor.bitrate, config::video.max_bitrate);
+    session->config.monitor.is_wan_or_overlay = should_use_tight_video_pacing(
+      session->video.peer_scope == net::net_e::WAN,
+      session->video.peer_scope == net::net_e::PC,
+      session->video.is_overlay_peer,
+      session->via_overlay,
+      session->config.packetsize,
+      effective_bitrate_kbps
+    );
     session->video.qos = platf::enable_socket_qos(ref->video_sock.native_handle(), address, session->video.peer.port(), platf::qos_data_type_e::video, config::stream.dscp_tagging && session->config.videoQosType != 0);
 
     BOOST_LOG(debug) << "Start capturing Video"sv;

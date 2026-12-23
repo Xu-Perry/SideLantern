@@ -38,6 +38,7 @@ extern "C" {
 #include "stream_congestion.h"
 #include "sync.h"
 #include "video.h"
+#include "video_idr_policy.h"
 
 #ifdef _WIN32
 extern "C" {
@@ -432,10 +433,11 @@ namespace video {
      * @param encode_device Platform encode device that supplies frames to FFmpeg.
      * @param inject Whether SPS/VPS replacement data should be injected.
      */
-    avcodec_encode_session_t(avcodec_ctx_t &&avcodec_ctx, std::unique_ptr<platf::avcodec_encode_device_t> encode_device, int inject):
+    avcodec_encode_session_t(avcodec_ctx_t &&avcodec_ctx, std::unique_ptr<platf::avcodec_encode_device_t> encode_device, int inject, bool wan_or_overlay = false):
         avcodec_ctx {std::move(avcodec_ctx)},
         device {std::move(encode_device)},
-        inject {inject} {
+        inject {inject},
+        is_wan_or_overlay {wan_or_overlay} {
     }
 
     /**
@@ -473,6 +475,9 @@ namespace video {
       frame_timestamps = std::move(other.frame_timestamps);
 
       inject = other.inject;
+      is_wan_or_overlay = other.is_wan_or_overlay;
+      pending_recovery_idr = other.pending_recovery_idr;
+      recovery_idr_guard = other.recovery_idr_guard;
 
       return *this;
     }
@@ -494,6 +499,7 @@ namespace video {
      * @brief Mark the frame as a request for an IDR frame.
      */
     void request_idr_frame() override {
+      pending_recovery_idr = false;
       if (device && device->frame) {
         auto &frame = device->frame;
         frame->pict_type = AV_PICTURE_TYPE_I;
@@ -502,9 +508,27 @@ namespace video {
     }
 
     /**
+     * @brief Mark the next frame as a mid-stream packet-loss recovery IDR frame.
+     *
+     * @return True when scheduled; false when suppressed by WAN anti-storm cooldown.
+     */
+    bool request_recovery_idr_frame() override {
+      if (!recovery_idr_guard.should_allow_recovery_idr(is_wan_or_overlay)) {
+        return false;
+      }
+      request_idr_frame();
+      pending_recovery_idr = true;
+      return true;
+    }
+
+    /**
      * @brief Mark the frame as a request for a normal inter frame.
      */
     void request_normal_frame() override {
+      if (pending_recovery_idr) {
+        recovery_idr_guard.record_recovery_idr_emitted();
+        pending_recovery_idr = false;
+      }
       if (device && device->frame) {
         auto &frame = device->frame;
         frame->pict_type = AV_PICTURE_TYPE_NONE;
@@ -519,8 +543,10 @@ namespace video {
      * @param last_frame Last frame.
      */
     void invalidate_ref_frames(int64_t first_frame, int64_t last_frame) override {
+      (void) first_frame;
+      (void) last_frame;
       BOOST_LOG(error) << "Encoder doesn't support reference frame invalidation";
-      request_idr_frame();
+      request_recovery_idr_frame();
     }
 
     avcodec_ctx_t avcodec_ctx;  ///< FFmpeg codec context owned by the encode session.
@@ -535,6 +561,9 @@ namespace video {
     int inject;  ///< Number of upcoming IDR frames that should receive rewritten parameter sets.
 
     frame_timestamp_queue_t frame_timestamps;  ///< Capture timestamps of in-flight frames keyed by pts, awaiting their encoded packets.
+    bool is_wan_or_overlay = false;  ///< Whether this session traverses WAN or an encrypted mesh overlay.
+    bool pending_recovery_idr = false;  ///< Whether the currently queued IDR is a mid-stream recovery IDR.
+    recovery_idr_guard_t recovery_idr_guard {};  ///< Anti-storm cooldown guard for WAN/overlay recovery IDRs.
   };
 
   /**
@@ -546,9 +575,11 @@ namespace video {
      * @brief Explicitly initialize an NVENC encode session and take ownership of its device.
      *
      * @param encode_device Encode device.
+     * @param wan_or_overlay True when this session traverses WAN or an encrypted mesh overlay.
      */
-    explicit nvenc_encode_session_t(std::unique_ptr<platf::nvenc_encode_device_t> encode_device):
-        device(std::move(encode_device)) {
+    explicit nvenc_encode_session_t(std::unique_ptr<platf::nvenc_encode_device_t> encode_device, bool wan_or_overlay = false):
+        device(std::move(encode_device)),
+        is_wan_or_overlay(wan_or_overlay) {
     }
 
     /**
@@ -569,6 +600,21 @@ namespace video {
      */
     void request_idr_frame() override {
       force_idr = true;
+      recovery_idr = false;
+    }
+
+    /**
+     * @brief Mark the next frame as a mid-stream packet-loss recovery IDR frame.
+     *
+     * @return True when scheduled; false when suppressed by WAN anti-storm cooldown.
+     */
+    bool request_recovery_idr_frame() override {
+      if (!recovery_idr_guard.should_allow_recovery_idr(is_wan_or_overlay)) {
+        return false;
+      }
+      force_idr = true;
+      recovery_idr = true;
+      return true;
     }
 
     /**
@@ -576,6 +622,7 @@ namespace video {
      */
     void request_normal_frame() override {
       force_idr = false;
+      recovery_idr = false;
     }
 
     /**
@@ -590,7 +637,7 @@ namespace video {
       }
 
       if (!device->nvenc->invalidate_ref_frames(first_frame, last_frame)) {
-        force_idr = true;
+        request_recovery_idr_frame();
       }
     }
 
@@ -621,6 +668,7 @@ namespace video {
 
       if (force_idr_frame) {
         force_idr = true;
+        recovery_idr = false;
       }
       return true;
     }
@@ -636,14 +684,22 @@ namespace video {
         return {};
       }
 
-      auto result = device->nvenc->encode_frame(frame_index, force_idr);
+      const bool was_recovery_idr = force_idr && recovery_idr;
+      auto result = device->nvenc->encode_frame(frame_index, force_idr, was_recovery_idr);
       force_idr = false;
+      recovery_idr = false;
+      if (was_recovery_idr && !result.data.empty()) {
+        recovery_idr_guard.record_recovery_idr_emitted();
+      }
       return result;
     }
 
   private:
     std::unique_ptr<platf::nvenc_encode_device_t> device;
+    bool is_wan_or_overlay = false;
     bool force_idr = false;
+    bool recovery_idr = false;
+    recovery_idr_guard_t recovery_idr_guard {};
   };
 
   /**
@@ -655,9 +711,11 @@ namespace video {
      * @brief Initialize a VideoToolbox encode session and take ownership of its device.
      *
      * @param encode_device Encode device.
+     * @param wan_or_overlay True when this session traverses WAN or an encrypted mesh overlay.
      */
-    vt_encode_session_t(std::unique_ptr<platf::vt_encode_device_t> encode_device):
-        device(std::move(encode_device)) {
+    vt_encode_session_t(std::unique_ptr<platf::vt_encode_device_t> encode_device, bool wan_or_overlay = false):
+        device(std::move(encode_device)),
+        is_wan_or_overlay(wan_or_overlay) {
     }
 
     /**
@@ -678,6 +736,21 @@ namespace video {
      */
     void request_idr_frame() override {
       force_idr = true;
+      recovery_idr = false;
+    }
+
+    /**
+     * @brief Mark the next frame as a mid-stream packet-loss recovery IDR frame.
+     *
+     * @return True when scheduled; false when suppressed by WAN anti-storm cooldown.
+     */
+    bool request_recovery_idr_frame() override {
+      if (!recovery_idr_guard.should_allow_recovery_idr(is_wan_or_overlay)) {
+        return false;
+      }
+      force_idr = true;
+      recovery_idr = true;
+      return true;
     }
 
     /**
@@ -685,17 +758,20 @@ namespace video {
      */
     void request_normal_frame() override {
       force_idr = false;
+      recovery_idr = false;
     }
 
     /**
      * @brief Mark the frame range whose references must be invalidated.
-     * @note VideoToolbox has no reference frame invalidation; recover with an IDR frame instead.
+     * @note VideoToolbox has no reference frame invalidation; recover with a recovery IDR frame instead.
      *
      * @param first_frame First frame.
      * @param last_frame Last frame.
      */
     void invalidate_ref_frames(int64_t first_frame, int64_t last_frame) override {
-      force_idr = true;
+      (void) first_frame;
+      (void) last_frame;
+      request_recovery_idr_frame();
     }
 
     /**
@@ -709,16 +785,24 @@ namespace video {
         return {};
       }
 
-      auto result = device->encode_frame(frame_index, force_idr);
+      const bool was_recovery_idr = force_idr && recovery_idr;
+      auto result = device->encode_frame(frame_index, force_idr, was_recovery_idr);
       if (!result.dropped) {
         force_idr = false;
+        recovery_idr = false;
+        if (was_recovery_idr && !result.data.empty()) {
+          recovery_idr_guard.record_recovery_idr_emitted();
+        }
       }
       return result;
     }
 
   private:
     std::unique_ptr<platf::vt_encode_device_t> device;
+    bool is_wan_or_overlay = false;
     bool force_idr = false;
+    bool recovery_idr = false;
+    recovery_idr_guard_t recovery_idr_guard {};
   };
 
   /**
@@ -2769,7 +2853,8 @@ namespace video {
       std::move(encode_device_final),
 
       // 0 ==> don't inject, 1 ==> inject for h264, 2 ==> inject for hevc
-      config.videoFormat <= 1 ? (1 - static_cast<int>(video_format[encoder_t::VUI_PARAMETERS])) * (1 + config.videoFormat) : 0
+      config.videoFormat <= 1 ? (1 - static_cast<int>(video_format[encoder_t::VUI_PARAMETERS])) * (1 + config.videoFormat) : 0,
+      config.is_wan_or_overlay
     );
 
     return session;
@@ -2787,7 +2872,7 @@ namespace video {
       return nullptr;
     }
 
-    return std::make_unique<nvenc_encode_session_t>(std::move(encode_device));
+    return std::make_unique<nvenc_encode_session_t>(std::move(encode_device), client_config.is_wan_or_overlay);
   }
 
   /**
@@ -2802,7 +2887,7 @@ namespace video {
       return nullptr;
     }
 
-    return std::make_unique<vt_encode_session_t>(std::move(encode_device));
+    return std::make_unique<vt_encode_session_t>(std::move(encode_device), client_config.is_wan_or_overlay);
   }
 
   /**
@@ -2921,8 +3006,11 @@ namespace video {
       config.congestion->on_encoder_bitrate_applied(abr_applied_bitrate_kbps);
     }
 
+    bool session_encoded_any_frame = false;
+
     while (true) {
       bool requested_idr_frame = false;
+      bool requested_recovery_idr_frame = false;
       bool manual_applied = false;
 
       if (config.manual_settings && !shutdown_event->peek() && !reinit_event.peek()) {
@@ -2971,18 +3059,25 @@ namespace video {
       }
 
       if (idr_events->peek()) {
-        requested_idr_frame = true;
         idr_events->pop();
+        if (session_encoded_any_frame) {
+          requested_recovery_idr_frame = true;
+        } else {
+          requested_idr_frame = true;
+        }
       }
 
+      bool immediate_idr = requested_idr_frame;
       if (requested_idr_frame) {
         session->request_idr_frame();
+      } else if (requested_recovery_idr_frame) {
+        immediate_idr = session->request_recovery_idr_frame();
       }
 
       std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
 
       // Encode at a minimum FPS to avoid image quality issues with static content
-      if (!requested_idr_frame || images->peek()) {
+      if (!immediate_idr || images->peek()) {
         if (auto img = images->pop(max_frametime)) {
           frame_timestamp = img->frame_timestamp;
           if (session->convert(*img)) {
@@ -3017,6 +3112,7 @@ namespace video {
 
       if (encode_result == 0) {
         ++frame_nr;
+        session_encoded_any_frame = true;
         session->request_normal_frame();
       }
 
@@ -3316,8 +3412,12 @@ namespace video {
           }
 
           if (ctx->idr_events->peek()) {
-            pos->session->request_idr_frame();
             ctx->idr_events->pop();
+            if (ctx->frame_nr > 1) {
+              pos->session->request_recovery_idr_frame();
+            } else {
+              pos->session->request_idr_frame();
+            }
           }
 
           if (frame_captured && pos->session->convert(*captured_image)) {

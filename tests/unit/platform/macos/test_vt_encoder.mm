@@ -8,6 +8,7 @@
   #include "../../../tests_common.h"
 
   // standard includes
+  #include <cmath>
   #include <cstdarg>
   #include <cstdint>
   #include <cstring>
@@ -831,5 +832,237 @@ TEST(VTEncoder, HevcStandardRateControlDecodesPastPoc2048WithoutErrors) {
   EXPECT_EQ(zero_output_frames, 0);
   EXPECT_EQ(ffmpeg_errors, 0) << "First FFmpeg HEVC decode error: " << first_error;
   EXPECT_GE(idr_frames, 2) << "Expected at least one periodic IDR within " << target_encoded_frames << " frames";
+}
+
+namespace {
+  /**
+   * @brief Populate an NV12 pixel buffer with a synthetic high-detail desktop and textured viewport frame.
+   *
+   * Produces realistic sharp edges, text-like scanlines, and smooth moving gradients so unconstrained
+   * keyframes naturally spike to ~200-350 KB at 1080p60 without degenerating into pure white noise.
+   *
+   * @param pb Unlocked NV12 pixel buffer to fill.
+   * @param width Frame width in pixels.
+   * @param height Frame height in pixels.
+   * @param frame_idx Frame index used to introduce realistic inter-frame motion.
+   */
+  void fill_detailed_desktop_nv12(CVPixelBufferRef pb, int width, int height, int frame_idx) {
+    if (CVPixelBufferLockBaseAddress(pb, 0) != kCVReturnSuccess) {
+      return;
+    }
+    auto *y_plane = static_cast<uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(pb, 0));
+    const size_t y_stride = CVPixelBufferGetBytesPerRowOfPlane(pb, 0);
+    for (int r = 0; r < height; ++r) {
+      for (int c = 0; c < width; ++c) {
+        int val = 32 + ((c * 90) / width) + ((r * 60) / height);
+        if (r > 60 && r < height - 60 && c > 80 && c < width - 80) {
+          if (c < width / 2) {
+            const int line = r / 18;
+            const int in_line = r % 18;
+            const int char_col = (c + frame_idx * 2) / 9;
+            const bool glyph = (in_line >= 3 && in_line <= 13) && (((line * 37 + char_col * 17) % 11) < 6) && (((r + c) % 3) != 0);
+            val = glyph ? 210 : 34;
+          } else {
+            const int dx = c - (3 * width / 4) + (frame_idx * 4);
+            const int dy = r - (height / 2) + (frame_idx * 2);
+            const int rings = static_cast<int>(
+              std::sin(dx * 0.06) * 50.0 + std::cos(dy * 0.07) * 50.0 + std::sin((dx + dy) * 0.15) * 30.0
+            );
+            val = 120 + rings;
+          }
+        }
+        val = std::clamp(val, 16, 235);
+        y_plane[static_cast<size_t>(r) * y_stride + static_cast<size_t>(c)] = static_cast<uint8_t>(val);
+      }
+    }
+
+    auto *uv_plane = static_cast<uint8_t *>(CVPixelBufferGetBaseAddressOfPlane(pb, 1));
+    const size_t uv_stride = CVPixelBufferGetBytesPerRowOfPlane(pb, 1);
+    for (int r = 0; r < height / 2; ++r) {
+      for (int c = 0; c < width; c += 2) {
+        const int u = 128 + ((c < width / 2) ? -12 : ((r * 2 + frame_idx * 3) % 60) - 30);
+        const int v = 128 + ((c < width / 2) ? 8 : ((c / 4 + frame_idx * 2) % 60) - 30);
+        uv_plane[static_cast<size_t>(r) * uv_stride + static_cast<size_t>(c)] = static_cast<uint8_t>(u);
+        uv_plane[static_cast<size_t>(r) * uv_stride + static_cast<size_t>(c + 1)] = static_cast<uint8_t>(v);
+      }
+    }
+    CVPixelBufferUnlockBaseAddress(pb, 0);
+  }
+
+  /**
+   * @brief Summary of one live VideoToolbox recovery-IDR encode run.
+   */
+  struct vt_recovery_run_t {
+    size_t initial_idr_bytes = 0;  ///< Encoded byte size of the initial startup IDR.
+    size_t midstream_idr_bytes = 0;  ///< Encoded byte size of the mid-stream recovery IDR.
+    size_t post_unrestricted_idr_bytes = 0;  ///< Encoded byte size of a later unrestricted IDR confirming full restoration.
+    size_t post_pframe_avg_bytes = 0;  ///< Average encoded byte size of P-frames immediately following the recovery IDR.
+    int recovery_and_post_drops = 0;  ///< Dropped frames observed during or after the mid-stream recovery IDR.
+  };
+
+  /**
+   * @brief Encode a deterministic desktop sequence through real VideoToolbox hardware.
+   *
+   * @param video_format Video codec format (`0 = H.264`, `1 = HEVC`).
+   * @param width Frame width in pixels.
+   * @param height Frame height in pixels.
+   * @param bitrate_kbps Session target bitrate in kbps.
+   * @param is_wan_or_overlay True for WAN/overlay sessions, false for LAN sessions.
+   * @param mark_midstream_as_recovery True to pass `recovery_idr = true` on the mid-stream IDR.
+   * @param warmup_frames Number of warmup frames encoded before the mid-stream recovery IDR.
+   * @return Measured frame sizes and drop counts, or nullopt if hardware encoding is unavailable.
+   */
+  std::optional<vt_recovery_run_t> run_vt_recovery_idr_sequence(
+    int video_format,
+    int width,
+    int height,
+    int bitrate_kbps,
+    bool is_wan_or_overlay,
+    bool mark_midstream_as_recovery,
+    int warmup_frames = 30
+  ) {
+    auto device = platf::vt::make_encode_device(platf::pix_fmt_e::nv12, nullptr, nullptr);
+    if (!device) {
+      return std::nullopt;
+    }
+
+    video::config_t config {};
+    config.width = width;
+    config.height = height;
+    config.framerate = 60;
+    config.bitrate = bitrate_kbps;
+    config.videoFormat = video_format;
+    config.is_wan_or_overlay = is_wan_or_overlay;
+
+    const auto colorspace = video::colorspace_from_client_config(config, false);
+    if (!device->init_encoder(config, colorspace)) {
+      return std::nullopt;
+    }
+
+    auto img = make_nv12_av_img(config.width, config.height);
+    vt_recovery_run_t stats {};
+    uint64_t frame_index = 1;
+
+    // Encode warmup frames (first half static to let rate control stabilize, then moving frames so
+    // any low-latency -> standard RC fallback settles cleanly before measuring the recovery IDR).
+    const int static_frames = warmup_frames / 2;
+    for (int i = 0; i < warmup_frames; ++i) {
+      fill_detailed_desktop_nv12(img->pixel_buffer->buf, config.width, config.height, i < static_frames ? 0 : i);
+      EXPECT_EQ(device->convert(*img), 0);
+      const bool initial = (i == 0);
+      auto out = device->encode_frame(frame_index, initial, false);
+      if (out.dropped) {
+        continue;
+      }
+      EXPECT_FALSE(out.data.empty());
+      if (initial) {
+        EXPECT_TRUE(out.idr);
+        stats.initial_idr_bytes = out.data.size();
+      }
+      ++frame_index;
+    }
+
+    // Mid-stream forced IDR (recovery or unrestricted depending on `mark_midstream_as_recovery`).
+    fill_detailed_desktop_nv12(img->pixel_buffer->buf, config.width, config.height, warmup_frames);
+    EXPECT_EQ(device->convert(*img), 0);
+    auto mid_out = device->encode_frame(frame_index, true, mark_midstream_as_recovery);
+    if (mid_out.dropped) {
+      ++stats.recovery_and_post_drops;
+      mid_out = device->encode_frame(frame_index, true, mark_midstream_as_recovery);
+    }
+    EXPECT_FALSE(mid_out.data.empty());
+    EXPECT_TRUE(mid_out.idr);
+    stats.midstream_idr_bytes = mid_out.data.size();
+    ++frame_index;
+
+    // 19 steady-state P-frames confirming normal encoding resumes immediately.
+    size_t post_p_sum = 0;
+    int post_p_count = 0;
+    for (int i = warmup_frames + 1; i < warmup_frames + 20; ++i) {
+      fill_detailed_desktop_nv12(img->pixel_buffer->buf, config.width, config.height, i);
+      EXPECT_EQ(device->convert(*img), 0);
+      const auto out = device->encode_frame(frame_index, false, false);
+      if (out.dropped) {
+        ++stats.recovery_and_post_drops;
+        continue;
+      }
+      EXPECT_FALSE(out.data.empty());
+      post_p_sum += out.data.size();
+      ++post_p_count;
+      ++frame_index;
+    }
+    stats.post_pframe_avg_bytes = post_p_count > 0 ? (post_p_sum / static_cast<size_t>(post_p_count)) : 0U;
+
+    // Later unrestricted IDR (`recovery_idr = false`) confirming QP floor and rate limits were fully restored.
+    fill_detailed_desktop_nv12(img->pixel_buffer->buf, config.width, config.height, warmup_frames + 20);
+    EXPECT_EQ(device->convert(*img), 0);
+    const auto final_idr = device->encode_frame(frame_index, true, false);
+    if (final_idr.dropped) {
+      ++stats.recovery_and_post_drops;
+    }
+    EXPECT_FALSE(final_idr.data.empty());
+    EXPECT_TRUE(final_idr.idr);
+    stats.post_unrestricted_idr_bytes = final_idr.data.size();
+
+    return stats;
+  }
+}  // namespace
+
+TEST(VTEncoder, WanRecoveryIdrReducesKeyframeBurstWithoutDropsOrLanRegression) {
+  struct codec_case_t {
+    int video_format;  ///< `0 = H.264`, `1 = HEVC`.
+    int width;  ///< Frame width in pixels.
+    int height;  ///< Frame height in pixels.
+    int bitrate_kbps;  ///< Target stream bitrate in kbps.
+    int warmup_frames;  ///< Warmup frames before testing the mid-stream recovery IDR.
+    const char *label;  ///< Human-readable test case label.
+  };
+
+  const std::array cases {
+    codec_case_t {0, 1280, 720, 10000, 30, "H264_720p_10Mbps_LL"},
+    codec_case_t {0, 1920, 1080, 10000, 60, "H264_1080p_10Mbps_STD"},
+    codec_case_t {0, 1920, 1080, 15000, 30, "H264_1080p_15Mbps_LL"},
+    codec_case_t {1, 1920, 1080, 10000, 30, "HEVC_1080p_10Mbps_LL"},
+    codec_case_t {1, 1920, 1080, 15000, 30, "HEVC_1080p_15Mbps_LL"},
+  };
+
+  for (const auto &tc : cases) {
+    const auto lan_unrestricted = run_vt_recovery_idr_sequence(tc.video_format, tc.width, tc.height, tc.bitrate_kbps, false, false, tc.warmup_frames);
+    if (!lan_unrestricted) {
+      GTEST_SKIP() << "VideoToolbox hardware encoder unavailable for " << tc.label;
+    }
+    const auto lan_with_recovery_flag = run_vt_recovery_idr_sequence(tc.video_format, tc.width, tc.height, tc.bitrate_kbps, false, true, tc.warmup_frames);
+    const auto wan_recovery = run_vt_recovery_idr_sequence(tc.video_format, tc.width, tc.height, tc.bitrate_kbps, true, true, tc.warmup_frames);
+    ASSERT_TRUE(lan_with_recovery_flag.has_value());
+    ASSERT_TRUE(wan_recovery.has_value());
+
+    // 1. LAN sessions must be 100% untouched even when recovery_idr == true.
+    EXPECT_EQ(lan_with_recovery_flag->initial_idr_bytes, lan_unrestricted->initial_idr_bytes) << tc.label;
+    EXPECT_EQ(lan_with_recovery_flag->midstream_idr_bytes, lan_unrestricted->midstream_idr_bytes) << tc.label;
+    EXPECT_EQ(lan_with_recovery_flag->post_unrestricted_idr_bytes, lan_unrestricted->post_unrestricted_idr_bytes) << tc.label;
+
+    // 2. WAN initial startup IDR must NOT be degraded compared to LAN.
+    EXPECT_EQ(wan_recovery->initial_idr_bytes, lan_unrestricted->initial_idr_bytes) << tc.label;
+
+    // 3. WAN mid-stream recovery IDR must be meaningfully smaller than the unconstrained LAN IDR
+    //    with zero dropped frames during or after recovery.
+    EXPECT_EQ(wan_recovery->recovery_and_post_drops, 0) << tc.label;
+    EXPECT_LT(
+      wan_recovery->midstream_idr_bytes,
+      static_cast<size_t>(static_cast<double>(lan_unrestricted->midstream_idr_bytes) * 0.85)
+    ) << tc.label
+      << " wan_idr=" << wan_recovery->midstream_idr_bytes
+      << " lan_idr=" << lan_unrestricted->midstream_idr_bytes;
+
+    // 4. Subsequent P-frames and later unrestricted IDR must immediately resume full normal quality
+    //    (proving MinAllowedFrameQP / DataRateLimits / AverageBitRate were completely restored).
+    EXPECT_GT(wan_recovery->post_pframe_avg_bytes, 0U) << tc.label;
+    EXPECT_GE(
+      wan_recovery->post_unrestricted_idr_bytes,
+      static_cast<size_t>(static_cast<double>(lan_unrestricted->post_unrestricted_idr_bytes) * 0.90)
+    ) << tc.label
+      << " wan_post_idr=" << wan_recovery->post_unrestricted_idr_bytes
+      << " lan_post_idr=" << lan_unrestricted->post_unrestricted_idr_bytes;
+  }
 }
 #endif
