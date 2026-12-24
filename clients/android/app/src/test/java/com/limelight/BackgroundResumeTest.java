@@ -774,6 +774,143 @@ public class BackgroundResumeTest {
         assertFalse(Game.isOverlayRouteForResume(true, MeshRoute.NONE, true, false));
     }
 
+    // --- StreamKeepAliveService & iOS parity tests ---
+
+    @Test
+    public void errorOverlaySuppressesDisconnectErrorAndLogsSideLanternBgPrefix() {
+        FakeClock clock = new FakeClock(1_000L);
+        StreamBackgroundStateMachine sm = new StreamBackgroundStateMachine(
+                clock, StreamBackgroundStateMachine.GRACE_TIMEOUT_MS, StreamBackgroundStateMachine.AUTO_RESUME_TTL_MS);
+
+        assertFalse(sm.shouldSuppressDisconnectError()); // CONNECTING
+        sm.onConnectionStarted();
+        assertFalse(sm.shouldSuppressDisconnectError()); // ACTIVE
+        sm.onEnterBackground();
+        assertTrue(sm.shouldSuppressDisconnectError()); // BACKGROUND_GRACE
+        clock.advance(20_000L);
+        sm.onGraceTimeout();
+        assertTrue(sm.shouldSuppressDisconnectError()); // BACKGROUND_STOPPING
+        sm.onStopComplete();
+        assertTrue(sm.shouldSuppressDisconnectError()); // BACKGROUND_SUSPENDED
+        clock.advance(5_000L);
+        sm.onEnterForeground();
+        assertFalse(sm.shouldSuppressDisconnectError()); // RESUMING
+        sm.onResumeFatalError();
+        assertEquals(State.ERROR_OVERLAY, sm.getState());
+        assertTrue(sm.shouldSuppressDisconnectError()); // ERROR_OVERLAY matches iOS parity
+        sm.onUserExit();
+        assertTrue(sm.shouldSuppressDisconnectError()); // EXITING
+
+        List<String> logs = LimeLog.getRecentLogs();
+        assertTrue(logs.stream().anyMatch(l -> l.contains("SideLantern-BG: CONNECTING -> ACTIVE")));
+        assertTrue(logs.stream().anyMatch(l -> l.contains("SideLantern-BG: ACTIVE -> BACKGROUND_GRACE")));
+        assertTrue(logs.stream().anyMatch(l -> l.contains("SideLantern-BG: BACKGROUND_GRACE -> BACKGROUND_STOPPING")));
+        assertTrue(logs.stream().anyMatch(l -> l.contains("SideLantern-BG: BACKGROUND_STOPPING -> BACKGROUND_SUSPENDED")));
+        assertTrue(logs.stream().anyMatch(l -> l.contains("SideLantern-BG: BACKGROUND_SUSPENDED -> RESUMING")));
+        assertTrue(logs.stream().anyMatch(l -> l.contains("SideLantern-BG: RESUMING -> ERROR_OVERLAY")));
+        assertTrue(logs.stream().anyMatch(l -> l.contains("SideLantern-BG: ERROR_OVERLAY -> EXITING")));
+    }
+
+    @Test
+    public void keepAliveCoordinatorGatesStartStopAndIsIdempotent() {
+        assertTrue(StreamKeepAliveService.HARD_TIMEOUT_MS > StreamBackgroundStateMachine.GRACE_TIMEOUT_MS);
+        assertTrue(StreamKeepAliveService.HARD_TIMEOUT_MS <= 25_000L);
+
+        StreamKeepAliveService.Coordinator coord = new StreamKeepAliveService.Coordinator();
+        assertFalse(coord.isActive());
+
+        // Only arm onPause while ACTIVE and not exiting/rotating/PiP
+        assertTrue(coord.shouldArmOnPause(State.ACTIVE, false, false, false));
+        assertFalse(coord.shouldArmOnPause(State.ACTIVE, true, false, false));
+        assertFalse(coord.shouldArmOnPause(State.ACTIVE, false, true, false));
+        assertFalse(coord.shouldArmOnPause(State.ACTIVE, false, false, true));
+        for (State s : State.values()) {
+            if (s != State.ACTIVE) {
+                assertFalse("Should not arm in state " + s, coord.shouldArmOnPause(s, false, false, false));
+            }
+        }
+
+        // Only start for ENTER_BACKGROUND_GRACE action
+        assertTrue(coord.shouldStartForBackgroundAction(Action.ENTER_BACKGROUND_GRACE));
+        for (Action a : Action.values()) {
+            if (a != Action.ENTER_BACKGROUND_GRACE) {
+                assertFalse("Should not start for action " + a, coord.shouldStartForBackgroundAction(a));
+            }
+        }
+
+        // Stopping while inactive is an idempotent no-op
+        assertFalse(coord.requestStop());
+        assertFalse(coord.isActive());
+
+        // Starting twice (e.g. onPause + onStop ENTER_BACKGROUND_GRACE) triggers start only once
+        assertTrue(coord.requestStart());
+        assertTrue(coord.isActive());
+        assertFalse(coord.requestStart());
+        assertTrue(coord.isActive());
+
+        // Start failure resets state so subsequent grace transition can retry cleanly
+        coord.onStartFailed();
+        assertFalse(coord.isActive());
+        assertTrue(coord.requestStart());
+        assertTrue(coord.isActive());
+
+        // Stopping twice triggers stop only once
+        assertTrue(coord.requestStop());
+        assertFalse(coord.isActive());
+        assertFalse(coord.requestStop());
+        assertFalse(coord.isActive());
+    }
+
+    @Test
+    public void keepAliveCoordinatorFollowsGraceReturnTimeoutExitAndDisconnect() {
+        FakeClock clock = new FakeClock(1_000L);
+        StreamBackgroundStateMachine sm = new StreamBackgroundStateMachine(
+                clock, StreamBackgroundStateMachine.GRACE_TIMEOUT_MS, StreamBackgroundStateMachine.AUTO_RESUME_TTL_MS);
+        StreamKeepAliveService.Coordinator coord = new StreamKeepAliveService.Coordinator();
+
+        sm.onConnectionStarted();
+
+        // Scenario 1: enter grace (onPause + onStop) -> return within 20s -> stop immediately
+        assertTrue(coord.shouldArmOnPause(sm.getState(), false, false, false));
+        assertTrue(coord.requestStart());
+        assertTrue(coord.shouldStartForBackgroundAction(sm.onEnterBackground()));
+        assertFalse(coord.requestStart()); // idempotent in onStop
+        clock.advance(5_000L);
+        assertEquals(Action.RESUME_FROM_GRACE, sm.onEnterForeground());
+        assertTrue(coord.requestStop());
+        assertFalse(coord.isActive());
+
+        // Scenario 2: enter grace -> 20s timeout -> stop immediately
+        assertTrue(coord.requestStart());
+        assertTrue(coord.shouldStartForBackgroundAction(sm.onEnterBackground()));
+        clock.advance(20_000L);
+        assertEquals(Action.STOP_CONNECTION, sm.onGraceTimeout());
+        assertTrue(coord.requestStop());
+        assertFalse(coord.isActive());
+        sm.onStopComplete();
+        clock.advance(1_000L);
+        assertEquals(Action.START_AUTO_RESUME, sm.onEnterForeground());
+        sm.onConnectionStarted();
+
+        // Scenario 3: enter grace -> background disconnect -> stop immediately
+        assertTrue(coord.requestStart());
+        assertTrue(coord.shouldStartForBackgroundAction(sm.onEnterBackground()));
+        assertEquals(Action.STOP_CONNECTION, sm.onConnectionTerminated(false));
+        assertTrue(coord.requestStop());
+        assertFalse(coord.isActive());
+        sm.onStopComplete();
+        clock.advance(1_000L);
+        assertEquals(Action.START_AUTO_RESUME, sm.onEnterForeground());
+        sm.onConnectionStarted();
+
+        // Scenario 4: enter grace -> explicit exit -> stop immediately
+        assertTrue(coord.requestStart());
+        assertTrue(coord.shouldStartForBackgroundAction(sm.onEnterBackground()));
+        assertEquals(Action.EXIT, sm.onUserExit());
+        assertTrue(coord.requestStop());
+        assertFalse(coord.isActive());
+    }
+
     // --- Helpers & fakes ---
 
     private static void reachState(StreamBackgroundStateMachine sm, FakeClock clock, State target) {

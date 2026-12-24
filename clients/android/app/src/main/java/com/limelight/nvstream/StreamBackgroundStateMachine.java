@@ -1,5 +1,7 @@
 package com.limelight.nvstream;
 
+import com.limelight.LimeLog;
+
 /**
  * Pure, thread-safe, serialized state machine enforcing Android two-tier background continuity
  * and auto-resume invariants around the single-instance {@code moonlight-common-c} native engine.
@@ -112,13 +114,22 @@ public final class StreamBackgroundStateMachine {
 
     /**
      * Returns true when disconnect/stage failure dialogs must be suppressed because the stream
-     * is in a background lifecycle state or already exiting.
+     * is in a background lifecycle state, showing the in-place error overlay, or already exiting.
      */
     public synchronized boolean shouldSuppressDisconnectError() {
         return state == State.BACKGROUND_GRACE
                 || state == State.BACKGROUND_STOPPING
                 || state == State.BACKGROUND_SUSPENDED
+                || state == State.ERROR_OVERLAY
                 || state == State.EXITING;
+    }
+
+    private void transitionTo(State next, String event) {
+        State prev = state;
+        state = next;
+        if (prev != next) {
+            LimeLog.info("SideLantern-BG: " + prev + " -> " + next + " (" + event + ")");
+        }
     }
 
     /**
@@ -126,7 +137,7 @@ public final class StreamBackgroundStateMachine {
      */
     public synchronized Action onConnectionStarted() {
         if (state == State.CONNECTING || state == State.RESUMING) {
-            state = State.ACTIVE;
+            transitionTo(State.ACTIVE, "onConnectionStarted");
             pendingForegroundResume = false;
             pendingErrorOverlay = false;
             backgroundedAtMs = 0L;
@@ -143,7 +154,7 @@ public final class StreamBackgroundStateMachine {
         long now = clock.nowMs();
         switch (state) {
             case ACTIVE:
-                state = State.BACKGROUND_GRACE;
+                transitionTo(State.BACKGROUND_GRACE, "onEnterBackground");
                 pendingForegroundResume = false;
                 pendingErrorOverlay = false;
                 backgroundedAtMs = now;
@@ -152,7 +163,7 @@ public final class StreamBackgroundStateMachine {
 
             case CONNECTING:
             case RESUMING:
-                state = State.BACKGROUND_STOPPING;
+                transitionTo(State.BACKGROUND_STOPPING, "onEnterBackground");
                 pendingForegroundResume = false;
                 pendingErrorOverlay = false;
                 backgroundedAtMs = now;
@@ -170,7 +181,7 @@ public final class StreamBackgroundStateMachine {
                 return Action.NONE;
 
             case ERROR_OVERLAY:
-                state = State.BACKGROUND_SUSPENDED;
+                transitionTo(State.BACKGROUND_SUSPENDED, "onEnterBackground");
                 pendingForegroundResume = false;
                 pendingErrorOverlay = false;
                 suspendedAtMs = now;
@@ -194,7 +205,7 @@ public final class StreamBackgroundStateMachine {
         if (state != State.BACKGROUND_GRACE) {
             return Action.NONE;
         }
-        state = State.BACKGROUND_STOPPING;
+        transitionTo(State.BACKGROUND_STOPPING, "onGraceTimeout");
         pendingForegroundResume = false;
         pendingErrorOverlay = false;
         graceStartedAtMs = 0L;
@@ -212,20 +223,20 @@ public final class StreamBackgroundStateMachine {
         if (pendingErrorOverlay) {
             pendingErrorOverlay = false;
             pendingForegroundResume = false;
-            state = State.ERROR_OVERLAY;
+            transitionTo(State.ERROR_OVERLAY, "onStopComplete:error");
             return Action.SHOW_RESUME_ERROR_OVERLAY;
         }
         if (pendingForegroundResume) {
             pendingForegroundResume = false;
             long elapsedSinceBg = backgroundedAtMs > 0L ? Math.max(0L, now - backgroundedAtMs) : 0L;
             if (elapsedSinceBg > autoResumeTtlMs) {
-                state = State.EXITING;
+                transitionTo(State.EXITING, "onStopComplete:ttlExpired");
                 return Action.EXIT;
             }
-            state = State.RESUMING;
+            transitionTo(State.RESUMING, "onStopComplete:resume");
             return Action.START_AUTO_RESUME;
         }
-        state = State.BACKGROUND_SUSPENDED;
+        transitionTo(State.BACKGROUND_SUSPENDED, "onStopComplete:suspended");
         suspendedAtMs = now;
         return Action.NONE;
     }
@@ -240,7 +251,7 @@ public final class StreamBackgroundStateMachine {
                 long elapsedGrace = graceStartedAtMs > 0L ? Math.max(0L, now - graceStartedAtMs) : 0L;
                 graceStartedAtMs = 0L;
                 if (elapsedGrace <= graceTimeoutMs) {
-                    state = State.ACTIVE;
+                    transitionTo(State.ACTIVE, "onEnterForeground:graceResume");
                     backgroundedAtMs = 0L;
                     pendingForegroundResume = false;
                     pendingErrorOverlay = false;
@@ -248,7 +259,7 @@ public final class StreamBackgroundStateMachine {
                 }
                 // Process was frozen/dozed past the grace window before the Handler timer fired.
                 // Tear down the stale connection first and serialize resume/exit on onStopComplete().
-                state = State.BACKGROUND_STOPPING;
+                transitionTo(State.BACKGROUND_STOPPING, "onEnterForeground:graceExpired");
                 pendingForegroundResume = true;
                 pendingErrorOverlay = false;
                 return Action.STOP_CONNECTION;
@@ -258,17 +269,18 @@ public final class StreamBackgroundStateMachine {
                 // Hard invariant: never start a new connection while prior stop is still running.
                 pendingForegroundResume = true;
                 pendingErrorOverlay = false;
+                LimeLog.info("SideLantern-BG: BACKGROUND_STOPPING pendingForegroundResume=true (onEnterForeground)");
                 return Action.WAIT_FOR_STOP_THEN_RESUME;
 
             case BACKGROUND_SUSPENDED: {
                 long elapsedSuspended = suspendedAtMs > 0L ? Math.max(0L, now - suspendedAtMs) : 0L;
                 if (elapsedSuspended > autoResumeTtlMs) {
-                    state = State.EXITING;
+                    transitionTo(State.EXITING, "onEnterForeground:ttlExpired");
                     pendingForegroundResume = false;
                     pendingErrorOverlay = false;
                     return Action.EXIT;
                 }
-                state = State.RESUMING;
+                transitionTo(State.RESUMING, "onEnterForeground:autoResume");
                 pendingForegroundResume = false;
                 pendingErrorOverlay = false;
                 return Action.START_AUTO_RESUME;
@@ -291,7 +303,7 @@ public final class StreamBackgroundStateMachine {
         switch (state) {
             case BACKGROUND_GRACE:
                 // Suppress error dialog; tear down cleanly so returning to foreground auto-resumes.
-                state = State.BACKGROUND_STOPPING;
+                transitionTo(State.BACKGROUND_STOPPING, "onConnectionTerminated");
                 pendingForegroundResume = false;
                 pendingErrorOverlay = false;
                 graceStartedAtMs = 0L;
@@ -303,14 +315,14 @@ public final class StreamBackgroundStateMachine {
                 return Action.NONE;
 
             case RESUMING:
-                state = State.ERROR_OVERLAY;
+                transitionTo(State.ERROR_OVERLAY, "onConnectionTerminated");
                 pendingForegroundResume = false;
                 pendingErrorOverlay = false;
                 return Action.SHOW_RESUME_ERROR_OVERLAY;
 
             case ACTIVE:
             case CONNECTING:
-                state = State.EXITING;
+                transitionTo(State.EXITING, graceful ? "onConnectionTerminated:graceful" : "onConnectionTerminated:error");
                 pendingForegroundResume = false;
                 pendingErrorOverlay = false;
                 return graceful ? Action.EXIT : Action.SHOW_FOREGROUND_ERROR;
@@ -341,17 +353,17 @@ public final class StreamBackgroundStateMachine {
             case RESUMING:
                 pendingForegroundResume = false;
                 if (stopRequired) {
-                    state = State.BACKGROUND_STOPPING;
+                    transitionTo(State.BACKGROUND_STOPPING, "onResumeFatalError:stopRequired");
                     pendingErrorOverlay = true;
                     backgroundedAtMs = 0L;
                     return Action.STOP_CONNECTION;
                 }
-                state = State.ERROR_OVERLAY;
+                transitionTo(State.ERROR_OVERLAY, "onResumeFatalError");
                 pendingErrorOverlay = false;
                 return Action.SHOW_RESUME_ERROR_OVERLAY;
 
             case BACKGROUND_GRACE:
-                state = State.BACKGROUND_STOPPING;
+                transitionTo(State.BACKGROUND_STOPPING, "onResumeFatalError");
                 pendingForegroundResume = false;
                 pendingErrorOverlay = false;
                 graceStartedAtMs = 0L;
@@ -366,7 +378,7 @@ public final class StreamBackgroundStateMachine {
             case CONNECTING:
             case ACTIVE:
             default:
-                state = State.EXITING;
+                transitionTo(State.EXITING, "onResumeFatalError");
                 pendingForegroundResume = false;
                 pendingErrorOverlay = false;
                 return Action.SHOW_FOREGROUND_ERROR;
@@ -384,7 +396,7 @@ public final class StreamBackgroundStateMachine {
         if (state != State.CONNECTING && state != State.RESUMING) {
             return Action.NONE;
         }
-        state = State.BACKGROUND_STOPPING;
+        transitionTo(State.BACKGROUND_STOPPING, "onSurfaceLostWhileConnecting");
         pendingForegroundResume = true;
         pendingErrorOverlay = false;
         backgroundedAtMs = 0L;
@@ -402,7 +414,7 @@ public final class StreamBackgroundStateMachine {
             case CONNECTING:
             case RESUMING:
             case BACKGROUND_GRACE:
-                state = State.BACKGROUND_STOPPING;
+                transitionTo(State.BACKGROUND_STOPPING, "onSwitchTarget");
                 pendingForegroundResume = true;
                 pendingErrorOverlay = false;
                 backgroundedAtMs = 0L;
@@ -417,7 +429,7 @@ public final class StreamBackgroundStateMachine {
 
             case BACKGROUND_SUSPENDED:
             case ERROR_OVERLAY:
-                state = State.RESUMING;
+                transitionTo(State.RESUMING, "onSwitchTarget");
                 pendingForegroundResume = false;
                 pendingErrorOverlay = false;
                 backgroundedAtMs = 0L;
@@ -439,7 +451,7 @@ public final class StreamBackgroundStateMachine {
         switch (state) {
             case BACKGROUND_SUSPENDED:
             case ERROR_OVERLAY:
-                state = State.RESUMING;
+                transitionTo(State.RESUMING, "onExplicitRelaunchSameTarget");
                 pendingForegroundResume = false;
                 pendingErrorOverlay = false;
                 backgroundedAtMs = 0L;
@@ -478,7 +490,7 @@ public final class StreamBackgroundStateMachine {
         if (state != State.ACTIVE) {
             return Action.NONE;
         }
-        state = State.BACKGROUND_STOPPING;
+        transitionTo(State.BACKGROUND_STOPPING, "onGraceResumeDecoderFailed");
         pendingForegroundResume = true;
         pendingErrorOverlay = false;
         backgroundedAtMs = clock.nowMs();
@@ -492,7 +504,7 @@ public final class StreamBackgroundStateMachine {
         if (state != State.ERROR_OVERLAY) {
             return Action.NONE;
         }
-        state = State.RESUMING;
+        transitionTo(State.RESUMING, "onUserRetry");
         pendingForegroundResume = false;
         pendingErrorOverlay = false;
         return Action.START_AUTO_RESUME;
@@ -505,7 +517,7 @@ public final class StreamBackgroundStateMachine {
         if (state == State.EXITING) {
             return Action.NONE;
         }
-        state = State.EXITING;
+        transitionTo(State.EXITING, "onUserExit");
         pendingForegroundResume = false;
         pendingErrorOverlay = false;
         graceStartedAtMs = 0L;

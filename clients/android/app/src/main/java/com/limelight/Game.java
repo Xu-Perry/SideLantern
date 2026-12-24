@@ -85,6 +85,7 @@ import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.ForegroundServiceStartNotAllowedException;
 import android.app.PictureInPictureParams;
 import android.app.Service;
 import android.graphics.Typeface;
@@ -307,6 +308,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     // Two-tier background continuity & serialized auto-resume state
     private final StreamBackgroundStateMachine backgroundStateMachine = new StreamBackgroundStateMachine();
+    private final StreamKeepAliveService.Coordinator keepAliveCoordinator = new StreamKeepAliveService.Coordinator();
     private SurfaceHolder activeSurfaceHolder = null;
     private boolean pendingGraceMediaResume = false;
     private boolean pendingAutoResumeLaunch = false;
@@ -760,6 +762,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // Hide on-screen overlays in PiP mode
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             if (isInPictureInPictureMode()) {
+                stopKeepAliveService("enteredPip");
                 isHidingOverlays = true;
 
                 if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
@@ -1337,6 +1340,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         LimeLog.info("onNewIntent targeting different stream (" + newHost + ", appId=" + newAppId
                 + "); switching cleanly");
         mainHandler.removeCallbacks(graceTimeoutRunnable);
+        stopKeepAliveService("switchTarget");
         endOverlayBackgroundGrace(false);
         pendingGraceMediaResume = false;
         pendingAutoResumeLaunch = false;
@@ -1413,6 +1417,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         super.onDestroy();
 
         mainHandler.removeCallbacks(graceTimeoutRunnable);
+        stopKeepAliveService("onDestroy");
         endOverlayBackgroundGrace(false);
         backgroundStateMachine.onUserExit();
 
@@ -1481,6 +1486,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     protected void onResume() {
         super.onResume();
         isForegroundResumed = true;
+        if (keepAliveCoordinator.isActive()) {
+            stopKeepAliveService("onResume");
+        }
         if (micForwarder != null) {
             micForwarder.setForegroundActive(true);
         }
@@ -1532,6 +1540,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             setInputGrabState(false);
         }
 
+        if (keepAliveCoordinator.shouldArmOnPause(
+                backgroundStateMachine.getState(),
+                isFinishing(),
+                isChangingConfigurations(),
+                isInPictureInPictureModeCompat())) {
+            // Start bounded keepalive FGS while Activity is still visible to avoid API 31+
+            // ForegroundServiceStartNotAllowedException if delayed until onStop().
+            startKeepAliveService("onPause");
+        }
+
         super.onPause();
     }
 
@@ -1545,6 +1563,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (realExit) {
             stopMicForwarding();
             mainHandler.removeCallbacks(graceTimeoutRunnable);
+            stopKeepAliveService("onStopRealExit");
             endOverlayBackgroundGrace(false);
             backgroundStateMachine.onUserExit();
             super.onStop();
@@ -1673,9 +1692,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         pendingAutoResumeLaunch = false;
 
         StreamBackgroundStateMachine.Action action = backgroundStateMachine.onEnterBackground();
-        if (action == StreamBackgroundStateMachine.Action.ENTER_BACKGROUND_GRACE) {
+        if (keepAliveCoordinator.shouldStartForBackgroundAction(action)) {
             // Defer overlay background suspend BEFORE super.onStop() dispatches ActivityLifecycleCallbacks
             beginOverlayBackgroundGrace();
+            // Idempotent if already started in onPause() while still visible.
+            startKeepAliveService("enterGrace");
             if (audioRenderer != null) {
                 audioRenderer.pausePlayback();
             }
@@ -1684,17 +1705,19 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
             mainHandler.removeCallbacks(graceTimeoutRunnable);
             mainHandler.postDelayed(graceTimeoutRunnable, backgroundStateMachine.getGraceTimeoutMs());
-            LimeLog.info("Entered Tier 1 background grace (" + backgroundStateMachine.getGraceTimeoutMs() + " ms)");
+            LimeLog.info("SideLantern-BG: Entered Tier 1 background grace (" + backgroundStateMachine.getGraceTimeoutMs() + " ms)");
             super.onStop();
         } else if (action == StreamBackgroundStateMachine.Action.STOP_CONNECTION) {
             restoreInputGrabOnGraceResume = false;
             mainHandler.removeCallbacks(graceTimeoutRunnable);
+            stopKeepAliveService("onStopStopConnection");
             endOverlayBackgroundGrace(true);
             super.onStop();
             stopConnectionForBackgroundSuspend();
         } else {
             if (backgroundStateMachine.getState() != StreamBackgroundStateMachine.State.BACKGROUND_GRACE) {
                 restoreInputGrabOnGraceResume = false;
+                stopKeepAliveService("onStopOther");
             }
             super.onStop();
         }
@@ -7117,6 +7140,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private void exitStreamSession() {
         mainHandler.removeCallbacks(graceTimeoutRunnable);
+        stopKeepAliveService("exitStreamSession");
         endOverlayBackgroundGrace(false);
         backgroundStateMachine.onUserExit();
         pendingGraceMediaResume = false;
@@ -7337,9 +7361,43 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
+    private void startKeepAliveService(String reason) {
+        if (!keepAliveCoordinator.requestStart()) {
+            return;
+        }
+        try {
+            StreamKeepAliveService.start(this);
+            LimeLog.info("SideLantern-BG: Started StreamKeepAliveService (" + reason + ")");
+        } catch (RuntimeException e) {
+            keepAliveCoordinator.onStartFailed();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                    && e instanceof ForegroundServiceStartNotAllowedException) {
+                LimeLog.warning("SideLantern-BG: ForegroundServiceStartNotAllowedException starting keepalive ("
+                        + reason + "); degrading gracefully: " + e.getMessage());
+            } else {
+                LimeLog.warning("SideLantern-BG: Failed to start StreamKeepAliveService ("
+                        + reason + "); degrading gracefully: " + e.getMessage());
+            }
+        }
+    }
+
+    private void stopKeepAliveService(String reason) {
+        if (!keepAliveCoordinator.requestStop()) {
+            return;
+        }
+        try {
+            StreamKeepAliveService.stop(this);
+            LimeLog.info("SideLantern-BG: Stopped StreamKeepAliveService (" + reason + ")");
+        } catch (RuntimeException e) {
+            LimeLog.warning("SideLantern-BG: Failed to stop StreamKeepAliveService ("
+                    + reason + "): " + e.getMessage());
+        }
+    }
+
     private void handleForegroundReturnAction(StreamBackgroundStateMachine.Action action) {
         switch (action) {
             case RESUME_FROM_GRACE:
+                stopKeepAliveService("resumeFromGrace");
                 endOverlayBackgroundGrace(false);
                 if (surfaceCreated && activeSurfaceHolder != null
                         && activeSurfaceHolder.getSurface() != null
@@ -7353,6 +7411,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             case STOP_CONNECTION:
                 // Grace window expired while process was frozen; mark deferred background suspend
                 // so Tailscale/EasyTier execute tunnel recovery before Tier 2 reconnects.
+                stopKeepAliveService("fgStopConnection");
                 endOverlayBackgroundGrace(true);
                 showResumeOverlayReconnecting();
                 stopConnectionForBackgroundSuspend();
@@ -7360,10 +7419,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             case WAIT_FOR_STOP_THEN_RESUME:
                 // Prior NvConnection.stop() is still joining C threads; wait for onBackgroundStopComplete()
+                stopKeepAliveService("waitForStop");
                 showResumeOverlayReconnecting();
                 break;
 
             case START_AUTO_RESUME:
+                stopKeepAliveService("startAutoResume");
                 showResumeOverlayReconnecting();
                 if (surfaceCreated && activeSurfaceHolder != null
                         && activeSurfaceHolder.getSurface() != null
@@ -7375,6 +7436,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 break;
 
             case SHOW_RESUME_ERROR_OVERLAY: {
+                stopKeepAliveService("resumeErrorOverlay");
                 String msg = pendingResumeErrorMessage;
                 pendingResumeErrorMessage = null;
                 if (msg == null || msg.isEmpty()) {
@@ -7385,8 +7447,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             case EXIT:
+                stopKeepAliveService("ttlExit");
                 endOverlayBackgroundGrace(false);
-                LimeLog.info("Background auto-resume TTL expired (> 5 min); exiting quietly");
+                LimeLog.info("SideLantern-BG: Background auto-resume TTL expired (> 5 min); exiting quietly");
                 finish();
                 break;
 
@@ -7464,27 +7527,30 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (action != StreamBackgroundStateMachine.Action.STOP_CONNECTION) {
             return;
         }
-        LimeLog.info("Tier 1 background grace expired; tearing down connection for Tier 2 suspension");
+        LimeLog.info("SideLantern-BG: Tier 1 background grace expired; tearing down connection for Tier 2 suspension");
+        stopKeepAliveService("graceTimeout");
         endOverlayBackgroundGrace(true);
         stopConnectionForBackgroundSuspend();
     }
 
     private void handleBackgroundStageFailure(String stage, int errorCode) {
-        LimeLog.info("Suppressing stageFailed(" + stage + ", " + errorCode + ") while backgrounded");
+        LimeLog.info("SideLantern-BG: Suppressing stageFailed(" + stage + ", " + errorCode + ") while backgrounded");
         StreamBackgroundStateMachine.Action action = backgroundStateMachine.onResumeFatalError();
         if (action == StreamBackgroundStateMachine.Action.STOP_CONNECTION) {
             mainHandler.removeCallbacks(graceTimeoutRunnable);
+            stopKeepAliveService("bgStageFailed");
             endOverlayBackgroundGrace(true);
             stopConnectionForBackgroundSuspend();
         }
     }
 
     private void handleBackgroundConnectionTerminated(int errorCode) {
-        LimeLog.info("Suppressing connectionTerminated(" + errorCode + ") while backgrounded");
+        LimeLog.info("SideLantern-BG: Suppressing connectionTerminated(" + errorCode + ") while backgrounded");
         StreamBackgroundStateMachine.Action action = backgroundStateMachine.onConnectionTerminated(
                 errorCode == MoonBridge.ML_ERROR_GRACEFUL_TERMINATION);
         if (action == StreamBackgroundStateMachine.Action.STOP_CONNECTION) {
             mainHandler.removeCallbacks(graceTimeoutRunnable);
+            stopKeepAliveService("bgConnTerminated");
             endOverlayBackgroundGrace(true);
             stopConnectionForBackgroundSuspend();
         }

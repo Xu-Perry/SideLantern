@@ -417,6 +417,10 @@
     <string name="sl_bg_reconnect_failed">Could not reconnect to the stream.</string>
     <string name="sl_bg_retry">Retry</string>
     <string name="sl_bg_exit_stream">Exit Stream</string>
+    <string name="sl_bg_keepalive_channel_name">Stream Keep-Alive</string>
+    <string name="sl_bg_keepalive_channel_desc">Brief silent notification while keeping your stream alive in the background</string>
+    <string name="sl_bg_keepalive_title">SideLantern stream active</string>
+    <string name="sl_bg_keepalive_text">Keeping your connection alive briefly. Tap to return.</string>
 
     <!-- Microphone Forwarding -->
     <string name="sl_settings_mic">Microphone</string>
