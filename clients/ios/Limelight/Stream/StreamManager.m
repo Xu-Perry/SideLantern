@@ -441,12 +441,12 @@
         return nil;
     }
 
-    NSString* latencyString;
+    NSString* latencyLine;
     if (hasRtt) {
-        latencyString = [NSString stringWithFormat:NSLocalizedStringFromTable(@"stream.hud.network_latency_value", @"StreamTarget", nil), rttMs, varianceMs];
+        latencyLine = [NSString stringWithFormat:NSLocalizedStringFromTable(@"stream.hud.network_latency", @"StreamTarget", nil), rttMs, varianceMs];
     }
     else {
-        latencyString = NSLocalizedStringFromTable(@"stream.hud.network_latency_na", @"StreamTarget", nil);
+        latencyLine = NSLocalizedStringFromTable(@"stream.hud.network_latency_na", @"StreamTarget", nil);
     }
 
     NSString* trimmedCodec = [codecName stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
@@ -456,27 +456,52 @@
 
     double interval = stats->endTime - stats->startTime;
     BOOL validInterval = interval > 0.0 && isfinite(interval);
-    double fps = validInterval ? ((double)stats->totalFrames / interval) : 0.0;
-    double droppedRate = validInterval ? ((double)stats->networkDroppedFrames / interval) : 0.0;
+    double totalFps = validInterval ? ((double)stats->totalFrames / interval) : 0.0;
+    double receivedFps = validInterval ? ((double)stats->receivedFrames / interval) : 0.0;
+    double renderedFps = validInterval ? ((double)stats->renderedFrames / interval) : 0.0;
+    double droppedPercent = stats->totalFrames > 0
+        ? (((double)stats->networkDroppedFrames / (double)stats->totalFrames) * 100.0)
+        : 0.0;
+    if (!isfinite(droppedPercent) || droppedPercent < 0.0) {
+        droppedPercent = 0.0;
+    }
     double bitrateMbps = [Connection bitrateMbpsForVideoStats:stats];
+    if (!isfinite(bitrateMbps) || bitrateMbps < 0.0) {
+        bitrateMbps = 0.0;
+    }
+    double averageDecodeTimeMs = 0.0;
+    if (stats->receivedFrames > 0 && isfinite(stats->decoderTimeMs)) {
+        averageDecodeTimeMs = stats->decoderTimeMs / (double)stats->receivedFrames;
+    }
+    if (!isfinite(averageDecodeTimeMs) || averageDecodeTimeMs < 0.0) {
+        averageDecodeTimeMs = 0.0;
+    }
+    NSString* resolution = [NSString stringWithFormat:@"%dx%d", width, height];
 
     NSMutableArray<NSString*>* lines = [NSMutableArray arrayWithObjects:
                                         [NSString stringWithFormat:NSLocalizedStringFromTable(@"stream.hud.video_stream", @"StreamTarget", nil),
-                                         width, height, fps, displayCodec],
+                                         resolution, totalFps],
+                                        [NSString stringWithFormat:NSLocalizedStringFromTable(@"stream.hud.decoder", @"StreamTarget", nil),
+                                         displayCodec],
+                                        [NSString stringWithFormat:NSLocalizedStringFromTable(@"stream.hud.incoming_fps", @"StreamTarget", nil),
+                                         receivedFps],
+                                        [NSString stringWithFormat:NSLocalizedStringFromTable(@"stream.hud.rendering_fps", @"StreamTarget", nil),
+                                         renderedFps],
                                         [NSString stringWithFormat:NSLocalizedStringFromTable(@"stream.hud.bitrate", @"StreamTarget", nil),
                                          bitrateMbps],
                                         [NSString stringWithFormat:NSLocalizedStringFromTable(@"stream.hud.network_drops", @"StreamTarget", nil),
-                                         droppedRate],
-                                        [NSString stringWithFormat:NSLocalizedStringFromTable(@"stream.hud.network_latency", @"StreamTarget", nil),
-                                         latencyString],
+                                         droppedPercent],
+                                        latencyLine,
                                         nil];
 
-    if (stats->framesWithHostProcessingLatency != 0) {
+    if (stats->framesWithHostProcessingLatency > 0) {
         [lines addObject:[NSString stringWithFormat:NSLocalizedStringFromTable(@"stream.hud.host_latency", @"StreamTarget", nil),
-                          stats->minHostProcessingLatency / 10.f,
-                          stats->maxHostProcessingLatency / 10.f,
-                          (float)stats->totalHostProcessingLatency / stats->framesWithHostProcessingLatency / 10.f]];
+                          (double)stats->minHostProcessingLatency / 10.0,
+                          (double)stats->maxHostProcessingLatency / 10.0,
+                          (double)stats->totalHostProcessingLatency / (double)stats->framesWithHostProcessingLatency / 10.0]];
     }
+    [lines addObject:[NSString stringWithFormat:NSLocalizedStringFromTable(@"stream.hud.decode_time", @"StreamTarget", nil),
+                      averageDecodeTimeMs]];
 
     return [lines componentsJoinedByString:@"\n"];
 }

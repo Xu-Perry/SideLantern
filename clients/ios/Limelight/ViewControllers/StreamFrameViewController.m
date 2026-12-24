@@ -95,6 +95,10 @@ static BOOL StreamHasTextResponder(UIView *view) {
 @end
 
 @interface StreamFrameViewController () <SLStreamAttemptCallbackReceiver>
++ (UIFont *)hudOverlayFont;
++ (void)configureHudOverlayTextView:(UITextView *)textView font:(UIFont *)font;
++ (CGRect)hudOverlayFrameForTextView:(UITextView *)textView inBounds:(CGRect)bounds;
+- (void)layoutOverlayView;
 @end
 
 @implementation StreamFrameViewController {
@@ -756,6 +760,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
             [self.view bringSubviewToFront:_radialMenuView];
         }
     }
+    [self layoutOverlayView];
     [self layoutStreamNoticeBannerInVideoFrame:videoFrame];
     if (_layoutEditorView != nil) {
         _controlsSurface.hidden = YES;
@@ -2189,44 +2194,71 @@ static BOOL StreamHasTextResponder(UIView *view) {
     });
 }
 
++ (UIFont *)hudOverlayFont {
+#if TARGET_OS_TV
+    return [UIFont systemFontOfSize:24];
+#else
+    return [UIFont systemFontOfSize:11];
+#endif
+}
+
++ (void)configureHudOverlayTextView:(UITextView *)textView font:(UIFont *)font {
+    if (textView == nil) {
+        return;
+    }
+#if !TARGET_OS_TV
+    [textView setEditable:NO];
+#endif
+    [textView setUserInteractionEnabled:NO];
+    [textView setSelectable:NO];
+    [textView setScrollEnabled:NO];
+    [textView setTextColor:[UIColor lightGrayColor]];
+    [textView setBackgroundColor:[UIColor blackColor]];
+    [textView setFont:font ?: [self hudOverlayFont]];
+    [textView setAlpha:0.5];
+    textView.textContainerInset = UIEdgeInsetsMake(4.0, 6.0, 4.0, 6.0);
+    textView.textContainer.lineFragmentPadding = 0.0;
+    textView.autoresizingMask = UIViewAutoresizingNone;
+}
+
++ (CGRect)hudOverlayFrameForTextView:(UITextView *)textView inBounds:(CGRect)bounds {
+    if (textView == nil || CGRectIsEmpty(bounds)) {
+        return CGRectZero;
+    }
+
+    CGFloat maxWidth = MAX(1.0, CGRectGetWidth(bounds));
+    textView.bounds = CGRectMake(0.0, 0.0, maxWidth, MAX(1.0, CGRectGetHeight(bounds)));
+    CGSize fittingSize = [textView sizeThatFits:CGSizeMake(maxWidth, CGFLOAT_MAX)];
+    CGFloat width = MIN(maxWidth, MAX(1.0, ceil(fittingSize.width)));
+    CGFloat height = MIN(MAX(1.0, CGRectGetHeight(bounds)), MAX(1.0, ceil(fittingSize.height)));
+    CGFloat x = floor(CGRectGetMinX(bounds) + (CGRectGetWidth(bounds) - width) * 0.5);
+    return CGRectMake(x, CGRectGetMinY(bounds), width, height);
+}
+
+- (void)layoutOverlayView {
+    if (_overlayView == nil || _overlayView.hidden) {
+        return;
+    }
+    _overlayView.frame = [StreamFrameViewController hudOverlayFrameForTextView:_overlayView inBounds:self.view.bounds];
+}
+
 - (void)updateOverlayText:(NSString*)text {
     if (_overlayView == nil) {
         _overlayView = [[UITextView alloc] init];
-#if !TARGET_OS_TV
-        [_overlayView setEditable:NO];
-#endif
-        [_overlayView setUserInteractionEnabled:NO];
-        [_overlayView setSelectable:NO];
-        [_overlayView setScrollEnabled:NO];
+        [StreamFrameViewController configureHudOverlayTextView:_overlayView font:[StreamFrameViewController hudOverlayFont]];
         
         // HACK: If not using stats overlay, center the text
         if (_statsUpdateTimer == nil) {
             [_overlayView setTextAlignment:NSTextAlignmentCenter];
         }
         
-        [_overlayView setTextColor:[UIColor lightGrayColor]];
-        [_overlayView setBackgroundColor:[UIColor blackColor]];
-#if TARGET_OS_TV
-        [_overlayView setFont:[UIFont systemFontOfSize:24]];
-#else
-        [_overlayView setFont:[UIFont systemFontOfSize:12]];
-#endif
-        [_overlayView setAlpha:0.5];
         [self.view addSubview:_overlayView];
     }
     
     if (text != nil) {
-        // We set our bounds to the maximum width in order to work around a bug where
-        // sizeToFit interacts badly with the UITextView's line breaks, causing the
-        // width to get smaller and smaller each time as more line breaks are inserted.
-        [_overlayView setBounds:CGRectMake(self.view.frame.origin.x,
-                                           _overlayView.frame.origin.y,
-                                           self.view.frame.size.width,
-                                           _overlayView.frame.size.height)];
         [_overlayView setText:text];
-        [_overlayView sizeToFit];
-        [_overlayView setCenter:CGPointMake(self.view.frame.size.width / 2, _overlayView.frame.size.height / 2)];
         [_overlayView setHidden:NO];
+        [self layoutOverlayView];
     }
     else {
         [_overlayView setHidden:YES];

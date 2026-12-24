@@ -210,6 +210,24 @@ static BOOL SnapshotVideoStats(video_stats_t* stats, CFTimeInterval now)
     return NO;
 }
 
+static void RecordVideoFrameRenderedStats(uint64_t enqueueTimeUs, uint64_t renderTimeUs)
+{
+    os_unfair_lock_lock(&videoStatsLock);
+    if (hasVideoStatsSession) {
+        currentVideoStats.renderedFrames++;
+
+        // AVSampleBufferDisplayLayer has no decoded-output callback. Measure from the decode
+        // unit's client-monotonic enqueue timestamp to the successful display-layer enqueue.
+        // Both timestamps share Moonlight's monotonic clock (like Android's rebased MediaCodec
+        // PTS) and use Android's 0 <= delta < 1000ms gate.
+        double deltaMs = ((double)renderTimeUs - (double)enqueueTimeUs) / 1000.0;
+        if (isfinite(deltaMs) && deltaMs >= 0.0 && deltaMs < 1000.0) {
+            currentVideoStats.decoderTimeMs += deltaMs;
+        }
+    }
+    os_unfair_lock_unlock(&videoStatsLock);
+}
+
 int DrDecoderSetup(int videoFormat, int width, int height, int redrawRate, void* context, int drFlags)
 {
     [renderer setupWithVideoFormat:videoFormat width:width height:height frameRate:redrawRate];
@@ -251,6 +269,12 @@ void DrCleanup(void)
                                       atTime:(CFTimeInterval)timestamp
 {
     RecordVideoDecodeUnitStats(frameNumber, fullLength, hostProcessingLatency, timestamp);
+}
+
++ (void)recordVideoFrameRenderedWithEnqueueTimeUs:(uint64_t)enqueueTimeUs
+                                     renderTimeUs:(uint64_t)renderTimeUs
+{
+    RecordVideoFrameRenderedStats(enqueueTimeUs, renderTimeUs);
 }
 
 + (BOOL)getVideoStats:(video_stats_t*)stats atTime:(CFTimeInterval)timestamp
