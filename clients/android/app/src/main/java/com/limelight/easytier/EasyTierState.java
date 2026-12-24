@@ -233,6 +233,29 @@ public final class EasyTierState {
                 Phase.STARTING, false, "", "", "", MODE_IDLE, "", "", "", 0, "", Collections.emptyList());
     }
 
+    public static EasyTierState reconnectingFrom(EasyTierState previous) {
+        if (previous == null) {
+            return new EasyTierState(
+                    Phase.RECONNECTING, false, "", "", "", MODE_IDLE, "", "", "", 0, "", Collections.emptyList());
+        }
+        return new EasyTierState(
+                Phase.RECONNECTING,
+                false,
+                previous.ip,
+                previous.cidr,
+                previous.hostname,
+                previous.connectionMode,
+                previous.directIpFamily,
+                previous.relay,
+                previous.targetIp,
+                previous.targetBasePort,
+                "",
+                previous.peers,
+                previous.customListenPort,
+                previous.listenPort,
+                previous.listenPortFallback);
+    }
+
     public static EasyTierState errorState(String errorMessage) {
         return new EasyTierState(
                 Phase.ERROR, false, "", "", "", MODE_IDLE, "", "", "", 0,

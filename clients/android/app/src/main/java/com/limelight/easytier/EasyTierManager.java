@@ -409,21 +409,25 @@ public final class EasyTierManager {
      */
     public int setCustomListenPort(int rawPort) {
         int validated = MeshListenPort.validate(rawPort);
-        boolean changed;
-        boolean shouldRestart;
+        final boolean shouldRestart;
+        final EasyTierState nextState;
         synchronized (configLock) {
             int previous = MeshListenPort.normalizeStored(store.getInt(KEY_LISTEN_PORT, 0));
-            store.putInt(KEY_LISTEN_PORT, validated);
-            changed = previous != validated;
-            shouldRestart = changed && store.getBoolean(KEY_ENABLED, false) && !readCustomPeersLocked().isEmpty();
-        }
-        if (changed) {
-            this.state = this.state.withCustomListenPort(validated);
-            if (shouldRestart) {
-                executor.execute(() -> startOrRestartInternal(true));
-            } else {
-                publishState(this.state);
+            if (previous == validated) {
+                return validated;
             }
+            store.putInt(KEY_LISTEN_PORT, validated);
+            shouldRestart = store.getBoolean(KEY_ENABLED, false) && !readCustomPeersLocked().isEmpty();
+            EasyTierState updated = this.state.withCustomListenPort(validated);
+            if (shouldRestart) {
+                updated = EasyTierState.reconnectingFrom(updated);
+            }
+            this.state = updated;
+            nextState = updated;
+        }
+        publishState(nextState);
+        if (shouldRestart) {
+            executor.execute(() -> startOrRestartInternal(true));
         }
         return validated;
     }

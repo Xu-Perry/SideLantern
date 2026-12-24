@@ -218,16 +218,23 @@ public final class TailscaleManager {
      */
     public int setCustomListenPort(int rawPort) {
         int validated = MeshListenPort.validate(rawPort);
-        int previous = getCustomListenPort();
-        prefs.edit().putInt(KEY_LISTEN_PORT, validated).apply();
-        if (previous == validated) {
-            return validated;
+        final boolean shouldRestart;
+        final TailscaleState nextState;
+        synchronized (clientLock) {
+            int previous = getCustomListenPort();
+            if (previous == validated) {
+                return validated;
+            }
+            prefs.edit().putInt(KEY_LISTEN_PORT, validated).apply();
+            TailscaleState updated = this.state.withCustomListenPort(validated);
+            this.state = updated;
+            nextState = updated;
+            shouldRestart = isEnabled();
         }
-        this.state = this.state.withCustomListenPort(validated);
-        if (isEnabled()) {
+        if (shouldRestart) {
             executor.execute(this::restartForListenPortBlocking);
         } else {
-            publishState(this.state);
+            publishState(nextState);
         }
         return validated;
     }
@@ -1496,6 +1503,34 @@ public final class TailscaleManager {
         }
     }
 
+    /**
+     * Resolves the loopback target IP to preserve across a listen-port restart.
+     * Uses only the live {@code activeTargetIp} (never stale {@code lastActiveTargetIp})
+     * so an inactive Tailscale provider cannot steal another provider's loopback slot.
+     */
+    static String resolveRestartTargetIp(String activeTargetIp) {
+        return activeTargetIp != null ? activeTargetIp.trim() : "";
+    }
+
+    /**
+     * Determines whether Tailscale should restore {@code savedTargetIp} on the shared
+     * {@code 127.0.0.1} loopback slot after a listen-port restart.
+     */
+    static boolean shouldRestoreTargetAfterListenPortRestart(String savedTargetIp,
+                                                             NetworkRouter router) {
+        if (savedTargetIp == null || savedTargetIp.isEmpty()) {
+            return false;
+        }
+        if (router != null) {
+            String activeProvider = router.getActiveProviderId();
+            if (activeProvider != null && !activeProvider.isEmpty()
+                    && !TailscaleProvider.PROVIDER_ID.equals(activeProvider)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private void restartForListenPortBlocking() {
         if (!isEnabled()) {
             return;
@@ -1503,13 +1538,14 @@ public final class TailscaleManager {
         final String savedTargetIp;
         final int savedBasePort;
         final String savedTargetUuid;
+        final boolean shouldRestore;
         synchronized (clientLock) {
             if (!isEnabled()) {
                 return;
             }
-            savedTargetIp = !activeTargetIp.isEmpty() ? activeTargetIp : lastActiveTargetIp;
-            savedBasePort = activeTargetBasePort > 0 ? activeTargetBasePort : lastActiveTargetPort;
-            savedTargetUuid = activeTargetUuid != null ? activeTargetUuid : lastActiveTargetUuid;
+            savedTargetIp = resolveRestartTargetIp(activeTargetIp);
+            savedBasePort = activeTargetBasePort;
+            savedTargetUuid = activeTargetUuid;
             publishState(TailscaleState.recoveringFrom(state));
             if (client != null) {
                 try {
@@ -1521,19 +1557,37 @@ public final class TailscaleManager {
             started = false;
             ensureStartedLocked();
             waitForStartupSettledLocked();
-            if (client != null && state.isRunning() && savedTargetIp != null && !savedTargetIp.isEmpty()) {
-                int safePort = savedBasePort > 0 ? savedBasePort : TailscaleState.DEFAULT_BASE_PORT;
-                try {
-                    client.setTarget(savedTargetIp, safePort);
-                    activeTargetIp = savedTargetIp;
-                    activeTargetBasePort = safePort;
-                    activeTargetUuid = savedTargetUuid;
-                    publishState(TailscaleState.parse(client.getStateJSON()));
-                } catch (Exception e) {
-                    LimeLog.warning("Tailscale target restore after listen port restart failed: " + e.getMessage());
-                    clearTargetMetadata(false);
+            shouldRestore = client != null && state.isRunning() && !savedTargetIp.isEmpty();
+        }
+        if (!shouldRestore) {
+            return;
+        }
+        NetworkRouter router = getRouter();
+        if (!shouldRestoreTargetAfterListenPortRestart(savedTargetIp, router)) {
+            return;
+        }
+        int safePort = savedBasePort > 0 ? savedBasePort : TailscaleState.DEFAULT_BASE_PORT;
+        try {
+            if (router != null) {
+                // Route through NetworkRouter outside clientLock to prevent AB-BA lock inversion
+                // and enforce single-slot loopback ownership.
+                if (router.selectTarget(savedTargetUuid, TailscaleProvider.PROVIDER_ID, savedTargetIp, safePort)) {
+                    setActiveTargetUuid(savedTargetUuid, savedTargetIp);
+                }
+            } else {
+                synchronized (clientLock) {
+                    if (client != null && state.isRunning()) {
+                        client.setTarget(savedTargetIp, safePort);
+                        activeTargetIp = savedTargetIp;
+                        activeTargetBasePort = safePort;
+                        activeTargetUuid = savedTargetUuid;
+                        publishState(TailscaleState.parse(client.getStateJSON()));
+                    }
                 }
             }
+        } catch (Exception e) {
+            LimeLog.warning("Tailscale target restore after listen port restart failed: " + e.getMessage());
+            clearTargetMetadata(false);
         }
     }
 

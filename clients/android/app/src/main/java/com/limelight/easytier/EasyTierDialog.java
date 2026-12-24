@@ -345,7 +345,7 @@ public final class EasyTierDialog {
                 return;
             }
             portErrorText.setVisibility(View.GONE);
-            boolean enabled = manager.isEnabled();
+            boolean willRestart = manager.getCustomListenPort() != parsed && manager.isEnabled();
             manager.setCustomListenPort(parsed);
             if (parsed == 0) {
                 portInput.setText("");
@@ -356,11 +356,11 @@ public final class EasyTierDialog {
             }
             int msgRes;
             if (parsed == 0) {
-                msgRes = enabled
+                msgRes = willRestart
                         ? R.string.sl_mesh_listen_port_reset_restarting
                         : R.string.sl_mesh_listen_port_reset;
             } else {
-                msgRes = enabled
+                msgRes = willRestart
                         ? R.string.sl_mesh_listen_port_saved_restarting
                         : R.string.sl_mesh_listen_port_saved;
             }

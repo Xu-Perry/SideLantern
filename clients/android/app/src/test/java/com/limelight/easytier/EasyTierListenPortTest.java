@@ -29,6 +29,7 @@ public class EasyTierListenPortTest {
 
     private static final class InMemoryConfigStore implements EasyTierManager.ConfigStore {
         final Map<String, Object> map = new HashMap<>();
+        int putIntCalls = 0;
 
         @Override
         public boolean getBoolean(String key, boolean defaultValue) {
@@ -60,6 +61,7 @@ public class EasyTierListenPortTest {
 
         @Override
         public void putInt(String key, int value) {
+            putIntCalls++;
             map.put(key, value);
         }
     }
@@ -122,8 +124,14 @@ public class EasyTierListenPortTest {
 
         // Changing port while disabled persists and updates state without starting the engine.
         assertEquals(12345, mgr.setCustomListenPort(12345));
+        assertEquals(1, store.putIntCalls);
         assertEquals(12345, mgr.getCustomListenPort());
         assertEquals(12345, mgr.getState().customListenPort);
+        assertTrue(backend.events.isEmpty());
+
+        // Setting the same port is a no-op (no redundant storage write or restart).
+        assertEquals(12345, mgr.setCustomListenPort(12345));
+        assertEquals(1, store.putIntCalls);
         assertTrue(backend.events.isEmpty());
 
         // Invalid port is rejected and leaves previous value intact.
@@ -132,6 +140,7 @@ public class EasyTierListenPortTest {
             fail("Expected IllegalArgumentException for port < 1024");
         } catch (IllegalArgumentException expected) {
             assertEquals(12345, mgr.getCustomListenPort());
+            assertEquals(1, store.putIntCalls);
         }
 
         // Enable with a node: start config receives custom port 12345.
@@ -143,9 +152,19 @@ public class EasyTierListenPortTest {
         assertEquals(12345, mgr.getState().listenPort);
         assertFalse(mgr.getState().listenPortFallback);
 
-        // Changing port while enabled restarts cleanly with the new port.
+        // Same port while enabled does not write or restart.
+        backend.events.clear();
+        assertEquals(12345, mgr.setCustomListenPort(12345));
+        assertEquals(1, store.putIntCalls);
+        assertTrue(backend.events.isEmpty());
+
+        // Changing port while enabled emits RECONNECTING before stop/start and restarts with the new port.
+        List<String> observed = new ArrayList<>();
+        mgr.addListener(st -> observed.add(st.phase.wireValue() + ":" + st.customListenPort));
         backend.events.clear();
         assertEquals(0, mgr.setCustomListenPort(0));
+        assertEquals(2, store.putIntCalls);
+        assertEquals(Arrays.asList("reconnecting:0", "running:0"), observed);
         assertEquals(Arrays.asList("stop", "start"), backend.events);
         assertEquals(0, new JSONObject(backend.startConfigs.get(1)).getInt("listenPort"));
         assertEquals(0, mgr.getState().customListenPort);
