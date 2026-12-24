@@ -39,9 +39,9 @@ func ValidateListenPort(port int) (int, error) {
 	return port, nil
 }
 
-// ResolveListenPort probes UDP4 availability for the requested port (or DefaultListenPort when 0).
+// resolveListenPort probes UDP4 availability for the requested port (or DefaultListenPort when 0).
 // Returns (port, false) when available, or (0, true) to fall back to an OS ephemeral port.
-func ResolveListenPort(requested int) (int, bool) {
+func resolveListenPort(requested int) (int, bool) {
 	return resolveListenPortWithProbe(requested, probeUDPPortAvailable)
 }
 

@@ -2201,9 +2201,9 @@ func TestValidateAndResolveListenPortMobile(t *testing.T) {
 	}
 	defer ln.Close()
 	busyPort := ln.LocalAddr().(*net.UDPAddr).Port
-	port, fallback := ResolveListenPort(busyPort)
+	port, fallback := resolveListenPort(busyPort)
 	if port != 0 || !fallback {
-		t.Fatalf("ResolveListenPort(%d) = (%d, %v), want (0, true)", busyPort, port, fallback)
+		t.Fatalf("resolveListenPort(%d) = (%d, %v), want (0, true)", busyPort, port, fallback)
 	}
 }
 
