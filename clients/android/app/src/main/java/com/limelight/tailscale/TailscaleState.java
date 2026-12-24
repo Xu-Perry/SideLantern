@@ -1,5 +1,6 @@
 package com.limelight.tailscale;
 
+import com.limelight.network.MeshListenPort;
 import com.limelight.network.MeshRoute;
 
 import org.json.JSONArray;
@@ -36,6 +37,7 @@ public final class TailscaleState {
 
     public static final String LOOPBACK_HOST = "127.0.0.1";
     public static final int DEFAULT_BASE_PORT = 47989;
+    public static final int DEFAULT_LISTEN_PORT = MeshListenPort.TAILSCALE_DEFAULT_PORT;
 
     private static final String ANDROID_HOSTNAME_SUFFIX = "-sl-android";
     private static final String DEFAULT_HOSTNAME_BASE = "sidelantern";
@@ -385,6 +387,9 @@ public final class TailscaleState {
     public final String relay;
     public final String error;
     public final List<Peer> peers;
+    public final int customListenPort;
+    public final int listenPort;
+    public final boolean listenPortFallback;
 
     public TailscaleState(String phase,
                           String ip,
@@ -395,7 +400,8 @@ public final class TailscaleState {
                           int targetBasePort,
                           String error,
                           List<Peer> peers) {
-        this(phase, ip, dnsName, hostname, authUrl, targetIp, targetBasePort, "", "", error, peers);
+        this(phase, ip, dnsName, hostname, authUrl, targetIp, targetBasePort, "", "", error, peers,
+                0, 0, false);
     }
 
     public TailscaleState(String phase,
@@ -409,6 +415,24 @@ public final class TailscaleState {
                           String relay,
                           String error,
                           List<Peer> peers) {
+        this(phase, ip, dnsName, hostname, authUrl, targetIp, targetBasePort, connectionMode, relay, error, peers,
+                0, 0, false);
+    }
+
+    public TailscaleState(String phase,
+                          String ip,
+                          String dnsName,
+                          String hostname,
+                          String authUrl,
+                          String targetIp,
+                          int targetBasePort,
+                          String connectionMode,
+                          String relay,
+                          String error,
+                          List<Peer> peers,
+                          int customListenPort,
+                          int listenPort,
+                          boolean listenPortFallback) {
         this.phase = phase != null && !phase.isEmpty() ? phase : PHASE_STOPPED;
         this.ip = ip != null ? ip : "";
         this.dnsName = dnsName != null ? dnsName : "";
@@ -422,6 +446,19 @@ public final class TailscaleState {
         this.peers = peers != null
                 ? Collections.unmodifiableList(new ArrayList<>(peers))
                 : Collections.emptyList();
+        this.customListenPort = MeshListenPort.normalizeStored(customListenPort);
+        this.listenPort = MeshListenPort.sanitizeReportedPort(listenPort);
+        this.listenPortFallback = listenPortFallback;
+    }
+
+    public TailscaleState withCustomListenPort(int customListenPort) {
+        int normalized = MeshListenPort.normalizeStored(customListenPort);
+        if (this.customListenPort == normalized) {
+            return this;
+        }
+        return new TailscaleState(
+                phase, ip, dnsName, hostname, authUrl, targetIp, targetBasePort,
+                connectionMode, relay, error, peers, normalized, listenPort, listenPortFallback);
     }
 
     public static TailscaleState stopped() {
@@ -450,7 +487,10 @@ public final class TailscaleState {
                 previous.connectionMode,
                 previous.relay,
                 "",
-                previous.peers);
+                previous.peers,
+                previous.customListenPort,
+                previous.listenPort,
+                previous.listenPortFallback);
     }
 
     public boolean isRunning() {
@@ -485,6 +525,8 @@ public final class TailscaleState {
             String connectionMode = obj.optString("connectionMode", "");
             String relay = obj.optString("relay", "");
             String error = obj.optString("error", "");
+            int listenPort = MeshListenPort.sanitizeReportedPort(obj.optInt("listenPort", 0));
+            boolean listenPortFallback = obj.optBoolean("listenPortFallback", false);
 
             List<Peer> parsedPeers = new ArrayList<>();
             JSONArray peersArr = obj.optJSONArray("peers");
@@ -526,7 +568,7 @@ public final class TailscaleState {
 
             return new TailscaleState(
                     phase, ip, dnsName, hostname, authUrl, targetIp, targetBasePort,
-                    connectionMode, relay, error, parsedPeers);
+                    connectionMode, relay, error, parsedPeers, 0, listenPort, listenPortFallback);
         } catch (JSONException e) {
             return stopped();
         }

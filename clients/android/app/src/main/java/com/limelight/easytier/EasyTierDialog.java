@@ -25,6 +25,7 @@ import android.widget.Toast;
 
 import com.limelight.R;
 import com.limelight.computers.ComputerManagerService;
+import com.limelight.network.MeshListenPort;
 import com.limelight.network.MeshRoute;
 import com.limelight.network.NetworkRouter;
 import com.limelight.nvstream.http.ComputerDetails;
@@ -154,6 +155,25 @@ public final class EasyTierDialog {
         netLp.topMargin = dp(activity, 2);
         statusBox.addView(networkNameText, netLp);
 
+        final TextView portText = new TextView(activity);
+        portText.setTextColor(secondary);
+        portText.setTextSize(12);
+        portText.setVisibility(View.GONE);
+        LinearLayout.LayoutParams portTextLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        portTextLp.topMargin = dp(activity, 2);
+        statusBox.addView(portText, portTextLp);
+
+        final TextView portFallbackNotice = new TextView(activity);
+        portFallbackNotice.setText(R.string.sl_mesh_listen_port_fallback_notice);
+        portFallbackNotice.setTextColor(COLOR_RELAY_BG);
+        portFallbackNotice.setTextSize(12);
+        portFallbackNotice.setVisibility(View.GONE);
+        LinearLayout.LayoutParams portFallbackLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        portFallbackLp.topMargin = dp(activity, 4);
+        statusBox.addView(portFallbackNotice, portFallbackLp);
+
         final TextView errorText = new TextView(activity);
         errorText.setTextColor(COLOR_ERROR_RED);
         errorText.setTextSize(12);
@@ -248,6 +268,104 @@ public final class EasyTierDialog {
         TvFocusHelper.allowChildFocusOverflow(peersContainer);
         root.addView(peersContainer, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        // 6. Custom listen port card
+        LinearLayout portBox = new LinearLayout(activity);
+        portBox.setOrientation(LinearLayout.VERTICAL);
+        portBox.setBackground(SideLanternTheme.roundedRect(surface, dp(activity, 12)));
+        portBox.setPadding(dp(activity, 14), dp(activity, 10), dp(activity, 14), dp(activity, 10));
+        LinearLayout.LayoutParams portBoxLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        portBoxLp.topMargin = dp(activity, 12);
+        root.addView(portBox, portBoxLp);
+
+        TextView portHeading = new TextView(activity);
+        portHeading.setText(R.string.sl_mesh_listen_port_heading);
+        portHeading.setTextColor(primary);
+        portHeading.setTextSize(13);
+        portHeading.setTypeface(null, Typeface.BOLD);
+        portBox.addView(portHeading);
+
+        LinearLayout portInputRow = new LinearLayout(activity);
+        portInputRow.setOrientation(LinearLayout.HORIZONTAL);
+        portInputRow.setGravity(Gravity.CENTER_VERTICAL);
+        TvFocusHelper.allowChildFocusOverflow(portInputRow);
+        LinearLayout.LayoutParams portInputRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        portInputRowLp.topMargin = dp(activity, 6);
+        portBox.addView(portInputRow, portInputRowLp);
+
+        final EditText portInput = new EditText(activity);
+        portInput.setInputType(InputType.TYPE_CLASS_NUMBER);
+        portInput.setSingleLine(true);
+        portInput.setHint(R.string.sl_et_listen_port_placeholder);
+        portInput.setTextColor(primary);
+        portInput.setHintTextColor(secondary);
+        portInput.setTextSize(13);
+        int savedCustomPort = manager.getCustomListenPort();
+        if (savedCustomPort > 0) {
+            portInput.setText(String.valueOf(savedCustomPort));
+            portInput.setSelection(portInput.getText().length());
+        }
+        TvFocusHelper.applyFocusRing(portInput, 8f);
+        TvFocusHelper.setFocusKey(portInput, "et:listen_port");
+        portInputRow.addView(portInput, new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        final Button applyPortBtn = makeActionButton(activity, R.string.sl_mesh_listen_port_save, blue);
+        TvFocusHelper.setFocusKey(applyPortBtn, "et:listen_port_apply");
+        portInputRow.addView(applyPortBtn);
+
+        TextView portHint = new TextView(activity);
+        portHint.setText(R.string.sl_et_listen_port_hint);
+        portHint.setTextColor(secondary);
+        portHint.setTextSize(11);
+        LinearLayout.LayoutParams portHintLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        portHintLp.topMargin = dp(activity, 4);
+        portBox.addView(portHint, portHintLp);
+
+        final TextView portErrorText = new TextView(activity);
+        portErrorText.setText(R.string.sl_mesh_listen_port_invalid);
+        portErrorText.setTextColor(COLOR_ERROR_RED);
+        portErrorText.setTextSize(12);
+        portErrorText.setVisibility(View.GONE);
+        LinearLayout.LayoutParams portErrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        portErrLp.topMargin = dp(activity, 4);
+        portBox.addView(portErrorText, portErrLp);
+
+        applyPortBtn.setOnClickListener(v -> {
+            String raw = portInput.getText() != null ? portInput.getText().toString() : "";
+            final int parsed;
+            try {
+                parsed = MeshListenPort.parseInput(raw);
+            } catch (IllegalArgumentException e) {
+                portErrorText.setVisibility(View.VISIBLE);
+                return;
+            }
+            portErrorText.setVisibility(View.GONE);
+            boolean willRestart = manager.getCustomListenPort() != parsed && manager.isEnabled();
+            manager.setCustomListenPort(parsed);
+            if (parsed == 0) {
+                portInput.setText("");
+            } else {
+                String normalized = String.valueOf(parsed);
+                portInput.setText(normalized);
+                portInput.setSelection(normalized.length());
+            }
+            int msgRes;
+            if (parsed == 0) {
+                msgRes = willRestart
+                        ? R.string.sl_mesh_listen_port_reset_restarting
+                        : R.string.sl_mesh_listen_port_reset;
+            } else {
+                msgRes = willRestart
+                        ? R.string.sl_mesh_listen_port_saved_restarting
+                        : R.string.sl_mesh_listen_port_saved;
+            }
+            Toast.makeText(activity, msgRes, Toast.LENGTH_SHORT).show();
+        });
 
         final AlertDialog dialog = new AlertDialog.Builder(activity)
                 .setTitle(R.string.sl_et_dialog_title)
@@ -373,9 +491,27 @@ public final class EasyTierDialog {
                 ipAndPeersText.setText(info.toString());
                 ipAndPeersText.setVisibility(View.VISIBLE);
                 applyModeBadge(activity, statusModeBadge, state.connectionMode, state.directIpFamily, 0);
+                if (state.listenPortFallback) {
+                    if (state.listenPort > 0) {
+                        portText.setText(activity.getString(R.string.sl_et_listen_port_fallback_label, state.listenPort));
+                    } else {
+                        portText.setText(R.string.sl_et_listen_port_fallback_unknown);
+                    }
+                    portText.setVisibility(View.VISIBLE);
+                    portFallbackNotice.setVisibility(View.VISIBLE);
+                } else if (state.listenPort > 0) {
+                    portText.setText(activity.getString(R.string.sl_et_listen_port_label, state.listenPort));
+                    portText.setVisibility(View.VISIBLE);
+                    portFallbackNotice.setVisibility(View.GONE);
+                } else {
+                    portText.setVisibility(View.GONE);
+                    portFallbackNotice.setVisibility(View.GONE);
+                }
             } else {
                 ipAndPeersText.setVisibility(View.GONE);
                 statusModeBadge.setVisibility(View.GONE);
+                portText.setVisibility(View.GONE);
+                portFallbackNotice.setVisibility(View.GONE);
             }
 
             if (!state.error.isEmpty()) {

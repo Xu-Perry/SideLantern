@@ -171,4 +171,50 @@ public class EasyTierStateTest {
         assertEquals("pixel-9-pro-sl-android", EasyTierState.formatClientHostname("Pixel 9 Pro"));
         assertEquals("sidelantern-sl-android", EasyTierState.formatClientHostname("   "));
     }
+
+    @Test
+    public void parsesListenPortAndFallbackWithBackwardCompatibility() {
+        assertEquals(11013, EasyTierState.DEFAULT_LISTEN_PORT);
+
+        EasyTierState legacy = EasyTierState.fromJson(
+                "{\"phase\":\"running\",\"signalingConnected\":true,\"ip\":\"10.126.126.4\",\"peers\":[]}");
+        assertEquals(0, legacy.customListenPort);
+        assertEquals(0, legacy.listenPort);
+        assertFalse(legacy.listenPortFallback);
+
+        EasyTierState active = EasyTierState.fromJson(
+                "{\"phase\":\"running\",\"signalingConnected\":true,\"ip\":\"10.126.126.4\","
+                        + "\"listenPort\":11013,\"listenPortFallback\":false,\"peers\":[]}");
+        assertEquals(11013, active.listenPort);
+        assertFalse(active.listenPortFallback);
+
+        EasyTierState fallback = EasyTierState.fromJson(
+                "{\"phase\":\"running\",\"signalingConnected\":true,\"ip\":\"10.126.126.4\","
+                        + "\"listenPort\":54321,\"listenPortFallback\":true,\"peers\":[]}")
+                .withCustomListenPort(11500);
+        assertEquals(11500, fallback.customListenPort);
+        assertEquals(54321, fallback.listenPort);
+        assertTrue(fallback.listenPortFallback);
+
+        EasyTierState invalid = EasyTierState.fromJson(
+                "{\"phase\":\"running\",\"signalingConnected\":true,\"ip\":\"10.126.126.4\","
+                        + "\"listenPort\":99999,\"listenPortFallback\":true,\"peers\":[]}")
+                .withCustomListenPort(500);
+        assertEquals(0, invalid.customListenPort);
+        assertEquals(0, invalid.listenPort);
+        assertTrue(invalid.listenPortFallback);
+
+        EasyTierState reconnecting = EasyTierState.reconnectingFrom(fallback);
+        assertEquals(EasyTierState.Phase.RECONNECTING, reconnecting.phase);
+        assertFalse(reconnecting.signalingConnected);
+        assertFalse(reconnecting.isConnected());
+        assertEquals(11500, reconnecting.customListenPort);
+        assertEquals(54321, reconnecting.listenPort);
+        assertTrue(reconnecting.listenPortFallback);
+        assertEquals("", reconnecting.error);
+
+        EasyTierState reconnectingNull = EasyTierState.reconnectingFrom(null);
+        assertEquals(EasyTierState.Phase.RECONNECTING, reconnectingNull.phase);
+        assertEquals(0, reconnectingNull.customListenPort);
+    }
 }
