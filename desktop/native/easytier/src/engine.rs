@@ -56,6 +56,7 @@ pub type EventSink = Arc<dyn Fn(Event) + Send + Sync>;
 #[derive(Clone)]
 pub struct EasyTierHelper {
     sink: EventSink,
+    lifecycle_lock: Arc<Mutex<()>>,
     inner: Arc<Mutex<HelperState>>,
     inbound: Arc<InboundProxy>,
     outbound: Arc<OutboundProxy>,
@@ -68,6 +69,7 @@ struct HelperState {
     instance: Option<Arc<NativeCoreInstance>>,
     cancel: Option<CancellationToken>,
     tasks: JoinSet<()>,
+    lifecycle_gen: u64,
     base_port: u16,
     listen_port: u16,
     listen_port_fallback: bool,
@@ -107,10 +109,12 @@ impl EasyTierHelper {
     pub fn with_unreachable_threshold(sink: EventSink, unreachable_threshold: Duration) -> Self {
         Self {
             sink,
+            lifecycle_lock: Arc::new(Mutex::new(())),
             inner: Arc::new(Mutex::new(HelperState {
                 instance: None,
                 cancel: None,
                 tasks: JoinSet::new(),
+                lifecycle_gen: 0,
                 base_port: DEFAULT_BASE_PORT,
                 listen_port: 0,
                 listen_port_fallback: false,
@@ -218,6 +222,7 @@ impl EasyTierHelper {
     }
 
     pub async fn start(&self, cmd: Command) {
+        let _lifecycle = self.lifecycle_lock.lock().await;
         self.start_inner(cmd, false).await;
     }
 
@@ -392,7 +397,7 @@ impl EasyTierHelper {
                                     ev_helper.refresh_state_and_peers(false, false).await;
                                 }
                                 Ok(GlobalCtxEvent::ListenerAddFailed(url, err_msg)) => {
-                                    let fallback_cmd = {
+                                    let fallback_ctx = {
                                         let mut g = ev_helper.inner.lock().await;
                                         let matches_active = g.instance.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &ev_inst));
                                         let matches_fixed = !g.listen_port_explicit
@@ -404,28 +409,27 @@ impl EasyTierHelper {
                                             && is_listener_bind_error(&err_msg);
                                         if matches_active && matches_fixed {
                                             g.listen_port_toctou_retried = true;
-                                            g.last_start_cmd.clone()
+                                            g.last_start_cmd
+                                                .clone()
+                                                .map(|cmd| (g.lifecycle_gen, cmd))
                                         } else {
                                             None
                                         }
                                     };
-                                    if let Some(restart_cmd) = fallback_cmd {
+                                    if let Some((captured_gen, restart_cmd)) = fallback_ctx {
                                         eprintln!(
                                             "[easytier] fixed listener {url} bind failed ({err_msg}); falling back to ephemeral port 0"
                                         );
                                         let helper_spawn = ev_helper.clone_handle();
                                         let inst_check = ev_inst.clone();
                                         tokio::spawn(async move {
-                                            let still_current = helper_spawn
-                                                .inner
-                                                .lock()
-                                                .await
-                                                .instance
-                                                .as_ref()
-                                                .is_some_and(|cur| Arc::ptr_eq(cur, &inst_check));
-                                            if still_current {
-                                                helper_spawn.start_inner(restart_cmd, true).await;
-                                            }
+                                            helper_spawn
+                                                .fallback_restart_if_current(
+                                                    captured_gen,
+                                                    &inst_check,
+                                                    restart_cmd,
+                                                )
+                                                .await;
                                         });
                                         break;
                                     }
@@ -540,13 +544,40 @@ impl EasyTierHelper {
         }
     }
 
+    async fn fallback_restart_if_current(
+        &self,
+        captured_gen: u64,
+        expected_instance: &Arc<NativeCoreInstance>,
+        restart_cmd: Command,
+    ) -> bool {
+        let _lifecycle = self.lifecycle_lock.lock().await;
+        let still_current = {
+            let guard = self.inner.lock().await;
+            should_run_fallback_restart(
+                guard.lifecycle_gen,
+                captured_gen,
+                guard
+                    .instance
+                    .as_ref()
+                    .is_some_and(|cur| Arc::ptr_eq(cur, expected_instance)),
+            )
+        };
+        if !still_current {
+            return false;
+        }
+        self.start_inner(restart_cmd, true).await;
+        true
+    }
+
     pub async fn stop(&self) {
+        let _lifecycle = self.lifecycle_lock.lock().await;
         self.stop_internal(true).await;
     }
 
     async fn stop_internal(&self, emit_stopped: bool) {
         let (instance, cancel, mut tasks, burst_cancel, hosting_enabled, hostname, base_port) = {
             let mut guard = self.inner.lock().await;
+            guard.lifecycle_gen = guard.lifecycle_gen.wrapping_add(1);
             let tasks = std::mem::replace(&mut guard.tasks, JoinSet::new());
             guard.requires_signaling = false;
             guard.was_connected = false;
@@ -1416,6 +1447,7 @@ impl EasyTierHelper {
     fn clone_handle(&self) -> Self {
         Self {
             sink: self.sink.clone(),
+            lifecycle_lock: self.lifecycle_lock.clone(),
             inner: self.inner.clone(),
             inbound: self.inbound.clone(),
             outbound: self.outbound.clone(),
@@ -1424,6 +1456,10 @@ impl EasyTierHelper {
             wait_direct_sem: self.wait_direct_sem.clone(),
         }
     }
+}
+
+fn should_run_fallback_restart(current_gen: u64, captured_gen: u64, matches_instance: bool) -> bool {
+    current_gen == captured_gen && matches_instance
 }
 
 fn merge_peer_discovery(
@@ -2622,5 +2658,65 @@ mod tests {
             .map(|u| u.to_string())
             .collect();
         assert_eq!(listeners, vec!["udp://0.0.0.0:11012", "tcp://0.0.0.0:11012"]);
+    }
+
+    #[tokio::test]
+    async fn fallback_restart_aborts_when_stopped_or_superseded_by_generation() {
+        assert!(should_run_fallback_restart(3, 3, true));
+        assert!(!should_run_fallback_restart(4, 3, true));
+        assert!(!should_run_fallback_restart(3, 3, false));
+        assert!(!should_run_fallback_restart(4, 3, false));
+
+        // Verify fallback_restart_if_current serializes on lifecycle_lock and never resurrects
+        // an instance after stop() increments lifecycle_gen and clears instance.
+        let sink: EventSink = Arc::new(|_| {});
+        let helper = EasyTierHelper::new(sink);
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = build_easytier_config_with_port(
+            "sl-test-fallback",
+            "sl-secret",
+            "host-sl-server",
+            Some(&[]),
+            Some(&["tcp://127.0.0.1:0".to_string()]),
+            Some("10.126.126.9/24"),
+            dir.path().to_str().unwrap(),
+            0,
+        )
+        .unwrap();
+        let dummy_inst = create_native_instance(cfg).unwrap();
+        let captured_gen = {
+            let mut guard = helper.inner.lock().await;
+            guard.lifecycle_gen = 7;
+            guard.instance = Some(dummy_inst.clone());
+            guard.lifecycle_gen
+        };
+
+        // Hold lifecycle_lock like an in-flight stop(), queue fallback, then stop().
+        let stop_guard = helper.lifecycle_lock.lock().await;
+        let helper_fb = helper.clone_handle();
+        let inst_fb = dummy_inst.clone();
+        let fb_task = tokio::spawn(async move {
+            helper_fb
+                .fallback_restart_if_current(
+                    captured_gen,
+                    &inst_fb,
+                    Command {
+                        kind: "start".to_string(),
+                        network_name: "sl-test-fallback".to_string(),
+                        network_secret: "sl-secret".to_string(),
+                        peers: Some(vec!["tcp://127.0.0.1:11010".to_string()]),
+                        ..Default::default()
+                    },
+                )
+                .await
+        });
+
+        tokio::task::yield_now().await;
+        helper.stop_internal(false).await;
+        drop(stop_guard);
+
+        let restarted = fb_task.await.unwrap();
+        assert!(!restarted, "fallback must not resurrect a stopped instance");
+        assert!(helper.instance().await.is_none());
     }
 }

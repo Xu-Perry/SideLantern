@@ -805,3 +805,25 @@ test('createTailscaleController validates, persists, sends custom wgPort, and tr
   spawned[1].emit('exit', 0, null);
   await stopPromise;
 });
+
+test('createTailscaleController does not mutate customListenPort when saveConfig fails', async (t) => {
+  const stateDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sl-tsnet-save-fail-')));
+  t.after(() => fs.rm(stateDir, { recursive: true, force: true }));
+  const controller = createTailscaleController({
+    binaryPath: '/fake/side-lantern-tsnet',
+    stateDirectory: stateDir,
+    port: 47989,
+    spawn: () => new FakeHelperProcess()
+  });
+  await controller.load();
+  await controller.setListenPort(45000);
+  assert.equal(controller.getState().customListenPort, 45000);
+
+  // Force fs.rename(config.json.tmp, config.json) to fail by placing a directory at config.json.
+  const cfgPath = path.join(stateDir, 'config.json');
+  await fs.rm(cfgPath, { force: true });
+  await fs.mkdir(cfgPath);
+
+  await assert.rejects(() => controller.setListenPort(46000));
+  assert.equal(controller.getState().customListenPort, 45000);
+});

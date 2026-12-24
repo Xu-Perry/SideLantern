@@ -188,6 +188,9 @@ function updateLanguage() {
   if (clientSettingsFeedback.key) {
     setStatusMessage('client-settings-feedback', t(clientSettingsFeedback.key));
   }
+  if (easytierFeedback.key) {
+    setEasyTierFeedback('', { key: easytierFeedback.key, isError: easytierFeedback.isError });
+  }
   if (tailscalePortFeedback.key) {
     setTailscalePortFeedback('', { key: tailscalePortFeedback.key, isError: tailscalePortFeedback.isError });
   }
@@ -2246,6 +2249,9 @@ byId('easytier-listen-port-form')?.addEventListener('submit', async (event) => {
     setEasyTierFeedback('', { key: 'meshListenPortInvalid', isError: true });
     return;
   }
+  const willRestart = state.easytier?.enabled === true
+    && Array.isArray(state.easytier?.customPeers)
+    && state.easytier.customPeers.length > 0;
   const ok = await run(
     () => api.setEasyTierListenPort(parsed.port),
     (msg) => setEasyTierFeedback(msg, { isError: true })
@@ -2253,10 +2259,8 @@ byId('easytier-listen-port-form')?.addEventListener('submit', async (event) => {
   if (ok) {
     easytierListenPortDirty = false;
     const key = parsed.port === 0
-      ? 'meshListenPortReset'
-      : state.easytier?.enabled === true
-        ? 'meshListenPortSavedRestarting'
-        : 'meshListenPortSaved';
+      ? (willRestart ? 'meshListenPortResetRestarting' : 'meshListenPortReset')
+      : (willRestart ? 'meshListenPortSavedRestarting' : 'meshListenPortSaved');
     setEasyTierFeedback('', { key, isError: false });
   }
 });
@@ -2271,6 +2275,7 @@ byId('tailscale-listen-port-form')?.addEventListener('submit', async (event) => 
     setTailscalePortFeedback('', { key: 'meshListenPortInvalid', isError: true });
     return;
   }
+  const willRestart = state.remoteAccess?.enabled === true;
   const ok = await run(
     () => api.setRemoteAccessListenPort(parsed.port),
     (msg) => setTailscalePortFeedback(msg, { isError: true })
@@ -2278,10 +2283,8 @@ byId('tailscale-listen-port-form')?.addEventListener('submit', async (event) => 
   if (ok) {
     tailscaleListenPortDirty = false;
     const key = parsed.port === 0
-      ? 'meshListenPortReset'
-      : state.remoteAccess?.enabled === true
-        ? 'meshListenPortSavedRestarting'
-        : 'meshListenPortSaved';
+      ? (willRestart ? 'meshListenPortResetRestarting' : 'meshListenPortReset')
+      : (willRestart ? 'meshListenPortSavedRestarting' : 'meshListenPortSaved');
     setTailscalePortFeedback('', { key, isError: false });
   }
 });

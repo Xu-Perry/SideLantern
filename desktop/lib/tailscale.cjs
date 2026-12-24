@@ -586,8 +586,8 @@ function createTailscaleController({
     setListenPort: (rawPort) => schedule(async () => {
       const nextPort = validateListenPort(rawPort);
       const changed = nextPort !== configuredListenPort;
+      await saveConfig(state.enabled, nextPort);
       configuredListenPort = nextPort;
-      await saveConfig(state.enabled, configuredListenPort);
       update({ customListenPort: configuredListenPort, error: null });
       if (changed && state.enabled && available) {
         await stopHelper();

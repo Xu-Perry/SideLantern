@@ -193,7 +193,7 @@
                 <details class="easytier-details" id="tailscale-details">
                   <summary data-i18n="tailscalePortConfigSummary">监听端口设置</summary>
                   <div class="easytier-section">
-                    <form class="easytier-block" id="tailscale-listen-port-form">
+                    <form class="easytier-block" id="tailscale-listen-port-form" novalidate>
                       <label class="easytier-label" for="tailscale-listen-port-input" data-i18n="meshListenPortHeading">自定义监听端口</label>
                       <div class="easytier-input-row">
                         <input id="tailscale-listen-port-input" type="number" min="1024" max="65535" step="1" inputmode="numeric" autocomplete="off" placeholder="41642" data-i18n-placeholder="tailscaleListenPortPlaceholder">
@@ -249,7 +249,7 @@
                         <button type="submit" class="button small" id="easytier-import-invite" data-i18n="easytierImportInvite">粘贴加入</button>
                       </div>
                     </form>
-                    <form class="easytier-block" id="easytier-listen-port-form">
+                    <form class="easytier-block" id="easytier-listen-port-form" novalidate>
                       <label class="easytier-label" for="easytier-listen-port-input" data-i18n="meshListenPortHeading">自定义监听端口</label>
                       <div class="easytier-input-row">
                         <input id="easytier-listen-port-input" type="number" min="1024" max="65535" step="1" inputmode="numeric" autocomplete="off" placeholder="11012" data-i18n-placeholder="easytierListenPortPlaceholder">

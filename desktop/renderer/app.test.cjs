@@ -2419,3 +2419,129 @@ test('mesh cards show fallback notices and easytier active listen port in EN and
   assert.equal(renderer.element('easytier-summary-fallback').hidden, false);
   assert.equal(renderer.element('easytier-host-fallback').hidden, false);
 });
+
+test('listen port forms use novalidate, distinguish reset/save/restart feedback, and re-translate on language switch', async () => {
+  const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
+  assert.match(html, /<form[^>]*id="tailscale-listen-port-form"[^>]*\bnovalidate\b/);
+  assert.match(html, /<form[^>]*id="easytier-listen-port-form"[^>]*\bnovalidate\b/);
+
+  const calls = [];
+  const makeState = (language, { tsEnabled = false, etEnabled = false, etPeers = [] } = {}) => getState({
+    platform: 'darwin',
+    preferences: { theme: 'system', launchAtLogin: false, language },
+    remoteAccess: {
+      available: true,
+      enabled: tsEnabled,
+      phase: tsEnabled ? 'running' : 'stopped',
+      ip: tsEnabled ? '100.64.0.10' : '',
+      displayAddress: tsEnabled ? '100.64.0.10' : '',
+      wgPort: 0,
+      wgPortFallback: false,
+      customListenPort: 0,
+      error: null
+    },
+    easytier: {
+      available: true,
+      enabled: etEnabled,
+      phase: etEnabled ? 'running' : 'stopped',
+      signalingConnected: etEnabled,
+      ip: etEnabled ? '10.126.126.2' : '',
+      cidr: '10.126.126.0/24',
+      displayAddress: etEnabled ? '10.126.126.2' : '',
+      listenPort: 0,
+      listenPortFallback: false,
+      customListenPort: 0,
+      peers: [],
+      customPeers: etPeers,
+      error: null
+    }
+  });
+
+  let currentMockState = makeState('en');
+  const renderer = mount(currentMockState, undefined, undefined, {
+    setRemoteAccessListenPort: async (port) => {
+      calls.push({ kind: 'ts', port });
+      return currentMockState;
+    },
+    setEasyTierListenPort: async (port) => {
+      calls.push({ kind: 'et', port });
+      return currentMockState;
+    }
+  });
+  await nextTurn();
+
+  const submit = { preventDefault() {} };
+
+  // Invalid port shows localized inline error without calling IPC.
+  renderer.element('tailscale-listen-port-input').value = '80';
+  await renderer.element('tailscale-listen-port-form').handlers.get('submit')(submit);
+  await nextTurn();
+  assert.equal(calls.length, 0);
+  assert.equal(renderer.element('tailscale-port-feedback').hidden, false);
+  assert.equal(
+    renderer.element('tailscale-port-feedback').textContent,
+    'Enter an integer port between 1024 and 65535, or leave blank for default.'
+  );
+
+  // Explicit 0 resets to default (stopped -> applies on next start).
+  renderer.element('tailscale-listen-port-input').value = '0';
+  await renderer.element('tailscale-listen-port-form').handlers.get('submit')(submit);
+  await nextTurn();
+  assert.deepEqual(calls.at(-1), { kind: 'ts', port: 0 });
+  assert.equal(
+    renderer.element('tailscale-port-feedback').textContent,
+    'Reset to default listen port (applies on next start).'
+  );
+
+  // EasyTier custom port while stopped shows next-start wording.
+  renderer.element('easytier-listen-port-input').value = '15000';
+  await renderer.element('easytier-listen-port-form').handlers.get('submit')(submit);
+  await nextTurn();
+  assert.deepEqual(calls.at(-1), { kind: 'et', port: 15000 });
+  assert.equal(
+    renderer.element('easytier-feedback').textContent,
+    'Listen port saved (applies on next start).'
+  );
+
+  // Switching en -> zh-CN re-translates BOTH #tailscale-port-feedback AND #easytier-feedback.
+  currentMockState = makeState('zh-CN');
+  renderer.publish(currentMockState);
+  assert.equal(
+    renderer.element('tailscale-port-feedback').textContent,
+    '已恢复默认监听端口（下次启动生效）。'
+  );
+  assert.equal(
+    renderer.element('easytier-feedback').textContent,
+    '监听端口已保存（下次启动生效）。'
+  );
+
+  // Enabled with peers shows reconnecting wording on reset.
+  currentMockState = makeState('en', { tsEnabled: true, etEnabled: true, etPeers: ['tcp://node.example.com:11010'] });
+  renderer.publish(currentMockState);
+  renderer.element('easytier-listen-port-input').value = '0';
+  await renderer.element('easytier-listen-port-form').handlers.get('submit')(submit);
+  await nextTurn();
+  assert.equal(
+    renderer.element('easytier-feedback').textContent,
+    'Reset to default listen port and reconnecting.'
+  );
+  renderer.element('tailscale-listen-port-input').value = '45000';
+  await renderer.element('tailscale-listen-port-form').handlers.get('submit')(submit);
+  await nextTurn();
+  assert.equal(
+    renderer.element('tailscale-port-feedback').textContent,
+    'Listen port saved and reconnecting.'
+  );
+
+  // Switching en -> zh-CN re-translates both reconnecting notices.
+  currentMockState = makeState('zh-CN', { tsEnabled: true, etEnabled: true, etPeers: ['tcp://node.example.com:11010'] });
+  renderer.publish(currentMockState);
+  assert.equal(
+    renderer.element('easytier-feedback').textContent,
+    '已恢复默认监听端口并重新连接。'
+  );
+  assert.equal(
+    renderer.element('tailscale-port-feedback').textContent,
+    '监听端口已保存并重新连接。'
+  );
+});

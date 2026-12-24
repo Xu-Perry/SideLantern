@@ -600,7 +600,7 @@ function createEasyTierController({
     });
   }
 
-  async function saveConfig() {
+  async function saveConfig({ listenPort = config.listenPort } = {}) {
     await fs.mkdir(stateDirectory, { recursive: true });
     const temporaryFile = `${configFile}.${crypto.randomBytes(4).toString('hex')}.tmp`;
     const payload = {
@@ -609,7 +609,7 @@ function createEasyTierController({
       networkSecret: config.networkSecret,
       customPeers: [...config.customPeers]
     };
-    if (config.listenPort > 0) payload.listenPort = config.listenPort;
+    if (listenPort > 0) payload.listenPort = listenPort;
     await fs.writeFile(temporaryFile, JSON.stringify(payload, null, 2), { mode: 0o600 });
     await fs.rename(temporaryFile, configFile);
   }
@@ -1153,8 +1153,8 @@ function createEasyTierController({
     setListenPort: (rawPort) => schedule(async () => {
       const nextPort = validateListenPort(rawPort);
       const changed = nextPort !== config.listenPort;
+      await saveConfig({ listenPort: nextPort });
       config.listenPort = nextPort;
-      await saveConfig();
       syncConfigToState();
       update({ error: null });
       if (changed && config.enabled && available && config.customPeers.length > 0) {

@@ -70,16 +70,48 @@ where
     }
 }
 
-/// Reports whether an error message looks like a local listener bind failure (e.g. TOCTOU race).
+/// Reports whether an error message looks like a local listener address/port bind failure
+/// (e.g. TOCTOU race). Intentionally excludes bare `"permission denied"`, `"eacces"`, or
+/// `"bind"` so unrelated failures such as state directory permission errors never trigger
+/// an inappropriate fallback to ephemeral port `0`.
 pub fn is_listener_bind_error(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
-    lower.contains("addrinuse")
+    if lower.contains("addrinuse")
         || lower.contains("address already in use")
         || lower.contains("only one usage of each socket address")
-        || lower.contains("permission denied")
-        || lower.contains("eacces")
         || lower.contains("failed to listen")
-        || lower.contains("bind")
+        || lower.contains("error listening")
+    {
+        return true;
+    }
+
+    let is_fs_context = lower.contains("statedir")
+        || lower.contains("state dir")
+        || lower.contains("instance_id")
+        || lower.contains("create dir")
+        || lower.contains("mkdir")
+        || lower.contains("read file")
+        || lower.contains("write file");
+    if is_fs_context {
+        return false;
+    }
+
+    let is_listener_context = lower.contains("listen")
+        || lower.contains("udp://")
+        || lower.contains("tcp://")
+        || lower.contains("socket")
+        || lower.contains("0.0.0.0:")
+        || lower.contains("[::]:");
+    if !is_listener_context {
+        return false;
+    }
+
+    lower.contains("permission denied")
+        || lower.contains("eacces")
+        || lower.contains("failed to bind")
+        || lower.contains("error binding")
+        || lower.contains("cannot assign requested address")
+        || lower.contains("addrnotavail")
 }
 
 const ALLOWED_PEER_SCHEMES: &[&str] = &["tcp", "udp"];
@@ -524,5 +556,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!(cfg_custom.listen_port, 12345);
+    }
+
+    #[test]
+    fn is_listener_bind_error_matches_only_real_listener_conflicts() {
+        for real_err in [
+            "Address already in use (os error 98)",
+            "AddrInUse: udp://0.0.0.0:11013",
+            "Only one usage of each socket address (protocol/network address/port) is normally permitted.",
+            "failed to listen on tcp://0.0.0.0:11013",
+            "error listening on udp://0.0.0.0:11013",
+            "failed to bind udp://0.0.0.0:11013: Permission denied",
+            "listen tcp://0.0.0.0:11013: EACCES",
+            "failed to bind socket 0.0.0.0:11013: cannot assign requested address",
+        ] {
+            assert!(
+                is_listener_bind_error(real_err),
+                "expected listener bind error match for {real_err:?}"
+            );
+        }
+
+        for non_bind_err in [
+            "create stateDir /var/lib/easytier: Permission denied (os error 13)",
+            "write /tmp/easytier/instance_id: EACCES",
+            "permission denied",
+            "EACCES",
+            "bind_device failed: interface en0 not found",
+            "failed to bind config template",
+            "listen failed: state dir permission denied",
+            "dns resolution failed",
+        ] {
+            assert!(
+                !is_listener_bind_error(non_bind_err),
+                "did not expect listener bind error match for {non_bind_err:?}"
+            );
+        }
     }
 }
