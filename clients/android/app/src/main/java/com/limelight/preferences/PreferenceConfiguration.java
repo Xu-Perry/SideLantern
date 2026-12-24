@@ -806,4 +806,14 @@ public class PreferenceConfiguration {
         int percent = TrackpadPreferences.pointerSpeedMultiplierToPercent(pointerSpeed);
         prefs.edit().putInt(TRACKPAD_POINTER_SPEED_PERCENT_PREF_STRING, percent).apply();
     }
+
+    public static void saveClipboardSync(Context context, boolean enabled) {
+        if (context == null) {
+            return;
+        }
+        PreferenceManager.getDefaultSharedPreferences(context)
+                .edit()
+                .putBoolean(CLIPBOARD_SYNC_PREF_STRING, enabled)
+                .apply();
+    }
 }

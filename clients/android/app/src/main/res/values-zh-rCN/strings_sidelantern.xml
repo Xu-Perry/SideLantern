@@ -444,4 +444,73 @@
     <string name="sl_mic_badge_driver_unavailable">主机麦克风未就绪</string>
     <string name="sl_mic_badge_permission">需要麦克风权限</string>
     <string name="sl_mic_badge_error">麦克风不可用</string>
+    <string name="sl_mic_badge_standby">待机中</string>
+    <string name="sl_mic_status_off">麦克风转发已关闭</string>
+    <string name="sl_mic_status_unavailable">当前主机不支持麦克风转发</string>
+    <string name="sl_mic_action_enable_manual">开启麦克风</string>
+    <string name="sl_mic_toast_standby">麦克风待机中</string>
+
+    <!-- Mobile Stream Radial Control Hub & Domain Micro-Cards -->
+    <string name="sl_radial_hub_accessibility">串流控制中心</string>
+    <string name="sl_radial_close_accessibility">关闭控制轮盘</string>
+    <string name="sl_radial_slot_keyboard">键盘</string>
+    <string name="sl_radial_slot_gamepad">手柄</string>
+    <string name="sl_radial_slot_display">画面</string>
+    <string name="sl_radial_slot_disconnect">断开</string>
+    <string name="sl_radial_slot_controls">操控</string>
+    <string name="sl_radial_slot_mic">麦克风</string>
+
+    <string name="sl_radial_outer_gamepad_toggle">显/隐</string>
+    <string name="sl_radial_outer_gamepad_presets">预设</string>
+    <string name="sl_radial_outer_gamepad_layout">布局</string>
+    <string name="sl_radial_outer_display_quality">画质</string>
+    <string name="sl_radial_outer_display_stats">性能</string>
+    <string name="sl_radial_outer_display_rotate">旋屏</string>
+    <string name="sl_radial_outer_display_autorotate">自动</string>
+    <string name="sl_radial_outer_controls_shortcuts">快捷键</string>
+    <string name="sl_radial_outer_controls_touch">触控</string>
+    <string name="sl_radial_outer_controls_desktop">桌面</string>
+    <string name="sl_radial_outer_controls_clipboard">剪贴板</string>
+    <string name="sl_radial_outer_mic_mute">静音</string>
+    <string name="sl_radial_outer_mic_unmute">开麦</string>
+    <string name="sl_radial_outer_mic_settings">麦设置</string>
+
+    <string name="sl_radial_disconnect_title">断开当前串流？</string>
+    <string name="sl_radial_disconnect_message">主机上的应用将继续保持运行。</string>
+    <string name="sl_radial_disconnect_confirm">断开</string>
+
+    <string name="sl_radial_toast_gamepad_on">虚拟手柄：已显示</string>
+    <string name="sl_radial_toast_gamepad_off">虚拟手柄：已隐藏</string>
+    <string name="sl_radial_toast_stats_on">性能统计：已开启</string>
+    <string name="sl_radial_toast_stats_off">性能统计：已关闭</string>
+    <string name="sl_radial_toast_autorotate_on">重力自动旋屏：已开启</string>
+    <string name="sl_radial_toast_autorotate_off">重力自动旋屏：已关闭</string>
+
+    <string name="sl_card_display_title">画面设置</string>
+    <string name="sl_card_display_bitrate">码率</string>
+    <string name="sl_card_display_remote_bitrate">远程码率</string>
+    <string name="sl_card_touch_title">触控手感</string>
+    <string name="sl_card_touch_pointer_speed">指针速度</string>
+    <string name="sl_card_gamepad_title">手柄预设</string>
+    <string name="sl_card_gamepad_show_toggle">显示虚拟手柄</string>
+    <string name="sl_card_gamepad_my_presets">我的预设</string>
+    <string name="sl_card_gamepad_builtin_templates">内置模板</string>
+    <string name="sl_card_gamepad_macro_count_format">%1$d 个宏按键</string>
+    <string name="sl_card_gamepad_edit_layout">编辑布局与宏</string>
+    <string name="sl_card_mic_title">麦克风</string>
+    <string name="sl_card_clipboard_title">剪贴板</string>
+    <string name="sl_card_clipboard_auto_sync">双向自动同步</string>
+    <string name="sl_card_clipboard_description">主机与本机复制的文本会自动双向同步；也可点击下方按钮立即将当前剪贴板发送到主机。</string>
+    <string name="sl_card_clipboard_send_to_host">发送当前剪贴板到主机</string>
+    <string name="sl_card_clipboard_sending">正在发送剪贴板…</string>
+    <string name="sl_card_clipboard_status_sent">已将剪贴板发送到主机。</string>
+    <string name="sl_card_clipboard_status_unchanged">主机剪贴板内容已是最新。</string>
+    <string name="sl_card_clipboard_status_empty">本机剪贴板为空。</string>
+    <string name="sl_card_clipboard_status_too_large">剪贴板文本超过 1 MB 限制。</string>
+    <string name="sl_card_clipboard_status_invalid">剪贴板文本格式无法发送。</string>
+    <string name="sl_card_clipboard_status_host_disabled">主机未开启剪贴板同步。</string>
+    <string name="sl_card_clipboard_status_unsupported">当前主机不支持剪贴板同步。</string>
+    <string name="sl_card_clipboard_status_no_active_stream">当前没有活动串流会话。</string>
+    <string name="sl_card_clipboard_status_failed">发送到主机失败，请重试。</string>
+    <string name="sl_card_shortcuts_title">快捷键</string>
 </resources>
