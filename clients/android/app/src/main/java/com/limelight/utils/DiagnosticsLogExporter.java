@@ -48,6 +48,7 @@ public final class DiagnosticsLogExporter {
     public static final int MAX_LOGCAT_LINES = 1500;
     public static final int MAX_LOGCAT_BYTES = 512 * 1024;
     public static final long LOGCAT_TIMEOUT_MS = 3000L;
+    public static final int MAX_MESH_PEER_LINES = 32;
 
     private static final String TRANSFERS_DIR_NAME = "SideLanternTransfers";
     private static final String DIAGNOSTICS_DIR_NAME = "diagnostics";
@@ -287,80 +288,206 @@ public final class DiagnosticsLogExporter {
     }
 
     private static void appendNetworkMeshSummary(StringBuilder sb) {
-        sb.append("=== Network / Mesh Summary ===\n");
-
         NetworkRouter router = NetworkRouter.getInstanceIfInitialized();
-        if (router == null) {
+        TailscaleManager ts = TailscaleManager.getInstanceIfInitialized();
+        EasyTierManager et = EasyTierManager.getInstanceIfInitialized();
+        sb.append(formatNetworkMeshSummary(
+                router != null,
+                router != null ? router.getActiveProviderId() : null,
+                ts != null,
+                ts != null && ts.isEnabled(),
+                ts != null ? ts.getState() : null,
+                et != null,
+                et != null && et.isEnabled(),
+                et != null ? et.getState() : null,
+                et != null ? et.getCustomPeers() : null));
+    }
+
+    /**
+     * Formats the cached network/mesh summary from manager snapshots. Package-private so JVM
+     * unit tests can verify listen port fallback and per-peer routing output without Android
+     * singleton initialization. All free-form values are redacted and flattened to one line.
+     */
+    static String formatNetworkMeshSummary(boolean routerInitialized,
+                                           String activeProviderId,
+                                           boolean tailscaleInitialized,
+                                           boolean tailscaleEnabled,
+                                           TailscaleState tailscaleState,
+                                           boolean easyTierInitialized,
+                                           boolean easyTierEnabled,
+                                           EasyTierState easyTierState,
+                                           List<String> easyTierCustomPeers) {
+        StringBuilder sb = new StringBuilder(4096);
+        sb.append("=== Network / Mesh Summary ===\n");
+        if (!routerInitialized) {
             sb.append("NetworkRouter: not initialized\n");
         } else {
             sb.append("NetworkRouter: activeProviderId=")
-                    .append(nonEmptyOr(router.getActiveProviderId(), "none"))
+                    .append(nonEmptyOr(activeProviderId, "none"))
                     .append('\n');
         }
 
-        TailscaleManager ts = TailscaleManager.getInstanceIfInitialized();
-        if (ts == null) {
+        if (!tailscaleInitialized) {
             sb.append("Tailscale: not initialized\n");
         } else {
-            TailscaleState state = ts.getState();
-            int totalPeers = state != null ? state.peers.size() : 0;
-            int onlinePeers = 0;
-            if (state != null) {
-                for (TailscaleState.Peer p : state.peers) {
-                    if (p != null && p.online) {
-                        onlinePeers++;
-                    }
-                }
-            }
-            sb.append("Tailscale: enabled=").append(ts.isEnabled())
-                    .append(", phase=").append(state != null ? state.phase : "unknown")
-                    .append(", ip=").append(state != null ? nonEmptyOr(state.ip, "none") : "none")
-                    .append(", connectionMode=").append(state != null ? nonEmptyOr(state.connectionMode, "idle") : "idle")
-                    .append(", relay=").append(state != null ? nonEmptyOr(state.relay, "none") : "none")
-                    .append(", peers=").append(totalPeers).append(" (online=").append(onlinePeers).append(')');
-            if (state != null && !state.error.isEmpty()) {
-                sb.append(", error=").append(redactLogText(state.error));
-            }
-            sb.append('\n');
+            appendTailscaleSummary(sb, tailscaleEnabled, tailscaleState);
         }
 
-        EasyTierManager et = EasyTierManager.getInstanceIfInitialized();
-        if (et == null) {
+        if (!easyTierInitialized) {
             sb.append("EasyTier: not initialized\n");
         } else {
-            EasyTierState state = et.getState();
-            int totalPeers = state != null ? state.peers.size() : 0;
-            int onlinePeers = 0;
-            if (state != null) {
-                for (EasyTierState.Peer p : state.peers) {
-                    if (p != null && p.online) {
-                        onlinePeers++;
-                    }
-                }
-            }
-            List<String> rawNodes = et.getCustomPeers();
-            List<String> safeNodes = new ArrayList<>();
-            if (rawNodes != null) {
-                for (String rawNode : rawNodes) {
-                    String hostPort = formatNodeHostPort(rawNode);
-                    if (!hostPort.isEmpty()) {
-                        safeNodes.add(hostPort);
-                    }
-                }
-            }
-            sb.append("EasyTier: enabled=").append(et.isEnabled())
-                    .append(", phase=").append(state != null ? state.phase.wireValue() : "unknown")
-                    .append(", signalingConnected=").append(state != null && state.signalingConnected)
-                    .append(", ip=").append(state != null ? nonEmptyOr(state.ip, "none") : "none")
-                    .append(", connectionMode=").append(state != null ? nonEmptyOr(state.connectionMode, "idle") : "idle")
-                    .append(", peers=").append(totalPeers).append(" (online=").append(onlinePeers).append(')')
-                    .append(", nodes=").append(safeNodes.isEmpty() ? "none" : String.join(", ", safeNodes));
-            if (state != null && !state.error.isEmpty()) {
-                sb.append(", error=").append(redactLogText(state.error));
-            }
-            sb.append('\n');
+            appendEasyTierSummary(sb, easyTierEnabled, easyTierState, easyTierCustomPeers);
         }
         sb.append('\n');
+        return sb.toString();
+    }
+
+    private static void appendTailscaleSummary(StringBuilder sb,
+                                               boolean enabled,
+                                               TailscaleState state) {
+        int totalPeers = state != null ? state.peers.size() : 0;
+        int onlinePeers = 0;
+        if (state != null) {
+            for (TailscaleState.Peer p : state.peers) {
+                if (p != null && p.online) {
+                    onlinePeers++;
+                }
+            }
+        }
+        sb.append("Tailscale: enabled=").append(enabled)
+                .append(", phase=").append(state != null ? state.phase : "unknown")
+                .append(", ip=").append(state != null ? nonEmptyOr(state.ip, "none") : "none")
+                .append(", connectionMode=").append(state != null ? nonEmptyOr(state.connectionMode, "idle") : "idle")
+                .append(", relay=").append(state != null ? nonEmptyOr(state.relay, "none") : "none")
+                .append(", peers=").append(totalPeers).append(" (online=").append(onlinePeers).append(')')
+                .append(", customListenPort=").append(state != null ? state.customListenPort : 0)
+                .append(", listenPort=").append(state != null ? state.listenPort : 0)
+                .append(", listenPortFallback=").append(state != null && state.listenPortFallback);
+        if (state != null && !state.error.isEmpty()) {
+            sb.append(", error=").append(sanitizeDiagnosticValue(state.error, ""));
+        }
+        sb.append('\n');
+
+        List<TailscaleState.Peer> orderedPeers = new ArrayList<>();
+        if (state != null) {
+            for (TailscaleState.Peer p : state.peers) {
+                if (p != null && p.online) {
+                    orderedPeers.add(p);
+                }
+            }
+            for (TailscaleState.Peer p : state.peers) {
+                if (p != null && !p.online) {
+                    orderedPeers.add(p);
+                }
+            }
+        }
+        int shown = Math.min(orderedPeers.size(), MAX_MESH_PEER_LINES);
+        sb.append("Tailscale Peers: total=").append(totalPeers)
+                .append(", online=").append(onlinePeers)
+                .append(", shown=").append(shown)
+                .append(", max=").append(MAX_MESH_PEER_LINES)
+                .append(", onlineFirst=true");
+        if (orderedPeers.size() > shown) {
+            sb.append(", truncated=true");
+        }
+        sb.append('\n');
+        for (int i = 0; i < shown; i++) {
+            TailscaleState.Peer p = orderedPeers.get(i);
+            sb.append("Tailscale Peer[").append(i + 1).append("]: ")
+                    .append("hostname=").append(sanitizeDiagnosticValue(p.displayName(), "unknown"))
+                    .append(", dnsName=").append(sanitizeDiagnosticValue(p.dnsName, "none"))
+                    .append(", ip=").append(sanitizeDiagnosticValue(p.ip, "none"))
+                    .append(", online=").append(p.online)
+                    .append(", basePort=").append(p.basePort)
+                    .append(", discoveredBasePort=").append(p.hasDiscoveredBasePort)
+                    .append(", connectionMode=").append(sanitizeDiagnosticValue(p.connectionMode, "idle"))
+                    .append(", direct=").append(p.isDirect())
+                    .append(", relay=").append(p.isRelay())
+                    .append(", relayRegion=").append(sanitizeDiagnosticValue(p.relay, "none"))
+                    .append(", sideLantern=").append(p.isSideLantern)
+                    .append(", os=").append(sanitizeDiagnosticValue(p.os, "unknown"))
+                    .append('\n');
+        }
+    }
+
+    private static void appendEasyTierSummary(StringBuilder sb,
+                                              boolean enabled,
+                                              EasyTierState state,
+                                              List<String> rawNodes) {
+        int totalPeers = state != null ? state.peers.size() : 0;
+        int onlinePeers = 0;
+        if (state != null) {
+            for (EasyTierState.Peer p : state.peers) {
+                if (p != null && p.online) {
+                    onlinePeers++;
+                }
+            }
+        }
+        List<String> safeNodes = new ArrayList<>();
+        if (rawNodes != null) {
+            for (String rawNode : rawNodes) {
+                String hostPort = formatNodeHostPort(rawNode);
+                if (!hostPort.isEmpty()) {
+                    safeNodes.add(hostPort);
+                }
+            }
+        }
+        sb.append("EasyTier: enabled=").append(enabled)
+                .append(", phase=").append(state != null ? state.phase.wireValue() : "unknown")
+                .append(", signalingConnected=").append(state != null && state.signalingConnected)
+                .append(", ip=").append(state != null ? nonEmptyOr(state.ip, "none") : "none")
+                .append(", connectionMode=").append(state != null ? nonEmptyOr(state.connectionMode, "idle") : "idle")
+                .append(", peers=").append(totalPeers).append(" (online=").append(onlinePeers).append(')')
+                .append(", nodes=").append(safeNodes.isEmpty() ? "none" : String.join(", ", safeNodes))
+                .append(", customListenPort=").append(state != null ? state.customListenPort : 0)
+                .append(", listenPort=").append(state != null ? state.listenPort : 0)
+                .append(", listenPortFallback=").append(state != null && state.listenPortFallback);
+        if (state != null && !state.error.isEmpty()) {
+            sb.append(", error=").append(sanitizeDiagnosticValue(state.error, ""));
+        }
+        sb.append('\n');
+
+        List<EasyTierState.Peer> orderedPeers = new ArrayList<>();
+        if (state != null) {
+            for (EasyTierState.Peer p : state.peers) {
+                if (p != null && p.online) {
+                    orderedPeers.add(p);
+                }
+            }
+            for (EasyTierState.Peer p : state.peers) {
+                if (p != null && !p.online) {
+                    orderedPeers.add(p);
+                }
+            }
+        }
+        int shown = Math.min(orderedPeers.size(), MAX_MESH_PEER_LINES);
+        sb.append("EasyTier Peers: total=").append(totalPeers)
+                .append(", online=").append(onlinePeers)
+                .append(", shown=").append(shown)
+                .append(", max=").append(MAX_MESH_PEER_LINES)
+                .append(", onlineFirst=true");
+        if (orderedPeers.size() > shown) {
+            sb.append(", truncated=true");
+        }
+        sb.append('\n');
+        for (int i = 0; i < shown; i++) {
+            EasyTierState.Peer p = orderedPeers.get(i);
+            sb.append("EasyTier Peer[").append(i + 1).append("]: ")
+                    .append("hostname=").append(sanitizeDiagnosticValue(p.displayName(), "unknown"))
+                    .append(", ip=").append(sanitizeDiagnosticValue(p.ip, "none"))
+                    .append(", online=").append(p.online)
+                    .append(", basePort=").append(p.basePort)
+                    .append(", discoveredBasePort=").append(p.hasDiscoveredBasePort)
+                    .append(", connectionMode=").append(sanitizeDiagnosticValue(p.connectionMode, "idle"))
+                    .append(", direct=").append(p.isDirect())
+                    .append(", relay=").append(p.isRelay())
+                    .append(", directIpFamily=").append(sanitizeDiagnosticValue(p.directIpFamily, "none"))
+                    .append(", relayRegion=").append(sanitizeDiagnosticValue(p.relay, "none"))
+                    .append(", rttMs=").append(p.rttMs)
+                    .append(", sideLantern=").append(p.isSideLantern)
+                    .append(", os=").append(sanitizeDiagnosticValue(p.os, "unknown"))
+                    .append('\n');
+        }
     }
 
     private static void appendLimeLogRingBuffer(StringBuilder sb) {
@@ -554,5 +681,13 @@ public final class DiagnosticsLogExporter {
         }
         String trimmed = value.trim();
         return trimmed.isEmpty() ? fallback : trimmed;
+    }
+
+    private static String sanitizeDiagnosticValue(String value, String fallback) {
+        String safe = redactLogText(nonEmptyOr(value, ""));
+        if (safe.isEmpty()) {
+            return fallback;
+        }
+        return safe.replace('\n', ' ').replace('\r', ' ').trim();
     }
 }
