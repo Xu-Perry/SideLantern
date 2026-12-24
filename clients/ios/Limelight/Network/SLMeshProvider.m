@@ -5,6 +5,72 @@ NSInteger const SLMeshDefaultBasePort = 47989;
 NSInteger const SLMeshDefaultMtuPacketCap = 1024;
 NSInteger const SLRelaySafeBitrateKbps = 6000;
 NSInteger const SLPreLaunchDirectWaitTimeoutMs = 1500;
+NSInteger const SLMeshMinCustomListenPort = 1024;
+NSInteger const SLMeshMaxCustomListenPort = 65535;
+NSInteger const SLMeshTailscaleDefaultListenPort = 41643;
+NSInteger const SLMeshEasyTierDefaultListenPort = 11013;
+NSString *const SLMeshListenPortErrorDomain = @"SideLantern.Mesh";
+
+static NSString *SLMeshListenPortInvalidMessage(void) {
+    NSString *localized = NSLocalizedStringFromTable(@"mesh.listen_port.invalid", @"Devices", nil);
+    if (localized.length == 0 || [localized isEqualToString:@"mesh.listen_port.invalid"]) {
+        return @"Enter an integer port between 1024 and 65535, or leave blank (or enter 0) for the default port.";
+    }
+    return localized;
+}
+
+static NSError *SLMeshInvalidListenPortError(void) {
+    return [NSError errorWithDomain:SLMeshListenPortErrorDomain
+                               code:400
+                           userInfo:@{NSLocalizedDescriptionKey: SLMeshListenPortInvalidMessage()}];
+}
+
+BOOL SLValidateCustomListenPort(NSInteger port,
+                                NSError * _Nullable * _Nullable error) {
+    if (port == 0 || (port >= SLMeshMinCustomListenPort && port <= SLMeshMaxCustomListenPort)) {
+        return YES;
+    }
+    if (error != NULL) {
+        *error = SLMeshInvalidListenPortError();
+    }
+    return NO;
+}
+
+BOOL SLValidateCustomListenPortString(NSString * _Nullable rawString,
+                                      NSInteger * _Nullable outPort,
+                                      NSError * _Nullable * _Nullable error) {
+    NSString *trimmed = [rawString stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet] ?: @"";
+    if (trimmed.length == 0) {
+        if (outPort != NULL) {
+            *outPort = 0;
+        }
+        return YES;
+    }
+    NSInteger value = 0;
+    for (NSUInteger i = 0; i < trimmed.length; i++) {
+        unichar c = [trimmed characterAtIndex:i];
+        if (c < '0' || c > '9') {
+            if (error != NULL) {
+                *error = SLMeshInvalidListenPortError();
+            }
+            return NO;
+        }
+        value = value * 10 + (NSInteger)(c - '0');
+        if (value > SLMeshMaxCustomListenPort) {
+            if (error != NULL) {
+                *error = SLMeshInvalidListenPortError();
+            }
+            return NO;
+        }
+    }
+    if (!SLValidateCustomListenPort(value, error)) {
+        return NO;
+    }
+    if (outPort != NULL) {
+        *outPort = value;
+    }
+    return YES;
+}
 
 NSString *SLStripPortFromAddress(NSString * _Nullable addressPortString) {
     if (addressPortString.length == 0) {

@@ -5,6 +5,7 @@ NSString *const SLEasyTierErrorDomain = @"SideLantern.EasyTier";
 NSString *const SLEasyTierInviteTokenPrefix = @"sl-et://v1/";
 NSString *const SLEasyTierDefaultCIDR = @"10.126.126.0/24";
 NSInteger const SLEasyTierDefaultBasePort = 47989;
+NSInteger const SLEasyTierDefaultListenPort = 11013;
 
 static NSError *SLEasyTierError(NSInteger code, NSString *message) {
     return [NSError errorWithDomain:SLEasyTierErrorDomain
@@ -24,7 +25,19 @@ static BOOL SLEasyTierBoolField(NSDictionary *dict, NSString *key) {
 
 static NSInteger SLEasyTierIntField(NSDictionary *dict, NSString *key, NSInteger fallback) {
     id value = dict[key];
-    return [value isKindOfClass:NSNumber.class] ? [(NSNumber *)value integerValue] : fallback;
+    if (![value isKindOfClass:NSNumber.class] ||
+        CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID()) {
+        return fallback;
+    }
+    return [(NSNumber *)value integerValue];
+}
+
+static NSInteger SLEasyTierSanitizeActiveListenPort(NSInteger port) {
+    return (port >= 0 && port <= SLMeshMaxCustomListenPort) ? port : 0;
+}
+
+static NSInteger SLEasyTierSanitizeCustomListenPort(NSInteger port) {
+    return SLValidateCustomListenPort(port, nil) ? port : 0;
 }
 
 static BOOL SLEasyTierIsValidBasePort(NSInteger port) {
@@ -612,7 +625,10 @@ BOOL SLEasyTierAddressMatchesCIDR(NSString * _Nullable addressPortString,
                      targetIP:(NSString *)targetIP
                targetBasePort:(NSInteger)targetBasePort
                         error:(nullable NSString *)error
-                        peers:(NSArray<SLEasyTierPeer *> *)peers {
+                        peers:(NSArray<SLEasyTierPeer *> *)peers
+             customListenPort:(NSInteger)customListenPort
+                   listenPort:(NSInteger)listenPort
+           listenPortFallback:(BOOL)listenPortFallback {
     if ((self = [super init])) {
         // Strict real signaling gate: never emit Running unless signalingConnected && ip.length > 0.
         NSString *safeIP = [ip copy] ?: @"";
@@ -635,8 +651,42 @@ BOOL SLEasyTierAddressMatchesCIDR(NSString * _Nullable addressPortString,
         _targetBasePort = SLEasyTierIsValidBasePort(targetBasePort) ? targetBasePort : 0;
         _error = error.length > 0 ? [error copy] : nil;
         _peers = [peers copy] ?: @[];
+        _customListenPort = SLEasyTierSanitizeCustomListenPort(customListenPort);
+        _listenPort = SLEasyTierSanitizeActiveListenPort(listenPort);
+        _listenPortFallback = listenPortFallback;
     }
     return self;
+}
+
+- (instancetype)initWithPhase:(SLEasyTierPhase)phase
+                  phaseString:(NSString *)phaseString
+           signalingConnected:(BOOL)signalingConnected
+                           ip:(NSString *)ip
+                         cidr:(NSString *)cidr
+                     hostname:(NSString *)hostname
+               connectionMode:(NSString *)connectionMode
+               directIpFamily:(NSString *)directIpFamily
+                        relay:(NSString *)relay
+                     targetIP:(NSString *)targetIP
+               targetBasePort:(NSInteger)targetBasePort
+                        error:(nullable NSString *)error
+                        peers:(NSArray<SLEasyTierPeer *> *)peers {
+    return [self initWithPhase:phase
+                   phaseString:phaseString
+            signalingConnected:signalingConnected
+                            ip:ip
+                          cidr:cidr
+                      hostname:hostname
+                connectionMode:connectionMode
+                directIpFamily:directIpFamily
+                         relay:relay
+                      targetIP:targetIP
+                targetBasePort:targetBasePort
+                         error:error
+                         peers:peers
+              customListenPort:0
+                    listenPort:0
+            listenPortFallback:NO];
 }
 
 - (BOOL)isConnected {
@@ -656,7 +706,10 @@ BOOL SLEasyTierAddressMatchesCIDR(NSString * _Nullable addressPortString,
                               targetIP:@""
                         targetBasePort:0
                                  error:nil
-                                 peers:@[]];
+                                 peers:@[]
+                      customListenPort:0
+                            listenPort:0
+                    listenPortFallback:NO];
 }
 
 + (instancetype)errorStateWithMessage:(NSString *)message {
@@ -672,7 +725,10 @@ BOOL SLEasyTierAddressMatchesCIDR(NSString * _Nullable addressPortString,
                               targetIP:@""
                         targetBasePort:0
                                  error:message
-                                 peers:@[]];
+                                 peers:@[]
+                      customListenPort:0
+                            listenPort:0
+                    listenPortFallback:NO];
 }
 
 + (instancetype)stateFromJSONString:(nullable NSString *)jsonString {
@@ -707,6 +763,8 @@ BOOL SLEasyTierAddressMatchesCIDR(NSString * _Nullable addressPortString,
     NSInteger targetBasePort = SLEasyTierIntField(dict, @"targetBasePort", 0);
     NSString *rawError = SLEasyTierStringField(dict, @"error");
     NSString *errorMessage = rawError.length > 0 ? rawError : nil;
+    NSInteger listenPort = SLEasyTierSanitizeActiveListenPort(SLEasyTierIntField(dict, @"listenPort", 0));
+    BOOL listenPortFallback = SLEasyTierBoolField(dict, @"listenPortFallback");
 
     NSMutableArray<SLEasyTierPeer *> *peers = [NSMutableArray array];
     id rawPeers = dict[@"peers"];
@@ -773,7 +831,10 @@ BOOL SLEasyTierAddressMatchesCIDR(NSString * _Nullable addressPortString,
                               targetIP:targetIP
                         targetBasePort:targetBasePort
                                  error:errorMessage
-                                 peers:peers];
+                                 peers:peers
+                      customListenPort:0
+                            listenPort:listenPort
+                    listenPortFallback:listenPortFallback];
 }
 
 - (instancetype)stateWithPhase:(SLEasyTierPhase)phase
@@ -791,7 +852,29 @@ BOOL SLEasyTierAddressMatchesCIDR(NSString * _Nullable addressPortString,
                                          targetIP:self.targetIP
                                    targetBasePort:self.targetBasePort
                                             error:error
-                                            peers:self.peers];
+                                            peers:self.peers
+                                 customListenPort:self.customListenPort
+                                       listenPort:self.listenPort
+                               listenPortFallback:self.listenPortFallback];
+}
+
+- (instancetype)stateWithCustomListenPort:(NSInteger)customListenPort {
+    return [[SLEasyTierState alloc] initWithPhase:self.phase
+                                      phaseString:self.phaseString
+                               signalingConnected:self.signalingConnected
+                                               ip:self.ip
+                                             cidr:self.cidr
+                                         hostname:self.hostname
+                                   connectionMode:self.connectionMode
+                                   directIpFamily:self.directIpFamily
+                                            relay:self.relay
+                                         targetIP:self.targetIP
+                                   targetBasePort:self.targetBasePort
+                                            error:self.error
+                                            peers:self.peers
+                                 customListenPort:customListenPort
+                                       listenPort:self.listenPort
+                               listenPortFallback:self.listenPortFallback];
 }
 
 @end

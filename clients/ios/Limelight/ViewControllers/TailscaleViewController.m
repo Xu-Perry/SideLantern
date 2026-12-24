@@ -37,6 +37,18 @@ typedef NS_ENUM(NSInteger, TailscaleSection) {
     TailscaleSectionOtherRemote = 2,
 };
 
+typedef NS_ENUM(NSInteger, TailscaleStatusRow) {
+    TailscaleStatusRowEnable = 0,
+    TailscaleStatusRowStatus,
+    TailscaleStatusRowConnectionMode,
+    TailscaleStatusRowActiveListenPort,
+    TailscaleStatusRowListenPortFallbackNotice,
+    TailscaleStatusRowCustomListenPort,
+    TailscaleStatusRowSignIn,
+    TailscaleStatusRowRefresh,
+    TailscaleStatusRowSignOut,
+};
+
 @implementation TailscaleViewController {
     BOOL _pendingAutoOpenAuth;
     BOOL _selectingPeer;
@@ -214,6 +226,96 @@ typedef NS_ENUM(NSInteger, TailscaleSection) {
            TailscaleConnectionModeText(state.connectionMode, state.relay) != nil;
 }
 
+- (BOOL)showsActiveListenPortRowForState:(TailscaleState *)state {
+    return state.listenPort > 0 || state.listenPortFallback;
+}
+
+- (NSArray<NSNumber *> *)statusRowsForManager:(TailscaleManager *)manager state:(TailscaleState *)state {
+    NSMutableArray<NSNumber *> *rows = [NSMutableArray array];
+    [rows addObject:@(TailscaleStatusRowEnable)];
+    [rows addObject:@(TailscaleStatusRowStatus)];
+    if ([self showsConnectionModeRowForState:state]) {
+        [rows addObject:@(TailscaleStatusRowConnectionMode)];
+    }
+    if ([self showsActiveListenPortRowForState:state]) {
+        [rows addObject:@(TailscaleStatusRowActiveListenPort)];
+    }
+    if (state.listenPortFallback) {
+        [rows addObject:@(TailscaleStatusRowListenPortFallbackNotice)];
+    }
+    [rows addObject:@(TailscaleStatusRowCustomListenPort)];
+    if (state.phase == TailscalePhaseNeedsLogin || state.authUrl.length > 0) {
+        [rows addObject:@(TailscaleStatusRowSignIn)];
+    } else if (state.phase == TailscalePhaseRunning) {
+        [rows addObject:@(TailscaleStatusRowRefresh)];
+        [rows addObject:@(TailscaleStatusRowSignOut)];
+    }
+    return rows;
+}
+
+- (NSString *)activeListenPortDisplayTextForState:(TailscaleState *)state {
+    if (state.listenPortFallback) {
+        if (state.listenPort > 0) {
+            return [NSString stringWithFormat:TSLocalized(@"mesh.listen_port.udp_fallback"), (long)state.listenPort];
+        }
+        return TSLocalized(@"mesh.listen_port.fallback_unknown");
+    }
+    return [NSString stringWithFormat:TSLocalized(@"mesh.listen_port.udp"), (long)state.listenPort];
+}
+
+- (NSString *)customListenPortDisplayTextForManager:(TailscaleManager *)manager {
+    if (manager.customListenPort > 0) {
+        return [NSString stringWithFormat:TSLocalized(@"mesh.listen_port.udp"), (long)manager.customListenPort];
+    }
+    return [NSString stringWithFormat:TSLocalized(@"mesh.listen_port.default_value"), (long)TailscaleDefaultListenPort];
+}
+
+- (void)presentCustomListenPortDialog {
+    TailscaleManager *manager = TailscaleManager.sharedManager;
+    NSInteger currentPort = manager.customListenPort;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:TSLocalized(@"mesh.listen_port.custom")
+                                                                   message:TSLocalized(@"tailscale.listen_port.message")
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField * _Nonnull textField) {
+        textField.placeholder = [NSString stringWithFormat:TSLocalized(@"mesh.listen_port.placeholder"), (long)TailscaleDefaultListenPort];
+        textField.text = currentPort > 0 ? [NSString stringWithFormat:@"%ld", (long)currentPort] : @"";
+        textField.keyboardType = UIKeyboardTypeNumberPad;
+        textField.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:TSLocalized(@"cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:TSLocalized(@"mesh.listen_port.apply")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        TailscaleViewController *strongSelf = weakSelf;
+        if (strongSelf == nil) return;
+        NSString *rawText = alert.textFields.firstObject.text ?: @"";
+        NSInteger parsedPort = 0;
+        NSError *validationError = nil;
+        if (!SLValidateCustomListenPortString(rawText, &parsedPort, &validationError)) {
+            [strongSelf presentError:validationError.localizedDescription ?: TSLocalized(@"mesh.listen_port.invalid")];
+            return;
+        }
+        NSError *saveError = nil;
+        BOOL ok = [TailscaleManager.sharedManager setCustomListenPort:parsedPort
+                                                                error:&saveError
+                                                           completion:^(NSError * _Nullable restartError) {
+            TailscaleViewController *innerSelf = weakSelf;
+            if (innerSelf == nil) return;
+            if (restartError != nil) {
+                [innerSelf presentError:restartError.localizedDescription];
+            }
+            [innerSelf.tableView reloadData];
+        }];
+        if (!ok) {
+            [strongSelf presentError:saveError.localizedDescription ?: TSLocalized(@"mesh.listen_port.invalid")];
+            return;
+        }
+        [strongSelf.tableView reloadData];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 #pragma mark - UITableViewDataSource
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -255,13 +357,7 @@ typedef NS_ENUM(NSInteger, TailscaleSection) {
             if (!manager.isAvailable) {
                 return 1;
             }
-            if (state.phase == TailscalePhaseNeedsLogin || state.authUrl.length > 0) {
-                return 3; // Toggle, Status, Sign In
-            }
-            if (state.phase == TailscalePhaseRunning) {
-                return [self showsConnectionModeRowForState:state] ? 5 : 4; // Toggle, Status, [Path], Refresh, Sign Out
-            }
-            return 2; // Toggle, Status
+            return (NSInteger)[self statusRowsForManager:manager state:state].count;
         case TailscaleSectionPeers:
             return (NSInteger)state.peers.count;
         case TailscaleSectionOtherRemote:
@@ -295,59 +391,93 @@ typedef NS_ENUM(NSInteger, TailscaleSection) {
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
             return cell;
         }
-        if (indexPath.row == 0) {
-            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-            cell.textLabel.text = TSLocalized(@"tailscale.enable");
-            UISwitch *toggle = [[UISwitch alloc] init];
-            toggle.on = manager.enabled;
-            [toggle addTarget:self action:@selector(toggleEnabled:) forControlEvents:UIControlEventValueChanged];
-            cell.accessoryView = toggle;
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-            return cell;
+        NSArray<NSNumber *> *rows = [self statusRowsForManager:manager state:state];
+        TailscaleStatusRow rowKind = (TailscaleStatusRow)rows[(NSUInteger)indexPath.row].integerValue;
+        switch (rowKind) {
+            case TailscaleStatusRowEnable: {
+                UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+                cell.textLabel.text = TSLocalized(@"tailscale.enable");
+                UISwitch *toggle = [[UISwitch alloc] init];
+                toggle.on = manager.enabled;
+                [toggle addTarget:self action:@selector(toggleEnabled:) forControlEvents:UIControlEventValueChanged];
+                cell.accessoryView = toggle;
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+                return cell;
+            }
+            case TailscaleStatusRowStatus: {
+                UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+                cell.textLabel.text = TSLocalized(@"tailscale.status");
+                cell.detailTextLabel.text = [self statusDisplayTextForState:state];
+                cell.detailTextLabel.textColor = state.phase == TailscalePhaseRunning ? UIColor.systemGreenColor
+                    : (state.phase == TailscalePhaseRecovering ? UIColor.systemOrangeColor
+                       : (state.phase == TailscalePhaseError ? UIColor.systemRedColor : UIColor.secondaryLabelColor));
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+                return cell;
+            }
+            case TailscaleStatusRowConnectionMode: {
+                UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+                cell.textLabel.text = TSLocalized(@"tailscale.connection_mode");
+                cell.detailTextLabel.text = TailscaleConnectionModeText(state.connectionMode, state.relay);
+                cell.detailTextLabel.textColor = TailscaleConnectionModeColor(state.connectionMode);
+                cell.detailTextLabel.font = [UIFont systemFontOfSize:cell.detailTextLabel.font.pointSize weight:UIFontWeightSemibold];
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+                return cell;
+            }
+            case TailscaleStatusRowActiveListenPort: {
+                UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+                cell.textLabel.text = TSLocalized(@"mesh.listen_port.active");
+                cell.detailTextLabel.text = [self activeListenPortDisplayTextForState:state];
+                cell.detailTextLabel.textColor = state.listenPortFallback ? UIColor.systemOrangeColor : UIColor.secondaryLabelColor;
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+                cell.accessibilityIdentifier = @"tailscale-active-listen-port-row";
+                return cell;
+            }
+            case TailscaleStatusRowListenPortFallbackNotice: {
+                UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+                cell.textLabel.text = TSLocalized(@"mesh.listen_port.fallback_notice");
+                cell.textLabel.numberOfLines = 0;
+                cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+                cell.textLabel.textColor = UIColor.systemOrangeColor;
+                cell.imageView.image = [UIImage systemImageNamed:@"exclamationmark.triangle.fill"];
+                cell.imageView.tintColor = UIColor.systemOrangeColor;
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+                cell.accessibilityIdentifier = @"tailscale-listen-port-fallback-row";
+                return cell;
+            }
+            case TailscaleStatusRowCustomListenPort: {
+                UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+                cell.textLabel.text = TSLocalized(@"mesh.listen_port.custom");
+                cell.detailTextLabel.text = [self customListenPortDisplayTextForManager:manager];
+                cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+                cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+                cell.accessibilityIdentifier = @"tailscale-custom-listen-port-row";
+                return cell;
+            }
+            case TailscaleStatusRowSignIn: {
+                UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+                cell.textLabel.text = TSLocalized(@"tailscale.sign_in");
+                cell.textLabel.textColor = UIColor.systemBlueColor;
+                cell.imageView.image = [UIImage systemImageNamed:@"person.crop.circle.badge.checkmark"];
+                cell.imageView.tintColor = UIColor.systemBlueColor;
+                return cell;
+            }
+            case TailscaleStatusRowRefresh: {
+                UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+                cell.textLabel.text = TSLocalized(@"tailscale.refresh_peers");
+                cell.textLabel.textColor = UIColor.systemBlueColor;
+                cell.imageView.image = [UIImage systemImageNamed:@"arrow.clockwise"];
+                cell.imageView.tintColor = UIColor.systemBlueColor;
+                return cell;
+            }
+            case TailscaleStatusRowSignOut: {
+                UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+                cell.textLabel.text = TSLocalized(@"tailscale.sign_out");
+                cell.textLabel.textColor = UIColor.systemRedColor;
+                cell.imageView.image = [UIImage systemImageNamed:@"rectangle.portrait.and.arrow.right"];
+                cell.imageView.tintColor = UIColor.systemRedColor;
+                return cell;
+            }
         }
-        if (indexPath.row == 1) {
-            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
-            cell.textLabel.text = TSLocalized(@"tailscale.status");
-            cell.detailTextLabel.text = [self statusDisplayTextForState:state];
-            cell.detailTextLabel.textColor = state.phase == TailscalePhaseRunning ? UIColor.systemGreenColor
-                : (state.phase == TailscalePhaseRecovering ? UIColor.systemOrangeColor
-                   : (state.phase == TailscalePhaseError ? UIColor.systemRedColor : UIColor.secondaryLabelColor));
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-            return cell;
-        }
-        if (state.phase == TailscalePhaseNeedsLogin || state.authUrl.length > 0) {
-            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-            cell.textLabel.text = TSLocalized(@"tailscale.sign_in");
-            cell.textLabel.textColor = UIColor.systemBlueColor;
-            cell.imageView.image = [UIImage systemImageNamed:@"person.crop.circle.badge.checkmark"];
-            cell.imageView.tintColor = UIColor.systemBlueColor;
-            return cell;
-        }
-        BOOL hasPathRow = [self showsConnectionModeRowForState:state];
-        if (hasPathRow && indexPath.row == 2) {
-            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
-            cell.textLabel.text = TSLocalized(@"tailscale.connection_mode");
-            cell.detailTextLabel.text = TailscaleConnectionModeText(state.connectionMode, state.relay);
-            cell.detailTextLabel.textColor = TailscaleConnectionModeColor(state.connectionMode);
-            cell.detailTextLabel.font = [UIFont systemFontOfSize:cell.detailTextLabel.font.pointSize weight:UIFontWeightSemibold];
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-            return cell;
-        }
-        NSInteger refreshRow = hasPathRow ? 3 : 2;
-        if (indexPath.row == refreshRow) {
-            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-            cell.textLabel.text = TSLocalized(@"tailscale.refresh_peers");
-            cell.textLabel.textColor = UIColor.systemBlueColor;
-            cell.imageView.image = [UIImage systemImageNamed:@"arrow.clockwise"];
-            cell.imageView.tintColor = UIColor.systemBlueColor;
-            return cell;
-        }
-        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-        cell.textLabel.text = TSLocalized(@"tailscale.sign_out");
-        cell.textLabel.textColor = UIColor.systemRedColor;
-        cell.imageView.image = [UIImage systemImageNamed:@"rectangle.portrait.and.arrow.right"];
-        cell.imageView.tintColor = UIColor.systemRedColor;
-        return cell;
     }
 
     TailscalePeer *peer = state.peers[indexPath.row];
@@ -414,36 +544,45 @@ typedef NS_ENUM(NSInteger, TailscaleSection) {
 
     if (sectionKind == TailscaleSectionStatus) {
         if (!manager.isAvailable) return;
-        if ((state.phase == TailscalePhaseNeedsLogin || state.authUrl.length > 0) && indexPath.row == 2) {
-            if (![manager openAuthURLIfAvailable]) {
-                _pendingAutoOpenAuth = YES;
+        NSArray<NSNumber *> *rows = [self statusRowsForManager:manager state:state];
+        if (indexPath.row < 0 || (NSUInteger)indexPath.row >= rows.count) return;
+        TailscaleStatusRow rowKind = (TailscaleStatusRow)rows[(NSUInteger)indexPath.row].integerValue;
+        switch (rowKind) {
+            case TailscaleStatusRowCustomListenPort:
+                [self presentCustomListenPortDialog];
+                break;
+            case TailscaleStatusRowSignIn:
+                if (![manager openAuthURLIfAvailable]) {
+                    _pendingAutoOpenAuth = YES;
+                    __weak typeof(self) weakSelf = self;
+                    [manager loginWithCompletion:^(NSError * _Nullable error) {
+                        TailscaleViewController *strongSelf = weakSelf;
+                        if (strongSelf == nil) return;
+                        if (error != nil) {
+                            strongSelf->_pendingAutoOpenAuth = NO;
+                            [strongSelf presentError:error.localizedDescription];
+                        }
+                    }];
+                }
+                break;
+            case TailscaleStatusRowRefresh:
+                [manager refreshPeersWithCompletion:nil];
+                break;
+            case TailscaleStatusRowSignOut: {
                 __weak typeof(self) weakSelf = self;
-                [manager loginWithCompletion:^(NSError * _Nullable error) {
-                    TailscaleViewController *strongSelf = weakSelf;
-                    if (strongSelf == nil) return;
+                [manager logoutWithCompletion:^(NSError * _Nullable error) {
                     if (error != nil) {
-                        strongSelf->_pendingAutoOpenAuth = NO;
-                        [strongSelf presentError:error.localizedDescription];
+                        [weakSelf presentError:error.localizedDescription];
                     }
                 }];
+                break;
             }
-            return;
-        }
-        BOOL hasPathRow = [self showsConnectionModeRowForState:state];
-        NSInteger refreshRow = hasPathRow ? 3 : 2;
-        NSInteger signOutRow = hasPathRow ? 4 : 3;
-        if (state.phase == TailscalePhaseRunning && indexPath.row == refreshRow) {
-            [manager refreshPeersWithCompletion:nil];
-            return;
-        }
-        if (state.phase == TailscalePhaseRunning && indexPath.row == signOutRow) {
-            __weak typeof(self) weakSelf = self;
-            [manager logoutWithCompletion:^(NSError * _Nullable error) {
-                if (error != nil) {
-                    [weakSelf presentError:error.localizedDescription];
-                }
-            }];
-            return;
+            case TailscaleStatusRowEnable:
+            case TailscaleStatusRowStatus:
+            case TailscaleStatusRowConnectionMode:
+            case TailscaleStatusRowActiveListenPort:
+            case TailscaleStatusRowListenPortFallbackNotice:
+                break;
         }
         return;
     }

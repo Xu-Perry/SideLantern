@@ -7,6 +7,7 @@ FOUNDATION_EXPORT NSString *const SLEasyTierErrorDomain;
 FOUNDATION_EXPORT NSString *const SLEasyTierInviteTokenPrefix;
 FOUNDATION_EXPORT NSString *const SLEasyTierDefaultCIDR;
 FOUNDATION_EXPORT NSInteger const SLEasyTierDefaultBasePort;
+FOUNDATION_EXPORT NSInteger const SLEasyTierDefaultListenPort;
 
 typedef NS_ENUM(NSInteger, SLEasyTierPhase) {
     SLEasyTierPhaseStopped = 0,
@@ -80,6 +81,9 @@ typedef NS_ENUM(NSInteger, SLEasyTierPhase) {
 @property (nonatomic, readonly) NSInteger targetBasePort;
 @property (nonatomic, copy, readonly, nullable) NSString *error;
 @property (nonatomic, copy, readonly) NSArray<SLEasyTierPeer *> *peers;
+@property (nonatomic, readonly) NSInteger customListenPort;
+@property (nonatomic, readonly) NSInteger listenPort;
+@property (nonatomic, readonly) BOOL listenPortFallback;
 
 /// Strict real signaling gate: YES only when phase == Running AND signalingConnected == YES AND ip is non-empty.
 @property (nonatomic, readonly) BOOL isConnected;
@@ -96,7 +100,23 @@ typedef NS_ENUM(NSInteger, SLEasyTierPhase) {
                      targetIP:(NSString *)targetIP
                targetBasePort:(NSInteger)targetBasePort
                         error:(nullable NSString *)error
-                        peers:(NSArray<SLEasyTierPeer *> *)peers NS_DESIGNATED_INITIALIZER;
+                        peers:(NSArray<SLEasyTierPeer *> *)peers
+             customListenPort:(NSInteger)customListenPort
+                   listenPort:(NSInteger)listenPort
+           listenPortFallback:(BOOL)listenPortFallback NS_DESIGNATED_INITIALIZER;
+- (instancetype)initWithPhase:(SLEasyTierPhase)phase
+                  phaseString:(NSString *)phaseString
+           signalingConnected:(BOOL)signalingConnected
+                           ip:(NSString *)ip
+                         cidr:(NSString *)cidr
+                     hostname:(NSString *)hostname
+               connectionMode:(NSString *)connectionMode
+               directIpFamily:(NSString *)directIpFamily
+                        relay:(NSString *)relay
+                     targetIP:(NSString *)targetIP
+               targetBasePort:(NSInteger)targetBasePort
+                        error:(nullable NSString *)error
+                        peers:(NSArray<SLEasyTierPeer *> *)peers;
 - (instancetype)init NS_UNAVAILABLE;
 
 + (instancetype)stoppedState;
@@ -105,6 +125,7 @@ typedef NS_ENUM(NSInteger, SLEasyTierPhase) {
 - (instancetype)stateWithPhase:(SLEasyTierPhase)phase
                    phaseString:(NSString *)phaseString
                          error:(nullable NSString *)error;
+- (instancetype)stateWithCustomListenPort:(NSInteger)customListenPort;
 
 @end
 

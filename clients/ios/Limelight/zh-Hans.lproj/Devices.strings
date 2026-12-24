@@ -153,3 +153,17 @@
 "app_settings.about.commit" = "Commit 版本";
 "app_settings.about.footer" = "轻点版本号或 Commit 版本可复制构建信息。";
 "app_settings.about.copied" = "已复制：%@";
+"mesh.listen_port.active" = "监听端口";
+"mesh.listen_port.custom" = "自定义监听端口";
+"mesh.listen_port.apply" = "应用";
+"mesh.listen_port.default_value" = "%ld（默认）";
+"mesh.listen_port.placeholder" = "%ld（默认）";
+"mesh.listen_port.udp" = "UDP %ld";
+"mesh.listen_port.udp_fallback" = "UDP %ld（临时端口）";
+"mesh.listen_port.udp_tcp" = "UDP+TCP %ld";
+"mesh.listen_port.udp_tcp_fallback" = "UDP+TCP %ld（临时端口）";
+"mesh.listen_port.fallback_unknown" = "临时端口（回退）";
+"mesh.listen_port.fallback_notice" = "默认或指定端口已被占用，已自动切换为临时端口。";
+"mesh.listen_port.invalid" = "请输入 1024–65535 之间的整数端口，或留空（或输入 0）使用默认端口。";
+"tailscale.listen_port.message" = "留空或输入 0 使用默认 UDP 41643，自定义范围 1024–65535。端口冲突时将自动回退为临时端口。";
+"easytier.listen_port.message" = "留空或输入 0 使用默认 UDP+TCP 11013，自定义范围 1024–65535。端口冲突时将自动回退为临时端口。";

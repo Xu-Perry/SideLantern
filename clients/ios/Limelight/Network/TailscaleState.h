@@ -38,6 +38,7 @@ FOUNDATION_EXPORT NSTimeInterval const TailscaleDirectGraceDuration;
 FOUNDATION_EXPORT NSTimeInterval const TailscaleDirectUpgradeDebounceDuration;
 FOUNDATION_EXPORT NSInteger const TailscaleRelaySafeBitrateKbps;
 FOUNDATION_EXPORT NSInteger const TailscalePreLaunchDirectWaitTimeoutMs;
+FOUNDATION_EXPORT NSInteger const TailscaleDefaultListenPort;
 
 typedef SLRelayBitratePlan TailscaleRelayBitratePlan;
 
@@ -149,10 +150,14 @@ typedef void (^TailscaleRelayUpgradeRestoreHandler)(NSInteger targetBitrateKbps)
 @property (nonatomic, copy, readonly) NSString *relay;
 @property (nonatomic, copy, readonly, nullable) NSString *errorMessage;
 @property (nonatomic, copy, readonly) NSArray<TailscalePeer *> *peers;
+@property (nonatomic, readonly) NSInteger customListenPort;
+@property (nonatomic, readonly) NSInteger listenPort;
+@property (nonatomic, readonly) BOOL listenPortFallback;
 
 + (instancetype)stoppedState;
 + (instancetype)stateFromJSONString:(nullable NSString *)jsonString;
 - (instancetype)stateWithPhase:(TailscalePhase)phase phaseString:(NSString *)phaseString;
+- (instancetype)stateWithCustomListenPort:(NSInteger)customListenPort;
 
 @end
 
