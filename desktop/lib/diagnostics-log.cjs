@@ -1,3 +1,4 @@
+const fsSync = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
@@ -5,6 +6,17 @@ const DEFAULT_MAX_LOG_BYTES = 2 * 1024 * 1024;
 const READ_TAIL_WINDOW_BYTES = 512 * 1024;
 const MANAGED_SOURCES = Object.freeze(['desktop', 'player', 'tsnet', 'easytier']);
 const LOG_SOURCES = Object.freeze(['desktop', 'player', 'tsnet', 'easytier', 'sunshine']);
+const MAX_SUMMARY_PEERS = 32;
+const MAX_SUMMARY_FIELD_LENGTH = 256;
+const MAX_PEER_ENDPOINTS = 8;
+const PEER_ENDPOINT_FIELDS = Object.freeze([
+  'endpoint',
+  'directEndpoint',
+  'relayEndpoint',
+  'directAddress',
+  'relayAddress'
+]);
+const PEER_ENDPOINT_ARRAY_FIELDS = Object.freeze(['endpoints']);
 
 const BEGIN_PRIVATE_KEY_RE = /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/;
 const END_PRIVATE_KEY_RE = /-----END [A-Z0-9 ]*PRIVATE KEY-----/;
@@ -53,6 +65,220 @@ function sanitizeLineSequence(lines, pemState = { inPrivateKey: false }) {
     sanitized.push(redactLogLine(line));
   }
   return sanitized;
+}
+
+function redactSummaryString(value, maxLength = MAX_SUMMARY_FIELD_LENGTH) {
+  if (typeof value !== 'string') return '';
+  const normalized = value.replace(/[\r\n\t]+/g, ' ').trim();
+  if (!normalized) return '';
+  return redactLogLine(normalized).slice(0, maxLength);
+}
+
+function summarizeMeshPeer(peer) {
+  if (!peer || typeof peer !== 'object') return null;
+  const hostname = redactSummaryString(peer.hostname);
+  const dnsName = redactSummaryString(peer.dnsName);
+  const id = redactSummaryString(peer.id);
+  const ip = redactSummaryString(peer.ip);
+  const name = redactSummaryString(peer.name) || hostname || dnsName || id || ip;
+  const connectionMode = redactSummaryString(peer.connectionMode, 32);
+  const rawBasePort = Number(peer.basePort);
+  const basePort = Number.isInteger(rawBasePort) && rawBasePort >= 0 ? rawBasePort : 0;
+  const rawRtt = Number(peer.rttMs);
+  const rttMs = Number.isFinite(rawRtt) && rawRtt > 0 ? Math.round(rawRtt) : 0;
+  const summary = {
+    name,
+    hostname,
+    ip,
+    online: Boolean(peer.online),
+    basePort,
+    connectionMode,
+    direct: typeof peer.direct === 'boolean' ? peer.direct : connectionMode.toLowerCase() === 'direct',
+    relay: redactSummaryString(peer.relay),
+    directIpFamily: redactSummaryString(peer.directIpFamily, 16).toLowerCase()
+  };
+  if (typeof peer.sideLanternHost === 'boolean') summary.sideLanternHost = peer.sideLanternHost;
+  if (rttMs > 0) summary.rttMs = rttMs;
+  for (const field of PEER_ENDPOINT_FIELDS) {
+    const value = redactSummaryString(peer[field]);
+    if (value) summary[field] = value;
+  }
+  for (const field of PEER_ENDPOINT_ARRAY_FIELDS) {
+    if (!Array.isArray(peer[field])) continue;
+    const endpoints = peer[field]
+      .map((value) => redactSummaryString(value))
+      .filter(Boolean)
+      .slice(0, MAX_PEER_ENDPOINTS);
+    if (endpoints.length) summary[field] = endpoints;
+  }
+  return summary;
+}
+
+function summarizeMeshPeers(peers, { limit = MAX_SUMMARY_PEERS } = {}) {
+  if (!Array.isArray(peers)) return [];
+  const boundedLimit = Math.max(1, Math.min(MAX_SUMMARY_PEERS, Math.floor(Number(limit) || MAX_SUMMARY_PEERS)));
+  const ordered = peers
+    .map((peer, index) => ({ peer, index }))
+    .filter(({ peer }) => peer && typeof peer === 'object')
+    .sort((a, b) => {
+      const onlineDelta = Number(Boolean(b.peer.online)) - Number(Boolean(a.peer.online));
+      if (onlineDelta !== 0) return onlineDelta;
+      return a.index - b.index;
+    })
+    .slice(0, boundedLimit);
+  return ordered.map(({ peer }) => summarizeMeshPeer(peer)).filter(Boolean);
+}
+
+function buildDiagnosticsSummary(snapshot = {}, runtime = {}) {
+  const safeSnapshot = snapshot && typeof snapshot === 'object' ? snapshot : {};
+  const runtimeInfo = runtime && typeof runtime === 'object' ? runtime : {};
+  const remoteAccess = safeSnapshot.remoteAccess && typeof safeSnapshot.remoteAccess === 'object'
+    ? safeSnapshot.remoteAccess
+    : {};
+  const easytier = safeSnapshot.easytier && typeof safeSnapshot.easytier === 'object'
+    ? safeSnapshot.easytier
+    : {};
+  const tailscalePeers = Array.isArray(remoteAccess.peers) ? remoteAccess.peers : [];
+  const easytierPeers = Array.isArray(easytier.peers) ? easytier.peers : [];
+
+  return {
+    appVersion: runtimeInfo.appVersion ?? safeSnapshot.version ?? '',
+    platform: runtimeInfo.platform ?? process.platform,
+    arch: runtimeInfo.arch ?? process.arch,
+    osRelease: runtimeInfo.osRelease ?? '',
+    electronVersion: runtimeInfo.electronVersion ?? '',
+    nodeVersion: runtimeInfo.nodeVersion ?? '',
+    packaged: Boolean(runtimeInfo.packaged),
+    hostPhase: safeSnapshot.phase || '',
+    hostRecoveryStatus: safeSnapshot.recovery?.status || '',
+    hostPort: Number.isInteger(safeSnapshot.hostPort) ? safeSnapshot.hostPort : 0,
+    allowRemoteControl: Boolean(safeSnapshot.allowRemoteControl),
+    tailscalePhase: remoteAccess.phase || 'stopped',
+    tailscaleMode: remoteAccess.connectionMode || '',
+    tailscaleDirectIpFamily: remoteAccess.directIpFamily || '',
+    tailscaleWgPort: Number.isInteger(remoteAccess.wgPort) ? remoteAccess.wgPort : 0,
+    tailscaleWgPortFallback: Boolean(remoteAccess.wgPortFallback),
+    tailscalePeerCount: tailscalePeers.length,
+    tailscalePeers: summarizeMeshPeers(tailscalePeers),
+    easytierPhase: easytier.phase || 'stopped',
+    easytierMode: easytier.connectionMode || '',
+    easytierDirectIpFamily: easytier.directIpFamily || '',
+    easytierIp: easytier.ip || '',
+    easytierListenPort: Number.isInteger(easytier.listenPort) ? easytier.listenPort : 0,
+    easytierListenPortFallback: Boolean(easytier.listenPortFallback),
+    easytierPeerCount: easytierPeers.length,
+    easytierPeers: summarizeMeshPeers(easytierPeers),
+    playerPhase: safeSnapshot.player?.phase || 'idle',
+    clientResolution: safeSnapshot.clientSettings?.resolution,
+    clientFps: safeSnapshot.clientSettings?.fps,
+    clientBitrateKbps: safeSnapshot.clientSettings?.bitrateKbps,
+    clientCodec: safeSnapshot.clientSettings?.codec,
+    clientHdr: safeSnapshot.clientSettings?.hdr,
+    clientDisplayMode: safeSnapshot.clientSettings?.displayMode
+  };
+}
+
+function redactSummaryValue(value) {
+  if (typeof value === 'string') return redactLogLine(value);
+  if (Array.isArray(value)) return value.map((item) => redactSummaryValue(item));
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [redactLogLine(key), redactSummaryValue(item)])
+    );
+  }
+  return value;
+}
+
+function rotateFileForBoundedLog(filePath, backupFile) {
+  try {
+    fsSync.rmSync(backupFile, { force: true });
+    fsSync.renameSync(filePath, backupFile);
+    return true;
+  } catch {
+    try {
+      fsSync.truncateSync(filePath, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+function createBoundedLogWriter({ filePath, maxBytes = DEFAULT_MAX_LOG_BYTES } = {}) {
+  if (!filePath || typeof filePath !== 'string') {
+    throw new Error('createBoundedLogWriter requires filePath');
+  }
+  const effectiveMaxBytes = Math.max(256, Number(maxBytes) || DEFAULT_MAX_LOG_BYTES);
+  const backupFile = `${filePath}.1`;
+  let fd = null;
+  let currentSize = 0;
+
+  function rotateOpen() {
+    if (fd !== null) {
+      try {
+        fsSync.closeSync(fd);
+      } catch {}
+      fd = null;
+    }
+    rotateFileForBoundedLog(filePath, backupFile);
+    currentSize = 0;
+    fd = fsSync.openSync(filePath, 'a');
+  }
+
+  function ensureOpen() {
+    if (fd !== null) return;
+    fsSync.mkdirSync(path.dirname(filePath), { recursive: true });
+    let existingSize = 0;
+    try {
+      const stat = fsSync.statSync(filePath);
+      if (stat.isFile()) existingSize = stat.size;
+    } catch (error) {
+      if (!error || error.code !== 'ENOENT') throw error;
+    }
+    if (existingSize >= effectiveMaxBytes) {
+      rotateOpen();
+      return;
+    }
+    currentSize = existingSize;
+    fd = fsSync.openSync(filePath, 'a');
+  }
+
+  function write(chunk) {
+    if (chunk === null || chunk === undefined) return;
+    const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8');
+    if (!buffer.length) return;
+    ensureOpen();
+    let payload = buffer;
+    if (payload.length > effectiveMaxBytes) {
+      if (currentSize > 0) rotateOpen();
+      payload = payload.subarray(payload.length - effectiveMaxBytes);
+    } else if (currentSize > 0 && currentSize + payload.length > effectiveMaxBytes) {
+      rotateOpen();
+    }
+    let offset = 0;
+    while (offset < payload.length) {
+      offset += fsSync.writeSync(fd, payload, offset, payload.length - offset);
+    }
+    currentSize += payload.length;
+  }
+
+  function close() {
+    if (fd === null) return;
+    try {
+      fsSync.closeSync(fd);
+    } catch {}
+    fd = null;
+  }
+
+  return {
+    write,
+    close,
+    get size() {
+      return currentSize;
+    },
+    filePath,
+    maxBytes: effectiveMaxBytes
+  };
 }
 
 function extractTimestampMs(line) {
@@ -213,9 +439,15 @@ function createDiagnosticsLog({
 
   async function readSingleSource(source, limit) {
     if (source === 'sunshine') {
+      const readEngineConsole = async () => {
+        const current = await readTailLinesFromFile(engineConsoleLogFile, limit);
+        if (current.length >= limit) return current;
+        const rotated = await readTailLinesFromFile(`${engineConsoleLogFile}.1`, limit - current.length);
+        return rotated.length ? [...rotated, ...current] : current;
+      };
       const [mainLines, consoleLines] = await Promise.all([
         readTailLinesFromFile(sunshineLogFile, limit),
-        readTailLinesFromFile(engineConsoleLogFile, limit)
+        readEngineConsole()
       ]);
       const combined = [...mainLines, ...consoleLines];
       return combined.length > limit ? combined.slice(combined.length - limit) : combined;
@@ -301,17 +533,20 @@ function createDiagnosticsLog({
     if (summary && typeof summary === 'object') {
       for (const [key, value] of Object.entries(summary)) {
         if (value === undefined || value === null || value === '') continue;
-        const formatted = typeof value === 'object' ? JSON.stringify(value) : String(value);
-        headerLines.push(`${key}: ${formatted}`);
+        const formatted = typeof value === 'object'
+          ? JSON.stringify(redactSummaryValue(value))
+          : redactLogLine(String(value));
+        headerLines.push(`${redactLogLine(key)}: ${formatted}`);
       }
     }
 
     const blocks = [headerLines.join('\n')];
     for (const { source, lines } of sections) {
-      blocks.push(`\n=== [${source}] (${lines.length} lines) ===\n${lines.length ? lines.join('\n') : '(no entries)'}`);
+      const redactedLines = lines.map((line) => redactLogLine(line));
+      blocks.push(`\n=== [${source}] (${redactedLines.length} lines) ===\n${redactedLines.length ? redactedLines.join('\n') : '(no entries)'}`);
     }
 
-    const report = `${redactLogLine(blocks.join('\n'))}\n`;
+    const report = `${blocks.join('\n')}\n`;
     await fs.mkdir(path.dirname(targetFile), { recursive: true });
     await fs.writeFile(targetFile, report, 'utf8');
     return {
@@ -333,6 +568,10 @@ function createDiagnosticsLog({
 module.exports = {
   DEFAULT_MAX_LOG_BYTES,
   LOG_SOURCES,
+  MAX_SUMMARY_PEERS,
+  buildDiagnosticsSummary,
+  createBoundedLogWriter,
   createDiagnosticsLog,
-  redactLogLine
+  redactLogLine,
+  summarizeMeshPeers
 };

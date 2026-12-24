@@ -37,7 +37,7 @@ const { createClientStore, parseResolution, resolveStreamBitrateKbps } = require
 const { createLanDiscovery } = require('./lib/lan-discovery.cjs');
 const { createPlayerController, resolveLaunchNetworkPlan } = require('./lib/player-controller.cjs');
 const { createClipboardSyncController, createClipboardSyncLifecycle } = require('./lib/clipboard-sync.cjs');
-const { createDiagnosticsLog } = require('./lib/diagnostics-log.cjs');
+const { buildDiagnosticsSummary, createDiagnosticsLog } = require('./lib/diagnostics-log.cjs');
 const { mergeRemoteDevices } = require('./lib/remote-devices.cjs');
 const { createQuitGuard, executeQuitTeardown } = require('./lib/quit-guard.cjs');
 const { formatRemoteError, toFriendlyRemoteError } = require('./lib/remote-error.cjs');
@@ -795,37 +795,15 @@ async function exportLogs() {
     return {canceled: true};
   }
   const snapshot = state();
-  const summary = {
+  const summary = buildDiagnosticsSummary(snapshot, {
     appVersion: snapshot.version,
     platform: process.platform,
     arch: process.arch,
     osRelease: os.release(),
     electronVersion: process.versions.electron,
     nodeVersion: process.versions.node,
-    packaged: installed,
-    hostPhase: snapshot.phase,
-    hostRecoveryStatus: snapshot.recovery?.status || '',
-    hostPort: snapshot.hostPort,
-    allowRemoteControl: snapshot.allowRemoteControl,
-    tailscalePhase: snapshot.remoteAccess?.phase || 'stopped',
-    tailscaleMode: snapshot.remoteAccess?.connectionMode || '',
-    tailscaleDirectIpFamily: snapshot.remoteAccess?.directIpFamily || '',
-    tailscaleWgPort: snapshot.remoteAccess?.wgPort || 0,
-    tailscaleWgPortFallback: Boolean(snapshot.remoteAccess?.wgPortFallback),
-    easytierPhase: snapshot.easytier?.phase || 'stopped',
-    easytierMode: snapshot.easytier?.connectionMode || '',
-    easytierIp: snapshot.easytier?.ip || '',
-    easytierListenPort: snapshot.easytier?.listenPort || 0,
-    easytierListenPortFallback: Boolean(snapshot.easytier?.listenPortFallback),
-    easytierPeerCount: Array.isArray(snapshot.easytier?.peers) ? snapshot.easytier.peers.length : 0,
-    playerPhase: snapshot.player?.phase || 'idle',
-    clientResolution: snapshot.clientSettings?.resolution,
-    clientFps: snapshot.clientSettings?.fps,
-    clientBitrateKbps: snapshot.clientSettings?.bitrateKbps,
-    clientCodec: snapshot.clientSettings?.codec,
-    clientHdr: snapshot.clientSettings?.hdr,
-    clientDisplayMode: snapshot.clientSettings?.displayMode
-  };
+    packaged: installed
+  });
   const written = await diagnosticsLog.exportDiagnosticBundle({targetFile: filePath, summary});
   logDesktop(`exported diagnostic bundle (${written.bytes} bytes)`);
   return {canceled: false, filePath: written.filePath, bytes: written.bytes};
