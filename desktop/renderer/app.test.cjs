@@ -293,6 +293,30 @@ test('every translatable HTML key resolves in supported locales', () => {
   assert.equal(translate('not-supported', 'appSettings'), 'App settings');
 });
 
+test('shortcut-related translations are complete and English has no Chinese', () => {
+  const { translate } = require('./i18n.js');
+  const keys = [
+    'clientCaptureKeys',
+    'clientCaptureKeysHelp',
+    'clientCaptureKeysTip',
+    'clientMicModeHelp',
+    'clientWindowModeTip',
+    'clientStatsOverlay',
+    'clientStatsOverlayHelp',
+    'clientStatsOverlayTip'
+  ];
+  const placeholders = (text) => [...text.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort();
+  for (const key of keys) {
+    const en = translate('en', key);
+    const zh = translate('zh-CN', key);
+    assert.notEqual(en, key, `Missing en translation for ${key}`);
+    assert.notEqual(zh, key, `Missing zh-CN translation for ${key}`);
+    assert.doesNotMatch(en, /[\u4e00-\u9fff]/, `English shortcut copy leaked Chinese for ${key}`);
+    assert.match(zh, /[\u4e00-\u9fff]/, `Missing Chinese shortcut copy for ${key}`);
+    assert.deepEqual(placeholders(en), placeholders(zh), `Placeholder mismatch for ${key}`);
+  }
+});
+
 test('renders macOS permission card, collapses when ready, and supports guide dialog actions', async () => {
   const requested = [];
   const openedSettings = [];
