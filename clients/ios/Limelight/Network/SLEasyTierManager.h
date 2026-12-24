@@ -23,6 +23,7 @@ FOUNDATION_EXPORT NSString *const SLEasyTierProviderId;
 
 @property (nonatomic, readonly) SLEasyTierState *state;
 @property (nonatomic, readonly) BOOL enabled;
+@property (nonatomic, readonly) NSInteger customListenPort;
 @property (nonatomic, readonly) BOOL isAvailable;
 @property (nonatomic, readonly) BOOL isRecovering;
 @property (nonatomic, readonly) BOOL needsRecovery;
@@ -52,6 +53,9 @@ FOUNDATION_EXPORT NSString *const SLEasyTierProviderId;
 - (void)shutdown;
 
 - (BOOL)setCustomPeers:(NSArray<NSString *> *)peers error:(NSError * _Nullable * _Nullable)error;
+- (BOOL)setCustomListenPort:(NSInteger)port
+                      error:(NSError * _Nullable * _Nullable)error
+                 completion:(nullable void (^)(NSError * _Nullable restartError))completion;
 - (void)regenerateCredentialsWithCompletion:(nullable void (^)(NSError * _Nullable error))completion;
 - (BOOL)importInviteToken:(NSString *)rawToken
                     error:(NSError * _Nullable * _Nullable)error
@@ -99,5 +103,13 @@ FOUNDATION_EXPORT NSString *const SLEasyTierProviderId;
 - (void)publishState:(SLEasyTierState *)newState;
 
 @end
+
+/// Builds the JSON payload passed to `sl_et_start`, including optional `listenPort` (0 = default 11013).
+FOUNDATION_EXPORT NSString * _Nullable SLEasyTierBuildStartConfigJSON(NSString *networkName,
+                                                                      NSString *networkSecret,
+                                                                      NSArray<NSString *> *peers,
+                                                                      NSString *hostname,
+                                                                      NSInteger listenPort,
+                                                                      NSError * _Nullable * _Nullable error);
 
 NS_ASSUME_NONNULL_END

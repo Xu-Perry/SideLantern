@@ -46,6 +46,23 @@ typedef NS_ENUM(NSInteger, EasyTierSection) {
     EasyTierSectionPeers = 2,
 };
 
+typedef NS_ENUM(NSInteger, EasyTierStatusRow) {
+    EasyTierStatusRowEnable = 0,
+    EasyTierStatusRowStatus,
+    EasyTierStatusRowConnectionMode,
+    EasyTierStatusRowActiveListenPort,
+    EasyTierStatusRowListenPortFallbackNotice,
+    EasyTierStatusRowError,
+};
+
+typedef NS_ENUM(NSInteger, EasyTierSetupRow) {
+    EasyTierSetupRowPasteInvite = 0,
+    EasyTierSetupRowNodes,
+    EasyTierSetupRowCustomListenPort,
+    EasyTierSetupRowCopyInvite,
+    EasyTierSetupRowRegenerateCredentials,
+};
+
 @implementation SLEasyTierViewController {
     SLEasyTierState *_displayState;
     BOOL _selectingPeer;
@@ -344,8 +361,96 @@ typedef NS_ENUM(NSInteger, EasyTierSection) {
            EasyTierConnectionModeText(state.connectionMode, state.directIpFamily, state.relay, 0) != nil;
 }
 
+- (BOOL)showsActiveListenPortRowForState:(SLEasyTierState *)state {
+    return state.listenPort > 0 || state.listenPortFallback;
+}
+
 - (BOOL)showsErrorRowForState:(SLEasyTierState *)state {
     return state.error.length > 0;
+}
+
+- (NSArray<NSNumber *> *)statusRowsForState:(SLEasyTierState *)state {
+    NSMutableArray<NSNumber *> *rows = [NSMutableArray array];
+    [rows addObject:@(EasyTierStatusRowEnable)];
+    [rows addObject:@(EasyTierStatusRowStatus)];
+    if ([self showsConnectionModeRowForState:state]) {
+        [rows addObject:@(EasyTierStatusRowConnectionMode)];
+    }
+    if ([self showsActiveListenPortRowForState:state]) {
+        [rows addObject:@(EasyTierStatusRowActiveListenPort)];
+    }
+    if (state.listenPortFallback) {
+        [rows addObject:@(EasyTierStatusRowListenPortFallbackNotice)];
+    }
+    if ([self showsErrorRowForState:state]) {
+        [rows addObject:@(EasyTierStatusRowError)];
+    }
+    return rows;
+}
+
+- (NSString *)activeListenPortDisplayTextForState:(SLEasyTierState *)state {
+    if (state.listenPortFallback) {
+        if (state.listenPort > 0) {
+            return [NSString stringWithFormat:ETLocalized(@"mesh.listen_port.udp_tcp_fallback"), (long)state.listenPort];
+        }
+        return ETLocalized(@"mesh.listen_port.fallback_unknown");
+    }
+    return [NSString stringWithFormat:ETLocalized(@"mesh.listen_port.udp_tcp"), (long)state.listenPort];
+}
+
+- (NSString *)customListenPortDisplayTextForManager:(SLEasyTierManager *)manager {
+    if (manager.customListenPort > 0) {
+        return [NSString stringWithFormat:ETLocalized(@"mesh.listen_port.udp_tcp"), (long)manager.customListenPort];
+    }
+    return [NSString stringWithFormat:ETLocalized(@"mesh.listen_port.default_value"), (long)SLEasyTierDefaultListenPort];
+}
+
+- (void)presentCustomListenPortDialog {
+    SLEasyTierManager *manager = SLEasyTierManager.sharedManager;
+    NSInteger currentPort = manager.customListenPort;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:ETLocalized(@"mesh.listen_port.custom")
+                                                                   message:ETLocalized(@"easytier.listen_port.message")
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField * _Nonnull textField) {
+        textField.placeholder = [NSString stringWithFormat:ETLocalized(@"mesh.listen_port.placeholder"), (long)SLEasyTierDefaultListenPort];
+        textField.text = currentPort > 0 ? [NSString stringWithFormat:@"%ld", (long)currentPort] : @"";
+        textField.keyboardType = UIKeyboardTypeNumberPad;
+        textField.clearButtonMode = UITextFieldViewModeWhileEditing;
+    }];
+    __weak typeof(self) weakSelf = self;
+    __weak UIAlertController *weakAlert = alert;
+    [alert addAction:[UIAlertAction actionWithTitle:ETLocalized(@"cancel") style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:ETLocalized(@"mesh.listen_port.apply")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        SLEasyTierViewController *strongSelf = weakSelf;
+        UIAlertController *strongAlert = weakAlert;
+        if (strongSelf == nil || strongAlert == nil) return;
+        NSString *rawText = strongAlert.textFields.firstObject.text ?: @"";
+        NSInteger parsedPort = 0;
+        NSError *validationError = nil;
+        if (!SLValidateCustomListenPortString(rawText, &parsedPort, &validationError)) {
+            [strongSelf presentError:validationError.localizedDescription ?: ETLocalized(@"mesh.listen_port.invalid")];
+            return;
+        }
+        NSError *saveError = nil;
+        BOOL ok = [SLEasyTierManager.sharedManager setCustomListenPort:parsedPort
+                                                                 error:&saveError
+                                                            completion:^(NSError * _Nullable restartError) {
+            SLEasyTierViewController *innerSelf = weakSelf;
+            if (innerSelf == nil) return;
+            if (restartError != nil) {
+                [innerSelf presentError:restartError.localizedDescription];
+            }
+            [innerSelf handleStateUpdate];
+        }];
+        if (!ok) {
+            [strongSelf presentError:saveError.localizedDescription ?: ETLocalized(@"mesh.listen_port.invalid")];
+            return;
+        }
+        [strongSelf handleStateUpdate];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (NSUInteger)onlinePeerCountForState:(SLEasyTierState *)state {
@@ -398,17 +503,10 @@ typedef NS_ENUM(NSInteger, EasyTierSection) {
         if (!manager.isAvailable) {
             return 1;
         }
-        NSInteger rows = 2; // Toggle + Status
-        if ([self showsConnectionModeRowForState:state]) {
-            rows++;
-        }
-        if ([self showsErrorRowForState:state]) {
-            rows++;
-        }
-        return rows;
+        return (NSInteger)[self statusRowsForState:state].count;
     }
     if (section == EasyTierSectionSetup) {
-        return 4; // Hero Paste Invite Token, Node Addresses, Copy Invite Token, Regenerate Credentials
+        return 5; // Hero Paste Invite Token, Node Addresses, Custom Listen Port, Copy Invite Token, Regenerate Credentials
     }
     return 1 + (NSInteger)state.peers.count; // Refresh row + peers
 }
@@ -426,47 +524,74 @@ typedef NS_ENUM(NSInteger, EasyTierSection) {
             cell.selectionStyle = UITableViewCellSelectionStyleNone;
             return cell;
         }
-        if (indexPath.row == 0) {
-            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-            cell.textLabel.text = ETLocalized(@"easytier.enable");
-            UISwitch *toggle = [[UISwitch alloc] init];
-            toggle.on = manager.enabled;
-            [toggle addTarget:self action:@selector(toggleEnabled:) forControlEvents:UIControlEventValueChanged];
-            cell.accessoryView = toggle;
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-            return cell;
+        NSArray<NSNumber *> *rows = [self statusRowsForState:state];
+        EasyTierStatusRow rowKind = (EasyTierStatusRow)rows[(NSUInteger)indexPath.row].integerValue;
+        switch (rowKind) {
+            case EasyTierStatusRowEnable: {
+                UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
+                cell.textLabel.text = ETLocalized(@"easytier.enable");
+                UISwitch *toggle = [[UISwitch alloc] init];
+                toggle.on = manager.enabled;
+                [toggle addTarget:self action:@selector(toggleEnabled:) forControlEvents:UIControlEventValueChanged];
+                cell.accessoryView = toggle;
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+                return cell;
+            }
+            case EasyTierStatusRowStatus: {
+                UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+                cell.textLabel.text = ETLocalized(@"tailscale.status");
+                cell.detailTextLabel.text = [self statusDisplayTextForState:state];
+                cell.detailTextLabel.textColor = [self statusDisplayColorForState:state];
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+                return cell;
+            }
+            case EasyTierStatusRowConnectionMode: {
+                UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+                cell.textLabel.text = ETLocalized(@"tailscale.connection_mode");
+                cell.detailTextLabel.text = EasyTierConnectionModeText(state.connectionMode, state.directIpFamily, state.relay, 0);
+                cell.detailTextLabel.textColor = EasyTierConnectionModeColor(state.connectionMode);
+                cell.detailTextLabel.font = [UIFont systemFontOfSize:cell.detailTextLabel.font.pointSize weight:UIFontWeightSemibold];
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+                return cell;
+            }
+            case EasyTierStatusRowActiveListenPort: {
+                UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+                cell.textLabel.text = ETLocalized(@"mesh.listen_port.active");
+                cell.detailTextLabel.text = [self activeListenPortDisplayTextForState:state];
+                cell.detailTextLabel.textColor = state.listenPortFallback ? UIColor.systemOrangeColor : UIColor.secondaryLabelColor;
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+                cell.accessibilityIdentifier = @"easytier-active-listen-port-row";
+                return cell;
+            }
+            case EasyTierStatusRowListenPortFallbackNotice: {
+                UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+                cell.textLabel.text = ETLocalized(@"mesh.listen_port.fallback_notice");
+                cell.textLabel.numberOfLines = 0;
+                cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+                cell.textLabel.textColor = UIColor.systemOrangeColor;
+                cell.imageView.image = [UIImage systemImageNamed:@"exclamationmark.triangle.fill"];
+                cell.imageView.tintColor = UIColor.systemOrangeColor;
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+                cell.accessibilityIdentifier = @"easytier-listen-port-fallback-row";
+                return cell;
+            }
+            case EasyTierStatusRowError: {
+                UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
+                cell.textLabel.text = state.error;
+                cell.textLabel.numberOfLines = 0;
+                cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+                cell.textLabel.textColor = UIColor.systemRedColor;
+                cell.imageView.image = [UIImage systemImageNamed:@"exclamationmark.triangle.fill"];
+                cell.imageView.tintColor = UIColor.systemRedColor;
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+                return cell;
+            }
         }
-        if (indexPath.row == 1) {
-            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
-            cell.textLabel.text = ETLocalized(@"tailscale.status");
-            cell.detailTextLabel.text = [self statusDisplayTextForState:state];
-            cell.detailTextLabel.textColor = [self statusDisplayColorForState:state];
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-            return cell;
-        }
-        BOOL hasPathRow = [self showsConnectionModeRowForState:state];
-        if (hasPathRow && indexPath.row == 2) {
-            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
-            cell.textLabel.text = ETLocalized(@"tailscale.connection_mode");
-            cell.detailTextLabel.text = EasyTierConnectionModeText(state.connectionMode, state.directIpFamily, state.relay, 0);
-            cell.detailTextLabel.textColor = EasyTierConnectionModeColor(state.connectionMode);
-            cell.detailTextLabel.font = [UIFont systemFontOfSize:cell.detailTextLabel.font.pointSize weight:UIFontWeightSemibold];
-            cell.selectionStyle = UITableViewCellSelectionStyleNone;
-            return cell;
-        }
-        UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
-        cell.textLabel.text = state.error;
-        cell.textLabel.numberOfLines = 0;
-        cell.textLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
-        cell.textLabel.textColor = UIColor.systemRedColor;
-        cell.imageView.image = [UIImage systemImageNamed:@"exclamationmark.triangle.fill"];
-        cell.imageView.tintColor = UIColor.systemRedColor;
-        cell.selectionStyle = UITableViewCellSelectionStyleNone;
-        return cell;
     }
 
     if (indexPath.section == EasyTierSectionSetup) {
-        if (indexPath.row == 0) {
+        EasyTierSetupRow rowKind = (EasyTierSetupRow)indexPath.row;
+        if (rowKind == EasyTierSetupRowPasteInvite) {
             UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
             cell.textLabel.text = ETLocalized(@"easytier.paste_invite");
             cell.textLabel.textColor = UIColor.systemBlueColor;
@@ -477,7 +602,7 @@ typedef NS_ENUM(NSInteger, EasyTierSection) {
             cell.imageView.tintColor = UIColor.systemBlueColor;
             return cell;
         }
-        if (indexPath.row == 1) {
+        if (rowKind == EasyTierSetupRowNodes) {
             UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:nil];
             cell.textLabel.text = ETLocalized(@"easytier.nodes");
             NSArray<NSString *> *peers = manager.customPeers;
@@ -497,7 +622,18 @@ typedef NS_ENUM(NSInteger, EasyTierSection) {
             cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
             return cell;
         }
-        if (indexPath.row == 2) {
+        if (rowKind == EasyTierSetupRowCustomListenPort) {
+            UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+            cell.textLabel.text = ETLocalized(@"mesh.listen_port.custom");
+            cell.detailTextLabel.text = [self customListenPortDisplayTextForManager:manager];
+            cell.detailTextLabel.textColor = UIColor.secondaryLabelColor;
+            cell.imageView.image = [UIImage systemImageNamed:@"slider.horizontal.3"];
+            cell.imageView.tintColor = UIColor.secondaryLabelColor;
+            cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+            cell.accessibilityIdentifier = @"easytier-custom-listen-port-row";
+            return cell;
+        }
+        if (rowKind == EasyTierSetupRowCopyInvite) {
             UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
             cell.textLabel.text = ETLocalized(@"easytier.copy_invite");
             cell.textLabel.textColor = manager.customPeers.count > 0 ? UIColor.systemBlueColor : UIColor.tertiaryLabelColor;
@@ -581,13 +717,16 @@ typedef NS_ENUM(NSInteger, EasyTierSection) {
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (indexPath.section == EasyTierSectionSetup) {
-        if (indexPath.row == 0) {
+        EasyTierSetupRow rowKind = (EasyTierSetupRow)indexPath.row;
+        if (rowKind == EasyTierSetupRowPasteInvite) {
             [self handlePasteInviteAction];
-        } else if (indexPath.row == 1) {
+        } else if (rowKind == EasyTierSetupRowNodes) {
             [self presentEditNodesDialog];
-        } else if (indexPath.row == 2) {
+        } else if (rowKind == EasyTierSetupRowCustomListenPort) {
+            [self presentCustomListenPortDialog];
+        } else if (rowKind == EasyTierSetupRowCopyInvite) {
             [self handleCopyInviteToken];
-        } else if (indexPath.row == 3) {
+        } else if (rowKind == EasyTierSetupRowRegenerateCredentials) {
             [self handleRegenerateCredentials];
         }
         return;

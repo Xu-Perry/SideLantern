@@ -30,6 +30,17 @@ FOUNDATION_EXPORT NSInteger const SLMeshDefaultBasePort;
 FOUNDATION_EXPORT NSInteger const SLMeshDefaultMtuPacketCap;
 FOUNDATION_EXPORT NSInteger const SLRelaySafeBitrateKbps;
 FOUNDATION_EXPORT NSInteger const SLPreLaunchDirectWaitTimeoutMs;
+FOUNDATION_EXPORT NSInteger const SLMeshMinCustomListenPort;
+FOUNDATION_EXPORT NSInteger const SLMeshMaxCustomListenPort;
+FOUNDATION_EXPORT NSInteger const SLMeshTailscaleDefaultListenPort;
+FOUNDATION_EXPORT NSInteger const SLMeshEasyTierDefaultListenPort;
+FOUNDATION_EXPORT NSString *const SLMeshListenPortErrorDomain;
+
+BOOL SLValidateCustomListenPort(NSInteger port,
+                                NSError * _Nullable * _Nullable error);
+BOOL SLValidateCustomListenPortString(NSString * _Nullable rawString,
+                                      NSInteger * _Nullable outPort,
+                                      NSError * _Nullable * _Nullable error);
 
 typedef struct {
     NSInteger effectiveBitrateKbps;

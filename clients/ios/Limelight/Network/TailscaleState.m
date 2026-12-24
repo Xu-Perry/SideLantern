@@ -4,6 +4,7 @@ NSTimeInterval const TailscaleDirectGraceDuration = 2.0;
 NSTimeInterval const TailscaleDirectUpgradeDebounceDuration = 1.0;
 NSInteger const TailscaleRelaySafeBitrateKbps = 6000;
 NSInteger const TailscalePreLaunchDirectWaitTimeoutMs = 1500;
+NSInteger const TailscaleDefaultListenPort = 41643;
 
 static NSString *TailscaleStringField(NSDictionary *dict, NSString *key) {
     id value = dict[key];
@@ -17,7 +18,19 @@ static BOOL TailscaleBoolField(NSDictionary *dict, NSString *key) {
 
 static NSInteger TailscaleIntField(NSDictionary *dict, NSString *key, NSInteger fallback) {
     id value = dict[key];
-    return [value isKindOfClass:NSNumber.class] ? [(NSNumber *)value integerValue] : fallback;
+    if (![value isKindOfClass:NSNumber.class] ||
+        CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID()) {
+        return fallback;
+    }
+    return [(NSNumber *)value integerValue];
+}
+
+static NSInteger TailscaleSanitizeActiveListenPort(NSInteger port) {
+    return (port >= 0 && port <= SLMeshMaxCustomListenPort) ? port : 0;
+}
+
+static NSInteger TailscaleSanitizeCustomListenPort(NSInteger port) {
+    return SLValidateCustomListenPort(port, nil) ? port : 0;
 }
 
 static TailscalePhase TailscalePhaseFromString(NSString *phase) {
@@ -426,7 +439,10 @@ SLHostRoute SLHostRouteFromTailscaleHostRoute(TailscaleHostRoute route) {
                connectionMode:(NSString *)connectionMode
                         relay:(NSString *)relay
                  errorMessage:(nullable NSString *)errorMessage
-                        peers:(NSArray<TailscalePeer *> *)peers {
+                        peers:(NSArray<TailscalePeer *> *)peers
+             customListenPort:(NSInteger)customListenPort
+                   listenPort:(NSInteger)listenPort
+           listenPortFallback:(BOOL)listenPortFallback {
     if ((self = [super init])) {
         _phase = phase;
         _phaseString = [phaseString copy];
@@ -440,6 +456,9 @@ SLHostRoute SLHostRouteFromTailscaleHostRoute(TailscaleHostRoute route) {
         _relay = [relay copy] ?: @"";
         _errorMessage = [errorMessage copy];
         _peers = [peers copy];
+        _customListenPort = TailscaleSanitizeCustomListenPort(customListenPort);
+        _listenPort = TailscaleSanitizeActiveListenPort(listenPort);
+        _listenPortFallback = listenPortFallback;
     }
     return self;
 }
@@ -456,7 +475,10 @@ SLHostRoute SLHostRouteFromTailscaleHostRoute(TailscaleHostRoute route) {
                         connectionMode:@""
                                  relay:@""
                           errorMessage:nil
-                                 peers:@[]];
+                                 peers:@[]
+                      customListenPort:0
+                            listenPort:0
+                    listenPortFallback:NO];
 }
 
 + (instancetype)stateFromJSONString:(nullable NSString *)jsonString {
@@ -491,6 +513,8 @@ SLHostRoute SLHostRouteFromTailscaleHostRoute(TailscaleHostRoute route) {
     NSString *stateRelay = TailscaleStringField(dict, @"relay");
     NSString *rawError = TailscaleStringField(dict, @"error");
     NSString *errorMessage = rawError.length > 0 ? rawError : nil;
+    NSInteger listenPort = TailscaleSanitizeActiveListenPort(TailscaleIntField(dict, @"listenPort", 0));
+    BOOL listenPortFallback = TailscaleBoolField(dict, @"listenPortFallback");
 
     NSMutableArray<TailscalePeer *> *peers = [NSMutableArray array];
     id rawPeers = dict[@"peers"];
@@ -557,10 +581,19 @@ SLHostRoute SLHostRouteFromTailscaleHostRoute(TailscaleHostRoute route) {
                         connectionMode:stateConnectionMode
                                  relay:stateRelay
                           errorMessage:errorMessage
-                                 peers:peers];
+                                 peers:peers
+                      customListenPort:0
+                            listenPort:listenPort
+                    listenPortFallback:listenPortFallback];
 }
 
 - (instancetype)stateWithPhase:(TailscalePhase)phase phaseString:(NSString *)phaseString {
+    return [self stateWithPhase:phase phaseString:phaseString errorMessage:self.errorMessage];
+}
+
+- (instancetype)stateWithPhase:(TailscalePhase)phase
+                   phaseString:(NSString *)phaseString
+                  errorMessage:(nullable NSString *)errorMessage {
     return [[TailscaleState alloc] initWithPhase:phase
                                      phaseString:phaseString
                                               ip:self.ip
@@ -571,8 +604,29 @@ SLHostRoute SLHostRouteFromTailscaleHostRoute(TailscaleHostRoute route) {
                                   targetBasePort:self.targetBasePort
                                   connectionMode:self.connectionMode
                                            relay:self.relay
+                                    errorMessage:errorMessage
+                                           peers:self.peers
+                                customListenPort:self.customListenPort
+                                      listenPort:self.listenPort
+                              listenPortFallback:self.listenPortFallback];
+}
+
+- (instancetype)stateWithCustomListenPort:(NSInteger)customListenPort {
+    return [[TailscaleState alloc] initWithPhase:self.phase
+                                     phaseString:self.phaseString
+                                              ip:self.ip
+                                         dnsName:self.dnsName
+                                        hostname:self.hostname
+                                         authUrl:self.authUrl
+                                        targetIp:self.targetIp
+                                  targetBasePort:self.targetBasePort
+                                  connectionMode:self.connectionMode
+                                           relay:self.relay
                                     errorMessage:self.errorMessage
-                                           peers:self.peers];
+                                           peers:self.peers
+                                customListenPort:customListenPort
+                                      listenPort:self.listenPort
+                              listenPortFallback:self.listenPortFallback];
 }
 
 @end

@@ -12,6 +12,7 @@ FOUNDATION_EXPORT NSInteger const TailscaleDefaultBasePort;
 
 @property (nonatomic, readonly) TailscaleState *state;
 @property (nonatomic, readonly) BOOL enabled;
+@property (nonatomic, readonly) NSInteger customListenPort;
 @property (nonatomic, readonly) BOOL isAvailable;
 @property (nonatomic, readonly) BOOL isRecovering;
 @property (nonatomic, readonly) BOOL needsRecovery;
@@ -28,6 +29,9 @@ FOUNDATION_EXPORT NSInteger const TailscaleDefaultBasePort;
 
 - (void)startIfEnabled;
 - (void)setEnabled:(BOOL)enabled completion:(nullable void (^)(NSError * _Nullable error))completion;
+- (BOOL)setCustomListenPort:(NSInteger)port
+                      error:(NSError * _Nullable * _Nullable)error
+                 completion:(nullable void (^)(NSError * _Nullable restartError))completion;
 - (void)loginWithCompletion:(nullable void (^)(NSError * _Nullable error))completion;
 - (void)logoutWithCompletion:(nullable void (^)(NSError * _Nullable error))completion;
 - (void)refreshPeersWithCompletion:(nullable void (^)(NSError * _Nullable error))completion;
@@ -82,5 +86,11 @@ FOUNDATION_EXPORT NSInteger const TailscaleDefaultBasePort;
                       onLinkLAN:(BOOL)onLinkLAN;
 
 @end
+
+/// Safely invokes `setListenPort:error:` on a tsnet-mobile client via runtime selector dispatch.
+/// Returns YES when the client does not expose the selector (e.g. tsnet-mobile v0.4.1) or when the call succeeds.
+FOUNDATION_EXPORT BOOL TailscaleApplyListenPortIfSupported(id _Nullable client,
+                                                           NSInteger port,
+                                                           NSError * _Nullable * _Nullable error);
 
 NS_ASSUME_NONNULL_END

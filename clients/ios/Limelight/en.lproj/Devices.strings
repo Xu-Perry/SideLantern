@@ -153,3 +153,17 @@
 "app_settings.about.commit" = "Commit";
 "app_settings.about.footer" = "Tap Version or Commit to copy build info.";
 "app_settings.about.copied" = "Copied: %@";
+"mesh.listen_port.active" = "Listen Port";
+"mesh.listen_port.custom" = "Custom Listen Port";
+"mesh.listen_port.apply" = "Apply";
+"mesh.listen_port.default_value" = "%ld (Default)";
+"mesh.listen_port.placeholder" = "%ld (default)";
+"mesh.listen_port.udp" = "UDP %ld";
+"mesh.listen_port.udp_fallback" = "UDP %ld (fallback)";
+"mesh.listen_port.udp_tcp" = "UDP+TCP %ld";
+"mesh.listen_port.udp_tcp_fallback" = "UDP+TCP %ld (fallback)";
+"mesh.listen_port.fallback_unknown" = "Temporary (fallback)";
+"mesh.listen_port.fallback_notice" = "The configured port was already in use; switched to a temporary port automatically.";
+"mesh.listen_port.invalid" = "Enter an integer port between 1024 and 65535, or leave blank (or enter 0) for the default port.";
+"tailscale.listen_port.message" = "Leave blank or enter 0 to use default UDP 41643. Custom range: 1024–65535. If busy, it automatically falls back to a temporary port.";
+"easytier.listen_port.message" = "Leave blank or enter 0 to use default UDP+TCP 11013. Custom range: 1024–65535. If busy, it automatically falls back to a temporary port.";
