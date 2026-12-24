@@ -14,6 +14,11 @@ void LogTag(LogLevel level, NSString *tag, NSString *fmt, ...) { (void)level; (v
 
 @interface TailscaleManager (ListenPortTestHooks)
 - (void)publishState:(TailscaleState *)newState;
+- (void)drainRecoveryCompletionsWithError:(nullable NSError *)error;
+@end
+
+@interface SLEasyTierManager (ListenPortTestHooks)
+- (void)drainRecoveryCompletionsWithError:(nullable NSError *)error;
 @end
 
 #pragma clang diagnostic push
@@ -33,6 +38,7 @@ void LogTag(LogLevel level, NSString *tag, NSString *fmt, ...) { (void)level; (v
 @property (nonatomic) BOOL called;
 @property (nonatomic) long receivedPort;
 @property (nonatomic) BOOL shouldFail;
+@property (nonatomic) BOOL omitErrorOnFailure;
 - (BOOL)setListenPort:(long)port error:(NSError * _Nullable * _Nullable)error;
 @end
 
@@ -41,7 +47,7 @@ void LogTag(LogLevel level, NSString *tag, NSString *fmt, ...) { (void)level; (v
     self.called = YES;
     self.receivedPort = port;
     if (self.shouldFail) {
-        if (error != NULL) {
+        if (!self.omitErrorOnFailure && error != NULL) {
             *error = [NSError errorWithDomain:@"MockTsnet" code:400 userInfo:@{NSLocalizedDescriptionKey: @"mock reject"}];
         }
         return NO;
@@ -166,6 +172,13 @@ int main(int argc, const char *argv[]) {
             assert(recovering.customListenPort == 45000);
             assert(recovering.listenPort == 54321);
             assert(recovering.listenPortFallback);
+
+            TailscaleState *errored = [withCustom stateWithPhase:TailscalePhaseError phaseString:@"error" errorMessage:@"restart failed"];
+            assert(errored.phase == TailscalePhaseError);
+            assert([errored.errorMessage isEqualToString:@"restart failed"]);
+            assert(errored.customListenPort == 45000);
+            assert(errored.listenPort == 54321);
+            assert(errored.listenPortFallback);
         }
 
         // 3. SLEasyTierState JSON parsing & state transforms
@@ -248,6 +261,12 @@ int main(int argc, const char *argv[]) {
             err = nil;
             assert(!TailscaleApplyListenPortIfSupported(v050Client, 45678, &err));
             assert(err != nil && [err.localizedDescription isEqualToString:@"mock reject"]);
+
+            // Fallback NSError is populated when native setListenPort:error: returns NO without setting error
+            v050Client.omitErrorOnFailure = YES;
+            err = nil;
+            assert(!TailscaleApplyListenPortIfSupported(v050Client, 45678, &err));
+            assert(err != nil && err.localizedDescription.length > 0);
         }
 
         // 6. TailscaleManager & SLEasyTierManager persistence & state stamping
@@ -334,6 +353,45 @@ int main(int argc, const char *argv[]) {
             assert([et setCustomListenPort:0 error:&err completion:nil]);
             assert(et.customListenPort == 0 && et.state.customListenPort == 0);
             assert([defaults integerForKey:@"SideLanternEasyTierCustomListenPort"] == 0);
+
+            // CR round 1 regression: queued recovery completions are drained and _isRecovering/_pendingListenPortRestart reset
+            {
+                __block NSInteger tsCallbackCount = 0;
+                __block NSError *tsSeenErr = nil;
+                void (^cb1)(NSError *) = ^(NSError *e) { tsCallbackCount++; tsSeenErr = e; };
+                void (^cb2)(NSError *) = ^(NSError *e) { tsCallbackCount++; (void)e; };
+                [tsReloaded setValue:@YES forKey:@"_isRecovering"];
+                [tsReloaded setValue:@YES forKey:@"_pendingListenPortRestart"];
+                NSMutableArray *tsQueue = [tsReloaded valueForKey:@"_recoveryCompletions"];
+                [tsQueue addObject:[cb1 copy]];
+                [tsQueue addObject:[cb2 copy]];
+                NSError *expectedTsErr = [NSError errorWithDomain:@"Test" code:503 userInfo:@{NSLocalizedDescriptionKey: @"ts restart fail"}];
+                [tsReloaded drainRecoveryCompletionsWithError:expectedTsErr];
+                assert(![[tsReloaded valueForKey:@"_isRecovering"] boolValue]);
+                assert(![[tsReloaded valueForKey:@"_pendingListenPortRestart"] boolValue]);
+                assert([[tsReloaded valueForKey:@"_recoveryCompletions"] count] == 0);
+                waitForMainQueue();
+                assert(tsCallbackCount == 2);
+                assert([tsSeenErr.localizedDescription isEqualToString:@"ts restart fail"]);
+
+                __block NSInteger etCallbackCount = 0;
+                __block NSError *etSeenErr = nil;
+                void (^etCb1)(NSError *) = ^(NSError *e) { etCallbackCount++; etSeenErr = e; };
+                void (^etCb2)(NSError *) = ^(NSError *e) { etCallbackCount++; (void)e; };
+                [et setValue:@YES forKey:@"_isRecovering"];
+                [et setValue:@YES forKey:@"_pendingListenPortRestart"];
+                NSMutableArray *etQueue = [et valueForKey:@"_recoveryCompletions"];
+                [etQueue addObject:[etCb1 copy]];
+                [etQueue addObject:[etCb2 copy]];
+                NSError *expectedEtErr = [NSError errorWithDomain:@"Test" code:503 userInfo:@{NSLocalizedDescriptionKey: @"et restart fail"}];
+                [et drainRecoveryCompletionsWithError:expectedEtErr];
+                assert(![[et valueForKey:@"_isRecovering"] boolValue]);
+                assert(![[et valueForKey:@"_pendingListenPortRestart"] boolValue]);
+                assert([[et valueForKey:@"_recoveryCompletions"] count] == 0);
+                waitForMainQueue();
+                assert(etCallbackCount == 2);
+                assert([etSeenErr.localizedDescription isEqualToString:@"et restart fail"]);
+            }
 
             [defaults removePersistentDomainForName:suite];
         }

@@ -588,6 +588,12 @@ SLHostRoute SLHostRouteFromTailscaleHostRoute(TailscaleHostRoute route) {
 }
 
 - (instancetype)stateWithPhase:(TailscalePhase)phase phaseString:(NSString *)phaseString {
+    return [self stateWithPhase:phase phaseString:phaseString errorMessage:self.errorMessage];
+}
+
+- (instancetype)stateWithPhase:(TailscalePhase)phase
+                   phaseString:(NSString *)phaseString
+                  errorMessage:(nullable NSString *)errorMessage {
     return [[TailscaleState alloc] initWithPhase:phase
                                      phaseString:phaseString
                                               ip:self.ip
@@ -598,7 +604,7 @@ SLHostRoute SLHostRouteFromTailscaleHostRoute(TailscaleHostRoute route) {
                                   targetBasePort:self.targetBasePort
                                   connectionMode:self.connectionMode
                                            relay:self.relay
-                                    errorMessage:self.errorMessage
+                                    errorMessage:errorMessage
                                            peers:self.peers
                                 customListenPort:self.customListenPort
                                       listenPort:self.listenPort

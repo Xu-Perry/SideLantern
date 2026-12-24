@@ -45,7 +45,9 @@ BOOL TailscaleApplyListenPortIfSupported(id _Nullable client,
     NSError *portError = nil;
     BOOL ok = [(id<SLTsnetListenPortClient>)client setListenPort:(long)port error:&portError];
     if (!ok && error != NULL) {
-        *error = portError;
+        *error = portError ?: [NSError errorWithDomain:@"SideLantern.Tailscale"
+                                                  code:500
+                                              userInfo:@{NSLocalizedDescriptionKey: @"Failed to configure Tailscale listen port."}];
     }
     return ok;
 }
@@ -107,6 +109,7 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
     BOOL _enabled;
     NSInteger _customListenPort;
     BOOL _isRecovering;
+    BOOL _pendingListenPortRestart;
     BOOL _needsRecovery;
     BOOL _inBackground;
     NSUInteger _streamBackgroundGraceCount;
@@ -1148,6 +1151,162 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
     });
 }
 
+- (void)drainRecoveryCompletionsWithError:(nullable NSError *)error {
+    NSArray<void (^)(NSError * _Nullable)> *callbacks = nil;
+    @synchronized(self) {
+        _isRecovering = NO;
+        _pendingListenPortRestart = NO;
+        callbacks = [_recoveryCompletions copy];
+        [_recoveryCompletions removeAllObjects];
+    }
+    if (callbacks.count > 0) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            for (void (^cb)(NSError * _Nullable) in callbacks) {
+                cb(error);
+            }
+        });
+    }
+}
+
+- (void)snapshotRestartTargetIP:(NSString * _Nullable * _Nullable)targetIPOut
+                     targetUuid:(NSString * _Nullable * _Nullable)targetUuidOut
+                       basePort:(NSInteger * _Nullable)basePortOut
+                     generation:(uint64_t * _Nullable)generationOut {
+    NSString *savedTargetIP = _activeTargetIP.length > 0 ? [_activeTargetIP copy] : [_lastActiveTargetIP copy];
+    NSString *savedTargetUuid = _activeTargetUuid.length > 0 ? [_activeTargetUuid copy] : [_lastActiveTargetUuid copy];
+    NSInteger savedBasePort = TailscaleDefaultBasePort;
+    if (savedTargetUuid.length > 0) {
+        NSDictionary<NSString *, id> *binding = _hostBindings[savedTargetUuid];
+        id portVal = binding[@"basePort"];
+        if ([portVal isKindOfClass:NSNumber.class] && [(NSNumber *)portVal integerValue] > 0) {
+            savedBasePort = [(NSNumber *)portVal integerValue];
+        }
+    }
+    if (targetIPOut != NULL) *targetIPOut = savedTargetIP;
+    if (targetUuidOut != NULL) *targetUuidOut = savedTargetUuid;
+    if (basePortOut != NULL) *basePortOut = savedBasePort;
+    if (generationOut != NULL) *generationOut = _targetGeneration;
+}
+
+- (nullable NSError *)runListenPortRestartLoopOnQueue {
+    NSError *restartError = nil;
+#if SIDELANTERN_HAS_TSNET
+    while (YES) {
+        BOOL stillEnabled = NO;
+        NSInteger portToApply = 0;
+        NSString *savedTargetIP = nil;
+        NSString *savedTargetUuid = nil;
+        NSInteger savedBasePort = TailscaleDefaultBasePort;
+        uint64_t restartTargetGeneration = 0;
+        @synchronized(self) {
+            stillEnabled = self->_enabled;
+            self->_pendingListenPortRestart = NO;
+            portToApply = self->_customListenPort;
+            if (stillEnabled) {
+                [self snapshotRestartTargetIP:&savedTargetIP
+                                   targetUuid:&savedTargetUuid
+                                     basePort:&savedBasePort
+                                   generation:&restartTargetGeneration];
+            }
+        }
+        if (!stillEnabled) {
+            return nil;
+        }
+
+        restartError = nil;
+        if (!SLValidateCustomListenPort(portToApply, &restartError)) {
+            @synchronized(self) {
+                self->_needsRecovery = YES;
+            }
+            [self publishState:[self.state stateWithPhase:TailscalePhaseError
+                                              phaseString:@"error"
+                                             errorMessage:restartError.localizedDescription]];
+            return restartError;
+        }
+
+        [self publishState:[self.state stateWithPhase:TailscalePhaseRecovering phaseString:@"recovering"]];
+        SLTsnetTsnetmobileClient *client = [self ensureClientLocked:&restartError];
+        if (client == nil) {
+            @synchronized(self) {
+                self->_needsRecovery = YES;
+            }
+            if (restartError != nil) {
+                [self publishState:[self.state stateWithPhase:TailscalePhaseError
+                                                  phaseString:@"error"
+                                                 errorMessage:restartError.localizedDescription]];
+            }
+            return restartError;
+        }
+
+        NSString *ownerBeforeRestart = [SLNetworkRouter sharedRouter].activeProviderId;
+        BOOL otherOwnsLoopback = (ownerBeforeRestart.length > 0 && ![ownerBeforeRestart isEqualToString:@"tailscale"]);
+        BOOL targetWasCleared = NO;
+        @synchronized(self) {
+            targetWasCleared = self->_targetCleared || (self->_targetGeneration != restartTargetGeneration);
+        }
+        BOOL skipLoopbackRestore = (otherOwnsLoopback || targetWasCleared);
+        [client setTarget:@"" basePort:(long)TailscaleDefaultBasePort error:nil];
+        [client stop:nil];
+        [self startClient:client error:&restartError];
+
+        TailscaleState *freshState = [TailscaleState stateFromJSONString:[client getStateJSON]];
+        if (restartError == nil && freshState.phase == TailscalePhaseStarting) {
+            NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:4.0];
+            while (freshState.phase == TailscalePhaseStarting && deadline.timeIntervalSinceNow > 0) {
+                [NSThread sleepForTimeInterval:0.15];
+                freshState = [TailscaleState stateFromJSONString:[client getStateJSON]];
+            }
+        }
+        if (restartError == nil && !skipLoopbackRestore && freshState.phase == TailscalePhaseRunning &&
+            savedTargetIP.length > 0 && freshState.targetIp.length == 0) {
+            NSString *activeOwner = [SLNetworkRouter sharedRouter].activeProviderId;
+            BOOL anotherProviderOwnsLoopback = (activeOwner.length > 0 && ![activeOwner isEqualToString:@"tailscale"]);
+            BOOL shouldRestoreTarget = NO;
+            @synchronized(self) {
+                shouldRestoreTarget = (self->_enabled &&
+                                       self->_targetGeneration == restartTargetGeneration &&
+                                       !self->_targetCleared &&
+                                       !anotherProviderOwnsLoopback);
+            }
+            NSError *targetError = nil;
+            if (shouldRestoreTarget && [client setTarget:savedTargetIP basePort:(long)savedBasePort error:&targetError]) {
+                freshState = [TailscaleState stateFromJSONString:[client getStateJSON]];
+            } else if (targetError != nil) {
+                restartError = targetError;
+            }
+        }
+
+        if (restartError != nil && freshState.errorMessage.length == 0) {
+            freshState = [freshState stateWithPhase:TailscalePhaseError
+                                        phaseString:@"error"
+                                       errorMessage:restartError.localizedDescription];
+        }
+
+        BOOL runAgain = NO;
+        @synchronized(self) {
+            if (restartError == nil && freshState.phase == TailscalePhaseRunning) {
+                self->_needsRecovery = NO;
+                if (freshState.targetIp.length > 0 && savedTargetUuid.length > 0 && self->_activeTargetUuid.length == 0) {
+                    self->_activeTargetUuid = [savedTargetUuid copy];
+                }
+            } else if (freshState.phase == TailscalePhaseNeedsLogin ||
+                       freshState.phase == TailscalePhaseNeedsMachineAuth ||
+                       (restartError == nil && freshState.phase == TailscalePhaseStarting)) {
+                self->_needsRecovery = NO;
+            } else {
+                self->_needsRecovery = YES;
+            }
+            runAgain = self->_pendingListenPortRestart && self->_enabled;
+        }
+        [self publishState:freshState];
+        if (!runAgain) {
+            break;
+        }
+    }
+#endif
+    return restartError;
+}
+
 - (BOOL)setCustomListenPort:(NSInteger)port
                       error:(NSError * _Nullable * _Nullable)error
                  completion:(nullable void (^)(NSError * _Nullable restartError))completion {
@@ -1156,10 +1315,7 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
     }
     BOOL changed = NO;
     BOOL shouldRestart = NO;
-    NSString *savedTargetIP = nil;
-    NSString *savedTargetUuid = nil;
-    NSInteger savedBasePort = TailscaleDefaultBasePort;
-    uint64_t restartTargetGeneration = 0;
+    BOOL piggybackedOnRecovery = NO;
 
     @synchronized(self) {
         changed = (_customListenPort != port);
@@ -1168,14 +1324,17 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
         _state = [_state stateWithCustomListenPort:port];
         shouldRestart = changed && _enabled && self.isAvailable;
         if (shouldRestart) {
-            savedTargetIP = _activeTargetIP.length > 0 ? [_activeTargetIP copy] : [_lastActiveTargetIP copy];
-            savedTargetUuid = _activeTargetUuid.length > 0 ? [_activeTargetUuid copy] : [_lastActiveTargetUuid copy];
-            restartTargetGeneration = _targetGeneration;
-            if (savedTargetUuid.length > 0) {
-                NSDictionary<NSString *, id> *binding = _hostBindings[savedTargetUuid];
-                id portVal = binding[@"basePort"];
-                if ([portVal isKindOfClass:NSNumber.class] && [(NSNumber *)portVal integerValue] > 0) {
-                    savedBasePort = [(NSNumber *)portVal integerValue];
+            if (_isRecovering) {
+                _pendingListenPortRestart = YES;
+                if (completion != nil) {
+                    [_recoveryCompletions addObject:[completion copy]];
+                }
+                piggybackedOnRecovery = YES;
+            } else {
+                _isRecovering = YES;
+                _pendingListenPortRestart = NO;
+                if (completion != nil) {
+                    [_recoveryCompletions addObject:[completion copy]];
                 }
             }
         }
@@ -1195,99 +1354,13 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
         [NSNotificationCenter.defaultCenter postNotificationName:TailscaleManagerDidUpdateStateNotification object:self];
     });
 
+    if (piggybackedOnRecovery) {
+        return YES;
+    }
+
     dispatch_async(_queue, ^{
-        NSError *restartError = nil;
-#if SIDELANTERN_HAS_TSNET
-        BOOL stillEnabled = NO;
-        @synchronized(self) {
-            stillEnabled = self->_enabled;
-            if (stillEnabled) {
-                self->_isRecovering = YES;
-            }
-        }
-        if (!stillEnabled) {
-            if (completion != nil) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    completion(nil);
-                });
-            }
-            return;
-        }
-
-        [self publishState:[self.state stateWithPhase:TailscalePhaseRecovering phaseString:@"recovering"]];
-        SLTsnetTsnetmobileClient *client = [self ensureClientLocked:&restartError];
-        if (client != nil) {
-            NSString *ownerBeforeRestart = [SLNetworkRouter sharedRouter].activeProviderId;
-            BOOL otherOwnsLoopback = (ownerBeforeRestart.length > 0 && ![ownerBeforeRestart isEqualToString:@"tailscale"]);
-            BOOL targetWasCleared = NO;
-            @synchronized(self) {
-                targetWasCleared = self->_targetCleared || (self->_targetGeneration != restartTargetGeneration);
-            }
-            BOOL skipLoopbackRestore = (otherOwnsLoopback || targetWasCleared);
-            [client setTarget:@"" basePort:(long)TailscaleDefaultBasePort error:nil];
-            [client stop:nil];
-            [self startClient:client error:&restartError];
-
-            TailscaleState *freshState = [TailscaleState stateFromJSONString:[client getStateJSON]];
-            if (restartError == nil && freshState.phase == TailscalePhaseStarting) {
-                NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:4.0];
-                while (freshState.phase == TailscalePhaseStarting && deadline.timeIntervalSinceNow > 0) {
-                    [NSThread sleepForTimeInterval:0.15];
-                    freshState = [TailscaleState stateFromJSONString:[client getStateJSON]];
-                }
-            }
-            if (restartError == nil && !skipLoopbackRestore && freshState.phase == TailscalePhaseRunning &&
-                savedTargetIP.length > 0 && freshState.targetIp.length == 0) {
-                NSString *activeOwner = [SLNetworkRouter sharedRouter].activeProviderId;
-                BOOL anotherProviderOwnsLoopback = (activeOwner.length > 0 && ![activeOwner isEqualToString:@"tailscale"]);
-                BOOL shouldRestoreTarget = NO;
-                @synchronized(self) {
-                    shouldRestoreTarget = (self->_enabled &&
-                                           self->_targetGeneration == restartTargetGeneration &&
-                                           !self->_targetCleared &&
-                                           !anotherProviderOwnsLoopback);
-                }
-                NSError *targetError = nil;
-                if (shouldRestoreTarget && [client setTarget:savedTargetIP basePort:(long)savedBasePort error:&targetError]) {
-                    freshState = [TailscaleState stateFromJSONString:[client getStateJSON]];
-                } else if (targetError != nil) {
-                    restartError = targetError;
-                }
-            }
-
-            @synchronized(self) {
-                self->_isRecovering = NO;
-                if (restartError == nil && freshState.phase == TailscalePhaseRunning) {
-                    self->_needsRecovery = NO;
-                    if (freshState.targetIp.length > 0 && savedTargetUuid.length > 0 && self->_activeTargetUuid.length == 0) {
-                        self->_activeTargetUuid = [savedTargetUuid copy];
-                    }
-                } else if (freshState.phase == TailscalePhaseNeedsLogin ||
-                           freshState.phase == TailscalePhaseNeedsMachineAuth ||
-                           (restartError == nil && freshState.phase == TailscalePhaseStarting)) {
-                    self->_needsRecovery = NO;
-                } else {
-                    self->_needsRecovery = YES;
-                }
-            }
-            [self publishState:freshState];
-        } else {
-            @synchronized(self) {
-                self->_isRecovering = NO;
-                self->_needsRecovery = YES;
-            }
-        }
-#else
-        (void)savedTargetIP;
-        (void)savedTargetUuid;
-        (void)savedBasePort;
-        (void)restartTargetGeneration;
-#endif
-        if (completion != nil) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                completion(restartError);
-            });
-        }
+        NSError *restartError = [self runListenPortRestartLoopOnQueue];
+        [self drainRecoveryCompletionsWithError:restartError];
     });
     return YES;
 }
@@ -1649,7 +1722,6 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
             }
 
             @synchronized(self) {
-                self->_isRecovering = NO;
                 if (error == nil && freshState.phase == TailscalePhaseRunning) {
                     self->_needsRecovery = NO;
                     if (freshState.targetIp.length > 0 && savedTargetUuid.length > 0 && self->_activeTargetUuid.length == 0) {
@@ -1666,7 +1738,6 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
             [self publishState:freshState];
         } else {
             @synchronized(self) {
-                self->_isRecovering = NO;
                 self->_needsRecovery = YES;
             }
         }
@@ -1674,22 +1745,15 @@ static NSString *TailscaleNormalizedHostName(NSString * _Nullable name) {
         error = [NSError errorWithDomain:@"SideLantern.Tailscale"
                                     code:501
                                 userInfo:@{NSLocalizedDescriptionKey: @"Embedded Tailscale framework is not bundled in this build."}];
-        @synchronized(self) {
-            self->_isRecovering = NO;
-        }
 #endif
-        NSArray<void (^)(NSError * _Nullable)> *callbacks = nil;
+        BOOL needsPortRestart = NO;
         @synchronized(self) {
-            callbacks = [self->_recoveryCompletions copy];
-            [self->_recoveryCompletions removeAllObjects];
+            needsPortRestart = self->_pendingListenPortRestart && self->_enabled;
         }
-        if (callbacks.count > 0) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                for (void (^cb)(NSError * _Nullable) in callbacks) {
-                    cb(error);
-                }
-            });
+        if (needsPortRestart) {
+            error = [self runListenPortRestartLoopOnQueue];
         }
+        [self drainRecoveryCompletionsWithError:error];
     });
 }
 

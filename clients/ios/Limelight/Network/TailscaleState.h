@@ -157,6 +157,9 @@ typedef void (^TailscaleRelayUpgradeRestoreHandler)(NSInteger targetBitrateKbps)
 + (instancetype)stoppedState;
 + (instancetype)stateFromJSONString:(nullable NSString *)jsonString;
 - (instancetype)stateWithPhase:(TailscalePhase)phase phaseString:(NSString *)phaseString;
+- (instancetype)stateWithPhase:(TailscalePhase)phase
+                   phaseString:(NSString *)phaseString
+                  errorMessage:(nullable NSString *)errorMessage;
 - (instancetype)stateWithCustomListenPort:(NSInteger)customListenPort;
 
 @end

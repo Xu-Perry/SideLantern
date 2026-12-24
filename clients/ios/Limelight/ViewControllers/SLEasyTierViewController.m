@@ -418,13 +418,15 @@ typedef NS_ENUM(NSInteger, EasyTierSetupRow) {
         textField.clearButtonMode = UITextFieldViewModeWhileEditing;
     }];
     __weak typeof(self) weakSelf = self;
+    __weak UIAlertController *weakAlert = alert;
     [alert addAction:[UIAlertAction actionWithTitle:ETLocalized(@"cancel") style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:ETLocalized(@"mesh.listen_port.apply")
                                               style:UIAlertActionStyleDefault
                                             handler:^(UIAlertAction *action) {
         SLEasyTierViewController *strongSelf = weakSelf;
-        if (strongSelf == nil) return;
-        NSString *rawText = alert.textFields.firstObject.text ?: @"";
+        UIAlertController *strongAlert = weakAlert;
+        if (strongSelf == nil || strongAlert == nil) return;
+        NSString *rawText = strongAlert.textFields.firstObject.text ?: @"";
         NSInteger parsedPort = 0;
         NSError *validationError = nil;
         if (!SLValidateCustomListenPortString(rawText, &parsedPort, &validationError)) {

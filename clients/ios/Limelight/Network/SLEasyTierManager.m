@@ -338,6 +338,7 @@ static void SLEasyTierStateCallback(void *user_data, const char *state_json) {
     BOOL _enabled;
     NSInteger _customListenPort;
     BOOL _isRecovering;
+    BOOL _pendingListenPortRestart;
     BOOL _needsRecovery;
     BOOL _inBackground;
     BOOL _shutdown;
@@ -775,6 +776,166 @@ static void SLEasyTierStateCallback(void *user_data, const char *state_json) {
     return YES;
 }
 
+- (void)drainRecoveryCompletionsWithError:(nullable NSError *)error {
+    NSArray<void (^)(NSError * _Nullable)> *callbacks = nil;
+    @synchronized(self) {
+        _isRecovering = NO;
+        _pendingListenPortRestart = NO;
+        callbacks = [_recoveryCompletions copy];
+        [_recoveryCompletions removeAllObjects];
+    }
+    if (callbacks.count > 0) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            for (void (^cb)(NSError * _Nullable) in callbacks) {
+                cb(error);
+            }
+        });
+    }
+}
+
+- (void)snapshotRestartTargetIP:(NSString * _Nullable * _Nullable)targetIPOut
+                     targetUuid:(NSString * _Nullable * _Nullable)targetUuidOut
+                       basePort:(NSInteger * _Nullable)basePortOut
+                     generation:(uint64_t * _Nullable)generationOut {
+    NSString *savedTargetIP = _activeTargetIP.length > 0 ? [_activeTargetIP copy] : [_lastActiveTargetIP copy];
+    NSString *savedTargetUuid = _activeTargetUuid.length > 0 ? [_activeTargetUuid copy] : [_lastActiveTargetUuid copy];
+    NSInteger savedBasePort = SLEasyTierDefaultBasePort;
+    if (savedTargetUuid.length > 0) {
+        SLMeshHostBinding *binding = [_router bindingForHostUUID:savedTargetUuid providerId:SLEasyTierProviderId];
+        if (binding != nil && binding.basePort > 0) {
+            savedBasePort = binding.basePort;
+        }
+    }
+    if (targetIPOut != NULL) *targetIPOut = savedTargetIP;
+    if (targetUuidOut != NULL) *targetUuidOut = savedTargetUuid;
+    if (basePortOut != NULL) *basePortOut = savedBasePort;
+    if (generationOut != NULL) *generationOut = _targetGeneration;
+}
+
+- (nullable NSError *)runListenPortRestartLoopOnQueue {
+    NSError *restartError = nil;
+#if SIDELANTERN_HAS_EASYTIER
+    while (YES) {
+        BOOL stillEnabled = NO;
+        NSString *savedTargetIP = nil;
+        NSString *savedTargetUuid = nil;
+        NSInteger savedBasePort = SLEasyTierDefaultBasePort;
+        uint64_t restartTargetGeneration = 0;
+        @synchronized(self) {
+            stillEnabled = self->_enabled && self->_customPeers.count > 0;
+            self->_pendingListenPortRestart = NO;
+            if (stillEnabled) {
+                [self snapshotRestartTargetIP:&savedTargetIP
+                                   targetUuid:&savedTargetUuid
+                                     basePort:&savedBasePort
+                                   generation:&restartTargetGeneration];
+            }
+        }
+        if (!stillEnabled) {
+            return nil;
+        }
+
+        restartError = nil;
+        if (![self ensureNativeHandleWithError:&restartError]) {
+            @synchronized(self) {
+                self->_needsRecovery = YES;
+            }
+            if (restartError != nil) {
+                [self publishState:[self.state stateWithPhase:SLEasyTierPhaseError
+                                                  phaseString:@"error"
+                                                        error:restartError.localizedDescription]];
+            }
+            return restartError;
+        }
+
+        NSString *configJSON = [self buildStartConfigJSONWithError:&restartError];
+        if (configJSON.length == 0) {
+            @synchronized(self) {
+                self->_needsRecovery = YES;
+            }
+            if (restartError != nil) {
+                [self publishState:[self.state stateWithPhase:SLEasyTierPhaseError
+                                                  phaseString:@"error"
+                                                        error:restartError.localizedDescription]];
+            }
+            return restartError;
+        }
+
+        NSString *startErrMsg = nil;
+        pthread_rwlock_rdlock(&self->_handleLock);
+        if (self->_nativeHandle != NULL) {
+            startErrMsg = SLEasyTierConsumeCString(sl_et_start(self->_nativeHandle, configJSON.UTF8String));
+        }
+        pthread_rwlock_unlock(&self->_handleLock);
+        if (startErrMsg.length > 0) {
+            restartError = [NSError errorWithDomain:SLEasyTierErrorDomain
+                                               code:500
+                                           userInfo:@{NSLocalizedDescriptionKey: startErrMsg}];
+        }
+
+        SLEasyTierState *fresh = [SLEasyTierState stateFromJSONString:[self copyNativeStateJSON]];
+        if (restartError == nil && !fresh.isConnected &&
+            (fresh.phase == SLEasyTierPhaseStarting || fresh.phase == SLEasyTierPhaseReconnecting)) {
+            NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3.0];
+            while (!fresh.isConnected && deadline.timeIntervalSinceNow > 0) {
+                [NSThread sleepForTimeInterval:0.15];
+                fresh = [SLEasyTierState stateFromJSONString:[self copyNativeStateJSON]];
+            }
+        }
+
+        if (restartError == nil && fresh.isConnected && savedTargetIP.length > 0 && fresh.targetIP.length == 0) {
+            NSString *activeOwner = self->_router.activeProviderId;
+            BOOL anotherProviderOwnsLoopback = (activeOwner.length > 0 &&
+                                                ![activeOwner isEqualToString:SLEasyTierProviderId]);
+            BOOL shouldRestore = NO;
+            @synchronized(self) {
+                shouldRestore = (self->_enabled &&
+                                 self->_targetGeneration == restartTargetGeneration &&
+                                 !self->_targetCleared &&
+                                 !anotherProviderOwnsLoopback);
+            }
+            if (shouldRestore) {
+                NSString *selErr = nil;
+                pthread_rwlock_rdlock(&self->_handleLock);
+                if (self->_nativeHandle != NULL) {
+                    selErr = SLEasyTierConsumeCString(sl_et_select_target(self->_nativeHandle, savedTargetIP.UTF8String, (int32_t)savedBasePort));
+                }
+                pthread_rwlock_unlock(&self->_handleLock);
+                if (selErr.length == 0) {
+                    fresh = [SLEasyTierState stateFromJSONString:[self copyNativeStateJSON]];
+                }
+            }
+        }
+
+        if (restartError != nil && fresh.error.length == 0) {
+            fresh = [fresh stateWithPhase:SLEasyTierPhaseError
+                              phaseString:@"error"
+                                    error:restartError.localizedDescription];
+        }
+
+        BOOL runAgain = NO;
+        @synchronized(self) {
+            if (restartError == nil && fresh.isConnected) {
+                self->_needsRecovery = NO;
+                if (fresh.targetIP.length > 0 && savedTargetUuid.length > 0 && self->_activeTargetUuid.length == 0) {
+                    self->_activeTargetUuid = [savedTargetUuid copy];
+                }
+            } else if (restartError == nil && (fresh.phase == SLEasyTierPhaseStarting || fresh.phase == SLEasyTierPhaseReconnecting)) {
+                self->_needsRecovery = NO;
+            } else {
+                self->_needsRecovery = YES;
+            }
+            runAgain = self->_pendingListenPortRestart && self->_enabled && self->_customPeers.count > 0;
+        }
+        [self publishState:fresh];
+        if (!runAgain) {
+            break;
+        }
+    }
+#endif
+    return restartError;
+}
+
 - (BOOL)setCustomListenPort:(NSInteger)port
                       error:(NSError * _Nullable * _Nullable)error
                  completion:(nullable void (^)(NSError * _Nullable restartError))completion {
@@ -783,10 +944,7 @@ static void SLEasyTierStateCallback(void *user_data, const char *state_json) {
     }
     BOOL changed = NO;
     BOOL shouldRestart = NO;
-    NSString *savedTargetIP = nil;
-    NSString *savedTargetUuid = nil;
-    NSInteger savedBasePort = SLEasyTierDefaultBasePort;
-    uint64_t restartTargetGeneration = 0;
+    BOOL piggybackedOnRecovery = NO;
 
     @synchronized(self) {
         changed = (_customListenPort != port);
@@ -795,13 +953,17 @@ static void SLEasyTierStateCallback(void *user_data, const char *state_json) {
         _state = [_state stateWithCustomListenPort:port];
         shouldRestart = changed && _enabled && _customPeers.count > 0 && self.isAvailable;
         if (shouldRestart) {
-            savedTargetIP = _activeTargetIP.length > 0 ? [_activeTargetIP copy] : [_lastActiveTargetIP copy];
-            savedTargetUuid = _activeTargetUuid.length > 0 ? [_activeTargetUuid copy] : [_lastActiveTargetUuid copy];
-            restartTargetGeneration = _targetGeneration;
-            if (savedTargetUuid.length > 0) {
-                SLMeshHostBinding *binding = [_router bindingForHostUUID:savedTargetUuid providerId:SLEasyTierProviderId];
-                if (binding != nil && binding.basePort > 0) {
-                    savedBasePort = binding.basePort;
+            if (_isRecovering) {
+                _pendingListenPortRestart = YES;
+                if (completion != nil) {
+                    [_recoveryCompletions addObject:[completion copy]];
+                }
+                piggybackedOnRecovery = YES;
+            } else {
+                _isRecovering = YES;
+                _pendingListenPortRestart = NO;
+                if (completion != nil) {
+                    [_recoveryCompletions addObject:[completion copy]];
                 }
             }
         }
@@ -821,106 +983,13 @@ static void SLEasyTierStateCallback(void *user_data, const char *state_json) {
         [NSNotificationCenter.defaultCenter postNotificationName:SLEasyTierManagerDidUpdateStateNotification object:self];
     });
 
+    if (piggybackedOnRecovery) {
+        return YES;
+    }
+
     dispatch_async(_queue, ^{
-        NSError *restartError = nil;
-#if SIDELANTERN_HAS_EASYTIER
-        BOOL stillEnabled = NO;
-        @synchronized(self) {
-            stillEnabled = self->_enabled && self->_customPeers.count > 0;
-            if (stillEnabled) {
-                self->_isRecovering = YES;
-            }
-        }
-        if (!stillEnabled) {
-            if (completion != nil) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    completion(nil);
-                });
-            }
-            return;
-        }
-
-        if ([self ensureNativeHandleWithError:&restartError]) {
-            NSString *configJSON = [self buildStartConfigJSONWithError:&restartError];
-            if (configJSON.length > 0) {
-                NSString *startErrMsg = nil;
-                pthread_rwlock_rdlock(&self->_handleLock);
-                if (self->_nativeHandle != NULL) {
-                    startErrMsg = SLEasyTierConsumeCString(sl_et_start(self->_nativeHandle, configJSON.UTF8String));
-                }
-                pthread_rwlock_unlock(&self->_handleLock);
-                if (startErrMsg.length > 0) {
-                    restartError = [NSError errorWithDomain:SLEasyTierErrorDomain
-                                                       code:500
-                                                   userInfo:@{NSLocalizedDescriptionKey: startErrMsg}];
-                }
-            }
-
-            SLEasyTierState *fresh = [SLEasyTierState stateFromJSONString:[self copyNativeStateJSON]];
-            if (restartError == nil && !fresh.isConnected &&
-                (fresh.phase == SLEasyTierPhaseStarting || fresh.phase == SLEasyTierPhaseReconnecting)) {
-                NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:3.0];
-                while (!fresh.isConnected && deadline.timeIntervalSinceNow > 0) {
-                    [NSThread sleepForTimeInterval:0.15];
-                    fresh = [SLEasyTierState stateFromJSONString:[self copyNativeStateJSON]];
-                }
-            }
-
-            if (restartError == nil && fresh.isConnected && savedTargetIP.length > 0 && fresh.targetIP.length == 0) {
-                NSString *activeOwner = self->_router.activeProviderId;
-                BOOL anotherProviderOwnsLoopback = (activeOwner.length > 0 &&
-                                                    ![activeOwner isEqualToString:SLEasyTierProviderId]);
-                BOOL shouldRestore = NO;
-                @synchronized(self) {
-                    shouldRestore = (self->_enabled &&
-                                     self->_targetGeneration == restartTargetGeneration &&
-                                     !self->_targetCleared &&
-                                     !anotherProviderOwnsLoopback);
-                }
-                if (shouldRestore) {
-                    NSString *selErr = nil;
-                    pthread_rwlock_rdlock(&self->_handleLock);
-                    if (self->_nativeHandle != NULL) {
-                        selErr = SLEasyTierConsumeCString(sl_et_select_target(self->_nativeHandle, savedTargetIP.UTF8String, (int32_t)savedBasePort));
-                    }
-                    pthread_rwlock_unlock(&self->_handleLock);
-                    if (selErr.length == 0) {
-                        fresh = [SLEasyTierState stateFromJSONString:[self copyNativeStateJSON]];
-                    }
-                }
-            }
-
-            @synchronized(self) {
-                self->_isRecovering = NO;
-                if (restartError == nil && fresh.isConnected) {
-                    self->_needsRecovery = NO;
-                    if (fresh.targetIP.length > 0 && savedTargetUuid.length > 0 && self->_activeTargetUuid.length == 0) {
-                        self->_activeTargetUuid = [savedTargetUuid copy];
-                    }
-                } else if (restartError == nil && (fresh.phase == SLEasyTierPhaseStarting || fresh.phase == SLEasyTierPhaseReconnecting)) {
-                    self->_needsRecovery = NO;
-                } else {
-                    self->_needsRecovery = YES;
-                }
-            }
-            [self publishState:fresh];
-        } else {
-            @synchronized(self) {
-                self->_isRecovering = NO;
-                self->_needsRecovery = YES;
-            }
-        }
-#else
-        (void)savedTargetIP;
-        (void)savedTargetUuid;
-        (void)savedBasePort;
-        (void)restartTargetGeneration;
-#endif
-        if (completion != nil) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                completion(restartError);
-            });
-        }
+        NSError *restartError = [self runListenPortRestartLoopOnQueue];
+        [self drainRecoveryCompletionsWithError:restartError];
     });
     return YES;
 }
@@ -1469,7 +1538,6 @@ static void SLEasyTierStateCallback(void *user_data, const char *state_json) {
             }
 
             @synchronized(self) {
-                self->_isRecovering = NO;
                 if (error == nil && fresh.isConnected) {
                     self->_needsRecovery = NO;
                     if (fresh.targetIP.length > 0 && savedTargetUuid.length > 0 && self->_activeTargetUuid.length == 0) {
@@ -1484,7 +1552,6 @@ static void SLEasyTierStateCallback(void *user_data, const char *state_json) {
             [self publishState:fresh];
         } else {
             @synchronized(self) {
-                self->_isRecovering = NO;
                 self->_needsRecovery = YES;
             }
         }
@@ -1493,22 +1560,15 @@ static void SLEasyTierStateCallback(void *user_data, const char *state_json) {
         (void)savedTargetUuid;
         (void)savedBasePort;
         (void)recoveryTargetGeneration;
-        @synchronized(self) {
-            self->_isRecovering = NO;
-        }
 #endif
-        NSArray<void (^)(NSError * _Nullable)> *callbacks = nil;
+        BOOL needsPortRestart = NO;
         @synchronized(self) {
-            callbacks = [self->_recoveryCompletions copy];
-            [self->_recoveryCompletions removeAllObjects];
+            needsPortRestart = self->_pendingListenPortRestart && self->_enabled && self->_customPeers.count > 0;
         }
-        if (callbacks.count > 0) {
-            dispatch_async(dispatch_get_main_queue(), ^{
-                for (void (^cb)(NSError * _Nullable) in callbacks) {
-                    cb(error);
-                }
-            });
+        if (needsPortRestart) {
+            error = [self runListenPortRestartLoopOnQueue];
         }
+        [self drainRecoveryCompletionsWithError:error];
     });
 }
 
