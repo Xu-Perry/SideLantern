@@ -23,6 +23,8 @@ public class StreamLoadingAnimationMathTest {
         assertEquals(148f, StreamLoadingAnimationMath.STAGE_SIZE_DP, 0.001f);
         assertEquals(0xFF0D1613, StreamLoadingAnimationMath.COLOR_VEIL_CENTER);
         assertEquals(0xFF070A09, StreamLoadingAnimationMath.COLOR_VEIL_EDGE);
+        assertEquals(0x800A100E, StreamLoadingAnimationMath.COLOR_VEIL_SCRIM_CENTER);
+        assertEquals(0xB3070A09, StreamLoadingAnimationMath.COLOR_VEIL_SCRIM_EDGE);
         assertEquals(0.72f, StreamLoadingAnimationMath.VEIL_EDGE_STOP, 0.001f);
         assertEquals(0xFFEBFAE9, StreamLoadingAnimationMath.COLOR_LANTERN_GLYPH);
         assertEquals(2400L, StreamLoadingAnimationMath.BREATH_PERIOD_MS);
@@ -33,6 +35,17 @@ public class StreamLoadingAnimationMathTest {
         assertEquals(1600L, StreamLoadingAnimationMath.WICK_PULSE_PERIOD_MS);
         assertEquals(280L, StreamLoadingAnimationMath.REVEAL_DURATION_MS);
         assertEquals(1200L, StreamLoadingAnimationMath.FIRST_FRAME_TIMEOUT_MS);
+    }
+
+    @Test
+    public void veilColorsAndAnimatorDisabledPolicyMatchSpec() {
+        assertEquals(0xFF0D1613, StreamLoadingAnimationMath.veilCenterColor(false));
+        assertEquals(0xFF070A09, StreamLoadingAnimationMath.veilEdgeColor(false));
+        assertEquals(0x800A100E, StreamLoadingAnimationMath.veilCenterColor(true));
+        assertEquals(0xB3070A09, StreamLoadingAnimationMath.veilEdgeColor(true));
+
+        assertTrue(StreamLoadingAnimationMath.shouldCompleteRevealImmediately(false));
+        assertFalse(StreamLoadingAnimationMath.shouldCompleteRevealImmediately(true));
     }
 
     @Test
@@ -244,5 +257,46 @@ public class StreamLoadingAnimationMathTest {
         assertEquals(Action.HIDE_IMMEDIATELY, sm.dismissImmediately());
         assertEquals(State.DISMISSED, sm.getState());
         assertEquals(Action.NONE, sm.onRevealAnimationComplete());
+    }
+
+    @Test
+    public void revealStateMachineSupportsTier2TranslucentReconnectResetAndRetry() {
+        RevealStateMachine sm = new RevealStateMachine();
+        assertFalse(sm.isTranslucentScrim());
+
+        // Initial opaque stream entry finishes revealing.
+        assertEquals(Action.SCHEDULE_TIMEOUT, sm.onConnectionStarted());
+        assertEquals(Action.START_REVEAL, sm.onFirstFrameRendered());
+        assertEquals(Action.HIDE_IMMEDIATELY, sm.onRevealAnimationComplete());
+        assertEquals(State.DISMISSED, sm.getState());
+
+        // Tier 2 auto-resume reuses overlay in translucent scrim mode and resets all wait flags.
+        sm.resetForShow(true);
+        assertTrue(sm.isTranslucentScrim());
+        assertEquals(State.SHOWING, sm.getState());
+        assertTrue(sm.isLoadingActive());
+        assertFalse(sm.hasConnectionStarted());
+        assertFalse(sm.hasFirstFrameArrived());
+        assertFalse(sm.isTimeoutScheduled());
+
+        // First reconnect attempt fails -> immediate dismiss to reveal error recovery card.
+        assertEquals(Action.SCHEDULE_TIMEOUT, sm.onConnectionStarted());
+        assertTrue(sm.isTimeoutScheduled());
+        assertEquals(Action.HIDE_IMMEDIATELY, sm.dismissImmediately());
+        assertFalse(sm.isTimeoutScheduled());
+        assertEquals(State.DISMISSED, sm.getState());
+
+        // User taps Retry -> resets cleanly and reveals on first frame.
+        sm.resetForShow(true);
+        assertTrue(sm.isTranslucentScrim());
+        assertEquals(Action.SCHEDULE_TIMEOUT, sm.onConnectionStarted());
+        assertEquals(Action.START_REVEAL, sm.onFirstFrameRendered());
+        assertEquals(Action.HIDE_IMMEDIATELY, sm.onRevealAnimationComplete());
+        assertEquals(State.DISMISSED, sm.getState());
+
+        // Next fresh opaque launch flips scrim flag back to false.
+        sm.resetForShow();
+        assertFalse(sm.isTranslucentScrim());
+        assertEquals(State.SHOWING, sm.getState());
     }
 }

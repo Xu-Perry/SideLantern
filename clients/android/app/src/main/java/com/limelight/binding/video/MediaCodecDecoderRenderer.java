@@ -726,17 +726,25 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
-                && (USE_FRAME_RENDER_TIME || firstFrameRenderedListener != null)) {
+                && (USE_FRAME_RENDER_TIME || (firstFrameRenderedListener != null && !firstFrameRendered.get()))) {
             videoDecoder.setOnFrameRenderedListener(new MediaCodec.OnFrameRenderedListener() {
                 @Override
                 public void onFrameRendered(MediaCodec mediaCodec, long presentationTimeUs, long renderTimeNanos) {
                     notifyFirstFrameRendered();
-                    if (USE_FRAME_RENDER_TIME) {
-                        long delta = (renderTimeNanos / 1000000L) - (presentationTimeUs / 1000);
-                        if (delta >= 0 && delta < 1000) {
-                            synchronized (videoStatsLock) {
-                                activeWindowVideoStats.totalTimeMs += delta;
+                    if (!USE_FRAME_RENDER_TIME) {
+                        if (mediaCodec != null) {
+                            try {
+                                mediaCodec.setOnFrameRenderedListener(null, null);
+                            } catch (IllegalStateException ignored) {
+                                // Codec may already be stopping or released during teardown.
                             }
+                        }
+                        return;
+                    }
+                    long delta = (renderTimeNanos / 1000000L) - (presentationTimeUs / 1000);
+                    if (delta >= 0 && delta < 1000) {
+                        synchronized (videoStatsLock) {
+                            activeWindowVideoStats.totalTimeMs += delta;
                         }
                     }
                 }

@@ -13,6 +13,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.Settings;
 import android.util.AttributeSet;
 import android.view.View;
 import android.view.animation.LinearInterpolator;
@@ -74,12 +75,20 @@ public class StreamLoadingOverlay extends View {
     private ValueAnimator clockAnimator;
     private long startTimeMs;
     private long revealStartTimeMs;
+    private boolean translucentScrim = false;
     private Listener listener;
 
     private final Runnable timeoutRunnable = new Runnable() {
         @Override
         public void run() {
             handleAction(stateMachine.onRevealTimeout());
+        }
+    };
+
+    private final Runnable revealFallbackRunnable = new Runnable() {
+        @Override
+        public void run() {
+            handleAction(stateMachine.onRevealAnimationComplete());
         }
     };
 
@@ -266,14 +275,29 @@ public class StreamLoadingOverlay extends View {
     }
 
     /**
-     * Shows the overlay and starts the single hardware-accelerated animation clock.
+     * Shows the overlay with the opaque forest radial veil and starts the single animation clock.
      */
     public void show() {
+        show(false);
+    }
+
+    /**
+     * Shows the overlay and starts the single hardware-accelerated animation clock.
+     *
+     * @param translucentScrim {@code true} for Tier 2 auto-resume over the frozen stream frame;
+     *                         {@code false} for the opaque initial stream loading veil.
+     */
+    public void show(boolean translucentScrim) {
         cancelTimeout();
+        cancelRevealFallback();
         stopClock();
-        stateMachine.resetForShow();
+        this.translucentScrim = translucentScrim;
+        stateMachine.resetForShow(translucentScrim);
         startTimeMs = SystemClock.uptimeMillis();
         revealStartTimeMs = 0L;
+
+        veilPaint.setColor(StreamLoadingAnimationMath.veilEdgeColor(translucentScrim));
+        rebuildVeilShader(getWidth(), getHeight());
 
         setClickable(true);
         setFocusable(true);
@@ -282,6 +306,13 @@ public class StreamLoadingOverlay extends View {
         StreamLoadingAnimationMath.sampleFrame(0L, 0f, frameState);
         startClock();
         invalidate();
+    }
+
+    /**
+     * Returns {@code true} when currently configured for the translucent auto-resume scrim.
+     */
+    public boolean isTranslucentScrim() {
+        return translucentScrim;
     }
 
     /**
@@ -334,6 +365,13 @@ public class StreamLoadingOverlay extends View {
                 setClickable(false);
                 setFocusable(false);
                 setFocusableInTouchMode(false);
+                if (StreamLoadingAnimationMath.shouldCompleteRevealImmediately(areAnimatorsEnabled())) {
+                    handleAction(stateMachine.onRevealAnimationComplete());
+                    break;
+                }
+                cancelRevealFallback();
+                mainHandler.postDelayed(revealFallbackRunnable,
+                        StreamLoadingAnimationMath.REVEAL_DURATION_MS + 100L);
                 if (clockAnimator == null || !clockAnimator.isRunning()) {
                     startClock();
                 }
@@ -342,6 +380,7 @@ public class StreamLoadingOverlay extends View {
             case HIDE_IMMEDIATELY:
                 boolean revealed = revealStartTimeMs > 0L;
                 cancelTimeout();
+                cancelRevealFallback();
                 stopClock();
                 setClickable(false);
                 setFocusable(false);
@@ -383,6 +422,19 @@ public class StreamLoadingOverlay extends View {
         mainHandler.removeCallbacks(timeoutRunnable);
     }
 
+    private void cancelRevealFallback() {
+        mainHandler.removeCallbacks(revealFallbackRunnable);
+    }
+
+    private boolean areAnimatorsEnabled() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            return ValueAnimator.areAnimatorsEnabled();
+        }
+        return Settings.Global.getFloat(
+                getContext().getContentResolver(),
+                Settings.Global.ANIMATOR_DURATION_SCALE, 1f) > 0f;
+    }
+
     private void onAnimationTick() {
         if (!stateMachine.isVisible()) {
             stopClock();
@@ -412,19 +464,24 @@ public class StreamLoadingOverlay extends View {
         if (w <= 0 || h <= 0) {
             return;
         }
+        rebuildVeilShader(w, h);
+        stageFitScale = StreamLoadingAnimationMath.computeStageFitScale(w, h, density);
+    }
+
+    private void rebuildVeilShader(int w, int h) {
+        if (w <= 0 || h <= 0) {
+            return;
+        }
         float cx = w * 0.5f;
         float cy = h * 0.5f;
         float maxRadius = (float) Math.hypot(cx, cy);
+        int centerColor = StreamLoadingAnimationMath.veilCenterColor(translucentScrim);
+        int edgeColor = StreamLoadingAnimationMath.veilEdgeColor(translucentScrim);
         veilPaint.setShader(new RadialGradient(
                 cx, cy, Math.max(1f, maxRadius),
-                new int[]{
-                        StreamLoadingAnimationMath.COLOR_VEIL_CENTER,
-                        StreamLoadingAnimationMath.COLOR_VEIL_EDGE,
-                        StreamLoadingAnimationMath.COLOR_VEIL_EDGE
-                },
+                new int[]{centerColor, edgeColor, edgeColor},
                 new float[]{0f, StreamLoadingAnimationMath.VEIL_EDGE_STOP, 1f},
                 Shader.TileMode.CLAMP));
-        stageFitScale = StreamLoadingAnimationMath.computeStageFitScale(w, h, density);
     }
 
     @Override
@@ -532,6 +589,7 @@ public class StreamLoadingOverlay extends View {
     @Override
     protected void onDetachedFromWindow() {
         cancelTimeout();
+        cancelRevealFallback();
         stopClock();
         super.onDetachedFromWindow();
     }

@@ -414,9 +414,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             streamLoadingOverlay.setListener(revealed -> {
                 if (!isFinishing() && !isDestroyed()
                         && backgroundStateMachine.getState() == StreamBackgroundStateMachine.State.ACTIVE) {
-                    if (streamView != null) {
-                        streamView.requestFocus();
-                    }
+                    syncControllerOverlayBlocking(true);
+                    restoreStreamViewFocus();
                     if (revealed && connected && pendingInputGrabOnLoadingDismiss) {
                         pendingInputGrabOnLoadingDismiss = false;
                         setInputGrabState(true);
@@ -5143,7 +5142,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 && (sidebarOverlay == null || !sidebarOverlay.isOpen())
                 && (radialMenuOverlay == null || !radialMenuOverlay.isPresented())
                 && (popoverCardOverlay == null || !popoverCardOverlay.isOpen())
-                && !isResumeOverlayVisible()) {
+                && !isResumeOverlayVisible()
+                && !isStreamLoadingOverlayBlocking()) {
             streamView.setFocusable(true);
             streamView.setFocusableInTouchMode(true);
             streamView.requestFocus();
@@ -5529,6 +5529,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             return;
         }
         if (isResumeOverlayVisible()
+                || isStreamLoadingOverlayBlocking()
                 || (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen())) {
             return;
         }
@@ -5772,6 +5773,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             return;
         }
         if (isResumeOverlayVisible()
+                || isStreamLoadingOverlayBlocking()
                 || (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen())) {
             return;
         }
@@ -7510,6 +7512,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         connecting = false;
         connected = false;
         updatePipAutoEnter();
+        dismissStreamLoadingImmediately();
         showResumeOverlayError(displayMsg);
     }
 
@@ -7639,7 +7642,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         attemptedConnection = true;
         pendingResumeErrorMessage = null;
-        dismissStreamLoadingImmediately();
         showResumeOverlayReconnecting();
         SpinnerDialog.closeDialogs(this);
         Dialog.closeDialogs();
@@ -7830,9 +7832,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void showResumeOverlayReconnecting() {
-        if (resumeOverlayContainer == null) {
-            return;
-        }
         if (controllerHandler != null) {
             controllerHandler.setOverlayBlockingInput(true);
             controllerHandler.clearInputState();
@@ -7842,16 +7841,28 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             streamView.setFocusableInTouchMode(false);
             streamView.clearFocus();
         }
-        resumeOverlayProgress.setVisibility(View.VISIBLE);
-        resumeOverlayStatusText.setText(R.string.sl_bg_reconnecting);
-        resumeOverlayRetryButton.setVisibility(View.GONE);
-        resumeOverlayContainer.setVisibility(View.VISIBLE);
-        resumeOverlayContainer.bringToFront();
+        if (resumeOverlayContainer != null) {
+            resumeOverlayProgress.setVisibility(View.GONE);
+            resumeOverlayRetryButton.setVisibility(View.GONE);
+            resumeOverlayContainer.setVisibility(View.GONE);
+        }
+        if (streamLoadingOverlay != null) {
+            streamLoadingOverlay.show(true);
+            streamLoadingOverlay.bringToFront();
+            streamLoadingOverlay.requestFocus();
+        } else if (resumeOverlayContainer != null) {
+            resumeOverlayProgress.setVisibility(View.VISIBLE);
+            resumeOverlayStatusText.setText(R.string.sl_bg_reconnecting);
+            resumeOverlayRetryButton.setVisibility(View.GONE);
+            resumeOverlayContainer.setVisibility(View.VISIBLE);
+            resumeOverlayContainer.bringToFront();
+            resumeOverlayContainer.post(() -> TvFocusHelper.requestInitialTvFocus(resumeOverlayContainer, resumeOverlayExitButton));
+        }
         syncGravityOrientationMonitorState();
-        resumeOverlayContainer.post(() -> TvFocusHelper.requestInitialTvFocus(resumeOverlayContainer, resumeOverlayExitButton));
     }
 
     private void showResumeOverlayError(String message) {
+        dismissStreamLoadingImmediately();
         if (resumeOverlayContainer == null) {
             return;
         }

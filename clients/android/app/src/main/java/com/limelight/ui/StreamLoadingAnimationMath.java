@@ -38,6 +38,8 @@ public final class StreamLoadingAnimationMath {
     // 1:1 color palette (ARGB)
     public static final int COLOR_VEIL_CENTER = 0xFF0D1613;
     public static final int COLOR_VEIL_EDGE = 0xFF070A09;
+    public static final int COLOR_VEIL_SCRIM_CENTER = 0x800A100E; // rgba(10,16,14,0.50)
+    public static final int COLOR_VEIL_SCRIM_EDGE = 0xB3070A09;   // rgba(7,10,9,0.70)
     public static final float VEIL_EDGE_STOP = 0.72f;
 
     public static final int COLOR_EMERALD_RGB = 0x34D399;
@@ -263,6 +265,28 @@ public final class StreamLoadingAnimationMath {
     }
 
     /**
+     * Resolves the radial veil center color for opaque initial loading vs translucent resume scrim.
+     */
+    public static int veilCenterColor(boolean translucentScrim) {
+        return translucentScrim ? COLOR_VEIL_SCRIM_CENTER : COLOR_VEIL_CENTER;
+    }
+
+    /**
+     * Resolves the radial veil edge color for opaque initial loading vs translucent resume scrim.
+     */
+    public static int veilEdgeColor(boolean translucentScrim) {
+        return translucentScrim ? COLOR_VEIL_SCRIM_EDGE : COLOR_VEIL_EDGE;
+    }
+
+    /**
+     * Returns {@code true} when system animators are disabled (duration scale 0) so reveal
+     * transitions must dismiss immediately instead of waiting on animator ticks.
+     */
+    public static boolean shouldCompleteRevealImmediately(boolean animatorsEnabled) {
+        return !animatorsEnabled;
+    }
+
+    /**
      * Multiplies an ARGB color's alpha channel by a factor in {@code [0, 1]}.
      */
     public static int multiplyAlpha(int color, float factor) {
@@ -322,6 +346,7 @@ public final class StreamLoadingAnimationMath {
         private boolean connectionStarted = false;
         private boolean firstFrameArrived = false;
         private boolean timeoutScheduled = false;
+        private boolean translucentScrim = false;
 
         public State getState() {
             return state;
@@ -347,14 +372,26 @@ public final class StreamLoadingAnimationMath {
             return timeoutScheduled;
         }
 
+        public boolean isTranslucentScrim() {
+            return translucentScrim;
+        }
+
         /**
-         * Resets state for a fresh loading presentation.
+         * Resets state for a fresh opaque loading presentation.
          */
         public void resetForShow() {
+            resetForShow(false);
+        }
+
+        /**
+         * Resets state for a fresh loading or translucent auto-resume presentation.
+         */
+        public void resetForShow(boolean translucentScrim) {
             state = State.SHOWING;
             connectionStarted = false;
             firstFrameArrived = false;
             timeoutScheduled = false;
+            this.translucentScrim = translucentScrim;
         }
 
         /**
