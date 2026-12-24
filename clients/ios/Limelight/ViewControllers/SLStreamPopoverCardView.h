@@ -31,6 +31,7 @@ typedef NS_ENUM(NSInteger, SLStreamPopoverCardType) {
 
 // Shared state
 @property (nonatomic) CGRect presentationContainerFrame;
+@property (nonatomic) BOOL fillContainerMode;
 @property (nonatomic) BOOL gamepadEnabled;
 @property (nonatomic) BOOL remoteRoute;
 @property (nonatomic) BOOL clipboardSyncEnabled;

@@ -1621,6 +1621,12 @@ static UISegmentedControl *MakeDarkSegmentedControl(NSArray<NSString *> *items, 
     [self.viewIfLoaded setNeedsLayout];
 }
 
+- (void)setFillContainerMode:(BOOL)fillContainerMode {
+    if (_fillContainerMode == fillContainerMode) return;
+    _fillContainerMode = fillContainerMode;
+    [self.viewIfLoaded setNeedsLayout];
+}
+
 - (void)keyboardFrameDidChange:(NSNotification *)notification {
     if (!self.isViewLoaded) return;
     [self.view setNeedsLayout];
@@ -1636,15 +1642,17 @@ static UISegmentedControl *MakeDarkSegmentedControl(NSArray<NSString *> *items, 
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
-    _scrimButton.frame = self.view.bounds;
 
-    // Always center generously inside full root safeAreaLayoutGuide (never trapped in small Duo bottom split!)
     CGRect container = CGRectIsEmpty(self.presentationContainerFrame)
         ? self.view.safeAreaLayoutGuide.layoutFrame
         : self.presentationContainerFrame;
     if (CGRectIsEmpty(container)) {
         container = self.view.bounds;
     }
+
+    // In half-folded separate-controls mode (iPhone Duo portrait), keep the scrim strictly
+    // inside the lower operations half so the upper video display remains 100% unobstructed.
+    _scrimButton.frame = self.fillContainerMode ? container : self.view.bounds;
 
     // Respect active keyboard cleanly without squishing content
     CGRect keyboard = [SLKeyboardFrameTracker.sharedTracker effectiveKeyboardLayoutFrameInView:self.view];
@@ -1656,35 +1664,41 @@ static UISegmentedControl *MakeDarkSegmentedControl(NSArray<NSString *> *items, 
         }
     }
 
-    // Generous adaptive sizing: width up to MIN(420, safeW - 24), height up to MIN(560, safeH - 32)
-    CGFloat maxAllowedWidth = MAX(240.0, container.size.width - 24.0);
-    CGFloat cardWidth = MIN(kCardMaxWidth, maxAllowedWidth);
-
-    CGFloat maxAllowedHeight = MIN(kCardMaxHeight, MAX(180.0, container.size.height - 32.0));
-
+    CGFloat cardWidth;
     CGFloat desiredHeight;
-    switch (_cardType) {
-        case SLStreamPopoverCardTypeDisplay:
-            desiredHeight = MIN(maxAllowedHeight, 376.0);
-            break;
-        case SLStreamPopoverCardTypeTouch:
-            desiredHeight = MIN(maxAllowedHeight, 446.0);
-            break;
-        case SLStreamPopoverCardTypeGamepad: {
-            NSUInteger customCount = [[VirtualGamepadLayoutStore sharedStore] loadLayout].customPresets.count;
-            CGFloat preferred = 396.0 + MIN((CGFloat)customCount, 3.0) * 52.0;
-            desiredHeight = MIN(maxAllowedHeight, preferred);
-            break;
+    if (self.fillContainerMode) {
+        // Fill nearly the entire bottom operations surface with clean 8pt margins (never crossing hinge).
+        cardWidth = MAX(240.0, container.size.width - 16.0);
+        desiredHeight = MAX(180.0, container.size.height - 16.0);
+    } else {
+        // Fullscreen / unfolded / standard iPhone & iPad: comfortable centered modal card.
+        CGFloat maxAllowedWidth = MAX(240.0, container.size.width - 24.0);
+        cardWidth = MIN(kCardMaxWidth, maxAllowedWidth);
+
+        CGFloat maxAllowedHeight = MIN(kCardMaxHeight, MAX(180.0, container.size.height - 32.0));
+        switch (_cardType) {
+            case SLStreamPopoverCardTypeDisplay:
+                desiredHeight = MIN(maxAllowedHeight, 376.0);
+                break;
+            case SLStreamPopoverCardTypeTouch:
+                desiredHeight = MIN(maxAllowedHeight, 446.0);
+                break;
+            case SLStreamPopoverCardTypeGamepad: {
+                NSUInteger customCount = [[VirtualGamepadLayoutStore sharedStore] loadLayout].customPresets.count;
+                CGFloat preferred = 396.0 + MIN((CGFloat)customCount, 3.0) * 52.0;
+                desiredHeight = MIN(maxAllowedHeight, preferred);
+                break;
+            }
+            case SLStreamPopoverCardTypeMic:
+                desiredHeight = MIN(maxAllowedHeight, 360.0);
+                break;
+            case SLStreamPopoverCardTypeClipboard:
+                desiredHeight = MIN(maxAllowedHeight, 276.0);
+                break;
+            case SLStreamPopoverCardTypeShortcuts:
+                desiredHeight = MIN(maxAllowedHeight, 540.0);
+                break;
         }
-        case SLStreamPopoverCardTypeMic:
-            desiredHeight = MIN(maxAllowedHeight, 360.0);
-            break;
-        case SLStreamPopoverCardTypeClipboard:
-            desiredHeight = MIN(maxAllowedHeight, 276.0);
-            break;
-        case SLStreamPopoverCardTypeShortcuts:
-            desiredHeight = MIN(maxAllowedHeight, 540.0);
-            break;
     }
 
     CGRect targetFrame = CGRectMake(round(CGRectGetMidX(container) - cardWidth * 0.5),

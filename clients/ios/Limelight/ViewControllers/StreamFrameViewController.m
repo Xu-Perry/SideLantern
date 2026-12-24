@@ -765,6 +765,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     if (_settingsSidebar.view && !bottomSheet) [self.view bringSubviewToFront:_settingsSidebar.view];
     if (_activePopoverCard != nil) {
         _activePopoverCard.view.frame = self.view.bounds;
+        _activePopoverCard.fillContainerMode = _separateControls;
         _activePopoverCard.presentationContainerFrame = [self popoverPresentationContainerFrame];
         [self.view bringSubviewToFront:_activePopoverCard.view];
     }
@@ -837,8 +838,12 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (CGRect)popoverPresentationContainerFrame {
-    // Always present domain micro-cards in the full root view safeAreaLayoutGuide
-    // so foldable iPhone Duo portrait sessions never cramp cards inside the lower operations split.
+    // In half-folded separate-controls mode (iPhone Duo portrait), keep cards strictly
+    // inside the lower operations surface (never crossing the hinge over the pure video half).
+    if (_separateControls && _workspace != nil && !CGRectIsEmpty(_workspace.operationsFrame)) {
+        CGRect safeOps = CGRectIntersection(_workspace.operationsFrame, self.view.safeAreaLayoutGuide.layoutFrame);
+        return (CGRectIsNull(safeOps) || CGRectIsEmpty(safeOps)) ? _workspace.operationsFrame : safeOps;
+    }
     CGRect safe = self.view.safeAreaLayoutGuide.layoutFrame;
     if (CGRectIsNull(safe) || CGRectIsEmpty(safe)) {
         safe = self.view.bounds;
@@ -1054,6 +1059,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     SLStreamPopoverCardViewController *card =
         [[SLStreamPopoverCardViewController alloc] initWithCardType:cardType
                                                                host:self.streamConfig.settingsHost];
+    card.fillContainerMode = _separateControls;
     card.presentationContainerFrame = [self popoverPresentationContainerFrame];
     card.gamepadEnabled = ([_streamView getCurrentOscState] != OnScreenControlsLevelOff);
     card.remoteRoute = self.streamConfig.remoteRoute;
