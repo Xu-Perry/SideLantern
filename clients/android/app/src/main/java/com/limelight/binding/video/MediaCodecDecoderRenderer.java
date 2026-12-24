@@ -1857,17 +1857,13 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private void publishPerfOverlay(VideoStats lastTwo, long nowMs) {
         VideoStatsFps fps = lastTwo.getFps(nowMs);
         double bitrateMbps = lastTwo.getBitrateMbps(nowMs);
-        String decoder;
-
-        if ((videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H264) != 0) {
-            decoder = avcDecoder != null ? avcDecoder.getName() : "(unknown)";
-        } else if ((videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H265) != 0) {
-            decoder = hevcDecoder != null ? hevcDecoder.getName() : "(unknown)";
-        } else if ((videoFormat & MoonBridge.VIDEO_FORMAT_MASK_AV1) != 0) {
-            decoder = av1Decoder != null ? av1Decoder.getName() : "(unknown)";
-        } else {
-            decoder = "(unknown)";
-        }
+        String unknownDecoder = context.getString(R.string.perf_overlay_unknown);
+        String decoder = resolveDecoderName(
+                videoFormat,
+                avcDecoder != null ? avcDecoder.getName() : null,
+                hevcDecoder != null ? hevcDecoder.getName() : null,
+                av1Decoder != null ? av1Decoder.getName() : null,
+                unknownDecoder);
 
         float decodeTimeMs = lastTwo.totalFramesReceived > 0
                 ? (float) lastTwo.decoderTimeMs / lastTwo.totalFramesReceived
@@ -1893,6 +1889,26 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
         }
         sb.append(context.getString(R.string.perf_overlay_dectime, decodeTimeMs));
         perfListener.onPerfUpdate(sb.toString());
+    }
+
+    /**
+     * Resolves the active video decoder name for the given {@code videoFormat}, falling back to
+     * {@code unknownLabel} when the decoder or its name is unavailable.
+     */
+    static String resolveDecoderName(
+            int videoFormat,
+            String avcDecoderName,
+            String hevcDecoderName,
+            String av1DecoderName,
+            String unknownLabel) {
+        if ((videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H264) != 0) {
+            return avcDecoderName != null ? avcDecoderName : unknownLabel;
+        } else if ((videoFormat & MoonBridge.VIDEO_FORMAT_MASK_H265) != 0) {
+            return hevcDecoderName != null ? hevcDecoderName : unknownLabel;
+        } else if ((videoFormat & MoonBridge.VIDEO_FORMAT_MASK_AV1) != 0) {
+            return av1DecoderName != null ? av1DecoderName : unknownLabel;
+        }
+        return unknownLabel;
     }
 
     /**

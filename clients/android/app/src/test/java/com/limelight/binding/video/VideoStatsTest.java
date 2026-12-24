@@ -1,12 +1,34 @@
 package com.limelight.binding.video;
 
-import org.junit.Test;
+import com.limelight.nvstream.jni.MoonBridge;
 
+import org.junit.Test;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
+
+import java.io.File;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import javax.xml.parsers.DocumentBuilderFactory;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 public class VideoStatsTest {
 
@@ -191,9 +213,132 @@ public class VideoStatsTest {
                 VideoStats.formatBitrate(Locale.US, "Incoming bitrate: %1$.1f Mbps", Double.NaN));
         assertEquals("Incoming bitrate: 0.0 Mbps",
                 VideoStats.formatBitrate(Locale.US, "Incoming bitrate: %1$.1f Mbps", Double.POSITIVE_INFINITY));
-        assertEquals("实时码率： 15.0 Mbps",
-                VideoStats.formatBitrate(Locale.SIMPLIFIED_CHINESE, "实时码率： %1$.1f Mbps", 15.0));
-        assertEquals("实时码率： 0.0 Mbps",
-                VideoStats.formatBitrate(Locale.SIMPLIFIED_CHINESE, "实时码率： %1$.1f Mbps", 0.0));
+        assertEquals("实时码率：15.0 Mbps",
+                VideoStats.formatBitrate(Locale.SIMPLIFIED_CHINESE, "实时码率：%1$.1f Mbps", 15.0));
+        assertEquals("实时码率：0.0 Mbps",
+                VideoStats.formatBitrate(Locale.SIMPLIFIED_CHINESE, "实时码率：%1$.1f Mbps", 0.0));
+    }
+
+    @Test
+    public void perfOverlayStringsMatchKeysPlaceholdersAndTypography() throws Exception {
+        File enFile = resolveAndroidFile("src/main/res/values/strings.xml");
+        File zhFile = resolveAndroidFile("src/main/res/values-zh-rCN/strings.xml");
+        assertTrue("Missing EN strings.xml at " + enFile.getPath(), enFile.exists());
+        assertTrue("Missing zh-rCN strings.xml at " + zhFile.getPath(), zhFile.exists());
+
+        Map<String, String> enStrings = parseStrings(enFile);
+        Map<String, String> zhStrings = parseStrings(zhFile);
+
+        Set<String> expectedKeys = new HashSet<>(Arrays.asList(
+                "perf_overlay_streamdetails",
+                "perf_overlay_decoder",
+                "perf_overlay_unknown",
+                "perf_overlay_incomingfps",
+                "perf_overlay_renderingfps",
+                "perf_overlay_bitrate",
+                "perf_overlay_netdrops",
+                "perf_overlay_netlatency",
+                "perf_overlay_hostprocessinglatency",
+                "perf_overlay_dectime"
+        ));
+
+        Map<String, String> enPerf = filterByPrefix(enStrings, "perf_overlay_");
+        Map<String, String> zhPerf = filterByPrefix(zhStrings, "perf_overlay_");
+
+        assertEquals(expectedKeys, enPerf.keySet());
+        assertEquals(expectedKeys, zhPerf.keySet());
+
+        for (String key : expectedKeys) {
+            String enVal = enPerf.get(key);
+            String zhVal = zhPerf.get(key);
+            assertEquals("Placeholder mismatch for " + key,
+                    extractPlaceholders(enVal), extractPlaceholders(zhVal));
+            assertFalse("Unexpected space after full-width colon in " + key + ": " + zhVal,
+                    zhVal.contains("： "));
+            assertFalse("Unexpected ASCII colon in " + key + ": " + zhVal,
+                    zhVal.contains(":"));
+            assertFalse("Unexpected ASCII parentheses in " + key + ": " + zhVal,
+                    zhVal.contains("(") || zhVal.contains(")"));
+        }
+
+        assertEquals("Unknown", enStrings.get("perf_overlay_unknown"));
+        assertEquals("未知", zhStrings.get("perf_overlay_unknown"));
+        assertEquals("启用性能信息", zhStrings.get("title_enable_perf_overlay"));
+        assertEquals("在串流中显示实时性能信息", zhStrings.get("summary_enable_perf_overlay"));
+    }
+
+    @Test
+    public void resolveDecoderNameUsesLocalizedUnknownFallback() {
+        assertEquals("OMX.avc", MediaCodecDecoderRenderer.resolveDecoderName(
+                MoonBridge.VIDEO_FORMAT_H264, "OMX.avc", "OMX.hevc", "OMX.av1", "Unknown"));
+        assertEquals("Unknown", MediaCodecDecoderRenderer.resolveDecoderName(
+                MoonBridge.VIDEO_FORMAT_H264, null, "OMX.hevc", "OMX.av1", "Unknown"));
+
+        assertEquals("OMX.hevc", MediaCodecDecoderRenderer.resolveDecoderName(
+                MoonBridge.VIDEO_FORMAT_H265, "OMX.avc", "OMX.hevc", "OMX.av1", "未知"));
+        assertEquals("未知", MediaCodecDecoderRenderer.resolveDecoderName(
+                MoonBridge.VIDEO_FORMAT_H265, "OMX.avc", null, "OMX.av1", "未知"));
+
+        assertEquals("OMX.av1", MediaCodecDecoderRenderer.resolveDecoderName(
+                MoonBridge.VIDEO_FORMAT_AV1_MAIN8, "OMX.avc", "OMX.hevc", "OMX.av1", "Unknown"));
+        assertEquals("未知", MediaCodecDecoderRenderer.resolveDecoderName(
+                MoonBridge.VIDEO_FORMAT_AV1_MAIN10, "OMX.avc", "OMX.hevc", null, "未知"));
+
+        assertEquals("未知", MediaCodecDecoderRenderer.resolveDecoderName(
+                0, "OMX.avc", "OMX.hevc", "OMX.av1", "未知"));
+
+        File rendererFile = resolveAndroidFile(
+                "src/main/java/com/limelight/binding/video/MediaCodecDecoderRenderer.java");
+        assertTrue("Missing MediaCodecDecoderRenderer.java at " + rendererFile.getPath(),
+                rendererFile.exists());
+        try {
+            String source = new String(Files.readAllBytes(rendererFile.toPath()), StandardCharsets.UTF_8);
+            assertFalse("MediaCodecDecoderRenderer must not hardcode \"(unknown)\"",
+                    source.contains("\"(unknown)\""));
+        } catch (Exception e) {
+            throw new AssertionError("Failed to read " + rendererFile.getPath(), e);
+        }
+    }
+
+    private static File resolveAndroidFile(String relativePath) {
+        File file = new File(relativePath);
+        if (!file.exists()) {
+            file = new File("app/" + relativePath);
+        }
+        return file;
+    }
+
+    private static Map<String, String> parseStrings(File xmlFile) throws Exception {
+        DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+        factory.setExpandEntityReferences(false);
+        Document doc = factory.newDocumentBuilder().parse(xmlFile);
+        NodeList nodes = doc.getElementsByTagName("string");
+        Map<String, String> map = new TreeMap<>();
+        for (int i = 0; i < nodes.getLength(); i++) {
+            Element el = (Element) nodes.item(i);
+            map.put(el.getAttribute("name"), el.getTextContent());
+        }
+        return map;
+    }
+
+    private static Map<String, String> filterByPrefix(Map<String, String> source, String prefix) {
+        Map<String, String> filtered = new TreeMap<>();
+        for (Map.Entry<String, String> entry : source.entrySet()) {
+            if (entry.getKey().startsWith(prefix)) {
+                filtered.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return filtered;
+    }
+
+    private static List<String> extractPlaceholders(String format) {
+        Pattern pattern = Pattern.compile("%(?:[0-9]+\\$)?[-#+ 0,(]*[0-9]*(?:\\.[0-9]+)?[a-zA-Z%]");
+        Matcher matcher = pattern.matcher(format);
+        List<String> placeholders = new ArrayList<>();
+        while (matcher.find()) {
+            placeholders.add(matcher.group());
+        }
+        Collections.sort(placeholders);
+        return placeholders;
     }
 }
