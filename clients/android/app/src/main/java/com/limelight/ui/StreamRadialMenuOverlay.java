@@ -283,7 +283,7 @@ public class StreamRadialMenuOverlay extends FrameLayout {
                 context.getString(R.string.sl_radial_slot_mic)
         };
         for (int i = 0; i < RadialControlHubMath.SLOT_COUNT; i++) {
-            SlotItemView item = new SlotItemView(context, i, titles[i]);
+            SlotItemView item = new SlotItemView(context, titles[i]);
             slotViews.add(item);
             wheelContainer.addView(item);
         }
@@ -1145,18 +1145,18 @@ public class StreamRadialMenuOverlay extends FrameLayout {
                 item.applyVisualStyle(iconKind,
                         i == RadialControlHubMath.SLOT_DISCONNECT ? COLOR_CORAL : Color.WHITE,
                         SideLanternTheme.withAlpha(accent, 0x57), accent, 1.5f,
-                        Color.WHITE, accent);
+                        Color.WHITE);
                 targetScale = 1.15f;
                 targetAlpha = 1.0f;
             } else if (isExpandedParent) {
                 item.applyVisualStyle(iconKind, accent,
                         SideLanternTheme.withAlpha(accent, 0x3D), accent, 1.25f,
-                        accent, accent);
+                        accent);
                 targetScale = 1.06f;
                 targetAlpha = hoveringOuter ? 0.88f : 1.0f;
             } else {
                 item.applyVisualStyle(iconKind, baseTint, baseFill, baseBorder, 0.75f,
-                        labelColor, 0x80FFFFFF);
+                        labelColor);
                 targetScale = 1.0f;
                 targetAlpha = hasFocus ? 0.52f : 1.0f;
             }
@@ -1836,7 +1836,6 @@ public class StreamRadialMenuOverlay extends FrameLayout {
     }
 
     private final class SlotItemView extends FrameLayout {
-        private final int slot;
         int itemWidthPx;
         int itemHeightPx;
         private float currentScale = 1f;
@@ -1844,19 +1843,15 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         private final GradientDrawable iconCircleBg;
         final RadialIconView iconView;
         final TextView titleLabel;
-        final View outerArcDot;
-        private final GradientDrawable outerArcDotBg;
 
         private int lastFillColor = 0x14FFFFFF;
         private int lastBorderColor = 0x29FFFFFF;
         private float lastStrokeDp = 0.75f;
         private int lastTintColor;
         private int lastLabelColor;
-        private int lastDotColor;
 
-        SlotItemView(Context context, int slot, String title) {
+        SlotItemView(Context context, String title) {
             super(context);
-            this.slot = slot;
             this.itemWidthPx = dp(RadialControlHubMath.INNER_SLOT_WIDTH_DP);
             this.itemHeightPx = dp(RadialControlHubMath.INNER_SLOT_HEIGHT_DP);
             setClipChildren(false);
@@ -1888,24 +1883,6 @@ public class StreamRadialMenuOverlay extends FrameLayout {
             FrameLayout.LayoutParams titleLp = new FrameLayout.LayoutParams(itemWidthPx, dp(14));
             titleLp.topMargin = dp(44);
             addView(titleLabel, titleLp);
-
-            // Subtle 4.5dp rim dot signaling expandable outer satellite arc
-            int dotSize = Math.max(4, Math.round(dpF(4.5f)));
-            outerArcDot = new View(context);
-            outerArcDotBg = SideLanternTheme.roundedRect(0x8CFFFFFF, dotSize * 0.5f);
-            outerArcDot.setBackground(outerArcDotBg);
-            outerArcDot.setVisibility(RadialControlHubMath.innerSlotHasOuterArc(slot) ? VISIBLE : GONE);
-            addView(outerArcDot, new FrameLayout.LayoutParams(dotSize, dotSize));
-            updateDotPosition(1f, circleSize, dotSize);
-        }
-
-        private void updateDotPosition(float scale, int circleSize, int dotSize) {
-            float angle = RadialControlHubMath.innerSlotAngleRad(slot);
-            float circleCx = itemWidthPx * 0.5f;
-            float circleCy = circleSize * 0.5f;
-            float dotOrbit = dpF(25f) * scale;
-            outerArcDot.setTranslationX(circleCx + dotOrbit * (float) Math.cos(angle) - dotSize * 0.5f);
-            outerArcDot.setTranslationY(circleCy + dotOrbit * (float) Math.sin(angle) - dotSize * 0.5f);
         }
 
         void applyGeometryScale(float scale) {
@@ -1940,14 +1917,6 @@ public class StreamRadialMenuOverlay extends FrameLayout {
             titleLp.height = Math.max(1, Math.round(dpF(14f) * scale));
             titleLp.topMargin = Math.round(dpF(44f) * scale);
             titleLabel.setLayoutParams(titleLp);
-
-            int dotSize = Math.max(3, Math.round(dpF(4.5f) * scale));
-            FrameLayout.LayoutParams dotLp = (FrameLayout.LayoutParams) outerArcDot.getLayoutParams();
-            dotLp.width = dotSize;
-            dotLp.height = dotSize;
-            outerArcDot.setLayoutParams(dotLp);
-            outerArcDotBg.setCornerRadius(dotSize * 0.5f);
-            updateDotPosition(scale, circleSize, dotSize);
         }
 
         void applyVisualStyle(IconKind kind,
@@ -1955,8 +1924,7 @@ public class StreamRadialMenuOverlay extends FrameLayout {
                               int fillColor,
                               int borderColor,
                               float strokeDp,
-                              int labelColor,
-                              int dotColor) {
+                              int labelColor) {
             iconView.setKind(kind);
             if (lastTintColor != tintColor) {
                 lastTintColor = tintColor;
@@ -1974,10 +1942,6 @@ public class StreamRadialMenuOverlay extends FrameLayout {
             if (lastLabelColor != labelColor) {
                 lastLabelColor = labelColor;
                 titleLabel.setTextColor(labelColor);
-            }
-            if (lastDotColor != dotColor) {
-                lastDotColor = dotColor;
-                outerArcDotBg.setColor(dotColor);
             }
         }
     }
