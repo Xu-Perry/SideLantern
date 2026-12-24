@@ -285,3 +285,11 @@
 "card.mic.title" = "Microphone";
 "card.clipboard.title" = "Clipboard";
 "card.shortcuts.title" = "Shortcuts";
+"stream.hud.video_stream" = "Video stream: %dx%d %.2f FPS (Codec: %@)";
+"stream.hud.codec_unknown" = "Unknown";
+"stream.hud.bitrate" = "Bitrate: %.1f Mbps";
+"stream.hud.network_drops" = "Frames dropped by your network connection: %.2f%%";
+"stream.hud.network_latency" = "Average network latency: %@";
+"stream.hud.network_latency_value" = "%u ms (variance: %u ms)";
+"stream.hud.network_latency_na" = "N/A";
+"stream.hud.host_latency" = "Host processing latency min/max/avg: %.1f/%.1f/%.1f ms";
