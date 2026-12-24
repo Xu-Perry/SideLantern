@@ -4,6 +4,11 @@ permissions: {}
 
 on:
   workflow_dispatch:
+    inputs:
+      build_mobile_native_from_source:
+        description: 'Build tsnet-mobile AAR and easytier-mobile JNI .so from current branch source instead of downloading released archives'
+        type: boolean
+        default: false
 
 concurrency:
   group: build-android-apk-${{ github.ref }}
@@ -75,7 +80,132 @@ jobs:
 
           test -d "${SDK_ROOT}/ndk/${NDK_VERSION}"
 
+      - name: Setup Go (for tsnet-mobile)
+        if: inputs.build_mobile_native_from_source == true
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff  # v5
+        with:
+          go-version-file: desktop/native/tsnet-mobile/go.mod
+          cache-dependency-path: desktop/native/tsnet-mobile/go.sum
+
+      - name: Build tsnet-mobile AAR from Source
+        if: inputs.build_mobile_native_from_source == true
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          NDK_VERSION="$(sed -nE 's/^[[:space:]]*ndkVersion[[:space:]]+["'\'']([^"'\'']+)["'\''].*/\1/p' clients/android/app/build.gradle | head -n 1)"
+          if [[ -z "${NDK_VERSION}" ]]; then
+            echo "Error: Failed to parse ndkVersion from clients/android/app/build.gradle." >&2
+            exit 1
+          fi
+          export ANDROID_HOME="${SDK_ROOT}"
+          export ANDROID_NDK_HOME="${SDK_ROOT}/ndk/${NDK_VERSION}"
+          if [[ ! -d "${ANDROID_NDK_HOME}" ]]; then
+            echo "Error: Expected Android NDK directory not found: ${ANDROID_NDK_HOME}" >&2
+            exit 1
+          fi
+          echo "Using ANDROID_NDK_HOME=${ANDROID_NDK_HOME}"
+
+          MOBILE_VER="$(go -C desktop/native/tsnet-mobile list -m -f '{{.Version}}' golang.org/x/mobile)"
+          if [[ -z "${MOBILE_VER}" ]]; then
+            echo "Error: Failed to resolve golang.org/x/mobile version from desktop/native/tsnet-mobile/go.mod." >&2
+            exit 1
+          fi
+          echo "Installing gomobile and gobind @ ${MOBILE_VER}..."
+          go install "golang.org/x/mobile/cmd/gomobile@${MOBILE_VER}"
+          go install "golang.org/x/mobile/cmd/gobind@${MOBILE_VER}"
+          export PATH="$(go env GOPATH)/bin:${PATH}"
+
+          desktop/native/tsnet-mobile/build.sh android
+
+          AAR_PATH="clients/android/app/libs/tsnet-mobile.aar"
+          if [[ ! -s "${AAR_PATH}" ]]; then
+            echo "Error: Expected built AAR missing or empty: ${AAR_PATH}" >&2
+            exit 1
+          fi
+
+          AAR_ENTRIES="$(unzip -Z1 "${AAR_PATH}")"
+          for expected_lib in \
+            jni/arm64-v8a/libgojni.so \
+            jni/armeabi-v7a/libgojni.so \
+            jni/x86_64/libgojni.so; do
+            if ! grep -Fxq "${expected_lib}" <<< "${AAR_ENTRIES}"; then
+              echo "Error: Missing expected native library in tsnet-mobile.aar: ${expected_lib}" >&2
+              exit 1
+            fi
+          done
+
+          TMP_DIR="$(mktemp -d "${RUNNER_TEMP}/tsnet-aar-check.XXXXXX")"
+          trap 'rm -rf "${TMP_DIR}"' EXIT
+          unzip -p "${AAR_PATH}" classes.jar > "${TMP_DIR}/classes.jar"
+          CLIENT_JAVAP="$(javap -cp "${TMP_DIR}/classes.jar" com.sidelantern.tsnet.tsnetmobile.Client)"
+          echo "${CLIENT_JAVAP}"
+          if ! grep -Eq '\bsetListenPort\(' <<< "${CLIENT_JAVAP}"; then
+            echo "Error: Expected setListenPort method not found on com.sidelantern.tsnet.tsnetmobile.Client." >&2
+            exit 1
+          fi
+          javap -cp "${TMP_DIR}/classes.jar" \
+            com.sidelantern.tsnet.tsnetmobile.Tsnetmobile \
+            com.sidelantern.tsnet.tsnetmobile.EventListener > /dev/null
+
+          ls -lh "${AAR_PATH}"
+          sha256sum "${AAR_PATH}"
+
+      - name: Install protobuf-compiler (for easytier-mobile)
+        if: inputs.build_mobile_native_from_source == true
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends protobuf-compiler libprotobuf-dev
+          protoc --version
+
+      - name: Setup Rust Android Targets (for easytier-mobile)
+        if: inputs.build_mobile_native_from_source == true
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable
+          rustup default stable
+          rustup target add \
+            aarch64-linux-android \
+            armv7-linux-androideabi \
+            x86_64-linux-android
+          rustc --version
+          cargo --version
+          rustup target list --installed
+
+      - name: Build EasyTier Mobile JNI Libraries from Source
+        if: inputs.build_mobile_native_from_source == true
+        run: |
+          set -euo pipefail
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          NDK_VERSION="$(sed -nE 's/^[[:space:]]*ndkVersion[[:space:]]+["'\'']([^"'\'']+)["'\''].*/\1/p' clients/android/app/build.gradle | head -n 1)"
+          if [[ -z "${NDK_VERSION}" ]]; then
+            echo "Error: Failed to parse ndkVersion from clients/android/app/build.gradle." >&2
+            exit 1
+          fi
+          export ANDROID_HOME="${SDK_ROOT}"
+          export ANDROID_NDK_HOME="${SDK_ROOT}/ndk/${NDK_VERSION}"
+          if [[ ! -d "${ANDROID_NDK_HOME}" ]]; then
+            echo "Error: Expected Android NDK directory not found: ${ANDROID_NDK_HOME}" >&2
+            exit 1
+          fi
+          echo "Using ANDROID_NDK_HOME=${ANDROID_NDK_HOME}"
+
+          desktop/native/easytier-mobile/build.sh android
+
+          JNILIBS_DIR="clients/android/app/src/main/jniLibs"
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            SO_PATH="${JNILIBS_DIR}/${abi}/libeasytier_mobile.so"
+            if [[ ! -s "${SO_PATH}" ]]; then
+              echo "Error: Expected built native library missing or empty: ${SO_PATH}" >&2
+              exit 1
+            fi
+          done
+
+          ls -lh "${JNILIBS_DIR}"/*/libeasytier_mobile.so
+          sha256sum "${JNILIBS_DIR}"/*/libeasytier_mobile.so
+
       - name: Stage EasyTier Mobile JNI Libraries
+        if: inputs.build_mobile_native_from_source != true
         run: |
           set -euo pipefail
           DOWNLOAD_URL="https://github.com/Xu-Perry/SideLantern/releases/download/${EASYTIER_MOBILE_VERSION}/${EASYTIER_MOBILE_ANDROID_ARCHIVE}"
@@ -147,9 +277,16 @@ jobs:
           SIDELANTERN_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           SIDELANTERN_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           SIDELANTERN_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          BUILD_MOBILE_NATIVE_FROM_SOURCE: ${{ inputs.build_mobile_native_from_source }}
         run: |
           set -euo pipefail
-          ./gradlew assembleNonRootRelease --stacktrace
+          GRADLE_ARGS=(assembleNonRootRelease --stacktrace)
+          if [[ "${BUILD_MOBILE_NATIVE_FROM_SOURCE}" == "true" ]]; then
+            test -s app/libs/tsnet-mobile.aar
+            echo "Using locally built clients/android/app/libs/tsnet-mobile.aar; skipping fetchTsnetMobileAar."
+            GRADLE_ARGS+=(-x fetchTsnetMobileAar)
+          fi
+          ./gradlew "${GRADLE_ARGS[@]}"
 
       - name: Cleanup Temporary Release Keystore
         if: always()
