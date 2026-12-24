@@ -107,8 +107,8 @@ android {
         minSdk 21
         targetSdk 36
 
-        versionName "0.0.5-rc.6"
-        versionCode = 327
+        versionName "0.0.5-rc.7"
+        versionCode = 328
 
         buildConfigField "String", "GIT_COMMIT", "\"${gitCommit}\""
 
@@ -226,8 +226,8 @@ android {
     }
 }
 
-def tsnetMobileVersion = 'tsnet-mobile-v0.4.1'
-def tsnetMobileSha256 = '9004f8460385cd7e73ed725595d15b52cf46d336c184939dc72250c878ddd545'
+def tsnetMobileVersion = 'tsnet-mobile-v0.5.0'
+def tsnetMobileSha256 = 'a023cda34020779b26d10d53a5309e5865d3faf226bc4ebcdf1764b7e31871fb'
 def tsnetMobileAar = file('libs/tsnet-mobile.aar')
 
 def fetchTsnetMobileAar = tasks.register('fetchTsnetMobileAar') {

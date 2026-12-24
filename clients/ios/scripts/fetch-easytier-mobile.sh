@@ -9,10 +9,10 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 
-EASYTIER_VERSION="${EASYTIER_VERSION:-easytier-mobile-v0.1.0}"
+EASYTIER_VERSION="${EASYTIER_VERSION:-easytier-mobile-v0.2.0}"
 EASYTIER_DOWNLOAD_BASE_URL="${EASYTIER_DOWNLOAD_BASE_URL:-https://github.com/Xu-Perry/SideLantern/releases/download/${EASYTIER_VERSION}}"
 EASYTIER_ARCHIVE="${EASYTIER_ARCHIVE:-EasytierMobile.xcframework.zip}"
-EASYTIER_SHA256="${EASYTIER_SHA256:-21820f6707bebabc0a2fddd7a71a283c66cde2bf2cf6566f2461ed82c5f74d26}"
+EASYTIER_SHA256="${EASYTIER_SHA256:-9cb3d6f0682daca7c04eaaf4e67e62f9ae947de3c383a01a1461f0bbb954cf3e}"
 
 FRAMEWORKS_DIR="${REPO_ROOT}/Frameworks"
 TARGET_DIR="${FRAMEWORKS_DIR}/EasytierMobile.xcframework"
