@@ -494,6 +494,7 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
     CGFloat _currentArcAngle;
 
     UITouch *_tapTouch;
+    CGPoint _tapTouchDownPoint;
     BOOL _tapStartedOnInteractive;
     NSInteger _expandedSlotAtTouchDown;
     NSInteger _initialInnerSlotAtTouchDown;
@@ -1649,6 +1650,7 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
     _tapTouch = touch;
 
     CGPoint point = [touch locationInView:self];
+    _tapTouchDownPoint = point;
     _expandedSlotAtTouchDown = _expandedInnerSlot;
     _initialInnerSlotAtTouchDown = -1;
     _touchMovedToOuter = NO;
@@ -1703,22 +1705,29 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
     if (!_tapStartedOnInteractive) return;
 
     CGPoint point = [_tapTouch locationInView:self];
-    NSInteger directOuter = [self directOuterSatelliteHitAtPoint:point];
-    if (directOuter >= 0) {
-        _touchMovedToOuter = YES;
-        if (_hoveredOuterIndex != directOuter) {
-            _hoveredInnerSlot = _expandedInnerSlot;
-            _hoveredOuterIndex = directOuter;
-            _hoveringCenter = NO;
-            [_selectionFeedback selectionChanged];
-            [self refreshAllAppearancesAnimated:YES];
+    BOOL canHitOuter = _touchMovedToOuter ||
+                       (_expandedSlotAtTouchDown >= 0 && _expandedSlotAtTouchDown == _expandedInnerSlot) ||
+                       (hypot(point.x - _tapTouchDownPoint.x, point.y - _tapTouchDownPoint.y) >= 10.0);
+    if (canHitOuter) {
+        NSInteger directOuter = [self directOuterSatelliteHitAtPoint:point];
+        if (directOuter >= 0) {
+            _touchMovedToOuter = YES;
+            if (_hoveredOuterIndex != directOuter) {
+                _hoveredInnerSlot = _expandedInnerSlot;
+                _hoveredOuterIndex = directOuter;
+                _hoveringCenter = NO;
+                [_selectionFeedback selectionChanged];
+                [self refreshAllAppearancesAnimated:YES];
+            }
+            return;
         }
-        return;
     }
 
-    [self evaluatePointerAtLocalPoint:point allowExpandingOuterArc:YES];
-    if (_hoveredOuterIndex >= 0) {
-        _touchMovedToOuter = YES;
+    if (canHitOuter) {
+        [self evaluatePointerAtLocalPoint:point allowExpandingOuterArc:YES];
+        if (_hoveredOuterIndex >= 0) {
+            _touchMovedToOuter = YES;
+        }
     }
 }
 
@@ -1747,8 +1756,10 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
     }
 
     // 1. Released on an outer satellite button -> execute immediately & close
-    NSInteger finalOuter = [self directOuterSatelliteHitAtPoint:point];
-    if (finalOuter < 0 && hoveredOuter >= 0) {
+    // Guard: do NOT misfire an outer satellite on a stationary first tap that just expanded this inner slot.
+    BOOL allowOuterRelease = movedToOuter || (expandedAtDown >= 0 && expandedAtDown == _expandedInnerSlot);
+    NSInteger finalOuter = allowOuterRelease ? [self directOuterSatelliteHitAtPoint:point] : -1;
+    if (allowOuterRelease && finalOuter < 0 && hoveredOuter >= 0) {
         CGFloat dist = hypot(point.x - _resolvedCenter.x, point.y - _resolvedCenter.y);
         if (dist >= _innerOuterBoundaryRadius && dist <= _outerMaxReachRadius) {
             finalOuter = hoveredOuter;

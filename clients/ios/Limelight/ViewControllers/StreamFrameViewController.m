@@ -936,6 +936,16 @@ static BOOL StreamHasTextResponder(UIView *view) {
     BOOL nextEnabled = !SLGravityAutoRotateLoadPreference(nil);
     SLGravityAutoRotateSavePreference(nextEnabled, nil);
     _radialMenuView.gravityAutoRotateActive = nextEnabled;
+    if (!nextEnabled && _lockedOrientationMask != 0) {
+        _lockedOrientationMask = 0;
+        if (@available(iOS 16.0, *)) {
+            [self setNeedsUpdateOfSupportedInterfaceOrientations];
+            UIViewController *root = self.view.window.rootViewController;
+            if (root != nil && root != self) {
+                [root setNeedsUpdateOfSupportedInterfaceOrientations];
+            }
+        }
+    }
     [self syncGravityOrientationMonitorState];
     NSString *key = nextEnabled ? @"radial.toast.autorotate_on" : @"radial.toast.autorotate_off";
     [self showStreamNoticeToast:NSLocalizedStringFromTable(key, @"StreamTarget", nil) duration:1.8];

@@ -16,7 +16,7 @@ The **Mobile Stream Radial Control Hub (Dual-Ring Form A)** replaces both with:
 - A sleek `44×44pt` dark-glass circular floating hub snapped to the left or right edge, carrying an integrated `9pt` corner microphone status badge (hidden when Off/Idle), which **morph-hides while the radial wheel is open** so two floating spheres never appear simultaneously.
 - A **Dual-Ring Form A radial wheel** (6 clean inner slots + dynamic outer satellite arcs on `Gamepad`, `Display`, `Controls`, `Mic` — **no catch-all Settings page**), operated by a **3-way zero-conflict gesture model** (Tap / Long-Press & Slide / Immediate Edge Drag).
 - **1.8s ephemeral micro-toasts** on meaningful microphone, gamepad, stats, and auto-rotate state transitions.
-- **6 dedicated domain micro-cards** presented in **full root viewport bounds** (including on foldable `iPhone Duo` portrait sessions), each focused strictly on one concern.
+- **6 dedicated domain micro-cards** — full-bleed inside the lower operations half (`8pt` inset, never crossing the hinge) on half-folded `iPhone Duo` portrait, and generously centered in full safe bounds on unfolded/landscape/standard iPhone & iPad — each focused strictly on one concern.
 - **App-internal CoreMotion gravity auto-rotation** bypassing iOS Control Center orientation lock, with flat-surface deadzone, hysteresis, debounce, and manual-override friendliness.
 
 ---
@@ -114,14 +114,16 @@ Center hub remains a pure minimalist `44×44pt` dark-glass circle displaying **O
 
 ---
 
-## 5. Dedicated Domain Micro-Cards & Full-Root Presentation
+## 5. Dedicated Domain Micro-Cards & Adaptive Presentation
 
 No catch-all Settings card is shown during streaming (`SettingsViewController` remains intact solely for pre-stream device settings).
 
-### 5.1 Full-Root Sizing (Fixing `iPhone Duo` Portrait Cramping)
-- Presented inside the **full root `StreamFrameViewController.view` `safeAreaLayoutGuide` bounds** — never trapped inside the compact lower `_workspace.operationsFrame` on foldable `iPhone Duo` devices.
-- Width: `MIN(420pt, safeW - 24pt)` (`~92%` width on iPhone / `iPhone Duo` portrait).
-- Max height: `MIN(560pt, safeH - 32pt)` (`~80%` height), centered in `safeAreaLayoutGuide` with smooth keyboard avoidance via `SLKeyboardFrameTracker`.
+### 5.1 Adaptive Sizing (Half-Folded `iPhone Duo` vs Fullscreen / Standard Devices)
+- **Half-folded separate-controls mode (`_separateControls == YES`, e.g. `iPhone Duo` portrait)**:
+  - Both the scrim and the card remain strictly inside `_workspace.operationsFrame` so the upper video display stays 100% pure, bright, and unobstructed and the card never folds across the physical hinge.
+  - The card fills nearly the entire lower operations surface (`8pt` inset on all sides, no tiny width cap or `76%` height shrinkage) so every slider, picker, and preset row is spacious and comfortable to operate.
+- **Fullscreen / Landscape / Standard iPhone & iPad (`_separateControls == NO`)**:
+  - Presented in full `safeAreaLayoutGuide` bounds: width `MIN(420pt, safeW - 24pt)` (`~92%` width), max height `MIN(560pt, safeH - 32pt)` (`~80%` height), centered cleanly with smooth keyboard avoidance via `SLKeyboardFrameTracker`.
 - Dark-glass shell: `cornerRadius = 22pt`, `SystemUltraThinMaterialDark` blur + `rgba(14, 20, 18, 0.72)` tint + `0.75pt` white-20% border + ambient shadow.
 
 ### 5.2 The 6 Domain Micro-Cards

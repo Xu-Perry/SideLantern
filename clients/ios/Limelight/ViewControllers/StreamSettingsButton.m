@@ -181,7 +181,9 @@ static UIColor *SLCoralColor(void) {
 
 - (void)layoutInternalSubviews {
     CGRect b = self.bounds;
-    _glassBody.frame = b;
+    // Update bounds + center (never .frame) because _glassBody carries a scale transform when radialPresented=YES.
+    _glassBody.bounds = b;
+    _glassBody.center = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
     _glassBody.layer.cornerRadius = MIN(b.size.width, b.size.height) * 0.5;
     self.layer.shadowPath = [UIBezierPath bezierPathWithOvalInRect:b].CGPath;
 

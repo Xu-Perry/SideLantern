@@ -319,7 +319,6 @@ static UISegmentedControl *MakeDarkSegmentedControl(NSArray<NSString *> *items, 
 
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
-    [self detachEmbeddedChildViewControllers];
 }
 
 - (NSString *)accessibilityIdentifierForCardType:(SLStreamPopoverCardType)type {
@@ -1668,8 +1667,8 @@ static UISegmentedControl *MakeDarkSegmentedControl(NSArray<NSString *> *items, 
     CGFloat desiredHeight;
     if (self.fillContainerMode) {
         // Fill nearly the entire bottom operations surface with clean 8pt margins (never crossing hinge).
-        cardWidth = MAX(240.0, container.size.width - 16.0);
-        desiredHeight = MAX(180.0, container.size.height - 16.0);
+        cardWidth = MIN(container.size.width, MAX(240.0, container.size.width - 16.0));
+        desiredHeight = MIN(container.size.height, MAX(120.0, container.size.height - 16.0));
     } else {
         // Fullscreen / unfolded / standard iPhone & iPad: comfortable centered modal card.
         CGFloat maxAllowedWidth = MAX(240.0, container.size.width - 24.0);
