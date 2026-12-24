@@ -289,6 +289,33 @@ public final class RadialControlHubMath {
     }
 
     /**
+     * Returns whether two radial layout snapshots (safe rectangle + hub anchor) are unchanged
+     * within {@code epsilonPx}, so redundant inset callbacks never interrupt in-flight animations.
+     */
+    public static boolean isLayoutUnchanged(Rect2F currentSafeBounds,
+                                            float currentAnchorX,
+                                            float currentAnchorY,
+                                            Rect2F newSafeBounds,
+                                            float newAnchorX,
+                                            float newAnchorY,
+                                            float epsilonPx) {
+        if (currentSafeBounds == null || newSafeBounds == null) {
+            return false;
+        }
+        if (!Float.isFinite(currentAnchorX) || !Float.isFinite(currentAnchorY)
+                || !Float.isFinite(newAnchorX) || !Float.isFinite(newAnchorY)) {
+            return false;
+        }
+        float eps = (Float.isFinite(epsilonPx) && epsilonPx >= 0f) ? epsilonPx : 0f;
+        return Math.abs(currentSafeBounds.left - newSafeBounds.left) <= eps
+                && Math.abs(currentSafeBounds.top - newSafeBounds.top) <= eps
+                && Math.abs(currentSafeBounds.right - newSafeBounds.right) <= eps
+                && Math.abs(currentSafeBounds.bottom - newSafeBounds.bottom) <= eps
+                && Math.abs(currentAnchorX - newAnchorX) <= eps
+                && Math.abs(currentAnchorY - newAnchorY) <= eps;
+    }
+
+    /**
      * Computes responsive dual-ring scale factor in {@code [0.76, 1.0]} for compact viewports.
      */
     public static float computeResponsiveScale(float boundsWidthPx, float boundsHeightPx, float density) {

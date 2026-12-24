@@ -540,4 +540,17 @@ public class StreamRadialControlHubTest {
                     g.innerRadiusPx, g.outerMaxReachRadiusPx, maxAngular));
         }
     }
+
+    @Test
+    public void isLayoutUnchangedFiltersRedundantInsetCallbacksWithinEpsilon() {
+        Rect2F base = new Rect2F(0f, 63f, 1080f, 2337f);
+        assertTrue(RadialControlHubMath.isLayoutUnchanged(
+                base, 1020f, 1200f, new Rect2F(0f, 63.3f, 1080f, 2336.8f), 1020.2f, 1199.9f, 0.5f));
+        assertFalse(RadialControlHubMath.isLayoutUnchanged(
+                base, 1020f, 1200f, new Rect2F(0f, 64f, 1080f, 2337f), 1020f, 1200f, 0.5f));
+        assertFalse(RadialControlHubMath.isLayoutUnchanged(
+                base, 1020f, 1200f, base, 1021f, 1200f, 0.5f));
+        assertFalse(RadialControlHubMath.isLayoutUnchanged(null, 0f, 0f, base, 0f, 0f, 0.5f));
+        assertFalse(RadialControlHubMath.isLayoutUnchanged(base, Float.NaN, 0f, base, 0f, 0f, 0.5f));
+    }
 }

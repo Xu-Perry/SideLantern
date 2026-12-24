@@ -340,7 +340,12 @@ public class StreamRadialMenuOverlay extends FrameLayout {
                                   float initialTouchY,
                                   Rect2F safeBounds,
                                   boolean slideMode) {
-        collapseOuterArc(false);
+        hideAllOuterBanksImmediately();
+        expandedInnerSlot = -1;
+        hoveredOuterIndex = -1;
+        outerSpecs = new ArrayList<>();
+        outerCount = 0;
+        outerGeneration++;
 
         this.anchorX = anchorX;
         this.anchorY = anchorY;
@@ -411,6 +416,12 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         if (!presented || newSafeBounds == null || newSafeBounds.isEmpty()) {
             return;
         }
+        // Skip redundant inset/layout callbacks so an in-flight open animation is never cancelled.
+        if (RadialControlHubMath.isLayoutUnchanged(
+                this.safeBounds, this.anchorX, this.anchorY,
+                newSafeBounds, newAnchorX, newAnchorY, 0.5f)) {
+            return;
+        }
         this.safeBounds = newSafeBounds;
         this.anchorX = newAnchorX;
         this.anchorY = newAnchorY;
@@ -424,9 +435,17 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         this.resolvedCenterX = clamped.x;
         this.resolvedCenterY = clamped.y;
         float halfD = outerDiameterPx * 0.5f;
+        // If a real safe-area/anchor change interrupts the open animation, restore full visible
+        // terminal state so the wheel can never freeze tiny or translucent over a dark scrim.
+        wheelContainer.animate().setListener(null);
         wheelContainer.animate().cancel();
+        scrimView.animate().cancel();
         wheelContainer.setTranslationX(resolvedCenterX - halfD);
         wheelContainer.setTranslationY(resolvedCenterY - halfD);
+        wheelContainer.setScaleX(1f);
+        wheelContainer.setScaleY(1f);
+        wheelContainer.setAlpha(1f);
+        scrimView.setAlpha(1f);
         repositionExpandedOuterSatellites(false);
     }
 
@@ -446,7 +465,16 @@ public class StreamRadialMenuOverlay extends FrameLayout {
 
         cancelArcAnimators();
         arcTargetVisible = false;
-        collapseOuterArc(animated);
+        if (animated) {
+            collapseOuterArc(true);
+        } else {
+            hideAllOuterBanksImmediately();
+            expandedInnerSlot = -1;
+            hoveredOuterIndex = -1;
+            outerSpecs = new ArrayList<>();
+            outerCount = 0;
+            outerGeneration++;
+        }
 
         if (!animated) {
             boolean shouldNotifyComplete = wasPresented || pendingDismissCompletion;
@@ -770,6 +798,12 @@ public class StreamRadialMenuOverlay extends FrameLayout {
             v.animate().cancel();
             v.setVisibility(INVISIBLE);
             v.setAlpha(0f);
+        }
+    }
+
+    private void hideAllOuterBanksImmediately() {
+        for (int bank = 0; bank < POOL_BANK_COUNT; bank++) {
+            hideBankImmediately(bank);
         }
     }
 
@@ -1289,12 +1323,13 @@ public class StreamRadialMenuOverlay extends FrameLayout {
             hoveringCenter = false;
             int outerHit = -1;
             if (expandedInnerSlot >= 0 && outerCount > 0) {
-                outerHit = RadialControlHubMath.outerSlotIndexForPoint(
+                outerHit = RadialControlHubMath.resolveOuterSatelliteHit(
                         new Point2F(localX, localY),
                         new Point2F(resolvedCenterX, resolvedCenterY),
                         outerAngles,
-                        outerCount,
+                        Math.min(outerCount, POOL_BANK_SIZE),
                         outerOrbitRadiusPx,
+                        outerDirectHitRadiusPx,
                         innerOuterBoundaryRadiusPx,
                         outerMaxReachRadiusPx,
                         outerHitMaxAngularRad);
@@ -1309,12 +1344,13 @@ public class StreamRadialMenuOverlay extends FrameLayout {
                 if (allowExpand && sectorSlot >= 0) {
                     if (RadialControlHubMath.innerSlotHasOuterArc(sectorSlot)) {
                         expandOuterArcForSlot(sectorSlot, true);
-                        outerHit = RadialControlHubMath.outerSlotIndexForPoint(
+                        outerHit = RadialControlHubMath.resolveOuterSatelliteHit(
                                 new Point2F(localX, localY),
                                 new Point2F(resolvedCenterX, resolvedCenterY),
                                 outerAngles,
-                                outerCount,
+                                Math.min(outerCount, POOL_BANK_SIZE),
                                 outerOrbitRadiusPx,
+                                outerDirectHitRadiusPx,
                                 innerOuterBoundaryRadiusPx,
                                 outerMaxReachRadiusPx,
                                 outerHitMaxAngularRad);
@@ -1632,9 +1668,11 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         wheelContainer.animate().setListener(null);
         wheelContainer.animate().cancel();
         scrimView.animate().cancel();
-        for (int bank = 0; bank < POOL_BANK_COUNT; bank++) {
-            hideBankImmediately(bank);
+        centerHub.animate().cancel();
+        for (int i = 0; i < slotViews.size(); i++) {
+            slotViews.get(i).animate().cancel();
         }
+        hideAllOuterBanksImmediately();
     }
 
     /**
@@ -1804,8 +1842,8 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         final View outerArcDot;
         private final GradientDrawable outerArcDotBg;
 
-        private int lastFillColor;
-        private int lastBorderColor;
+        private int lastFillColor = 0x14FFFFFF;
+        private int lastBorderColor = 0x29FFFFFF;
         private float lastStrokeDp = 0.75f;
         private int lastTintColor;
         private int lastLabelColor;
@@ -1952,8 +1990,8 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         float targetTranslationX = 0f;
         float targetTranslationY = 0f;
 
-        private int lastFillColor;
-        private int lastBorderColor;
+        private int lastFillColor = COLOR_SAT_FILL;
+        private int lastBorderColor = 0x3DFFFFFF;
         private float lastStrokeDp = 0.75f;
         private int lastTintColor;
         private int lastLabelColor;
@@ -2230,12 +2268,16 @@ public class StreamRadialMenuOverlay extends FrameLayout {
                     break;
                 }
                 case SLIDERS: {
-                    float[] ys = new float[]{cy - s * 0.22f, cy, cy + s * 0.22f};
-                    float[] kx = new float[]{cx - s * 0.12f, cx + s * 0.14f, cx - s * 0.04f};
-                    for (int i = 0; i < 3; i++) {
-                        canvas.drawLine(cx - s * 0.34f, ys[i], cx + s * 0.34f, ys[i], strokePaint);
-                        canvas.drawCircle(kx[i], ys[i], s * 0.085f, fillPaint);
-                    }
+                    float y0 = cy - s * 0.22f;
+                    float y1 = cy;
+                    float y2 = cy + s * 0.22f;
+                    float r = s * 0.085f;
+                    canvas.drawLine(cx - s * 0.34f, y0, cx + s * 0.34f, y0, strokePaint);
+                    canvas.drawCircle(cx - s * 0.12f, y0, r, fillPaint);
+                    canvas.drawLine(cx - s * 0.34f, y1, cx + s * 0.34f, y1, strokePaint);
+                    canvas.drawCircle(cx + s * 0.14f, y1, r, fillPaint);
+                    canvas.drawLine(cx - s * 0.34f, y2, cx + s * 0.34f, y2, strokePaint);
+                    canvas.drawCircle(cx - s * 0.04f, y2, r, fillPaint);
                     break;
                 }
                 case STATS: {

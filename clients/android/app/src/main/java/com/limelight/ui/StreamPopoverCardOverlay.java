@@ -1576,14 +1576,16 @@ public class StreamPopoverCardOverlay extends FrameLayout {
     private Switch makeEmeraldSwitch(Context ctx, boolean checked) {
         Switch sw = new Switch(ctx);
         sw.setChecked(checked);
-        ColorStateList thumbTint = new ColorStateList(
-                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
-                new int[]{COLOR_EMERALD, 0xFFD0D8D4});
-        ColorStateList trackTint = new ColorStateList(
-                new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
-                new int[]{SideLanternTheme.withAlpha(COLOR_EMERALD, 0x66), 0x33FFFFFF});
-        sw.setThumbTintList(thumbTint);
-        sw.setTrackTintList(trackTint);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            ColorStateList thumbTint = new ColorStateList(
+                    new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                    new int[]{COLOR_EMERALD, 0xFFD0D8D4});
+            ColorStateList trackTint = new ColorStateList(
+                    new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                    new int[]{SideLanternTheme.withAlpha(COLOR_EMERALD, 0x66), 0x33FFFFFF});
+            sw.setThumbTintList(thumbTint);
+            sw.setTrackTintList(trackTint);
+        }
         return sw;
     }
 
