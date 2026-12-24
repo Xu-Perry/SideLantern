@@ -1,14 +1,14 @@
 #import "SLStreamRadialMenuView.h"
 #include <math.h>
 
-const CGFloat kSLRadialMenuDefaultOuterDiameter     = 230.0;
+const CGFloat kSLRadialMenuDefaultOuterDiameter     = 238.0;
 const CGFloat kSLRadialMenuMinOuterDiameter         = 176.0;
 const CGFloat kSLRadialMenuDefaultMargin            = 14.0;
 const CGFloat kSLRadialMenuDeadzoneRadius           = 30.0;
-const CGFloat kSLRadialMenuMaxReachRadius           = 225.0;
-const CGFloat kSLRadialMenuOuterOrbitRadius         = 147.0;
+const CGFloat kSLRadialMenuMaxReachRadius           = 229.0;
+const CGFloat kSLRadialMenuOuterOrbitRadius         = 151.0;
 const CGFloat kSLRadialMenuOuterSatelliteHalfExtent = 26.0;
-const CGFloat kSLRadialMenuInnerOuterBoundaryRadius = 115.0;
+const CGFloat kSLRadialMenuInnerOuterBoundaryRadius = 119.0;
 
 enum { kSLRadialMaxOuterSatellites = 8 };
 
@@ -241,6 +241,14 @@ NSInteger SLRadialMenuOuterSlotIndexForPoint(CGPoint point,
 #if TARGET_OS_IPHONE && !TARGET_OS_TV
 
 static const CGFloat kSLRadialSlideEngageDistance = 12.0;
+static const CGFloat kSLRadialInnerOrbitRadius    = 75.0;
+static const CGFloat kSLRadialInnerRingRatio      = 0.275;
+static const CGFloat kSLRadialSlotItemWidth       = 62.0;
+static const CGFloat kSLRadialSlotItemHeight      = 57.0;
+static const CGFloat kSLRadialSlotLabelTop        = 43.0;
+static const CGFloat kSLRadialSlotLabelHeight     = 14.0;
+static const CGFloat kSLRadialActiveArcInset      = 2.0;
+static const CGFloat kSLRadialActiveArcLineWidth  = 3.0;
 
 static NSString *RadialLocalized(NSString *key) {
     return NSLocalizedStringFromTable(key, @"StreamTarget", nil);
@@ -328,7 +336,7 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
 @implementation SLRadialSlotItemView
 
 - (instancetype)initWithSlot:(SLStreamRadialSlot)slot title:(NSString *)title {
-    if ((self = [super initWithFrame:CGRectMake(0.0, 0.0, 62.0, 57.0)])) {
+    if ((self = [super initWithFrame:CGRectMake(0.0, 0.0, kSLRadialSlotItemWidth, kSLRadialSlotItemHeight)])) {
         _slot = slot;
         self.userInteractionEnabled = NO;
         self.backgroundColor = UIColor.clearColor;
@@ -344,7 +352,7 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
         _iconView.contentMode = UIViewContentModeScaleAspectFit;
         [_iconCircle addSubview:_iconView];
 
-        _titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(0.0, 43.0, 62.0, 14.0)];
+        _titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(0.0, kSLRadialSlotLabelTop, kSLRadialSlotItemWidth, kSLRadialSlotLabelHeight)];
         _titleLabel.text = title;
         _titleLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium];
         _titleLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.88];
@@ -502,7 +510,7 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
         _initialInnerSlotAtTouchDown = -1;
 
         _outerDiameter = kSLRadialMenuDefaultOuterDiameter;
-        _innerOrbitRadius = 69.0;
+        _innerOrbitRadius = kSLRadialInnerOrbitRadius;
         _outerOrbitRadius = kSLRadialMenuOuterOrbitRadius;
         _outerSatelliteHalfExtent = kSLRadialMenuOuterSatelliteHalfExtent;
         _innerOuterBoundaryRadius = kSLRadialMenuInnerOuterBoundaryRadius;
@@ -556,7 +564,7 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
         _activeArcLayer = [CAShapeLayer layer];
         _activeArcLayer.fillColor = UIColor.clearColor.CGColor;
         _activeArcLayer.strokeColor = RadialEmerald().CGColor;
-        _activeArcLayer.lineWidth = 3.0;
+        _activeArcLayer.lineWidth = kSLRadialActiveArcLineWidth;
         _activeArcLayer.lineCap = kCALineCapRound;
         _activeArcLayer.shadowColor = RadialEmerald().CGColor;
         _activeArcLayer.shadowRadius = 7.0;
@@ -648,7 +656,7 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
     CGFloat minDim = MIN(CGRectGetWidth(safeBounds), CGRectGetHeight(safeBounds));
     CGFloat scale = 1.0;
     if (minDim > 0.0) {
-        CGFloat nominalReach = kSLRadialMenuOuterOrbitRadius + kSLRadialMenuOuterSatelliteHalfExtent; // 173pt
+        CGFloat nominalReach = kSLRadialMenuOuterOrbitRadius + kSLRadialMenuOuterSatelliteHalfExtent; // 177pt
         CGFloat availableReach = (minDim - kSLRadialMenuDefaultMargin * 2.0) * 0.5;
         if (availableReach < nominalReach) {
             scale = MIN(1.0, MAX(0.76, availableReach / nominalReach));
@@ -658,7 +666,7 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
     _outerDiameter = MIN(kSLRadialMenuDefaultOuterDiameter,
                          MAX(kSLRadialMenuMinOuterDiameter, round(kSLRadialMenuDefaultOuterDiameter * scale)));
     CGFloat innerRadius = _outerDiameter * 0.5;
-    _innerOrbitRadius = round(69.0 * (_outerDiameter / kSLRadialMenuDefaultOuterDiameter));
+    _innerOrbitRadius = round(kSLRadialInnerOrbitRadius * (_outerDiameter / kSLRadialMenuDefaultOuterDiameter));
     _outerSatelliteHalfExtent = round(kSLRadialMenuOuterSatelliteHalfExtent * scale);
     _outerOrbitRadius = MAX(innerRadius + 26.0, round(kSLRadialMenuOuterOrbitRadius * scale));
     _innerOuterBoundaryRadius = innerRadius;
@@ -673,7 +681,7 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
 
     CGPoint mid = CGPointMake(innerRadius, innerRadius);
 
-    CGFloat innerRingRadius = round(innerRadius * 0.31);
+    CGFloat innerRingRadius = innerRadius * kSLRadialInnerRingRatio;
     _innerRingLayer.frame = _wheelContainer.bounds;
     _innerRingLayer.path = [UIBezierPath bezierPathWithArcCenter:mid
                                                           radius:innerRingRadius
@@ -681,7 +689,7 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
                                                         endAngle:(CGFloat)(2.0 * M_PI)
                                                        clockwise:YES].CGPath;
 
-    CGFloat arcRadius = innerRadius - 2.0;
+    CGFloat arcRadius = innerRadius - kSLRadialActiveArcInset;
     CGFloat halfSweep = (CGFloat)((54.0 * M_PI / 180.0) * 0.5);
     _activeArcLayer.bounds = _wheelContainer.bounds;
     _activeArcLayer.position = mid;
