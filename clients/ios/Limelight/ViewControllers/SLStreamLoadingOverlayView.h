@@ -69,6 +69,22 @@ BOOL SLStreamLoadingCanStartFirstFrameReveal(SLStreamLoadingState state);
 BOOL SLStreamLoadingShouldResumeAnimationsOnForeground(SLStreamLoadingState state);
 
 /**
+ * @brief Return the radial veil center alpha for opaque initial-entry vs translucent resume scrim mode.
+ *
+ * @param translucentScrim `YES` for Tier 2 auto-resume over the frozen video frame; `NO` for initial stream entry.
+ * @return `0.50` when translucent, `1.0` when opaque.
+ */
+CGFloat SLStreamLoadingVeilCenterAlpha(BOOL translucentScrim);
+
+/**
+ * @brief Return the radial veil outer alpha (72% radius and beyond) for opaque vs translucent scrim mode.
+ *
+ * @param translucentScrim `YES` for Tier 2 auto-resume over the frozen video frame; `NO` for initial stream entry.
+ * @return `0.70` when translucent, `1.0` when opaque.
+ */
+CGFloat SLStreamLoadingVeilOuterAlpha(BOOL translucentScrim);
+
+/**
  * @brief Create the SideLantern minimalist hollow lantern glyph path scaled into `targetSize`.
  *
  * Coordinates come from the canonical `32x32` design grid and are intended to be filled with
@@ -91,6 +107,26 @@ CGPathRef SLBeaconCreateLanternPath(CGSize targetSize) CF_RETURNS_RETAINED;
 @interface SLStreamLoadingOverlayView : UIView
 
 @property (nonatomic, readonly) SLStreamLoadingState loadingState; ///< Current lifecycle state.
+@property (nonatomic, readonly, getter=isTranslucentScrim) BOOL translucentScrim; ///< `YES` when using the semi-transparent Tier 2 resume scrim.
+
+/**
+ * @brief Present or re-present the full 148pt beacon stage inside `container`.
+ *
+ * Re-attaches the view if previously dismissed, resets reveal transforms/alphas, restores foreground
+ * observation, and applies either the opaque initial-entry veil (`#0D1613 -> #070A09`) or the
+ * semi-transparent resume scrim (`rgba(10,16,14,0.50) -> rgba(7,10,9,0.70)`).
+ *
+ * @param container Parent view that will host the full-bounds overlay.
+ * @param translucentScrim `YES` for Tier 2 auto-resume; `NO` for opaque initial entry.
+ */
+- (void)showInView:(UIView *)container translucentScrim:(BOOL)translucentScrim;
+
+/**
+ * @brief Update the scrim mode and ensure the beacon overlay is active in its current superview.
+ *
+ * @param translucentScrim `YES` for Tier 2 auto-resume; `NO` for opaque initial entry.
+ */
+- (void)showWithTranslucentScrim:(BOOL)translucentScrim;
 
 /**
  * @brief Ensure all repeating animations are attached when the overlay is active and visible.

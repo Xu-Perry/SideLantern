@@ -64,6 +64,11 @@ static void CheckStateMachine(void) {
     Require(SLStreamLoadingShouldResumeAnimationsOnForeground(SLStreamLoadingStateActive), @"active resumes on foreground");
     Require(!SLStreamLoadingShouldResumeAnimationsOnForeground(SLStreamLoadingStateRevealing), @"revealing must not restart loop");
     Require(!SLStreamLoadingShouldResumeAnimationsOnForeground(SLStreamLoadingStateDismissed), @"dismissed must not restart loop");
+
+    Require(NearlyEqual(SLStreamLoadingVeilCenterAlpha(NO), 1.0, 0.001), @"opaque veil center alpha must be 1.0");
+    Require(NearlyEqual(SLStreamLoadingVeilOuterAlpha(NO), 1.0, 0.001), @"opaque veil outer alpha must be 1.0");
+    Require(NearlyEqual(SLStreamLoadingVeilCenterAlpha(YES), 0.50, 0.001), @"translucent scrim center alpha must be 0.50");
+    Require(NearlyEqual(SLStreamLoadingVeilOuterAlpha(YES), 0.70, 0.001), @"translucent scrim outer alpha must be 0.70");
 }
 
 static void CheckLanternGeometry(void) {
@@ -136,11 +141,45 @@ static void CheckSourceAndStoryboards(NSString *iosRoot) {
     Require([videoShownSnippet containsString:@"dispatch_async(dispatch_get_main_queue(),"],
             @"videoContentShownForGeneration: must dispatch to main queue");
 
+    // Confirm Tier 2 auto-resume reuses the full 148pt beacon with translucent scrim and hides legacy card.
+    NSRange resumeLoading = [vcSrc rangeOfString:@"- (void)showResumeOverlayLoading {"];
+    Require(resumeLoading.location != NSNotFound, @"showResumeOverlayLoading missing");
+    NSString *resumeLoadingSnippet = [vcSrc substringWithRange:NSMakeRange(resumeLoading.location, MIN(750, vcSrc.length - resumeLoading.location))];
+    Require([resumeLoadingSnippet containsString:@"showInView:self.view translucentScrim:YES"],
+            @"showResumeOverlayLoading must reuse beacon with translucentScrim:YES");
+    Require(![resumeLoadingSnippet containsString:@"stream.resume.reconnecting"],
+            @"showResumeOverlayLoading must not show legacy reconnecting text");
+
+    // Confirm error recovery card dismisses the beacon first.
+    NSRange resumeError = [vcSrc rangeOfString:@"- (void)showResumeOverlayErrorWithMessage:(NSString *)message {"];
+    Require(resumeError.location != NSNotFound, @"showResumeOverlayErrorWithMessage: missing");
+    NSString *resumeErrorSnippet = [vcSrc substringWithRange:NSMakeRange(resumeError.location, MIN(220, vcSrc.length - resumeError.location))];
+    Require([resumeErrorSnippet containsString:@"[_loadingOverlayView dismissImmediately];"],
+            @"showResumeOverlayErrorWithMessage: must dismiss beacon immediately");
+
+    // Confirm ML_ERROR_GRACEFUL_TERMINATION dismisses the beacon before showing error overlay.
+    NSRange graceful = [vcSrc rangeOfString:@"case ML_ERROR_GRACEFUL_TERMINATION:"];
+    Require(graceful.location != NSNotFound, @"ML_ERROR_GRACEFUL_TERMINATION missing");
+    NSString *gracefulSnippet = [vcSrc substringWithRange:NSMakeRange(graceful.location, MIN(380, vcSrc.length - graceful.location))];
+    Require([gracefulSnippet containsString:@"dismissImmediately"],
+            @"ML_ERROR_GRACEFUL_TERMINATION must dismiss beacon before showing error overlay");
+
+    // Confirm updateOverlayText keeps the beacon above the stats/HUD overlay.
+    NSRange updateOverlay = [vcSrc rangeOfString:@"- (void)updateOverlayText:(NSString*)text {"];
+    Require(updateOverlay.location != NSNotFound, @"updateOverlayText: missing");
+    NSString *updateOverlaySnippet = [vcSrc substringWithRange:NSMakeRange(updateOverlay.location, MIN(2400, vcSrc.length - updateOverlay.location))];
+    Require([updateOverlaySnippet containsString:@"bringSubviewToFront:_loadingOverlayView"],
+            @"updateOverlayText: must keep _loadingOverlayView above _overlayView");
+
     NSString *overlaySrc = ReadText([iosRoot stringByAppendingPathComponent:@"Limelight/ViewControllers/SLStreamLoadingOverlayView.m"]);
     Require([overlaySrc containsString:@"self.userInteractionEnabled = NO;"], @"overlay must not swallow gestures");
     Require([overlaySrc containsString:@"removedOnCompletion = NO;"], @"CAAnimations must survive backgrounding");
     Require([overlaySrc containsString:@"kCAFillRuleEvenOdd"], @"lantern must use even-odd fill rule");
     Require([overlaySrc containsString:@"UIApplicationWillEnterForegroundNotification"], @"overlay must observe foreground return");
+    Require([overlaySrc containsString:@"self.window == nil"] && [overlaySrc containsString:@"_animationsPaused"],
+            @"handleWillEnterForeground: must guard on window and paused state");
+    Require([overlaySrc containsString:@"showInView:(UIView *)container translucentScrim:(BOOL)translucentScrim"],
+            @"overlay must expose showInView:translucentScrim:");
 
     NSArray<NSString *> *storyboards = @[
         @"iPhone.storyboard",

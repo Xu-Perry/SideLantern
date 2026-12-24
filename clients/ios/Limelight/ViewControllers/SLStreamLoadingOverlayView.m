@@ -54,6 +54,14 @@ BOOL SLStreamLoadingShouldResumeAnimationsOnForeground(SLStreamLoadingState stat
     return state == SLStreamLoadingStateActive;
 }
 
+CGFloat SLStreamLoadingVeilCenterAlpha(BOOL translucentScrim) {
+    return translucentScrim ? 0.50 : 1.0;
+}
+
+CGFloat SLStreamLoadingVeilOuterAlpha(BOOL translucentScrim) {
+    return translucentScrim ? 0.70 : 1.0;
+}
+
 static void SLBeaconAddRect(CGMutablePathRef path, CGFloat x, CGFloat y, CGFloat w, CGFloat h, CGFloat sx, CGFloat sy) {
     CGPathMoveToPoint(path, NULL, x * sx, y * sy);
     CGPathAddLineToPoint(path, NULL, (x + w) * sx, y * sy);
@@ -95,6 +103,7 @@ static UIColor *SLBeaconRGBA(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
 
 @implementation SLStreamLoadingOverlayView {
     SLStreamLoadingState _loadingState;
+    BOOL _translucentScrim;
     NSUInteger _transitionToken;
     BOOL _animationsPaused;
 
@@ -131,13 +140,10 @@ static UIColor *SLBeaconRGBA(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
         self.isAccessibilityElement = NO;
 
         [self buildLayers];
+        [self applyScrimAppearance:NO];
         [self updateLayerGeometryForBounds:self.bounds];
         [self attachRepeatingAnimations];
-
-        [NSNotificationCenter.defaultCenter addObserver:self
-                                               selector:@selector(handleWillEnterForeground:)
-                                                   name:UIApplicationWillEnterForegroundNotification
-                                                 object:nil];
+        [self registerForegroundObserver];
     }
     return self;
 }
@@ -153,6 +159,93 @@ static UIColor *SLBeaconRGBA(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
     return _loadingState;
 }
 
+- (BOOL)isTranslucentScrim {
+    return _translucentScrim;
+}
+
+- (void)applyScrimAppearance:(BOOL)translucentScrim {
+    _translucentScrim = translucentScrim;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    if (translucentScrim) {
+        _veilView.backgroundColor = [UIColor clearColor];
+        CGFloat centerAlpha = SLStreamLoadingVeilCenterAlpha(YES);
+        CGFloat outerAlpha = SLStreamLoadingVeilOuterAlpha(YES);
+        _veilGradientLayer.colors = @[
+            (__bridge id)SLBeaconRGBA(10.0, 16.0, 14.0, centerAlpha).CGColor,
+            (__bridge id)SLBeaconRGBA(7.0, 10.0, 9.0, outerAlpha).CGColor,
+            (__bridge id)SLBeaconRGBA(7.0, 10.0, 9.0, outerAlpha).CGColor,
+        ];
+    } else {
+        _veilView.backgroundColor = [SLStreamLoadingOverlayView forestBaseBackgroundColor];
+        _veilGradientLayer.colors = @[
+            (__bridge id)SLBeaconRGBA(13.0, 22.0, 19.0, SLStreamLoadingVeilCenterAlpha(NO)).CGColor, // #0D1613
+            (__bridge id)SLBeaconRGBA(7.0, 10.0, 9.0, SLStreamLoadingVeilOuterAlpha(NO)).CGColor,     // #070A09
+            (__bridge id)SLBeaconRGBA(7.0, 10.0, 9.0, SLStreamLoadingVeilOuterAlpha(NO)).CGColor,
+        ];
+    }
+    _veilGradientLayer.locations = @[@0.0, @0.72, @1.0];
+    [CATransaction commit];
+}
+
+- (void)registerForegroundObserver {
+    [NSNotificationCenter.defaultCenter removeObserver:self
+                                                  name:UIApplicationWillEnterForegroundNotification
+                                                object:nil];
+    [NSNotificationCenter.defaultCenter addObserver:self
+                                           selector:@selector(handleWillEnterForeground:)
+                                               name:UIApplicationWillEnterForegroundNotification
+                                             object:nil];
+}
+
+- (void)showInView:(UIView *)container translucentScrim:(BOOL)translucentScrim {
+    if (container == nil) {
+        return;
+    }
+    if (_loadingState == SLStreamLoadingStateActive &&
+        self.superview == container &&
+        !self.hidden &&
+        _translucentScrim == translucentScrim) {
+        [self resumeAnimationsIfActive];
+        return;
+    }
+
+    _transitionToken += 1;
+    [_revealAnimator stopAnimation:YES];
+    _revealAnimator = nil;
+
+    _loadingState = SLStreamLoadingStateActive;
+    _animationsPaused = NO;
+    [self applyScrimAppearance:translucentScrim];
+
+    if (self.superview != container) {
+        [container addSubview:self];
+    }
+    self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    self.frame = container.bounds;
+    self.hidden = NO;
+    _stageView.alpha = 1.0;
+    _veilView.alpha = 1.0;
+    [self updateLayerGeometryForBounds:self.bounds];
+    [self registerForegroundObserver];
+    [self attachRepeatingAnimations];
+}
+
+- (void)showWithTranslucentScrim:(BOOL)translucentScrim {
+    if (self.superview != nil) {
+        [self showInView:self.superview translucentScrim:translucentScrim];
+        return;
+    }
+    _loadingState = SLStreamLoadingStateActive;
+    _animationsPaused = NO;
+    [self applyScrimAppearance:translucentScrim];
+    self.hidden = NO;
+    _stageView.alpha = 1.0;
+    _veilView.alpha = 1.0;
+    [self registerForegroundObserver];
+    [self attachRepeatingAnimations];
+}
+
 - (void)buildLayers {
     // Full-screen radial dark-forest veil: #0D1613 -> #070A09 @ 72%.
     _veilView = [[UIView alloc] initWithFrame:self.bounds];
@@ -165,12 +258,6 @@ static UIColor *SLBeaconRGBA(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
     _veilGradientLayer.type = kCAGradientLayerRadial;
     _veilGradientLayer.startPoint = CGPointMake(0.5, 0.5);
     _veilGradientLayer.endPoint = CGPointMake(1.0, 1.0);
-    _veilGradientLayer.colors = @[
-        (__bridge id)SLBeaconRGBA(13.0, 22.0, 19.0, 1.0).CGColor, // #0D1613
-        (__bridge id)SLBeaconRGBA(7.0, 10.0, 9.0, 1.0).CGColor,   // #070A09
-        (__bridge id)SLBeaconRGBA(7.0, 10.0, 9.0, 1.0).CGColor,
-    ];
-    _veilGradientLayer.locations = @[@0.0, @0.72, @1.0];
     [_veilView.layer addSublayer:_veilGradientLayer];
 
     // Logical 148x148 centered optical stage.
@@ -545,7 +632,10 @@ static UIColor *SLBeaconRGBA(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
 
 - (void)handleWillEnterForeground:(NSNotification *)notification {
     (void)notification;
-    if (!SLStreamLoadingShouldResumeAnimationsOnForeground(_loadingState) || self.hidden) {
+    if (!SLStreamLoadingShouldResumeAnimationsOnForeground(_loadingState) ||
+        self.hidden ||
+        self.window == nil ||
+        _animationsPaused) {
         return;
     }
     [self attachRepeatingAnimations];

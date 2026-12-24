@@ -29,13 +29,21 @@ Legacy Moonlight mobile clients display a flat gray background (`#555555`), a ge
 - Remove legacy stage label (`_stageLabel`), tip label (`_tipLabel`), and system spinner (`_spinner`) from the stream entry loading state.
 - Display **only** the centered optical lantern animation over the dark-forest veil.
 
-### 2.2 Full-Screen Dark-Forest Veil (Zero `#555555` Flash)
-- The stream view controller root background is set immediately to **`#070A09`** before the view renders:
-  - Storyboards (`iPhone.storyboard`, `iPad.storyboard`, `Moonlight TV/Base.lproj/Main.storyboard`) set `streamFrame` root view `backgroundColor` to `#070A09` (`sRGB (7, 10, 9)`).
-  - `StreamFrameViewController.viewDidLoad` sets `self.view.backgroundColor = #070A09`.
-- The loading overlay veil fills the entire viewport with a centered radial gradient:
-  - Center (`0%`): **`#0D1613`** (`rgb(13, 22, 19)`)
-  - Outer (`72%` radius → `100%`): **`#070A09`** (`rgb(7, 10, 9)`)
+### 2.2 Full-Screen Dark-Forest Veil (Zero `#555555` Flash) & Tier 2 Resume Scrim
+- **Initial Stream Entry (`translucentScrim = NO`)**:
+  - The stream view controller root background is set immediately to **`#070A09`** before the view renders:
+    - Storyboards (`iPhone.storyboard`, `iPad.storyboard`, `Moonlight TV/Base.lproj/Main.storyboard`) set `streamFrame` root view `backgroundColor` to `#070A09` (`sRGB (7, 10, 9)`).
+    - `StreamFrameViewController.viewDidLoad` sets `self.view.backgroundColor = #070A09`.
+  - The loading overlay veil fills the entire viewport with an opaque centered radial gradient:
+    - Center (`0%`): **`#0D1613`** (`rgb(13, 22, 19)`)
+    - Outer (`72%` radius → `100%`): **`#070A09`** (`rgb(7, 10, 9)`)
+- **Tier 2 Background Auto-Resume Reconnecting (`translucentScrim = YES`)**:
+  - Reuses the **exact same `148 × 148` 5-layer Beacon Lantern stage** (no shrink, no card box, no spinner, no `"Reconnecting…"` text).
+  - Switches the veil to a semi-transparent radial scrim (`_veilView.backgroundColor = clearColor`) so the frozen last video frame softly remains visible underneath:
+    - Center (`0%`): **`rgba(10, 16, 14, 0.50)`**
+    - Outer (`72%` radius → `100%`): **`rgba(7, 10, 9, 0.70)`**
+  - On successful resume (`videoContentShownForGeneration:`), the overlay runs the exact same `0.28s` bloom-and-fade reveal (`scale 1.0 → 1.36`, `alpha 1.0 → 0.0`) back into live video.
+  - Only when reconnection **fails** is the beacon dismissed immediately and replaced by the existing Retry / Exit error recovery card (`_resumeOverlayView`).
 
 ### 2.3 Five-Layer Centered Optical Stage (`148 × 148 pt/dp`)
 All layers are centered inside a logical `148 × 148` stage that adapts smoothly to portrait, landscape, rotation, Split View, foldable displays, and tvOS (scaling down proportionally only if the host bounds are smaller than the stage). On iOS/tvOS every layer runs purely on CoreAnimation GPU compositing (`CAGradientLayer`, `CAShapeLayer`, `CAAnimation`) for locked 60/120 Hz ProMotion playback with minimal CPU load.
@@ -91,13 +99,13 @@ Active ──(first frame reveal)──► Revealing ──(0.28s complete)─�
 
 ### 3.3 Background / Foreground Resilience
 - All repeating `CAAnimation` instances set `removedOnCompletion = NO`.
-- On `UIApplicationWillEnterForegroundNotification` (and `applicationDidBecomeActive:`), if the overlay state is still `Active` and visible, repeating animations are re-attached so the lantern never freezes as a static frame after backgrounding.
+- On `UIApplicationWillEnterForegroundNotification` (only when `state == Active`, `!hidden`, `window != nil`, and `!_animationsPaused`) and `applicationDidBecomeActive:`, repeating animations are re-attached so the lantern never freezes as a static frame after backgrounding.
 
 ### 3.4 Input & Gesture Transparency
 - The loading overlay has `userInteractionEnabled = NO` so it never intercepts:
-  - Left-edge swipe-to-exit (`_exitSwipeRecognizer`) on iPhone/iPad.
+  - Left-edge swipe-to-exit (`_exitSwipeRecognizer`) on iPhone/iPad (both initial entry and Tier 2 auto-resume).
   - Apple TV Remote Play/Pause and double-tap Menu exit recognizers on tvOS.
-- While loading (`Active`), the overlay sits above the video surface, floating hub, and controls surface so zero stray controls or text appear over the beacon; it stays below `_resumeOverlayView` during background-resume reconnection flows.
+- While loading (`Active`), the overlay sits above the video surface, floating hub, controls surface, and stats HUD (`_overlayView` on both iOS and tvOS) so zero stray controls or text appear over the beacon. During Tier 2 reconnection it replaces the legacy reconnecting card; on reconnection failure, `dismissImmediately` clears the beacon before the Retry / Exit `_resumeOverlayView` error card is presented.
 
 ---
 

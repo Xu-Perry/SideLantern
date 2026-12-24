@@ -735,7 +735,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
         }
     }
     BOOL resumeOverlayVisible = (_resumeOverlayView != nil && !_resumeOverlayView.hidden);
-    _settingsFloatButton.hidden = resumeOverlayVisible || _isEditingGamepadLayout || (_activePopoverCard != nil) || (_settingsSidebar.visible && (separate || bottomSheet || buttonArea.size.width < 76));
+    BOOL beaconLoadingVisible = (_loadingOverlayView != nil && !_loadingOverlayView.hidden && _loadingOverlayView.superview == self.view);
+    _settingsFloatButton.hidden = resumeOverlayVisible || beaconLoadingVisible || _isEditingGamepadLayout || (_activePopoverCard != nil) || (_settingsSidebar.visible && (separate || bottomSheet || buttonArea.size.width < 76));
     if (!CGRectIsEmpty(buttonArea)) _settingsFloatButton.movementBounds = buttonArea;
     if (_composeInputBar != nil && !_composeInputBar.hidden) {
         [self.view bringSubviewToFront:_composeInputBar];
@@ -2230,6 +2231,17 @@ static BOOL StreamHasTextResponder(UIView *view) {
     else {
         [_overlayView setHidden:YES];
     }
+    if (_loadingOverlayView != nil && !_loadingOverlayView.hidden && _loadingOverlayView.superview == self.view) {
+#if !TARGET_OS_TV
+        if (_resumeOverlayView != nil && !_resumeOverlayView.hidden) {
+            [self.view insertSubview:_loadingOverlayView belowSubview:_resumeOverlayView];
+        } else {
+            [self.view bringSubviewToFront:_loadingOverlayView];
+        }
+#else
+        [self.view bringSubviewToFront:_loadingOverlayView];
+#endif
+    }
 #if !TARGET_OS_TV
     if (_streamNoticeBanner != nil && !_streamNoticeBanner.hidden) {
         [self layoutStreamNoticeBannerInVideoFrame:_workspace ? _workspace.videoFrame : self.view.bounds];
@@ -2563,6 +2575,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
             [_micForwarder resumeFromBackground];
         }
         [self applyLiveSettings];
+        [_loadingOverlayView dismissImmediately];
         [self hideResumeOverlay];
     }
 
@@ -2582,6 +2595,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     }
 
     if (actions & SLStreamBackgroundActionBeginTeardown) {
+        [_loadingOverlayView dismissImmediately];
         [self beginSerializedBackgroundTeardown];
     }
 
@@ -2592,10 +2606,12 @@ static BOOL StreamHasTextResponder(UIView *view) {
     }
 
     if (actions & SLStreamBackgroundActionShowErrorOverlay) {
+        [_loadingOverlayView dismissImmediately];
         [self showResumeOverlayErrorWithMessage:nil];
     }
 
     if (actions & SLStreamBackgroundActionExitStream) {
+        [_loadingOverlayView dismissImmediately];
         [self endBackgroundGraceTask];
         [self returnToMainFrame];
     }
@@ -2609,7 +2625,6 @@ static BOOL StreamHasTextResponder(UIView *view) {
     NSUInteger attemptGeneration = [self advanceStreamAttemptGeneration];
 
     [self showResumeOverlayLoading];
-    [_loadingOverlayView dismissImmediately];
     [UIApplication sharedApplication].idleTimerDisabled = YES;
 
     __weak typeof(self) weakSelf = self;
@@ -2803,24 +2818,25 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (void)showResumeOverlayLoading {
-    [self ensureResumeOverlayView];
     [_gravityOrientationMonitor stop];
     [_settingsFloatButton cancelActiveGesture];
     [_radialMenuView dismissAnimated:NO];
     [self dismissActivePopoverCardAnimated:NO];
     [_settingsSidebar closeImmediately];
-    _resumeOverlayTitleLabel.text = NSLocalizedStringFromTable(@"stream.resume.reconnecting", @"StreamTarget", nil);
-    _resumeOverlayDetailLabel.text = nil;
-    _resumeOverlayDetailLabel.hidden = YES;
-    _resumeRetryButton.hidden = YES;
-    [_resumeOverlaySpinner startAnimating];
-    _resumeOverlayView.frame = self.view.bounds;
-    _resumeOverlayView.hidden = NO;
-    [self.view bringSubviewToFront:_resumeOverlayView];
+    if (_resumeOverlayView != nil) {
+        [_resumeOverlaySpinner stopAnimating];
+        _resumeOverlayView.hidden = YES;
+    }
+    if (_loadingOverlayView == nil) {
+        _loadingOverlayView = [[SLStreamLoadingOverlayView alloc] initWithFrame:self.view.bounds];
+    }
+    [_loadingOverlayView showInView:self.view translucentScrim:YES];
+    [self.view bringSubviewToFront:_loadingOverlayView];
     [self.view setNeedsLayout];
 }
 
 - (void)showResumeOverlayErrorWithMessage:(NSString *)message {
+    [_loadingOverlayView dismissImmediately];
     [self ensureResumeOverlayView];
     [_gravityOrientationMonitor stop];
     [_settingsFloatButton cancelActiveGesture];
@@ -3139,6 +3155,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
                 case ML_ERROR_GRACEFUL_TERMINATION:
 #if !TARGET_OS_TV
                     if (bgTransition.actions & SLStreamBackgroundActionShowErrorOverlay) {
+                        [self->_loadingOverlayView dismissImmediately];
                         [self advanceStreamAttemptGeneration];
                         [self stopCurrentStreamSerializedWithCompletion:nil];
                         [self showResumeOverlayErrorWithMessage:nil];
