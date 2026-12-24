@@ -17,7 +17,8 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
-import android.view.animation.OvershootInterpolator;
+import android.view.animation.Interpolator;
+import android.view.animation.PathInterpolator;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 
@@ -100,6 +101,8 @@ public class StreamRadialMenuOverlay extends FrameLayout {
 
     private static final float SLIDE_ENGAGE_DISTANCE_DP = 12f;
     private static final float TAP_DRAG_THRESHOLD_DP = 10f;
+    private static final Interpolator SMOOTH_OUT_INTERPOLATOR = new PathInterpolator(0.22f, 1f, 0.36f, 1f);
+    private static final Interpolator SMOOTH_IN_INTERPOLATOR = new PathInterpolator(0.4f, 0f, 1f, 1f);
 
     private final float density;
     private final float slideEngageDistPx;
@@ -355,8 +358,9 @@ public class StreamRadialMenuOverlay extends FrameLayout {
                 .scaleX(1f)
                 .scaleY(1f)
                 .alpha(1f)
-                .setDuration(240L)
-                .setInterpolator(new OvershootInterpolator(0.9f))
+                .setDuration(210L)
+                .setInterpolator(SMOOTH_OUT_INTERPOLATOR)
+                .withLayer()
                 .start();
 
         scrimView.animate()
@@ -657,7 +661,8 @@ public class StreamRadialMenuOverlay extends FrameLayout {
     private void collapseOuterArc(boolean animated) {
         outerGeneration++;
         final List<OuterSatelliteView> oldViews = new ArrayList<>(outerSatelliteViews);
-        int oldSlot = expandedInnerSlot;
+        final float[] oldAngles = outerAngles.clone();
+        final int oldCount = outerCount;
         expandedInnerSlot = -1;
         hoveredOuterIndex = -1;
         outerSatelliteViews.clear();
@@ -668,33 +673,33 @@ public class StreamRadialMenuOverlay extends FrameLayout {
             return;
         }
 
-        float mid = outerDiameterPx * 0.5f;
-        float targetCx = mid;
-        float targetCy = mid;
-        if (oldSlot >= 0 && oldSlot < slotViews.size()) {
-            SlotItemView sv = slotViews.get(oldSlot);
-            targetCx = sv.getX() + sv.itemWidthPx * 0.5f;
-            targetCy = sv.getY() + sv.itemHeightPx * 0.5f;
-        }
-
         if (!animated) {
             for (OuterSatelliteView v : oldViews) {
+                v.entering = false;
                 v.animate().cancel();
                 outerArcHost.removeView(v);
             }
             return;
         }
 
-        for (OuterSatelliteView v : oldViews) {
+        // Retract gently back toward the outer rim (16% radial travel) instead of dragging across inner slots.
+        float retractDist = outerOrbitRadiusPx * 0.16f;
+        for (int i = 0; i < oldViews.size(); i++) {
+            final OuterSatelliteView v = oldViews.get(i);
+            v.entering = false;
             v.animate().cancel();
+            float angle = (i < oldCount) ? oldAngles[i] : 0f;
+            float dx = -retractDist * (float) Math.cos(angle);
+            float dy = -retractDist * (float) Math.sin(angle);
             v.animate()
-                    .x(targetCx - v.itemWidthPx * 0.5f)
-                    .y(targetCy - v.itemHeightPx * 0.5f)
-                    .scaleX(0.35f)
-                    .scaleY(0.35f)
+                    .translationX(dx)
+                    .translationY(dy)
+                    .scaleX(0.72f)
+                    .scaleY(0.72f)
                     .alpha(0f)
-                    .setDuration(120L)
-                    .setInterpolator(new AccelerateInterpolator())
+                    .setDuration(105L)
+                    .setInterpolator(SMOOTH_IN_INTERPOLATOR)
+                    .withLayer()
                     .withEndAction(() -> outerArcHost.removeView(v))
                     .start();
         }
@@ -737,51 +742,63 @@ public class StreamRadialMenuOverlay extends FrameLayout {
                 outerAngles);
 
         float mid = outerDiameterPx * 0.5f;
-        SlotItemView parentView = slotViews.get(slot);
-        float originCx = parentView.getX() + parentView.itemWidthPx * 0.5f;
-        float originCy = parentView.getY() + parentView.itemHeightPx * 0.5f;
+        // Bloom subtly outward from just behind the wheel rim (20% radial travel) so satellites
+        // emerge crisply along the outer arc without visibly flying across the inner slot icons.
+        float bloomOffset = outerOrbitRadiusPx * 0.20f;
 
         for (int i = 0; i < outerCount; i++) {
             OuterSpec spec = specs.get(i);
-            OuterSatelliteView sat = new OuterSatelliteView(getContext(), spec);
-            float targetCx = mid + outerOrbitRadiusPx * (float) Math.cos(outerAngles[i]);
-            float targetCy = mid + outerOrbitRadiusPx * (float) Math.sin(outerAngles[i]);
-            float targetX = targetCx - sat.itemWidthPx * 0.5f;
-            float targetY = targetCy - sat.itemHeightPx * 0.5f;
+            final OuterSatelliteView sat = new OuterSatelliteView(getContext(), spec);
+            float cosA = (float) Math.cos(outerAngles[i]);
+            float sinA = (float) Math.sin(outerAngles[i]);
+            float targetCx = mid + outerOrbitRadiusPx * cosA;
+            float targetCy = mid + outerOrbitRadiusPx * sinA;
+            int targetLeft = Math.round(targetCx - sat.itemWidthPx * 0.5f);
+            int targetTop = Math.round(targetCy - sat.itemHeightPx * 0.5f);
 
-            outerArcHost.addView(sat);
+            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(sat.itemWidthPx, sat.itemHeightPx);
+            lp.leftMargin = targetLeft;
+            lp.topMargin = targetTop;
+            outerArcHost.addView(sat, lp);
             outerSatelliteViews.add(sat);
 
+            // Apply initial colors/borders BEFORE configuring entry alpha/scale so nothing clobbers the fade-in.
+            applyOuterSatelliteStyle(sat, spec, false);
+
             if (animated) {
-                sat.setX(originCx - sat.itemWidthPx * 0.5f);
-                sat.setY(originCy - sat.itemHeightPx * 0.5f);
-                sat.setScaleX(0.35f);
-                sat.setScaleY(0.35f);
+                sat.entering = true;
+                sat.setTranslationX(-bloomOffset * cosA);
+                sat.setTranslationY(-bloomOffset * sinA);
+                sat.setScaleX(0.70f);
+                sat.setScaleY(0.70f);
                 sat.setAlpha(0f);
                 sat.animate()
-                        .x(targetX)
-                        .y(targetY)
+                        .translationX(0f)
+                        .translationY(0f)
                         .scaleX(1f)
                         .scaleY(1f)
                         .alpha(1f)
-                        .setStartDelay(15L * i)
-                        .setDuration(220L)
-                        .setInterpolator(new OvershootInterpolator(1.25f))
+                        .setStartDelay(12L * i)
+                        .setDuration(190L)
+                        .setInterpolator(SMOOTH_OUT_INTERPOLATOR)
+                        .withLayer()
                         .withStartAction(() -> {
                             if (outerGeneration != generation) {
+                                sat.entering = false;
                                 sat.animate().cancel();
                             }
                         })
+                        .withEndAction(() -> sat.entering = false)
                         .start();
             } else {
-                sat.setX(targetX);
-                sat.setY(targetY);
+                sat.entering = false;
+                sat.setTranslationX(0f);
+                sat.setTranslationY(0f);
                 sat.setScaleX(1f);
                 sat.setScaleY(1f);
                 sat.setAlpha(1f);
             }
         }
-        refreshOuterSatelliteAppearances(false);
     }
 
     private void repositionExpandedOuterSatellites(boolean animated) {
@@ -803,13 +820,28 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         float mid = outerDiameterPx * 0.5f;
         for (int i = 0; i < outerCount && i < outerSatelliteViews.size(); i++) {
             OuterSatelliteView sat = outerSatelliteViews.get(i);
-            float targetX = mid + outerOrbitRadiusPx * (float) Math.cos(outerAngles[i]) - sat.itemWidthPx * 0.5f;
-            float targetY = mid + outerOrbitRadiusPx * (float) Math.sin(outerAngles[i]) - sat.itemHeightPx * 0.5f;
-            if (animated) {
-                sat.animate().x(targetX).y(targetY).setDuration(160L).start();
-            } else {
-                sat.setX(targetX);
-                sat.setY(targetY);
+            int targetLeft = Math.round(mid + outerOrbitRadiusPx * (float) Math.cos(outerAngles[i]) - sat.itemWidthPx * 0.5f);
+            int targetTop = Math.round(mid + outerOrbitRadiusPx * (float) Math.sin(outerAngles[i]) - sat.itemHeightPx * 0.5f);
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) sat.getLayoutParams();
+            if (lp != null) {
+                float deltaX = (lp.leftMargin + sat.getTranslationX()) - targetLeft;
+                float deltaY = (lp.topMargin + sat.getTranslationY()) - targetTop;
+                lp.leftMargin = targetLeft;
+                lp.topMargin = targetTop;
+                sat.setLayoutParams(lp);
+                if (animated && (Math.abs(deltaX) > 0.5f || Math.abs(deltaY) > 0.5f)) {
+                    sat.setTranslationX(deltaX);
+                    sat.setTranslationY(deltaY);
+                    sat.animate()
+                            .translationX(0f)
+                            .translationY(0f)
+                            .setDuration(150L)
+                            .setInterpolator(SMOOTH_OUT_INTERPOLATOR)
+                            .start();
+                } else if (!sat.entering) {
+                    sat.setTranslationX(0f);
+                    sat.setTranslationY(0f);
+                }
             }
         }
     }
@@ -845,6 +877,27 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         return COLOR_EMERALD;
     }
 
+    private void applyOuterSatelliteStyle(OuterSatelliteView sat, OuterSpec spec, boolean isHovered) {
+        int accent = spec.accentColor;
+        sat.iconView.setKind(spec.icon);
+        if (isHovered) {
+            sat.iconView.setTint(Color.WHITE);
+            sat.pillCircle.setBackground(makeCircleDrawable(
+                    SideLanternTheme.withAlpha(accent, 0x6B), accent, dpF(1.6f)));
+            sat.titleLabel.setTextColor(Color.WHITE);
+        } else if (spec.active) {
+            sat.iconView.setTint(accent);
+            sat.pillCircle.setBackground(makeCircleDrawable(
+                    COLOR_SAT_ACTIVE_FILL, SideLanternTheme.withAlpha(accent, 0xB8), dpF(1.1f)));
+            sat.titleLabel.setTextColor(accent);
+        } else {
+            sat.iconView.setTint(0xEBFFFFFF);
+            sat.pillCircle.setBackground(makeCircleDrawable(
+                    COLOR_SAT_FILL, 0x3DFFFFFF, dpF(0.75f)));
+            sat.titleLabel.setTextColor(0xE6FFFFFF);
+        }
+    }
+
     private void refreshOuterSatelliteAppearances(boolean animated) {
         if (outerSatelliteViews.isEmpty()) {
             return;
@@ -854,37 +907,28 @@ public class StreamRadialMenuOverlay extends FrameLayout {
             OuterSatelliteView sat = outerSatelliteViews.get(i);
             OuterSpec spec = outerSpecs.get(i);
             boolean isHovered = (hoveredOuterIndex == i);
-            int accent = spec.accentColor;
 
-            sat.iconView.setKind(spec.icon);
-            float targetScale;
-            float targetAlpha;
-            if (isHovered) {
-                sat.iconView.setTint(Color.WHITE);
-                sat.pillCircle.setBackground(makeCircleDrawable(
-                        SideLanternTheme.withAlpha(accent, 0x6B), accent, dpF(1.6f)));
-                sat.titleLabel.setTextColor(Color.WHITE);
-                targetScale = 1.15f;
-                targetAlpha = 1.0f;
-            } else if (spec.active) {
-                sat.iconView.setTint(accent);
-                sat.pillCircle.setBackground(makeCircleDrawable(
-                        COLOR_SAT_ACTIVE_FILL, SideLanternTheme.withAlpha(accent, 0xB8), dpF(1.1f)));
-                sat.titleLabel.setTextColor(accent);
-                targetScale = 1.0f;
-                targetAlpha = hasOuterHover ? 0.64f : 1.0f;
-            } else {
-                sat.iconView.setTint(0xEBFFFFFF);
-                sat.pillCircle.setBackground(makeCircleDrawable(
-                        COLOR_SAT_FILL, 0x3DFFFFFF, dpF(0.75f)));
-                sat.titleLabel.setTextColor(0xE6FFFFFF);
-                targetScale = 1.0f;
-                targetAlpha = hasOuterHover ? 0.60f : 1.0f;
+            applyOuterSatelliteStyle(sat, spec, isHovered);
+
+            // Preserve the staggered bloom-in entry animation unless the user actively hovers an outer satellite.
+            if (sat.entering && !hasOuterHover) {
+                continue;
             }
+            if (sat.entering && hasOuterHover) {
+                sat.entering = false;
+                sat.animate().cancel();
+                sat.setTranslationX(0f);
+                sat.setTranslationY(0f);
+            }
+
+            float targetScale = isHovered ? 1.15f : 1.0f;
+            float targetAlpha = isHovered ? 1.0f : (spec.active ? (hasOuterHover ? 0.64f : 1.0f) : (hasOuterHover ? 0.60f : 1.0f));
 
             if (animated) {
                 sat.animate().scaleX(targetScale).scaleY(targetScale).alpha(targetAlpha)
-                        .setDuration(140L).start();
+                        .setDuration(130L)
+                        .setInterpolator(SMOOTH_OUT_INTERPOLATOR)
+                        .start();
             } else {
                 sat.setScaleX(targetScale);
                 sat.setScaleY(targetScale);
@@ -1643,6 +1687,7 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         final int itemHeightPx;
         final FrameLayout pillCircle;
         final RadialIconView iconView;
+        boolean entering = false;
         final TextView titleLabel;
 
         OuterSatelliteView(Context context, OuterSpec spec) {
