@@ -14,11 +14,25 @@ void LogTag(LogLevel level, NSString *tag, NSString *fmt, ...) { (void)level; (v
 
 @interface TailscaleManager (ListenPortTestHooks)
 - (void)publishState:(TailscaleState *)newState;
-- (void)drainRecoveryCompletionsWithError:(nullable NSError *)error;
+- (BOOL)drainRecoveryCompletionsIfIdleWithError:(nullable NSError *)error;
 @end
 
 @interface SLEasyTierManager (ListenPortTestHooks)
-- (void)drainRecoveryCompletionsWithError:(nullable NSError *)error;
+- (BOOL)drainRecoveryCompletionsIfIdleWithError:(nullable NSError *)error;
+@end
+
+@interface MockAvailableTailscaleManager : TailscaleManager
+@end
+
+@implementation MockAvailableTailscaleManager
+- (BOOL)isAvailable { return YES; }
+@end
+
+@interface MockAvailableEasyTierManager : SLEasyTierManager
+@end
+
+@implementation MockAvailableEasyTierManager
+- (BOOL)isAvailable { return YES; }
 @end
 
 #pragma clang diagnostic push
@@ -354,43 +368,81 @@ int main(int argc, const char *argv[]) {
             assert(et.customListenPort == 0 && et.state.customListenPort == 0);
             assert([defaults integerForKey:@"SideLanternEasyTierCustomListenPort"] == 0);
 
-            // CR round 1 regression: queued recovery completions are drained and _isRecovering/_pendingListenPortRestart reset
+            // CR round 1 & 2 regression: atomic _pendingListenPortRestart check inside drain lock
             {
+                MockAvailableTailscaleManager *tsAvail = [[MockAvailableTailscaleManager alloc] initWithUserDefaults:defaults enableSystemObservers:NO];
+                [tsAvail setValue:@YES forKey:@"_enabled"];
+                [tsAvail setValue:@YES forKey:@"_isRecovering"];
+                [tsAvail setValue:@YES forKey:@"_pendingListenPortRestart"];
                 __block NSInteger tsCallbackCount = 0;
                 __block NSError *tsSeenErr = nil;
                 void (^cb1)(NSError *) = ^(NSError *e) { tsCallbackCount++; tsSeenErr = e; };
                 void (^cb2)(NSError *) = ^(NSError *e) { tsCallbackCount++; (void)e; };
-                [tsReloaded setValue:@YES forKey:@"_isRecovering"];
-                [tsReloaded setValue:@YES forKey:@"_pendingListenPortRestart"];
-                NSMutableArray *tsQueue = [tsReloaded valueForKey:@"_recoveryCompletions"];
+                NSMutableArray *tsQueue = [tsAvail valueForKey:@"_recoveryCompletions"];
                 [tsQueue addObject:[cb1 copy]];
                 [tsQueue addObject:[cb2 copy]];
                 NSError *expectedTsErr = [NSError errorWithDomain:@"Test" code:503 userInfo:@{NSLocalizedDescriptionKey: @"ts restart fail"}];
-                [tsReloaded drainRecoveryCompletionsWithError:expectedTsErr];
-                assert(![[tsReloaded valueForKey:@"_isRecovering"] boolValue]);
-                assert(![[tsReloaded valueForKey:@"_pendingListenPortRestart"] boolValue]);
-                assert([[tsReloaded valueForKey:@"_recoveryCompletions"] count] == 0);
+                // First drain sees _pendingListenPortRestart==YES: clears it, keeps _isRecovering==YES, does NOT drain callbacks
+                assert(![tsAvail drainRecoveryCompletionsIfIdleWithError:nil]);
+                assert([[tsAvail valueForKey:@"_isRecovering"] boolValue]);
+                assert(![[tsAvail valueForKey:@"_pendingListenPortRestart"] boolValue]);
+                assert([[tsAvail valueForKey:@"_recoveryCompletions"] count] == 2);
+                waitForMainQueue();
+                assert(tsCallbackCount == 0);
+                // Second drain sees _pendingListenPortRestart==NO: clears _isRecovering and drains all callbacks
+                assert([tsAvail drainRecoveryCompletionsIfIdleWithError:expectedTsErr]);
+                assert(![[tsAvail valueForKey:@"_isRecovering"] boolValue]);
+                assert(![[tsAvail valueForKey:@"_pendingListenPortRestart"] boolValue]);
+                assert([[tsAvail valueForKey:@"_recoveryCompletions"] count] == 0);
                 waitForMainQueue();
                 assert(tsCallbackCount == 2);
                 assert([tsSeenErr.localizedDescription isEqualToString:@"ts restart fail"]);
 
+                // EasyTier atomic drain check (also guards on _customPeers.count > 0 && !_shutdown)
+                MockAvailableEasyTierManager *etAvail = [[MockAvailableEasyTierManager alloc] initWithUserDefaults:defaults
+                                                                                                         secretStore:secretStore
+                                                                                                              router:router
+                                                                                               enableSystemObservers:NO];
+                [etAvail setValue:@[@"tcp://node.example.com:11010"] forKey:@"_customPeers"];
+                [etAvail setValue:@YES forKey:@"_enabled"];
+                [etAvail setValue:@YES forKey:@"_isRecovering"];
+                [etAvail setValue:@YES forKey:@"_pendingListenPortRestart"];
                 __block NSInteger etCallbackCount = 0;
                 __block NSError *etSeenErr = nil;
                 void (^etCb1)(NSError *) = ^(NSError *e) { etCallbackCount++; etSeenErr = e; };
                 void (^etCb2)(NSError *) = ^(NSError *e) { etCallbackCount++; (void)e; };
-                [et setValue:@YES forKey:@"_isRecovering"];
-                [et setValue:@YES forKey:@"_pendingListenPortRestart"];
-                NSMutableArray *etQueue = [et valueForKey:@"_recoveryCompletions"];
+                NSMutableArray *etQueue = [etAvail valueForKey:@"_recoveryCompletions"];
                 [etQueue addObject:[etCb1 copy]];
                 [etQueue addObject:[etCb2 copy]];
                 NSError *expectedEtErr = [NSError errorWithDomain:@"Test" code:503 userInfo:@{NSLocalizedDescriptionKey: @"et restart fail"}];
-                [et drainRecoveryCompletionsWithError:expectedEtErr];
-                assert(![[et valueForKey:@"_isRecovering"] boolValue]);
-                assert(![[et valueForKey:@"_pendingListenPortRestart"] boolValue]);
-                assert([[et valueForKey:@"_recoveryCompletions"] count] == 0);
+                assert(![etAvail drainRecoveryCompletionsIfIdleWithError:nil]);
+                assert([[etAvail valueForKey:@"_isRecovering"] boolValue]);
+                assert(![[etAvail valueForKey:@"_pendingListenPortRestart"] boolValue]);
+                assert([[etAvail valueForKey:@"_recoveryCompletions"] count] == 2);
+                waitForMainQueue();
+                assert(etCallbackCount == 0);
+                assert([etAvail drainRecoveryCompletionsIfIdleWithError:expectedEtErr]);
+                assert(![[etAvail valueForKey:@"_isRecovering"] boolValue]);
+                assert(![[etAvail valueForKey:@"_pendingListenPortRestart"] boolValue]);
+                assert([[etAvail valueForKey:@"_recoveryCompletions"] count] == 0);
                 waitForMainQueue();
                 assert(etCallbackCount == 2);
                 assert([etSeenErr.localizedDescription isEqualToString:@"et restart fail"]);
+
+                // Disabled/shutdown managers do not defer drain on pending restart
+                [tsAvail setValue:@NO forKey:@"_enabled"];
+                [tsAvail setValue:@YES forKey:@"_isRecovering"];
+                [tsAvail setValue:@YES forKey:@"_pendingListenPortRestart"];
+                assert([tsAvail drainRecoveryCompletionsIfIdleWithError:nil]);
+                assert(![[tsAvail valueForKey:@"_isRecovering"] boolValue]);
+                assert(![[tsAvail valueForKey:@"_pendingListenPortRestart"] boolValue]);
+
+                [etAvail setValue:@YES forKey:@"_shutdown"];
+                [etAvail setValue:@YES forKey:@"_isRecovering"];
+                [etAvail setValue:@YES forKey:@"_pendingListenPortRestart"];
+                assert([etAvail drainRecoveryCompletionsIfIdleWithError:nil]);
+                assert(![[etAvail valueForKey:@"_isRecovering"] boolValue]);
+                assert(![[etAvail valueForKey:@"_pendingListenPortRestart"] boolValue]);
             }
 
             [defaults removePersistentDomainForName:suite];
