@@ -1357,7 +1357,7 @@ static void TestVirtualGamepadArtRenderer(void) {
 
 static void TestRadialControlHubGeometry(void) {
     const CGFloat deadzone = kSLRadialMenuDeadzoneRadius; // 30pt
-    const CGFloat maxReach = kSLRadialMenuMaxReachRadius; // 210pt
+    const CGFloat maxReach = kSLRadialMenuMaxReachRadius; // 229pt
     const NSInteger slots = SLStreamRadialSlotCount;      // 6
 
     // 1) All 6 exact clockwise slot center angles starting from top (-90 deg)
@@ -1390,7 +1390,7 @@ static void TestRadialControlHubGeometry(void) {
     Require(SLRadialMenuSlotIndexForVector(CGVectorMake(4.0, -80.0), deadzone, maxReach, slots) == SLStreamRadialSlotKeyboard,
             @"Slightly right of top (-87 deg) must map to Keyboard (slot 0)");
 
-    // 3) Center deadzone (< 30pt) and max reach (> 220pt)
+    // 3) Center deadzone (< 30pt) and max reach (> 229pt)
     Require(SLRadialMenuSlotIndexForVector(CGVectorMake(0.0, 0.0), deadzone, maxReach, slots) == -1,
             @"Zero vector must be inside center deadzone");
     Require(SLRadialMenuSlotIndexForVector(CGVectorMake(0.0, -29.9), deadzone, maxReach, slots) == -1,
@@ -1409,9 +1409,9 @@ static void TestRadialControlHubGeometry(void) {
             @"Zero slotCount must safely return -1");
 
     // 4) Edge clamping in normal iPhone portrait/landscape bounds
-    const CGFloat wheelRadius = kSLRadialMenuDefaultOuterDiameter * 0.5; // 118pt
-    const CGFloat margin = kSLRadialMenuDefaultMargin;                   // 16pt
-    const CGFloat extent = wheelRadius + margin;                         // 134pt
+    const CGFloat wheelRadius = kSLRadialMenuDefaultOuterDiameter * 0.5; // 119pt
+    const CGFloat margin = kSLRadialMenuDefaultMargin;                   // 14pt
+    const CGFloat extent = wheelRadius + margin;                         // 133pt
 
     CGRect portraitSafe = CGRectMake(0.0, 59.0, 393.0, 759.0);
     // Right edge snapped near top -> glides inward & down cleanly
@@ -1452,8 +1452,8 @@ static void TestRadialControlHubGeometry(void) {
             @"Empty bounds must return anchor safely");
 
     // 6) Dual-Ring Clamping (SLRadialMenuClampCenterForDualRing)
-    const CGFloat outerReach = kSLRadialMenuOuterOrbitRadius + kSLRadialMenuOuterSatelliteHalfExtent; // 170pt
-    const CGFloat dualExtent = outerReach + margin; // 184pt
+    const CGFloat outerReach = kSLRadialMenuOuterOrbitRadius + kSLRadialMenuOuterSatelliteHalfExtent; // 177pt
+    const CGFloat dualExtent = outerReach + margin; // 191pt
     CGPoint dualRightTop = SLRadialMenuClampCenterForDualRing(CGPointMake(371.0, 90.0), portraitSafe, wheelRadius, outerReach, margin);
     Require(NearEqual(dualRightTop.x, CGRectGetMaxX(portraitSafe) - dualExtent, 0.01) &&
             NearEqual(dualRightTop.y, CGRectGetMinY(portraitSafe) + dualExtent, 0.01),
@@ -1501,44 +1501,102 @@ static void TestRadialControlHubGeometry(void) {
                 sy <= CGRectGetMaxY(tightBottomBounds) - 31.9,
                 @"Edge-shifted outer satellite must stay strictly inside safe bounds with zero clipping");
     }
-    Require(SLRadialMenuOuterSlotAngles(0.0, 0, spacing30, CGPointZero, 144.0, 26.0, CGRectNull, 14.0, angles4) == 0,
+    Require(SLRadialMenuOuterSlotAngles(0.0, 0, spacing30, CGPointZero, kSLRadialMenuOuterOrbitRadius, kSLRadialMenuOuterSatelliteHalfExtent, CGRectNull, 14.0, angles4) == 0,
             @"Zero count must return 0 angles");
-    Require(SLRadialMenuOuterSlotAngles(0.0, 3, spacing30, CGPointZero, 144.0, 26.0, CGRectNull, 14.0, NULL) == 0,
+    Require(SLRadialMenuOuterSlotAngles(0.0, 3, spacing30, CGPointZero, kSLRadialMenuOuterOrbitRadius, kSLRadialMenuOuterSatelliteHalfExtent, CGRectNull, 14.0, NULL) == 0,
             @"NULL buffer must return 0 angles");
 
     // 8) Outer Satellite Hit-Testing (SLRadialMenuOuterSlotIndexForPoint)
     CGPoint wheelCenter = CGPointMake(200.0, 400.0);
-    CGFloat boundary = kSLRadialMenuInnerOuterBoundaryRadius; // 112pt
+    CGFloat boundary = kSLRadialMenuInnerOuterBoundaryRadius; // 119pt
+    CGFloat outerOrbit = kSLRadialMenuOuterOrbitRadius;        // 151pt
     CGFloat maxAngular = (CGFloat)(26.0 * M_PI / 180.0);
     for (int i = 0; i < 4; i++) {
-        CGPoint exactPt = CGPointMake(wheelCenter.x + 144.0 * cos(angles4[i]),
-                                      wheelCenter.y + 144.0 * sin(angles4[i]));
-        NSInteger hit = SLRadialMenuOuterSlotIndexForPoint(exactPt, wheelCenter, angles4, 4, 144.0, boundary, maxReach, maxAngular);
+        CGPoint exactPt = CGPointMake(wheelCenter.x + outerOrbit * cos(angles4[i]),
+                                      wheelCenter.y + outerOrbit * sin(angles4[i]));
+        NSInteger hit = SLRadialMenuOuterSlotIndexForPoint(exactPt, wheelCenter, angles4, 4, outerOrbit, boundary, maxReach, maxAngular);
         Require(hit == i, [NSString stringWithFormat:@"Exact outer satellite point %d must hit index %d (got %ld)", i, i, (long)hit]);
     }
-    // Inside inner ring (< 112pt) must return -1
+    // Inside inner ring (< 119pt) must return -1
     CGPoint innerPt = CGPointMake(wheelCenter.x + 90.0 * cos(angles4[1]), wheelCenter.y + 90.0 * sin(angles4[1]));
-    Require(SLRadialMenuOuterSlotIndexForPoint(innerPt, wheelCenter, angles4, 4, 144.0, boundary, maxReach, maxAngular) == -1,
+    Require(SLRadialMenuOuterSlotIndexForPoint(innerPt, wheelCenter, angles4, 4, outerOrbit, boundary, maxReach, maxAngular) == -1,
             @"Point inside inner boundary must not hit outer satellite");
-    // Beyond maxReach (> 220pt) must return -1
+    // Beyond maxReach (> 229pt) must return -1
     CGPoint tooFarPt = CGPointMake(wheelCenter.x + 235.0 * cos(angles4[1]), wheelCenter.y + 235.0 * sin(angles4[1]));
-    Require(SLRadialMenuOuterSlotIndexForPoint(tooFarPt, wheelCenter, angles4, 4, 144.0, boundary, maxReach, maxAngular) == -1,
+    Require(SLRadialMenuOuterSlotIndexForPoint(tooFarPt, wheelCenter, angles4, 4, outerOrbit, boundary, maxReach, maxAngular) == -1,
             @"Point beyond outer max reach must return -1");
     // Opposite side of wheel (far from angular span) must return -1
-    CGPoint oppositePt = CGPointMake(wheelCenter.x - 144.0, wheelCenter.y);
-    Require(SLRadialMenuOuterSlotIndexForPoint(oppositePt, wheelCenter, angles4, 4, 144.0, boundary, maxReach, maxAngular) == -1,
+    CGPoint oppositePt = CGPointMake(wheelCenter.x - outerOrbit, wheelCenter.y);
+    Require(SLRadialMenuOuterSlotIndexForPoint(oppositePt, wheelCenter, angles4, 4, outerOrbit, boundary, maxReach, maxAngular) == -1,
             @"Point outside active outer arc angular span must return -1");
     // Wrap-around across +/-180 deg (Controls +150 deg outer arc spanning into -168 deg)
     CGFloat wrapAngles[4] = {0};
     SLRadialMenuOuterSlotAngles((CGFloat)(150.0 * M_PI / 180.0), 4, (CGFloat)(28.0 * M_PI / 180.0),
-                                wheelCenter, 144.0, 26.0, CGRectNull, 0.0, wrapAngles);
+                                wheelCenter, outerOrbit, 26.0, CGRectNull, 0.0, wrapAngles);
     // Satellite 3 is at 150 + 42 = +192 deg = -168 deg
     double testRad = -168.0 * M_PI / 180.0;
-    CGPoint wrapPt = CGPointMake(wheelCenter.x + 144.0 * cos(testRad), wheelCenter.y + 144.0 * sin(testRad));
-    Require(SLRadialMenuOuterSlotIndexForPoint(wrapPt, wheelCenter, wrapAngles, 4, 144.0, boundary, maxReach, maxAngular) == 3,
+    CGPoint wrapPt = CGPointMake(wheelCenter.x + outerOrbit * cos(testRad), wheelCenter.y + outerOrbit * sin(testRad));
+    Require(SLRadialMenuOuterSlotIndexForPoint(wrapPt, wheelCenter, wrapAngles, 4, outerOrbit, boundary, maxReach, maxAngular) == 3,
             @"Outer satellite hit-testing must wrap cleanly across +/-180 deg");
-    Require(SLRadialMenuOuterSlotIndexForPoint(CGPointMake(NAN, 400.0), wheelCenter, angles4, 4, 144.0, boundary, maxReach, maxAngular) == -1,
+    Require(SLRadialMenuOuterSlotIndexForPoint(CGPointMake(NAN, 400.0), wheelCenter, angles4, 4, outerOrbit, boundary, maxReach, maxAngular) == -1,
             @"NaN point must safely return -1");
+
+    // 9) Golden-symmetry 238pt inner disc outer + inner ring clearances (static 1.0x, expanded 1.06x, hover 1.15x)
+    Require(NearEqual(kSLRadialMenuDefaultOuterDiameter, 238.0, 1e-4) &&
+            NearEqual(kSLRadialMenuOuterOrbitRadius, 151.0, 1e-4) &&
+            NearEqual(kSLRadialMenuInnerOuterBoundaryRadius, 119.0, 1e-4) &&
+            NearEqual(kSLRadialMenuMaxReachRadius, 229.0, 1e-4),
+            @"Dual-ring nominal constants must match golden-symmetry 238pt geometry");
+    const CGFloat discR = kSLRadialMenuDefaultOuterDiameter * 0.5; // 119.0pt
+    const CGFloat arcInnerR = discR - 2.0 - 1.5;                   // 115.5pt (arcCenter 117pt, lineWidth 3pt)
+    const CGFloat innerRingR = discR * 0.275;                      // 32.725pt (10.725pt halo around 44pt hub)
+    const CGFloat innerOrbit = 75.0;
+    const CGFloat slotH = 57.0;
+    const CGFloat iconR = 21.0;
+    const CGFloat relIconCy = iconR - slotH * 0.5;
+    const CGFloat relLabelTop = 43.0 - slotH * 0.5;
+    const CGFloat relLabelBot = slotH - slotH * 0.5;
+    // Upper-bound English label widths at 10.5pt Medium (CoreText measured + ~1pt buffer)
+    const CGFloat labelWidths[6] = { 50.0, 50.0, 39.0, 59.0, 45.0, 20.0 };
+    const CGFloat hoverScales[3] = { 1.0, 1.06, 1.15 };
+    const CGFloat minOuterArcClearances[3] = { 5.5, 3.5, 0.5 };
+    const CGFloat minInnerIconClearances[3] = { 13.0, 11.0, 9.0 };
+    const CGFloat minInnerLabelClearances[3] = { 8.0, 6.0, 3.5 };
+    for (int sIdx = 0; sIdx < 3; sIdx++) {
+        CGFloat s = hoverScales[sIdx];
+        for (int i = 0; i < 6; i++) {
+            double rad = slotAnglesDeg[i] * M_PI / 180.0;
+            double cx = innerOrbit * cos(rad);
+            double cy = innerOrbit * sin(rad);
+            double halfW = labelWidths[i] * 0.5 * s;
+            double y0 = relLabelTop * s;
+            double y1 = relLabelBot * s;
+            double x0 = -halfW;
+            double x1 = halfW;
+            double maxCornerR = 0.0;
+            maxCornerR = fmax(maxCornerR, hypot(cx + x0, cy + y0));
+            maxCornerR = fmax(maxCornerR, hypot(cx + x1, cy + y0));
+            maxCornerR = fmax(maxCornerR, hypot(cx + x0, cy + y1));
+            maxCornerR = fmax(maxCornerR, hypot(cx + x1, cy + y1));
+            CGFloat outerClearance = arcInnerR - (CGFloat)maxCornerR;
+            Require(outerClearance >= minOuterArcClearances[sIdx],
+                    [NSString stringWithFormat:@"Slot %d at scale %.2f label corner must clear active arc inner edge by >= %.1fpt (got %.2fpt)",
+                     i, s, minOuterArcClearances[sIdx], outerClearance]);
+
+            double iconCenterR = hypot(cx, cy + relIconCy * s);
+            CGFloat innerIconClearance = (CGFloat)(iconCenterR - iconR * s) - innerRingR;
+            Require(innerIconClearance >= minInnerIconClearances[sIdx],
+                    [NSString stringWithFormat:@"Slot %d at scale %.2f icon circle must clear inner ring by >= %.1fpt (got %.2fpt)",
+                     i, s, minInnerIconClearances[sIdx], innerIconClearance]);
+
+            double closestX = fmax(cx + x0, fmin(0.0, cx + x1));
+            double closestY = fmax(cy + y0, fmin(0.0, cy + y1));
+            CGFloat innerLabelClearance = (CGFloat)hypot(closestX, closestY) - innerRingR;
+            Require(innerLabelClearance >= minInnerLabelClearances[sIdx],
+                    [NSString stringWithFormat:@"Slot %d at scale %.2f label must clear inner ring by >= %.1fpt (got %.2fpt)",
+                     i, s, minInnerLabelClearances[sIdx], innerLabelClearance]);
+        }
+    }
 
     puts("PASS: TestRadialControlHubGeometry");
 }

@@ -1,14 +1,14 @@
 #import "SLStreamRadialMenuView.h"
 #include <math.h>
 
-const CGFloat kSLRadialMenuDefaultOuterDiameter     = 224.0;
+const CGFloat kSLRadialMenuDefaultOuterDiameter     = 238.0;
 const CGFloat kSLRadialMenuMinOuterDiameter         = 176.0;
 const CGFloat kSLRadialMenuDefaultMargin            = 14.0;
 const CGFloat kSLRadialMenuDeadzoneRadius           = 30.0;
-const CGFloat kSLRadialMenuMaxReachRadius           = 220.0;
-const CGFloat kSLRadialMenuOuterOrbitRadius         = 144.0;
+const CGFloat kSLRadialMenuMaxReachRadius           = 229.0;
+const CGFloat kSLRadialMenuOuterOrbitRadius         = 151.0;
 const CGFloat kSLRadialMenuOuterSatelliteHalfExtent = 26.0;
-const CGFloat kSLRadialMenuInnerOuterBoundaryRadius = 112.0;
+const CGFloat kSLRadialMenuInnerOuterBoundaryRadius = 119.0;
 
 enum { kSLRadialMaxOuterSatellites = 8 };
 
@@ -241,6 +241,14 @@ NSInteger SLRadialMenuOuterSlotIndexForPoint(CGPoint point,
 #if TARGET_OS_IPHONE && !TARGET_OS_TV
 
 static const CGFloat kSLRadialSlideEngageDistance = 12.0;
+static const CGFloat kSLRadialInnerOrbitRadius    = 75.0;
+static const CGFloat kSLRadialInnerRingRatio      = 0.275;
+static const CGFloat kSLRadialSlotItemWidth       = 62.0;
+static const CGFloat kSLRadialSlotItemHeight      = 57.0;
+static const CGFloat kSLRadialSlotLabelTop        = 43.0;
+static const CGFloat kSLRadialSlotLabelHeight     = 14.0;
+static const CGFloat kSLRadialActiveArcInset      = 2.0;
+static const CGFloat kSLRadialActiveArcLineWidth  = 3.0;
 
 static NSString *RadialLocalized(NSString *key) {
     return NSLocalizedStringFromTable(key, @"StreamTarget", nil);
@@ -321,7 +329,6 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
 @property (nonatomic, readonly) UIView *iconCircle;
 @property (nonatomic, readonly) UIImageView *iconView;
 @property (nonatomic, readonly) UILabel *titleLabel;
-@property (nonatomic, readonly) UIView *outerArcDot;
 @property (nonatomic, copy, nullable) void (^onAccessibilityActivate)(SLStreamRadialSlot slot);
 - (instancetype)initWithSlot:(SLStreamRadialSlot)slot title:(NSString *)title;
 @end
@@ -329,7 +336,7 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
 @implementation SLRadialSlotItemView
 
 - (instancetype)initWithSlot:(SLStreamRadialSlot)slot title:(NSString *)title {
-    if ((self = [super initWithFrame:CGRectMake(0.0, 0.0, 62.0, 58.0)])) {
+    if ((self = [super initWithFrame:CGRectMake(0.0, 0.0, kSLRadialSlotItemWidth, kSLRadialSlotItemHeight)])) {
         _slot = slot;
         self.userInteractionEnabled = NO;
         self.backgroundColor = UIColor.clearColor;
@@ -345,7 +352,7 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
         _iconView.contentMode = UIViewContentModeScaleAspectFit;
         [_iconCircle addSubview:_iconView];
 
-        _titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(0.0, 44.0, 62.0, 14.0)];
+        _titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(0.0, kSLRadialSlotLabelTop, kSLRadialSlotItemWidth, kSLRadialSlotLabelHeight)];
         _titleLabel.text = title;
         _titleLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium];
         _titleLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.88];
@@ -354,18 +361,6 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
         _titleLabel.minimumScaleFactor = 0.78;
         _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         [self addSubview:_titleLabel];
-
-        // Subtle 4pt rim dot signaling expandable outer satellite arc
-        _outerArcDot = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, 4.5, 4.5)];
-        _outerArcDot.layer.cornerRadius = 2.25;
-        _outerArcDot.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.55];
-        _outerArcDot.hidden = !SLInnerSlotHasOuterArc(slot);
-        [self addSubview:_outerArcDot];
-
-        CGFloat angle = SLInnerSlotAngleRad(slot);
-        CGPoint circleCenter = _iconCircle.center;
-        _outerArcDot.center = CGPointMake(circleCenter.x + 25.0 * cos(angle),
-                                          circleCenter.y + 25.0 * sin(angle));
 
         self.isAccessibilityElement = YES;
         self.accessibilityTraits = UIAccessibilityTraitButton;
@@ -515,7 +510,7 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
         _initialInnerSlotAtTouchDown = -1;
 
         _outerDiameter = kSLRadialMenuDefaultOuterDiameter;
-        _innerOrbitRadius = 78.0;
+        _innerOrbitRadius = kSLRadialInnerOrbitRadius;
         _outerOrbitRadius = kSLRadialMenuOuterOrbitRadius;
         _outerSatelliteHalfExtent = kSLRadialMenuOuterSatelliteHalfExtent;
         _innerOuterBoundaryRadius = kSLRadialMenuInnerOuterBoundaryRadius;
@@ -569,7 +564,7 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
         _activeArcLayer = [CAShapeLayer layer];
         _activeArcLayer.fillColor = UIColor.clearColor.CGColor;
         _activeArcLayer.strokeColor = RadialEmerald().CGColor;
-        _activeArcLayer.lineWidth = 3.0;
+        _activeArcLayer.lineWidth = kSLRadialActiveArcLineWidth;
         _activeArcLayer.lineCap = kCALineCapRound;
         _activeArcLayer.shadowColor = RadialEmerald().CGColor;
         _activeArcLayer.shadowRadius = 7.0;
@@ -661,7 +656,7 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
     CGFloat minDim = MIN(CGRectGetWidth(safeBounds), CGRectGetHeight(safeBounds));
     CGFloat scale = 1.0;
     if (minDim > 0.0) {
-        CGFloat nominalReach = kSLRadialMenuOuterOrbitRadius + kSLRadialMenuOuterSatelliteHalfExtent; // 170pt
+        CGFloat nominalReach = kSLRadialMenuOuterOrbitRadius + kSLRadialMenuOuterSatelliteHalfExtent; // 177pt
         CGFloat availableReach = (minDim - kSLRadialMenuDefaultMargin * 2.0) * 0.5;
         if (availableReach < nominalReach) {
             scale = MIN(1.0, MAX(0.76, availableReach / nominalReach));
@@ -671,7 +666,7 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
     _outerDiameter = MIN(kSLRadialMenuDefaultOuterDiameter,
                          MAX(kSLRadialMenuMinOuterDiameter, round(kSLRadialMenuDefaultOuterDiameter * scale)));
     CGFloat innerRadius = _outerDiameter * 0.5;
-    _innerOrbitRadius = round(78.0 * (_outerDiameter / kSLRadialMenuDefaultOuterDiameter));
+    _innerOrbitRadius = round(kSLRadialInnerOrbitRadius * (_outerDiameter / kSLRadialMenuDefaultOuterDiameter));
     _outerSatelliteHalfExtent = round(kSLRadialMenuOuterSatelliteHalfExtent * scale);
     _outerOrbitRadius = MAX(innerRadius + 26.0, round(kSLRadialMenuOuterOrbitRadius * scale));
     _innerOuterBoundaryRadius = innerRadius;
@@ -686,7 +681,7 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
 
     CGPoint mid = CGPointMake(innerRadius, innerRadius);
 
-    CGFloat innerRingRadius = round(innerRadius * 0.34);
+    CGFloat innerRingRadius = innerRadius * kSLRadialInnerRingRatio;
     _innerRingLayer.frame = _wheelContainer.bounds;
     _innerRingLayer.path = [UIBezierPath bezierPathWithArcCenter:mid
                                                           radius:innerRingRadius
@@ -694,7 +689,7 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
                                                         endAngle:(CGFloat)(2.0 * M_PI)
                                                        clockwise:YES].CGPath;
 
-    CGFloat arcRadius = innerRadius - 2.0;
+    CGFloat arcRadius = innerRadius - kSLRadialActiveArcInset;
     CGFloat halfSweep = (CGFloat)((54.0 * M_PI / 180.0) * 0.5);
     _activeArcLayer.bounds = _wheelContainer.bounds;
     _activeArcLayer.position = mid;
@@ -1228,7 +1223,6 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
                 item.iconCircle.layer.borderColor = accent.CGColor;
                 item.iconCircle.layer.borderWidth = 1.5;
                 item.titleLabel.textColor = UIColor.whiteColor;
-                item.outerArcDot.backgroundColor = accent;
                 item.transform = CGAffineTransformMakeScale(1.15, 1.15);
                 item.alpha = 1.0;
             } else if (isExpandedParent) {
@@ -1237,7 +1231,6 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
                 item.iconCircle.layer.borderColor = accent.CGColor;
                 item.iconCircle.layer.borderWidth = 1.25;
                 item.titleLabel.textColor = accent;
-                item.outerArcDot.backgroundColor = accent;
                 item.transform = CGAffineTransformMakeScale(1.06, 1.06);
                 item.alpha = hoveringOuter ? 0.88 : 1.0;
             } else {
@@ -1246,7 +1239,6 @@ static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot)
                 item.iconCircle.layer.borderColor = baseBorder.CGColor;
                 item.iconCircle.layer.borderWidth = 0.75;
                 item.titleLabel.textColor = labelColor;
-                item.outerArcDot.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.50];
                 item.transform = CGAffineTransformIdentity;
                 item.alpha = hasFocus ? 0.52 : 1.0;
             }

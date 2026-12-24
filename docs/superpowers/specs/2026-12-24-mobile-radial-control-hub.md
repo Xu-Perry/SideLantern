@@ -66,7 +66,7 @@ All touch discrimination on the `44×44pt` floating hub is handled by a single d
 ## 4. Dual-Ring Form A Architecture, Geometry & Interaction
 
 ### 4.1 Inner Ring (6 Clean Slots Clockwise from Top `-90°`) + Dynamic Outer Satellite Arcs
-Center hub remains a pure minimalist `44×44pt` dark-glass circle displaying **ONLY a crisp `×` (`xmark`) glyph — NO center text label**. Inner slots with outer arcs show a subtle `4.5pt` rim dot indicator.
+Center hub remains a pure minimalist `44×44pt` dark-glass circle displaying **ONLY a crisp `×` (`xmark`) glyph — NO center text label**.
 
 | Index | Angle | Inner Slot | Primary Action (Inner Slide-Release / 2nd Tap) | Outer Satellite Arc |
 |---|---|---|---|---|
@@ -79,8 +79,8 @@ Center hub remains a pure minimalist `44×44pt` dark-glass circle displaying **O
 
 ### 4.2 Dual-Ring Clamping, Angular Edge-Avoidance & Hit-Testing
 - **Nominal Dimensions**:
-  - Inner glass disc: `224pt` diameter (`innerRadius = 112pt`), inner slot orbit `78pt`, center hub `44×44pt`.
-  - Outer satellite arc: orbit `144pt`, `40×40pt` dark-glass pill circles + label (`satelliteHalfExtent = 26pt`, total reach `170pt`), spacing `28.5°–32°`.
+  - Inner glass disc: `238pt` diameter (`innerRadius = 119pt`), inner slot orbit `75pt`, inner separator ring `~32.7pt` (`0.275 × innerRadius`, `~10.7pt` halo around the `44×44pt` center hub).
+  - Outer satellite arc: orbit `151pt`, `40×40pt` dark-glass pill circles + label (`satelliteHalfExtent = 26pt`, total reach `177pt`), spacing `28.5°–32°`.
   - Scales proportionally (`0.76x–1.0x`) on compact viewports (iPhone landscape, `iPhone Duo` hinged split).
 - **Dual-Ring Center Clamping**:
   ```c
@@ -106,8 +106,8 @@ Center hub remains a pure minimalist `44×44pt` dark-glass circle displaying **O
   Computes a symmetric fan around `centerAngleRad`; if any satellite would clip outside `safeBounds` (e.g. tight split viewport), automatically searches the smallest angular shift that keeps all satellites strictly inside `safeBounds`.
 - **Radial Zone Hit-Testing**:
   - `< 30pt`: Center cancel (`×`).
-  - `30pt .. innerBoundary (~112pt)`: Inner ring (`SLRadialMenuSlotIndexForVector`).
-  - `innerBoundary .. outerMaxReach (~220pt)`: Outer satellite arc (`SLRadialMenuOuterSlotIndexForPoint`), glowing hovered satellite emerald + `1.15x` scale + selection haptic.
+  - `30pt .. innerBoundary (~119pt)`: Inner ring (`SLRadialMenuSlotIndexForVector`).
+  - `innerBoundary .. outerMaxReach (~229pt)`: Outer satellite arc (`SLRadialMenuOuterSlotIndexForPoint`), glowing hovered satellite emerald + `1.15x` scale + selection haptic.
 - **Unified Tap + Slide Behavior**:
   - **Tap Mode**: Tapping a pure inner slot executes and closes immediately. Tapping an expandable inner slot fans out its outer arc (`15ms` spring stagger) and highlights it in emerald; tapping any outer satellite executes and closes; tapping the same highlighted inner slot a second time executes its primary action and closes.
   - **Slide Mode**: Moving into an expandable inner slot fans out its outer arc right away; releasing on the inner slot executes its primary action; pushing outward into the outer arc locks onto and triggers the hovered satellite on release.
