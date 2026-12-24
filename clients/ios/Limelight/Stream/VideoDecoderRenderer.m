@@ -7,6 +7,7 @@
 //
 
 #import "VideoDecoderRenderer.h"
+#import "Connection.h"
 #import "SLVideoDecoderHelpers.h"
 #import "StreamView.h"
 
@@ -899,6 +900,11 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
         CFRelease(sampleBuffer);
         return DR_NEED_IDR;
     }
+
+    // The frame was accepted by the render layer. Update the shared stats window using
+    // the existing stats lock (no allocation and no new synchronization primitive).
+    [Connection recordVideoFrameRenderedWithEnqueueTimeUs:du->enqueueTimeUs
+                                             renderTimeUs:LiGetMicroseconds()];
     
     if (du->frameType == FRAME_TYPE_IDR) {
         // Ensure the layer is visible now without an implicit fade animation.

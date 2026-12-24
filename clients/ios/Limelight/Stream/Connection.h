@@ -16,12 +16,14 @@ typedef struct {
     CFTimeInterval endTime;
     int totalFrames;
     int receivedFrames;
+    int renderedFrames;
     int networkDroppedFrames;
     int totalHostProcessingLatency;
     int framesWithHostProcessingLatency;
     int maxHostProcessingLatency;
     int minHostProcessingLatency;
     uint64_t receivedBytes;
+    double decoderTimeMs;
 } video_stats_t;
 
 @interface Connection : NSOperation <NSStreamDelegate>
@@ -46,6 +48,8 @@ typedef struct {
                                   fullLength:(int)fullLength
                        hostProcessingLatency:(uint16_t)hostProcessingLatency
                                       atTime:(CFTimeInterval)timestamp;
++ (void)recordVideoFrameRenderedWithEnqueueTimeUs:(uint64_t)enqueueTimeUs
+                                     renderTimeUs:(uint64_t)renderTimeUs;
 + (BOOL)getVideoStats:(video_stats_t*)stats atTime:(CFTimeInterval)timestamp;
 + (double)bitrateMbpsForVideoStats:(const video_stats_t*)stats;
 
