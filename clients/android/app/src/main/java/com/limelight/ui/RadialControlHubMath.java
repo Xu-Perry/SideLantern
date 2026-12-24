@@ -20,8 +20,19 @@ public final class RadialControlHubMath {
     public static final float DEFAULT_MARGIN_DP = 14f;
     public static final float DEADZONE_RADIUS_DP = 30f;
     public static final float MAX_REACH_RADIUS_DP = 220f;
+    public static final float INNER_ORBIT_RADIUS_DP = 78f;
+    public static final float CENTER_HUB_SIZE_DP = 44f;
+    public static final float INNER_SLOT_WIDTH_DP = 62f;
+    public static final float INNER_SLOT_HEIGHT_DP = 58f;
     public static final float OUTER_ORBIT_RADIUS_DP = 144f;
-    public static final float OUTER_SATELLITE_HALF_EXTENT_DP = 26f;
+    public static final float OUTER_SATELLITE_WIDTH_DP = 60f;
+    public static final float OUTER_SATELLITE_HEIGHT_DP = 55f;
+    // Covers the 60x55dp satellite label bounds (30dp horizontal half-width, 27.5dp vertical)
+    // plus subtle hover clearance, while keeping scale == 1.0 on standard phones (>= 380dp wide).
+    public static final float OUTER_SATELLITE_HALF_EXTENT_DP = 32f;
+    public static final float OUTER_DIRECT_HIT_RADIUS_DP = 30f;
+    public static final float OUTER_HIT_MAX_ANGULAR_DEG = 26f;
+    public static final float MIN_USABLE_RADIAL_HEIGHT_DP = 200f;
     public static final float INNER_OUTER_BOUNDARY_RADIUS_DP = 112f;
     public static final int MAX_OUTER_SATELLITES = 8;
 
@@ -90,6 +101,66 @@ public final class RadialControlHubMath {
         }
     }
 
+    /**
+     * Immutable per-side window safe-area insets (system bars + display cutout) in pixels.
+     */
+    public static final class Insets2F {
+        public final float left;
+        public final float top;
+        public final float right;
+        public final float bottom;
+
+        public static final Insets2F NONE = new Insets2F(0f, 0f, 0f, 0f);
+
+        public Insets2F(float left, float top, float right, float bottom) {
+            this.left = left;
+            this.top = top;
+            this.right = right;
+            this.bottom = bottom;
+        }
+    }
+
+    /**
+     * Harmonically scaled dual-ring pixel metrics matching iOS SLStreamRadialMenuView 1:1.
+     */
+    public static final class DualRingGeometry {
+        public final float scale;
+        public final float outerDiameterPx;
+        public final float innerRadiusPx;
+        public final float innerOrbitRadiusPx;
+        public final float outerOrbitRadiusPx;
+        public final float outerSatelliteHalfExtentPx;
+        public final float outerReachRadiusPx;
+        public final float deadzoneRadiusPx;
+        public final float outerDirectHitRadiusPx;
+        public final float outerMaxReachRadiusPx;
+        public final float marginPx;
+
+        DualRingGeometry(float scale,
+                         float outerDiameterPx,
+                         float innerRadiusPx,
+                         float innerOrbitRadiusPx,
+                         float outerOrbitRadiusPx,
+                         float outerSatelliteHalfExtentPx,
+                         float outerReachRadiusPx,
+                         float deadzoneRadiusPx,
+                         float outerDirectHitRadiusPx,
+                         float outerMaxReachRadiusPx,
+                         float marginPx) {
+            this.scale = scale;
+            this.outerDiameterPx = outerDiameterPx;
+            this.innerRadiusPx = innerRadiusPx;
+            this.innerOrbitRadiusPx = innerOrbitRadiusPx;
+            this.outerOrbitRadiusPx = outerOrbitRadiusPx;
+            this.outerSatelliteHalfExtentPx = outerSatelliteHalfExtentPx;
+            this.outerReachRadiusPx = outerReachRadiusPx;
+            this.deadzoneRadiusPx = deadzoneRadiusPx;
+            this.outerDirectHitRadiusPx = outerDirectHitRadiusPx;
+            this.outerMaxReachRadiusPx = outerMaxReachRadiusPx;
+            this.marginPx = marginPx;
+        }
+    }
+
     private RadialControlHubMath() {
     }
 
@@ -124,6 +195,100 @@ public final class RadialControlHubMath {
     }
 
     /**
+     * Returns the number of outer satellites belonging to an inner slot's expanded arc.
+     */
+    public static int outerSatelliteCountForSlot(int slot) {
+        switch (slot) {
+            case SLOT_GAMEPAD:
+                return 3;
+            case SLOT_DISPLAY:
+            case SLOT_CONTROLS:
+                return 4;
+            case SLOT_MIC:
+                return 2;
+            default:
+                return 0;
+        }
+    }
+
+    /**
+     * Returns angular spacing (radians) between adjacent outer satellites matching iOS.
+     */
+    public static float outerSpacingRadForCount(int count) {
+        if (count >= 4) {
+            return (float) Math.toRadians(28.5);
+        }
+        if (count == 3) {
+            return (float) Math.toRadians(30.0);
+        }
+        return (float) Math.toRadians(32.0);
+    }
+
+    private static float clampNonNegativeFinite(float value) {
+        return (Float.isFinite(value) && value > 0f) ? value : 0f;
+    }
+
+    /**
+     * Computes the unobstructed radial safe rectangle inside a window by deducting ONLY real
+     * per-side system-bar/cutout insets and any visible IME + keyboard dock height (matching
+     * iOS {@code safeAreaLayoutGuide.layoutFrame}). Edge margin ({@link #DEFAULT_MARGIN_DP})
+     * is applied once later during clamping and arc fanning, never double-charged here.
+     */
+    public static Rect2F computeSafeBounds(float windowWidthPx,
+                                           float windowHeightPx,
+                                           float density,
+                                           Insets2F systemInsets,
+                                           float imeHeightPx,
+                                           float dockHeightPx) {
+        float safeDensity = (Float.isFinite(density) && density > 0f) ? density : 1f;
+        float w = clampNonNegativeFinite(windowWidthPx);
+        float h = clampNonNegativeFinite(windowHeightPx);
+        if (w <= 0f || h <= 0f) {
+            return new Rect2F(0f, 0f, 0f, 0f);
+        }
+
+        float insetLeft = clampNonNegativeFinite(systemInsets != null ? systemInsets.left : 0f);
+        float insetTop = clampNonNegativeFinite(systemInsets != null ? systemInsets.top : 0f);
+        float insetRight = clampNonNegativeFinite(systemInsets != null ? systemInsets.right : 0f);
+        float insetBottom = clampNonNegativeFinite(systemInsets != null ? systemInsets.bottom : 0f);
+
+        if (insetLeft + insetRight > w) {
+            float s = w / (insetLeft + insetRight);
+            insetLeft *= s;
+            insetRight *= s;
+        }
+        if (insetTop + insetBottom > h) {
+            float s = h / (insetTop + insetBottom);
+            insetTop *= s;
+            insetBottom *= s;
+        }
+
+        float left = insetLeft;
+        float top = insetTop;
+        float right = w - insetRight;
+        float bottom = h - insetBottom;
+
+        float keyboardReserve = clampNonNegativeFinite(imeHeightPx) + clampNonNegativeFinite(dockHeightPx);
+        if (keyboardReserve > 0f) {
+            float aboveKeyboardBottom = h - keyboardReserve;
+            if (aboveKeyboardBottom < bottom) {
+                float minUsableBottom = Math.min(bottom, top + MIN_USABLE_RADIAL_HEIGHT_DP * safeDensity);
+                bottom = Math.max(aboveKeyboardBottom, minUsableBottom);
+            }
+        }
+
+        if (right < left) {
+            float cx = (left + right) * 0.5f;
+            left = right = cx;
+        }
+        if (bottom < top) {
+            float cy = (top + bottom) * 0.5f;
+            top = bottom = cy;
+        }
+        return new Rect2F(left, top, right, bottom);
+    }
+
+    /**
      * Computes responsive dual-ring scale factor in {@code [0.76, 1.0]} for compact viewports.
      */
     public static float computeResponsiveScale(float boundsWidthPx, float boundsHeightPx, float density) {
@@ -135,12 +300,55 @@ public final class RadialControlHubMath {
         if (minDimDp <= 0f) {
             return 1.0f;
         }
-        float nominalReachDp = OUTER_ORBIT_RADIUS_DP + OUTER_SATELLITE_HALF_EXTENT_DP; // 170dp
+        float nominalReachDp = OUTER_ORBIT_RADIUS_DP + OUTER_SATELLITE_HALF_EXTENT_DP; // 176dp
         float availableReachDp = (minDimDp - DEFAULT_MARGIN_DP * 2f) * 0.5f;
         if (availableReachDp < nominalReachDp) {
             return Math.min(1.0f, Math.max(0.76f, availableReachDp / nominalReachDp));
         }
         return 1.0f;
+    }
+
+    /**
+     * Computes harmonically scaled dual-ring pixel metrics matching iOS proportions at every
+     * screen size ({@code scale == 1.0} on normal phones with safe short dimension >= 380dp).
+     */
+    public static DualRingGeometry computeDualRingGeometry(Rect2F safeBounds,
+                                                           float density,
+                                                           float marginPx) {
+        float safeDensity = (Float.isFinite(density) && density > 0f) ? density : 1f;
+        float safeMargin = (Float.isFinite(marginPx) && marginPx >= 0f)
+                ? marginPx
+                : DEFAULT_MARGIN_DP * safeDensity;
+        float boundsW = (safeBounds != null && !safeBounds.isEmpty()) ? safeBounds.width() : 0f;
+        float boundsH = (safeBounds != null && !safeBounds.isEmpty()) ? safeBounds.height() : 0f;
+        float scale = (boundsW > 0f && boundsH > 0f)
+                ? computeResponsiveScale(boundsW, boundsH, safeDensity)
+                : 1.0f;
+
+        float outerDiameterPx = Math.round(DEFAULT_OUTER_DIAMETER_DP * safeDensity * scale);
+        float innerRadiusPx = outerDiameterPx * 0.5f;
+        float innerOrbitRadiusPx = Math.round(INNER_ORBIT_RADIUS_DP * safeDensity * scale);
+        float outerOrbitRadiusPx = Math.round(OUTER_ORBIT_RADIUS_DP * safeDensity * scale);
+        float outerSatelliteHalfExtentPx = Math.round(OUTER_SATELLITE_HALF_EXTENT_DP * safeDensity * scale);
+        float outerReachRadiusPx = outerOrbitRadiusPx + outerSatelliteHalfExtentPx;
+        float deadzoneRadiusPx = DEADZONE_RADIUS_DP * safeDensity * scale;
+        float outerDirectHitRadiusPx = OUTER_DIRECT_HIT_RADIUS_DP * safeDensity * scale;
+        float outerMaxReachRadiusPx = Math.max(
+                outerOrbitRadiusPx + 56f * safeDensity * scale,
+                Math.round(MAX_REACH_RADIUS_DP * safeDensity * scale));
+
+        return new DualRingGeometry(
+                scale,
+                outerDiameterPx,
+                innerRadiusPx,
+                innerOrbitRadiusPx,
+                outerOrbitRadiusPx,
+                outerSatelliteHalfExtentPx,
+                outerReachRadiusPx,
+                deadzoneRadiusPx,
+                outerDirectHitRadiusPx,
+                outerMaxReachRadiusPx,
+                safeMargin);
     }
 
     /**
@@ -448,6 +656,44 @@ public final class RadialControlHubMath {
             }
         }
         return bestIndex;
+    }
+
+    /**
+     * Unified outer-satellite hit test shared by both tap and slide gestures.
+     *
+     * <p>Rejects any pointer inside {@code innerBoundaryRadius} so outer satellite targets can
+     * never steal inner-wheel taps or drags on compact viewports, while checking static orbit
+     * target centers first and falling back to angular sector matching out to {@code maxReachRadius}.
+     */
+    public static int resolveOuterSatelliteHit(Point2F point,
+                                               Point2F wheelCenter,
+                                               float[] outerAngles,
+                                               int count,
+                                               float outerRadius,
+                                               float directHitRadiusPx,
+                                               float innerBoundaryRadius,
+                                               float maxReachRadius,
+                                               float maxAngularDistanceRad) {
+        if (point == null || wheelCenter == null || outerAngles == null
+                || count <= 0
+                || !Float.isFinite(point.x) || !Float.isFinite(point.y)
+                || !Float.isFinite(wheelCenter.x) || !Float.isFinite(wheelCenter.y)) {
+            return -1;
+        }
+        double dist = Math.hypot(point.x - wheelCenter.x, point.y - wheelCenter.y);
+        double innerBound = (Float.isFinite(innerBoundaryRadius) && innerBoundaryRadius > 0f)
+                ? innerBoundaryRadius : 0.0;
+        if (dist < innerBound) {
+            return -1;
+        }
+        int direct = directOuterSatelliteIndexForPoint(
+                point, wheelCenter, outerAngles, count, outerRadius, directHitRadiusPx);
+        if (direct >= 0) {
+            return direct;
+        }
+        return outerSlotIndexForPoint(
+                point, wheelCenter, outerAngles, count, outerRadius,
+                innerBoundaryRadius, maxReachRadius, maxAngularDistanceRad);
     }
 
     /**

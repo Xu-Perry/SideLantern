@@ -3,6 +3,8 @@ package com.limelight;
 import android.view.KeyEvent;
 
 import com.limelight.ui.RadialControlHubMath;
+import com.limelight.ui.RadialControlHubMath.DualRingGeometry;
+import com.limelight.ui.RadialControlHubMath.Insets2F;
 import com.limelight.ui.RadialControlHubMath.Point2F;
 import com.limelight.ui.RadialControlHubMath.Rect2F;
 
@@ -360,5 +362,182 @@ public class StreamRadialControlHubTest {
         // Normal stream pass-through resumes when neither overlay is visible
         assertEquals(Game.RadialPopoverKeyAction.PASSTHROUGH_TO_STREAM,
                 Game.resolveRadialOrPopoverKeyAction(false, KeyEvent.KEYCODE_A, KeyEvent.ACTION_DOWN, 0));
+    }
+
+    @Test
+    public void computeSafeBoundsDeductsOnlyRealInsetsAndKeyboardWithoutDoubleMargin() {
+        float density = 2.625f; // 420dpi Medium_Phone
+        float w = 1080f;
+        float h = 2400f;
+        float statusPx = 24f * density;
+        float navPx = 24f * density;
+
+        Rect2F safe = RadialControlHubMath.computeSafeBounds(
+                w, h, density, new Insets2F(0f, statusPx, 0f, navPx), 0f, 0f);
+        assertEquals(0f, safe.left, 0.01f);
+        assertEquals(statusPx, safe.top, 0.01f);
+        assertEquals(w, safe.right, 0.01f);
+        assertEquals(h - navPx, safe.bottom, 0.01f);
+
+        // Landscape with side cutout + system bars
+        Rect2F landSafe = RadialControlHubMath.computeSafeBounds(
+                h, w, density, new Insets2F(48f * density, statusPx, 0f, navPx), 0f, 0f);
+        assertEquals(48f * density, landSafe.left, 0.01f);
+        assertEquals(statusPx, landSafe.top, 0.01f);
+        assertEquals(h, landSafe.right, 0.01f);
+        assertEquals(w - navPx, landSafe.bottom, 0.01f);
+
+        // Huge IME + dock reserve keeps top-anchored MIN_USABLE_RADIAL_HEIGHT_DP inside safe bounds
+        Rect2F kbSafe = RadialControlHubMath.computeSafeBounds(
+                w, h, density, new Insets2F(0f, statusPx, 0f, navPx), 750f * density, 108f * density);
+        assertEquals(statusPx, kbSafe.top, 0.01f);
+        assertEquals(statusPx + RadialControlHubMath.MIN_USABLE_RADIAL_HEIGHT_DP * density, kbSafe.bottom, 0.5f);
+
+        // Non-finite and oversized insets never invert or return NaN
+        Rect2F hugeInsets = RadialControlHubMath.computeSafeBounds(
+                200f, 300f, density, new Insets2F(150f, 200f, 150f, 200f), Float.NaN, -10f);
+        assertTrue(Float.isFinite(hugeInsets.left) && Float.isFinite(hugeInsets.right));
+        assertTrue(hugeInsets.left <= hugeInsets.right);
+        assertTrue(hugeInsets.top <= hugeInsets.bottom);
+    }
+
+    @Test
+    public void computeDualRingGeometryPreservesFullIosScaleOnNormalPhonesAndScalesHarmonically() {
+        float density = 2.625f;
+        float margin = RadialControlHubMath.DEFAULT_MARGIN_DP * density;
+
+        // Medium_Phone portrait (411.4 x 914.3dp with 24dp top + 24dp bottom): exact scale == 1.0
+        Rect2F mediumPortrait = RadialControlHubMath.computeSafeBounds(
+                1080f, 2400f, density, new Insets2F(0f, 24f * density, 0f, 24f * density), 0f, 0f);
+        DualRingGeometry gMed = RadialControlHubMath.computeDualRingGeometry(mediumPortrait, density, margin);
+        assertEquals(1.0f, gMed.scale, 0.001f);
+        assertEquals(224f * density, gMed.outerDiameterPx, 1f);
+        assertEquals(144f * density, gMed.outerOrbitRadiusPx, 1f);
+        assertEquals(78f * density, gMed.innerOrbitRadiusPx, 1f);
+
+        // iPhone-sized 393 x 852 portrait: exact scale == 1.0 (no over-shrinking!)
+        Rect2F iphonePortrait = RadialControlHubMath.computeSafeBounds(
+                393f * 3f, 852f * 3f, 3f, new Insets2F(0f, 59f * 3f, 0f, 34f * 3f), 0f, 0f);
+        DualRingGeometry gIos = RadialControlHubMath.computeDualRingGeometry(iphonePortrait, 3f, 14f * 3f);
+        assertEquals(1.0f, gIos.scale, 0.001f);
+
+        // Medium_Phone landscape (914.3 x 363.4dp safe height): gentle ~0.953 harmonic scale
+        Rect2F mediumLandscape = RadialControlHubMath.computeSafeBounds(
+                2400f, 1080f, density, new Insets2F(0f, 24f * density, 0f, 24f * density), 0f, 0f);
+        DualRingGeometry gLand = RadialControlHubMath.computeDualRingGeometry(mediumLandscape, density, margin);
+        assertTrue("Expected gentle landscape scale in [0.94, 0.97], got " + gLand.scale,
+                gLand.scale >= 0.94f && gLand.scale <= 0.97f);
+        float innerToOuterRatio = gLand.outerDiameterPx * 0.5f / gLand.outerOrbitRadiusPx;
+        assertEquals("Inner/outer ratio must stay harmonic", 112f / 144f, innerToOuterRatio, 0.02f);
+
+        // Ultra-compact viewport hits 0.76 floor with positive rim gap
+        Rect2F tiny = RadialControlHubMath.computeSafeBounds(
+                700f * 2f, 260f * 2f, 2f, Insets2F.NONE, 0f, 0f);
+        DualRingGeometry gTiny = RadialControlHubMath.computeDualRingGeometry(tiny, 2f, 14f * 2f);
+        assertEquals(0.76f, gTiny.scale, 0.001f);
+        assertTrue("Outer orbit must remain outside inner disc rim",
+                gTiny.outerOrbitRadiusPx > gTiny.innerRadiusPx + 20f * 2f);
+    }
+
+    @Test
+    public void outerSatellitesStayInsideSafeBoundsAtAllFourCornersInPortraitAndLandscape() {
+        float density = 2.625f;
+        float margin = RadialControlHubMath.DEFAULT_MARGIN_DP * density;
+        Rect2F[] viewports = new Rect2F[]{
+                RadialControlHubMath.computeSafeBounds(
+                        1080f, 2400f, density, new Insets2F(0f, 24f * density, 0f, 24f * density), 0f, 0f),
+                RadialControlHubMath.computeSafeBounds(
+                        2400f, 1080f, density, new Insets2F(40f * density, 24f * density, 0f, 24f * density), 0f, 0f),
+                RadialControlHubMath.computeSafeBounds(
+                        360f * density, 780f * density, density, new Insets2F(0f, 24f * density, 0f, 16f * density), 0f, 0f)
+        };
+        int[] expandableSlots = new int[]{
+                RadialControlHubMath.SLOT_GAMEPAD,
+                RadialControlHubMath.SLOT_DISPLAY,
+                RadialControlHubMath.SLOT_CONTROLS,
+                RadialControlHubMath.SLOT_MIC
+        };
+        float[] angles = new float[RadialControlHubMath.MAX_OUTER_SATELLITES];
+
+        for (Rect2F safe : viewports) {
+            DualRingGeometry g = RadialControlHubMath.computeDualRingGeometry(safe, density, margin);
+            float satHalfW = RadialControlHubMath.OUTER_SATELLITE_WIDTH_DP * 0.5f * density * g.scale;
+            float satHalfH = RadialControlHubMath.OUTER_SATELLITE_HEIGHT_DP * 0.5f * density * g.scale;
+            Point2F[] corners = new Point2F[]{
+                    new Point2F(safe.left, safe.top),
+                    new Point2F(safe.right, safe.top),
+                    new Point2F(safe.left, safe.bottom),
+                    new Point2F(safe.right, safe.bottom)
+            };
+
+            for (Point2F corner : corners) {
+                Point2F center = RadialControlHubMath.clampCenterForDualRing(
+                        corner, safe, g.innerRadiusPx, g.outerReachRadiusPx, g.marginPx);
+                for (int slot : expandableSlots) {
+                    int count = RadialControlHubMath.outerSatelliteCountForSlot(slot);
+                    float spacing = RadialControlHubMath.outerSpacingRadForCount(count);
+                    int written = RadialControlHubMath.outerSlotAngles(
+                            RadialControlHubMath.innerSlotAngleRad(slot), count, spacing,
+                            center, g.outerOrbitRadiusPx, g.outerSatelliteHalfExtentPx,
+                            safe, g.marginPx, angles);
+                    assertEquals(count, written);
+                    for (int i = 0; i < written; i++) {
+                        float sx = center.x + g.outerOrbitRadiusPx * (float) Math.cos(angles[i]);
+                        float sy = center.y + g.outerOrbitRadiusPx * (float) Math.sin(angles[i]);
+                        assertTrue("Satellite left clipped: " + (sx - satHalfW) + " < " + safe.left,
+                                sx - satHalfW >= safe.left + g.marginPx - 1f);
+                        assertTrue("Satellite right clipped: " + (sx + satHalfW) + " > " + safe.right,
+                                sx + satHalfW <= safe.right - g.marginPx + 1f);
+                        assertTrue("Satellite top clipped: " + (sy - satHalfH) + " < " + safe.top,
+                                sy - satHalfH >= safe.top + g.marginPx - 1f);
+                        assertTrue("Satellite bottom clipped: " + (sy + satHalfH) + " > " + safe.bottom,
+                                sy + satHalfH <= safe.bottom - g.marginPx + 1f);
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
+    public void resolveOuterSatelliteHitNeverStealsInnerDiscAndMatchesSlideHit() {
+        float density = 2.625f;
+        Rect2F safe = RadialControlHubMath.computeSafeBounds(
+                2400f, 1080f, density, new Insets2F(0f, 24f * density, 0f, 24f * density), 0f, 0f);
+        DualRingGeometry g = RadialControlHubMath.computeDualRingGeometry(
+                safe, density, RadialControlHubMath.DEFAULT_MARGIN_DP * density);
+        Point2F center = RadialControlHubMath.clampCenterForDualRing(
+                new Point2F(safe.right, safe.top), safe, g.innerRadiusPx, g.outerReachRadiusPx, g.marginPx);
+        int count = RadialControlHubMath.outerSatelliteCountForSlot(RadialControlHubMath.SLOT_DISPLAY);
+        float[] angles = new float[RadialControlHubMath.MAX_OUTER_SATELLITES];
+        int written = RadialControlHubMath.outerSlotAngles(
+                RadialControlHubMath.innerSlotAngleRad(RadialControlHubMath.SLOT_DISPLAY),
+                count, RadialControlHubMath.outerSpacingRadForCount(count),
+                center, g.outerOrbitRadiusPx, g.outerSatelliteHalfExtentPx, safe, g.marginPx, angles);
+        assertEquals(count, written);
+        float maxAngular = (float) Math.toRadians(RadialControlHubMath.OUTER_HIT_MAX_ANGULAR_DEG);
+
+        // No point inside the inner disc may ever hit an outer satellite.
+        for (int deg = 0; deg < 360; deg += 15) {
+            double rad = Math.toRadians(deg);
+            Point2F inside = new Point2F(
+                    center.x + g.innerRadiusPx * 0.99f * (float) Math.cos(rad),
+                    center.y + g.innerRadiusPx * 0.99f * (float) Math.sin(rad));
+            assertEquals("Outer hit stole inner disc at angle " + deg, -1,
+                    RadialControlHubMath.resolveOuterSatelliteHit(
+                            inside, center, angles, written,
+                            g.outerOrbitRadiusPx, g.outerDirectHitRadiusPx,
+                            g.innerRadiusPx, g.outerMaxReachRadiusPx, maxAngular));
+        }
+
+        // Every outer satellite target center hits itself cleanly.
+        for (int i = 0; i < written; i++) {
+            Point2F sat = new Point2F(
+                    center.x + g.outerOrbitRadiusPx * (float) Math.cos(angles[i]),
+                    center.y + g.outerOrbitRadiusPx * (float) Math.sin(angles[i]));
+            assertEquals(i, RadialControlHubMath.resolveOuterSatelliteHit(
+                    sat, center, angles, written,
+                    g.outerOrbitRadiusPx, g.outerDirectHitRadiusPx,
+                    g.innerRadiusPx, g.outerMaxReachRadiusPx, maxAngular));
+        }
     }
 }

@@ -117,6 +117,7 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
 import android.view.KeyCharacterMap;
+import android.view.DisplayCutout;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
@@ -4038,6 +4039,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private void setupSideLanternOverlays() {
         rootOverlayContainer = (FrameLayout) streamView.getParent();
+        if (!isTelevision) {
+            rootOverlayContainer.setClipChildren(false);
+            rootOverlayContainer.setClipToPadding(false);
+        }
 
         utf8TextSender = new Utf8TextSender(new Utf8TextSender.Transport() {
             @Override
@@ -4524,8 +4529,28 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             rootOverlayContainer.setOnApplyWindowInsetsListener((v, insets) -> {
                 int imeBottom = insets.getInsets(WindowInsets.Type.ime()).bottom;
                 onImeHeightChanged(imeBottom);
-                if (virtualController != null) {
-                    rootOverlayContainer.post(() -> {
+                rootOverlayContainer.post(() -> {
+                    updateRadialMenuLayout();
+                    if (popoverCardOverlay != null && popoverCardOverlay.isOpen()) {
+                        popoverCardOverlay.updateCardLayout();
+                    }
+                    if (virtualController != null) {
+                        virtualController.onContainerSizeChanged();
+                    }
+                    if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
+                        gamepadLayoutEditorOverlay.onHostBoundsChanged();
+                    }
+                });
+                return insets;
+            });
+        } else {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                rootOverlayContainer.setOnApplyWindowInsetsListener((v, insets) -> {
+                    v.post(() -> {
+                        updateRadialMenuLayout();
+                        if (popoverCardOverlay != null && popoverCardOverlay.isOpen()) {
+                            popoverCardOverlay.updateCardLayout();
+                        }
                         if (virtualController != null) {
                             virtualController.onContainerSizeChanged();
                         }
@@ -4533,22 +4558,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                             gamepadLayoutEditorOverlay.onHostBoundsChanged();
                         }
                     });
-                }
-                return insets;
-            });
-        } else {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                rootOverlayContainer.setOnApplyWindowInsetsListener((v, insets) -> {
-                    if (virtualController != null) {
-                        rootOverlayContainer.post(() -> {
-                            if (virtualController != null) {
-                                virtualController.onContainerSizeChanged();
-                            }
-                            if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
-                                gamepadLayoutEditorOverlay.onHostBoundsChanged();
-                            }
-                        });
-                    }
                     return insets;
                 });
             }
@@ -5411,6 +5420,37 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         settingsButton.setInteractionActive(active);
     }
 
+    private RadialControlHubMath.Insets2F readRadialWindowInsets() {
+        if (rootOverlayContainer == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            return RadialControlHubMath.Insets2F.NONE;
+        }
+        WindowInsets insets = rootOverlayContainer.getRootWindowInsets();
+        if (insets == null) {
+            return RadialControlHubMath.Insets2F.NONE;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            // Reserve stable system bar + display cutout insets even while immersive bars are
+            // transiently hidden, matching iOS safeAreaLayoutGuide.layoutFrame behavior.
+            android.graphics.Insets safe = insets.getInsetsIgnoringVisibility(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            return new RadialControlHubMath.Insets2F(safe.left, safe.top, safe.right, safe.bottom);
+        }
+        int left = insets.getStableInsetLeft();
+        int top = insets.getStableInsetTop();
+        int right = insets.getStableInsetRight();
+        int bottom = insets.getStableInsetBottom();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            DisplayCutout cutout = insets.getDisplayCutout();
+            if (cutout != null) {
+                left = Math.max(left, cutout.getSafeInsetLeft());
+                top = Math.max(top, cutout.getSafeInsetTop());
+                right = Math.max(right, cutout.getSafeInsetRight());
+                bottom = Math.max(bottom, cutout.getSafeInsetBottom());
+            }
+        }
+        return new RadialControlHubMath.Insets2F(left, top, right, bottom);
+    }
+
     private RadialControlHubMath.Rect2F getRadialSafeBounds() {
         int w = rootOverlayContainer != null ? rootOverlayContainer.getWidth() : 0;
         int h = rootOverlayContainer != null ? rootOverlayContainer.getHeight() : 0;
@@ -5418,13 +5458,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             w = getResources().getDisplayMetrics().widthPixels;
             h = getResources().getDisplayMetrics().heightPixels;
         }
+        float density = getResources().getDisplayMetrics().density;
         int dockHeight = 0;
         if (softKeyboardVisible) {
             int measured = keyboardDockContainer != null ? keyboardDockContainer.getHeight() : 0;
             dockHeight = measured > 0 ? measured : SideLanternTheme.dp(this, composeModeEnabled ? 108 : 56);
         }
-        int bottomReserve = currentImeHeight + dockHeight;
-        return new RadialControlHubMath.Rect2F(0f, 0f, w, Math.max(SideLanternTheme.dp(this, 200), h - bottomReserve));
+        return RadialControlHubMath.computeSafeBounds(
+                w, h, density, readRadialWindowInsets(), currentImeHeight, dockHeight);
     }
 
     private void presentRadialMenuOverlay(float initialTouchX, float initialTouchY, boolean slideMode) {

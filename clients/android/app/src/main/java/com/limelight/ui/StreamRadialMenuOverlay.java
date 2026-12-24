@@ -11,11 +11,11 @@ import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
+import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.Interpolator;
 import android.view.animation.PathInterpolator;
@@ -101,24 +101,36 @@ public class StreamRadialMenuOverlay extends FrameLayout {
 
     private static final float SLIDE_ENGAGE_DISTANCE_DP = 12f;
     private static final float TAP_DRAG_THRESHOLD_DP = 10f;
-    private static final Interpolator SMOOTH_OUT_INTERPOLATOR = new PathInterpolator(0.22f, 1f, 0.36f, 1f);
-    private static final Interpolator SMOOTH_IN_INTERPOLATOR = new PathInterpolator(0.4f, 0f, 1f, 1f);
+    private static final int POOL_BANK_COUNT = 2;
+    private static final int POOL_BANK_SIZE = 4;
+
+    // Analytic damped-harmonic-oscillator interpolators matching iOS UIKit springs 1:1.
+    private static final Interpolator OPEN_SPRING_INTERPOLATOR = new SpringInterpolator(0.82f, 9.6f, 0.65f);
+    private static final Interpolator EXPAND_SPRING_INTERPOLATOR = new SpringInterpolator(0.76f, 9.0f, 0.65f);
+    private static final Interpolator HOVER_SPRING_INTERPOLATOR = new SpringInterpolator(0.80f, 10.5f, 0.60f);
+    private static final Interpolator COLLAPSE_IN_INTERPOLATOR = new PathInterpolator(0.4f, 0f, 1f, 1f);
+    private static final Interpolator ARC_EASE_OUT_INTERPOLATOR = new DecelerateInterpolator();
 
     private final float density;
+    private final float fontScaleCap;
     private final float slideEngageDistPx;
     private final float tapDragThresholdPx;
-    private final float deadzoneRadiusPx;
     private final float defaultMarginPx;
+    private final float outerHitMaxAngularRad;
 
     private final View scrimView;
     private final FrameLayout wheelContainer;
     private final WheelDiscView wheelDiscView;
     private final FrameLayout outerArcHost;
     private final FrameLayout centerHub;
+    private final GradientDrawable centerHubBackground;
     private final RadialIconView centerCloseIcon;
     private final List<SlotItemView> slotViews = new ArrayList<>(RadialControlHubMath.SLOT_COUNT);
 
-    private final List<OuterSatelliteView> outerSatelliteViews = new ArrayList<>();
+    // Pre-allocated two-bank pool of outer satellites so expanding/switching/collapsing slots
+    // never allocates Views, calls addView/removeView, or triggers requestLayout().
+    private final OuterSatelliteView[][] satelliteBanks = new OuterSatelliteView[POOL_BANK_COUNT][POOL_BANK_SIZE];
+    private int activeBank = 0;
     private List<OuterSpec> outerSpecs = new ArrayList<>();
     private final float[] outerAngles = new float[RadialControlHubMath.MAX_OUTER_SATELLITES];
     private int outerCount = 0;
@@ -138,13 +150,18 @@ public class StreamRadialMenuOverlay extends FrameLayout {
     private float resolvedCenterY;
     private Rect2F safeBounds = new Rect2F(0f, 0f, 400f, 800f);
 
-    // Dynamic scaled pixel metrics
+    // Dynamic harmonically scaled pixel metrics
+    private RadialControlHubMath.DualRingGeometry ringGeometry;
+    private float ringScale = 1f;
     private float outerDiameterPx;
     private float innerOrbitRadiusPx;
     private float outerOrbitRadiusPx;
     private float outerSatelliteHalfExtentPx;
     private float innerOuterBoundaryRadiusPx;
     private float outerMaxReachRadiusPx;
+    private float deadzoneRadiusPx;
+    private float outerDirectHitRadiusPx;
+    private float geometryMarginPx;
 
     // Live state reflected in slots & satellites
     private boolean keyboardActive = false;
@@ -158,9 +175,12 @@ public class StreamRadialMenuOverlay extends FrameLayout {
     private int expandedInnerSlot = -1;
     private int hoveredOuterIndex = -1;
     private boolean hoveringCenter = false;
+    private int centerHubVisualState = -1;
     private boolean hasArcAngle = false;
     private float currentArcAngleDeg = 0f;
+    private boolean arcTargetVisible = false;
     private ValueAnimator arcAnimator;
+    private ValueAnimator arcAlphaAnimator;
 
     // Persistent tap/drag mode state
     private int tapPointerId = MotionEvent.INVALID_POINTER_ID;
@@ -190,10 +210,14 @@ public class StreamRadialMenuOverlay extends FrameLayout {
     public StreamRadialMenuOverlay(Context context) {
         super(context);
         this.density = context.getResources().getDisplayMetrics().density;
+        float scaledDensity = context.getResources().getDisplayMetrics().scaledDensity;
+        this.fontScaleCap = (density > 0f && Float.isFinite(scaledDensity))
+                ? Math.max(0.85f, Math.min(1.15f, scaledDensity / density))
+                : 1.0f;
         this.slideEngageDistPx = dpF(SLIDE_ENGAGE_DISTANCE_DP);
         this.tapDragThresholdPx = dpF(TAP_DRAG_THRESHOLD_DP);
-        this.deadzoneRadiusPx = dpF(RadialControlHubMath.DEADZONE_RADIUS_DP);
         this.defaultMarginPx = dpF(RadialControlHubMath.DEFAULT_MARGIN_DP);
+        this.outerHitMaxAngularRad = (float) Math.toRadians(RadialControlHubMath.OUTER_HIT_MAX_ANGULAR_DEG);
 
         setVisibility(GONE);
         setClipChildren(false);
@@ -214,22 +238,34 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         wheelContainer.setClipToPadding(false);
         addView(wheelContainer, new FrameLayout.LayoutParams(dp(224), dp(224)));
 
-        wheelDiscView = new WheelDiscView(context);
-        wheelContainer.addView(wheelDiscView, new FrameLayout.LayoutParams(
-                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
-
-        // Outer satellite arc host
+        // Outer satellite arc host placed BEHIND wheelDiscView so blooming satellites emerge
+        // smoothly from behind the dark-glass wheel rim and never cross over inner slots.
         outerArcHost = new FrameLayout(context);
         outerArcHost.setClipChildren(false);
         outerArcHost.setClipToPadding(false);
+        outerArcHost.setElevation(0f);
         wheelContainer.addView(outerArcHost, new FrameLayout.LayoutParams(
+                LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+        for (int bank = 0; bank < POOL_BANK_COUNT; bank++) {
+            for (int i = 0; i < POOL_BANK_SIZE; i++) {
+                OuterSatelliteView sat = new OuterSatelliteView(context);
+                sat.setVisibility(INVISIBLE);
+                satelliteBanks[bank][i] = sat;
+                outerArcHost.addView(sat);
+            }
+        }
+
+        wheelDiscView = new WheelDiscView(context);
+        wheelContainer.addView(wheelDiscView, new FrameLayout.LayoutParams(
                 LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
 
         // Minimalist center hub (44x44dp, ONLY crisp '×' glyph, NO center text label)
         int hubSize = dp(44);
         centerHub = new FrameLayout(context);
         centerHub.setContentDescription(context.getString(R.string.sl_radial_close_accessibility));
-        centerHub.setBackground(makeCircleDrawable(COLOR_CENTER_FILL, 0x33FFFFFF, dpF(0.75f)));
+        centerHubBackground = makeCircleDrawable(COLOR_CENTER_FILL, 0x33FFFFFF, dpF(0.75f));
+        centerHub.setBackground(centerHubBackground);
         centerCloseIcon = new RadialIconView(context, IconKind.CLOSE_X);
         centerCloseIcon.setTint(0xE0FFFFFF);
         int closeSize = dp(18);
@@ -331,9 +367,9 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         Point2F clamped = RadialControlHubMath.clampCenterForDualRing(
                 new Point2F(anchorX, anchorY),
                 this.safeBounds,
-                outerDiameterPx * 0.5f,
-                dualRingOuterReachPx(),
-                defaultMarginPx);
+                ringGeometry.innerRadiusPx,
+                ringGeometry.outerReachRadiusPx,
+                geometryMarginPx);
         this.resolvedCenterX = clamped.x;
         this.resolvedCenterY = clamped.y;
 
@@ -345,28 +381,29 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         scrimView.animate().cancel();
 
         float halfD = outerDiameterPx * 0.5f;
-        wheelContainer.setX(anchorX - halfD);
-        wheelContainer.setY(anchorY - halfD);
+        wheelContainer.setTranslationX(anchorX - halfD);
+        wheelContainer.setTranslationY(anchorY - halfD);
         wheelContainer.setScaleX(0.32f);
         wheelContainer.setScaleY(0.32f);
         wheelContainer.setAlpha(0f);
         scrimView.setAlpha(0f);
 
         wheelContainer.animate()
-                .x(resolvedCenterX - halfD)
-                .y(resolvedCenterY - halfD)
+                .translationX(resolvedCenterX - halfD)
+                .translationY(resolvedCenterY - halfD)
                 .scaleX(1f)
                 .scaleY(1f)
                 .alpha(1f)
-                .setDuration(210L)
-                .setInterpolator(SMOOTH_OUT_INTERPOLATOR)
-                .withLayer()
+                .setStartDelay(0L)
+                .setDuration(260L)
+                .setInterpolator(OPEN_SPRING_INTERPOLATOR)
                 .start();
 
         scrimView.animate()
                 .alpha(1f)
+                .setStartDelay(0L)
                 .setDuration(200L)
-                .setInterpolator(new DecelerateInterpolator())
+                .setInterpolator(ARC_EASE_OUT_INTERPOLATOR)
                 .start();
     }
 
@@ -381,14 +418,15 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         Point2F clamped = RadialControlHubMath.clampCenterForDualRing(
                 new Point2F(newAnchorX, newAnchorY),
                 newSafeBounds,
-                outerDiameterPx * 0.5f,
-                dualRingOuterReachPx(),
-                defaultMarginPx);
+                ringGeometry.innerRadiusPx,
+                ringGeometry.outerReachRadiusPx,
+                geometryMarginPx);
         this.resolvedCenterX = clamped.x;
         this.resolvedCenterY = clamped.y;
         float halfD = outerDiameterPx * 0.5f;
-        wheelContainer.setX(resolvedCenterX - halfD);
-        wheelContainer.setY(resolvedCenterY - halfD);
+        wheelContainer.animate().cancel();
+        wheelContainer.setTranslationX(resolvedCenterX - halfD);
+        wheelContainer.setTranslationY(resolvedCenterY - halfD);
         repositionExpandedOuterSatellites(false);
     }
 
@@ -406,21 +444,21 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         this.hoveredOuterIndex = -1;
         this.hoveringCenter = false;
 
-        if (arcAnimator != null) {
-            arcAnimator.cancel();
-            arcAnimator = null;
-        }
+        cancelArcAnimators();
+        arcTargetVisible = false;
         collapseOuterArc(animated);
 
         if (!animated) {
             boolean shouldNotifyComplete = wasPresented || pendingDismissCompletion;
             pendingDismissCompletion = false;
+            wheelContainer.animate().setListener(null);
             wheelContainer.animate().cancel();
             scrimView.animate().cancel();
             wheelContainer.setScaleX(1f);
             wheelContainer.setScaleY(1f);
             wheelContainer.setAlpha(0f);
             scrimView.setAlpha(0f);
+            wheelDiscView.setArcAlpha(0f);
             setVisibility(GONE);
             if (wasPresented && callbacks != null) {
                 callbacks.onDismiss();
@@ -436,21 +474,24 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         }
 
         float halfD = outerDiameterPx * 0.5f;
+        wheelContainer.animate().setListener(null);
         wheelContainer.animate().cancel();
         scrimView.animate().cancel();
         wheelContainer.animate()
-                .x(anchorX - halfD)
-                .y(anchorY - halfD)
+                .translationX(anchorX - halfD)
+                .translationY(anchorY - halfD)
                 .scaleX(0.38f)
                 .scaleY(0.38f)
                 .alpha(0f)
+                .setStartDelay(0L)
                 .setDuration(160L)
-                .setInterpolator(new AccelerateInterpolator())
+                .setInterpolator(COLLAPSE_IN_INTERPOLATOR)
                 .withEndAction(() -> {
                     if (!presented) {
                         setVisibility(GONE);
                         wheelContainer.setScaleX(1f);
                         wheelContainer.setScaleY(1f);
+                        wheelDiscView.setArcAlpha(0f);
                         if (pendingDismissCompletion) {
                             pendingDismissCompletion = false;
                             if (callbacks != null) {
@@ -462,7 +503,9 @@ public class StreamRadialMenuOverlay extends FrameLayout {
                 .start();
         scrimView.animate()
                 .alpha(0f)
+                .setStartDelay(0L)
                 .setDuration(150L)
+                .setInterpolator(COLLAPSE_IN_INTERPOLATOR)
                 .start();
 
         if (wasPresented && callbacks != null) {
@@ -477,22 +520,20 @@ public class StreamRadialMenuOverlay extends FrameLayout {
     // ---- Dual-Ring Geometry ----
 
     private void rebuildWheelGeometry(Rect2F bounds) {
-        float scale = RadialControlHubMath.computeResponsiveScale(bounds.width(), bounds.height(), density);
-        float defaultDiameterPx = dpF(RadialControlHubMath.DEFAULT_OUTER_DIAMETER_DP);
-        float minDiameterPx = dpF(RadialControlHubMath.MIN_OUTER_DIAMETER_DP);
-
-        outerDiameterPx = Math.min(defaultDiameterPx,
-                Math.max(minDiameterPx, Math.round(defaultDiameterPx * scale)));
-        float innerRadiusPx = outerDiameterPx * 0.5f;
-        innerOrbitRadiusPx = Math.round(dpF(78f) * (outerDiameterPx / defaultDiameterPx));
-        outerSatelliteHalfExtentPx = Math.round(dpF(RadialControlHubMath.OUTER_SATELLITE_HALF_EXTENT_DP) * scale);
-        outerOrbitRadiusPx = Math.max(innerRadiusPx + dpF(26f),
-                Math.round(dpF(RadialControlHubMath.OUTER_ORBIT_RADIUS_DP) * scale));
+        ringGeometry = RadialControlHubMath.computeDualRingGeometry(bounds, density, defaultMarginPx);
+        ringScale = ringGeometry.scale;
+        outerDiameterPx = ringGeometry.outerDiameterPx;
+        float innerRadiusPx = ringGeometry.innerRadiusPx;
+        innerOrbitRadiusPx = ringGeometry.innerOrbitRadiusPx;
+        outerOrbitRadiusPx = ringGeometry.outerOrbitRadiusPx;
+        outerSatelliteHalfExtentPx = ringGeometry.outerSatelliteHalfExtentPx;
         innerOuterBoundaryRadiusPx = innerRadiusPx;
-        outerMaxReachRadiusPx = Math.max(outerOrbitRadiusPx + dpF(56f),
-                Math.round(dpF(RadialControlHubMath.MAX_REACH_RADIUS_DP) * scale));
+        outerMaxReachRadiusPx = ringGeometry.outerMaxReachRadiusPx;
+        deadzoneRadiusPx = ringGeometry.deadzoneRadiusPx;
+        outerDirectHitRadiusPx = ringGeometry.outerDirectHitRadiusPx;
+        geometryMarginPx = ringGeometry.marginPx;
 
-        int dInt = Math.round(outerDiameterPx);
+        int dInt = Math.max(1, Math.round(outerDiameterPx));
         FrameLayout.LayoutParams wheelLp = (FrameLayout.LayoutParams) wheelContainer.getLayoutParams();
         if (wheelLp.width != dInt || wheelLp.height != dInt) {
             wheelLp.width = dInt;
@@ -501,23 +542,42 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         }
 
         float mid = innerRadiusPx;
-        int hubSize = dp(44);
-        centerHub.setX(mid - hubSize * 0.5f);
-        centerHub.setY(mid - hubSize * 0.5f);
+        int hubSize = Math.max(1, Math.round(dpF(RadialControlHubMath.CENTER_HUB_SIZE_DP) * ringScale));
+        FrameLayout.LayoutParams hubLp = (FrameLayout.LayoutParams) centerHub.getLayoutParams();
+        if (hubLp.width != hubSize || hubLp.height != hubSize) {
+            hubLp.width = hubSize;
+            hubLp.height = hubSize;
+            centerHub.setLayoutParams(hubLp);
+        }
+        int closeSize = Math.max(1, Math.round(dpF(18f) * ringScale));
+        FrameLayout.LayoutParams closeLp = (FrameLayout.LayoutParams) centerCloseIcon.getLayoutParams();
+        if (closeLp.width != closeSize || closeLp.height != closeSize) {
+            closeLp.width = closeSize;
+            closeLp.height = closeSize;
+            centerCloseIcon.setLayoutParams(closeLp);
+        }
+        centerHub.setTranslationX(mid - hubSize * 0.5f);
+        centerHub.setTranslationY(mid - hubSize * 0.5f);
+        centerHubBackground.setStroke(
+                Math.max(1, Math.round(dpF(0.75f) * ringScale)),
+                centerHubVisualState == 1 ? 0x75FFFFFF : 0x33FFFFFF);
+        wheelDiscView.setVisualScale(ringScale);
 
         for (int i = 0; i < slotViews.size(); i++) {
             SlotItemView item = slotViews.get(i);
+            item.applyGeometryScale(ringScale);
             float angle = RadialControlHubMath.innerSlotAngleRad(i);
             float cx = mid + innerOrbitRadiusPx * (float) Math.cos(angle);
             float cy = mid + innerOrbitRadiusPx * (float) Math.sin(angle);
-            item.setX(cx - item.itemWidthPx * 0.5f);
-            item.setY(cy - item.itemHeightPx * 0.5f);
+            item.setTranslationX(cx - item.itemWidthPx * 0.5f);
+            item.setTranslationY(cy - item.itemHeightPx * 0.5f);
+        }
+        for (int bank = 0; bank < POOL_BANK_COUNT; bank++) {
+            for (int i = 0; i < POOL_BANK_SIZE; i++) {
+                satelliteBanks[bank][i].applyGeometryScale(ringScale);
+            }
         }
         wheelDiscView.invalidate();
-    }
-
-    private float dualRingOuterReachPx() {
-        return outerOrbitRadiusPx + outerSatelliteHalfExtentPx;
     }
 
     // ---- Outer Satellite Specs & Lifecycle ----
@@ -648,60 +708,68 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         return specs;
     }
 
-    private static float outerSpacingRadForCount(int count) {
-        if (count >= 4) {
-            return (float) (28.5 * Math.PI / 180.0);
-        }
-        if (count == 3) {
-            return (float) (30.0 * Math.PI / 180.0);
-        }
-        return (float) (32.0 * Math.PI / 180.0);
-    }
-
     private void collapseOuterArc(boolean animated) {
         outerGeneration++;
-        final List<OuterSatelliteView> oldViews = new ArrayList<>(outerSatelliteViews);
-        final float[] oldAngles = outerAngles.clone();
+        final int oldBank = activeBank;
         final int oldCount = outerCount;
+        final float[] oldAngles = outerAngles.clone();
         expandedInnerSlot = -1;
         hoveredOuterIndex = -1;
-        outerSatelliteViews.clear();
         outerSpecs = new ArrayList<>();
         outerCount = 0;
 
-        if (oldViews.isEmpty()) {
+        if (oldCount <= 0) {
             return;
         }
 
-        if (!animated) {
-            for (OuterSatelliteView v : oldViews) {
-                v.entering = false;
-                v.animate().cancel();
-                outerArcHost.removeView(v);
-            }
-            return;
-        }
+        // Switch immediately to the other pre-allocated bank so rapid slot changes never allocate
+        // or fight over ViewPropertyAnimator listeners on retiring satellites.
+        activeBank = (activeBank + 1) % POOL_BANK_COUNT;
 
-        // Retract gently back toward the outer rim (16% radial travel) instead of dragging across inner slots.
-        float retractDist = outerOrbitRadiusPx * 0.16f;
-        for (int i = 0; i < oldViews.size(); i++) {
-            final OuterSatelliteView v = oldViews.get(i);
+        final float retractDist = outerOrbitRadiusPx * 0.16f;
+        for (int i = 0; i < oldCount && i < POOL_BANK_SIZE; i++) {
+            final OuterSatelliteView v = satelliteBanks[oldBank][i];
+            final int token = ++v.animToken;
             v.entering = false;
+            v.animate().setListener(null);
             v.animate().cancel();
-            float angle = (i < oldCount) ? oldAngles[i] : 0f;
-            float dx = -retractDist * (float) Math.cos(angle);
-            float dy = -retractDist * (float) Math.sin(angle);
+            if (!animated) {
+                v.setVisibility(INVISIBLE);
+                v.setAlpha(0f);
+                continue;
+            }
+            float angle = oldAngles[i];
+            float startTx = v.getTranslationX();
+            float startTy = v.getTranslationY();
+            float dx = startTx - retractDist * (float) Math.cos(angle);
+            float dy = startTy - retractDist * (float) Math.sin(angle);
             v.animate()
                     .translationX(dx)
                     .translationY(dy)
-                    .scaleX(0.72f)
-                    .scaleY(0.72f)
+                    .scaleX(0.68f)
+                    .scaleY(0.68f)
                     .alpha(0f)
-                    .setDuration(105L)
-                    .setInterpolator(SMOOTH_IN_INTERPOLATOR)
-                    .withLayer()
-                    .withEndAction(() -> outerArcHost.removeView(v))
+                    .setStartDelay(0L)
+                    .setDuration(120L)
+                    .setInterpolator(COLLAPSE_IN_INTERPOLATOR)
+                    .withEndAction(() -> {
+                        if (v.animToken == token) {
+                            v.setVisibility(INVISIBLE);
+                        }
+                    })
                     .start();
+        }
+    }
+
+    private void hideBankImmediately(int bank) {
+        for (int i = 0; i < POOL_BANK_SIZE; i++) {
+            OuterSatelliteView v = satelliteBanks[bank][i];
+            v.animToken++;
+            v.entering = false;
+            v.animate().setListener(null);
+            v.animate().cancel();
+            v.setVisibility(INVISIBLE);
+            v.setAlpha(0f);
         }
     }
 
@@ -710,8 +778,9 @@ public class StreamRadialMenuOverlay extends FrameLayout {
             collapseOuterArc(animated);
             return;
         }
-        if (expandedInnerSlot == slot && !outerSatelliteViews.isEmpty()) {
-            repositionExpandedOuterSatellites(animated);
+        // Keep the active bloom-in animation completely undisturbed on ACTION_UP of the same slot.
+        // Geometry changes call repositionExpandedOuterSatellites directly.
+        if (expandedInnerSlot == slot && outerCount > 0) {
             return;
         }
 
@@ -722,6 +791,9 @@ public class StreamRadialMenuOverlay extends FrameLayout {
             return;
         }
 
+        final int bank = activeBank;
+        hideBankImmediately(bank);
+
         expandedInnerSlot = slot;
         hoveredOuterIndex = -1;
         outerSpecs = specs;
@@ -729,71 +801,71 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         final int generation = outerGeneration;
 
         float parentAngle = RadialControlHubMath.innerSlotAngleRad(slot);
-        float spacingRad = outerSpacingRadForCount(specs.size());
+        int requestedCount = Math.min(specs.size(), POOL_BANK_SIZE);
+        float spacingRad = RadialControlHubMath.outerSpacingRadForCount(requestedCount);
         outerCount = RadialControlHubMath.outerSlotAngles(
                 parentAngle,
-                specs.size(),
+                requestedCount,
                 spacingRad,
                 new Point2F(resolvedCenterX, resolvedCenterY),
                 outerOrbitRadiusPx,
                 outerSatelliteHalfExtentPx,
                 safeBounds,
-                defaultMarginPx,
+                geometryMarginPx,
                 outerAngles);
 
         float mid = outerDiameterPx * 0.5f;
-        // Bloom subtly outward from just behind the wheel rim (20% radial travel) so satellites
-        // emerge crisply along the outer arc without visibly flying across the inner slot icons.
-        float bloomOffset = outerOrbitRadiusPx * 0.20f;
+        // Bloom outward from just behind the wheel disc rim (22% radial travel => ~112dp on 144dp
+        // orbit). Because outerArcHost sits behind wheelDiscView, satellites emerge cleanly out
+        // from beneath the dark-glass disc without ever flying across inner slots.
+        float bloomOffset = outerOrbitRadiusPx * 0.22f;
 
         for (int i = 0; i < outerCount; i++) {
             OuterSpec spec = specs.get(i);
-            final OuterSatelliteView sat = new OuterSatelliteView(getContext(), spec);
+            final OuterSatelliteView sat = satelliteBanks[bank][i];
+            sat.applyGeometryScale(ringScale);
+            sat.bindSpec(spec);
+
             float cosA = (float) Math.cos(outerAngles[i]);
             float sinA = (float) Math.sin(outerAngles[i]);
-            float targetCx = mid + outerOrbitRadiusPx * cosA;
-            float targetCy = mid + outerOrbitRadiusPx * sinA;
-            int targetLeft = Math.round(targetCx - sat.itemWidthPx * 0.5f);
-            int targetTop = Math.round(targetCy - sat.itemHeightPx * 0.5f);
+            float targetTx = mid + outerOrbitRadiusPx * cosA - sat.itemWidthPx * 0.5f;
+            float targetTy = mid + outerOrbitRadiusPx * sinA - sat.itemHeightPx * 0.5f;
+            sat.targetTranslationX = targetTx;
+            sat.targetTranslationY = targetTy;
 
-            FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(sat.itemWidthPx, sat.itemHeightPx);
-            lp.leftMargin = targetLeft;
-            lp.topMargin = targetTop;
-            outerArcHost.addView(sat, lp);
-            outerSatelliteViews.add(sat);
-
-            // Apply initial colors/borders BEFORE configuring entry alpha/scale so nothing clobbers the fade-in.
             applyOuterSatelliteStyle(sat, spec, false);
+            sat.setVisibility(VISIBLE);
+
+            final int token = ++sat.animToken;
+            sat.animate().setListener(null);
+            sat.animate().cancel();
 
             if (animated) {
                 sat.entering = true;
-                sat.setTranslationX(-bloomOffset * cosA);
-                sat.setTranslationY(-bloomOffset * sinA);
-                sat.setScaleX(0.70f);
-                sat.setScaleY(0.70f);
+                sat.setTranslationX(targetTx - bloomOffset * cosA);
+                sat.setTranslationY(targetTy - bloomOffset * sinA);
+                sat.setScaleX(0.68f);
+                sat.setScaleY(0.68f);
                 sat.setAlpha(0f);
                 sat.animate()
-                        .translationX(0f)
-                        .translationY(0f)
+                        .translationX(targetTx)
+                        .translationY(targetTy)
                         .scaleX(1f)
                         .scaleY(1f)
                         .alpha(1f)
-                        .setStartDelay(12L * i)
-                        .setDuration(190L)
-                        .setInterpolator(SMOOTH_OUT_INTERPOLATOR)
-                        .withLayer()
-                        .withStartAction(() -> {
-                            if (outerGeneration != generation) {
+                        .setStartDelay(15L * i)
+                        .setDuration(240L)
+                        .setInterpolator(EXPAND_SPRING_INTERPOLATOR)
+                        .withEndAction(() -> {
+                            if (sat.animToken == token && outerGeneration == generation) {
                                 sat.entering = false;
-                                sat.animate().cancel();
                             }
                         })
-                        .withEndAction(() -> sat.entering = false)
                         .start();
             } else {
                 sat.entering = false;
-                sat.setTranslationX(0f);
-                sat.setTranslationY(0f);
+                sat.setTranslationX(targetTx);
+                sat.setTranslationY(targetTy);
                 sat.setScaleX(1f);
                 sat.setScaleY(1f);
                 sat.setAlpha(1f);
@@ -802,59 +874,61 @@ public class StreamRadialMenuOverlay extends FrameLayout {
     }
 
     private void repositionExpandedOuterSatellites(boolean animated) {
-        if (expandedInnerSlot < 0 || outerSatelliteViews.isEmpty()) {
+        if (expandedInnerSlot < 0 || outerCount <= 0) {
             return;
         }
         float parentAngle = RadialControlHubMath.innerSlotAngleRad(expandedInnerSlot);
-        float spacingRad = outerSpacingRadForCount(outerSatelliteViews.size());
+        float spacingRad = RadialControlHubMath.outerSpacingRadForCount(outerCount);
         outerCount = RadialControlHubMath.outerSlotAngles(
                 parentAngle,
-                outerSatelliteViews.size(),
+                outerCount,
                 spacingRad,
                 new Point2F(resolvedCenterX, resolvedCenterY),
                 outerOrbitRadiusPx,
                 outerSatelliteHalfExtentPx,
                 safeBounds,
-                defaultMarginPx,
+                geometryMarginPx,
                 outerAngles);
         float mid = outerDiameterPx * 0.5f;
-        for (int i = 0; i < outerCount && i < outerSatelliteViews.size(); i++) {
-            OuterSatelliteView sat = outerSatelliteViews.get(i);
-            int targetLeft = Math.round(mid + outerOrbitRadiusPx * (float) Math.cos(outerAngles[i]) - sat.itemWidthPx * 0.5f);
-            int targetTop = Math.round(mid + outerOrbitRadiusPx * (float) Math.sin(outerAngles[i]) - sat.itemHeightPx * 0.5f);
-            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) sat.getLayoutParams();
-            if (lp != null) {
-                float deltaX = (lp.leftMargin + sat.getTranslationX()) - targetLeft;
-                float deltaY = (lp.topMargin + sat.getTranslationY()) - targetTop;
-                lp.leftMargin = targetLeft;
-                lp.topMargin = targetTop;
-                sat.setLayoutParams(lp);
-                if (animated && (Math.abs(deltaX) > 0.5f || Math.abs(deltaY) > 0.5f)) {
-                    sat.setTranslationX(deltaX);
-                    sat.setTranslationY(deltaY);
-                    sat.animate()
-                            .translationX(0f)
-                            .translationY(0f)
-                            .setDuration(150L)
-                            .setInterpolator(SMOOTH_OUT_INTERPOLATOR)
-                            .start();
-                } else if (!sat.entering) {
-                    sat.setTranslationX(0f);
-                    sat.setTranslationY(0f);
-                }
+        OuterSatelliteView[] bankViews = satelliteBanks[activeBank];
+        for (int i = 0; i < outerCount && i < POOL_BANK_SIZE; i++) {
+            OuterSatelliteView sat = bankViews[i];
+            sat.applyGeometryScale(ringScale);
+            float targetTx = mid + outerOrbitRadiusPx * (float) Math.cos(outerAngles[i]) - sat.itemWidthPx * 0.5f;
+            float targetTy = mid + outerOrbitRadiusPx * (float) Math.sin(outerAngles[i]) - sat.itemHeightPx * 0.5f;
+            sat.targetTranslationX = targetTx;
+            sat.targetTranslationY = targetTy;
+            if (animated) {
+                sat.animate().setListener(null);
+                sat.animate().cancel();
+                sat.animate()
+                        .translationX(targetTx)
+                        .translationY(targetTy)
+                        .setStartDelay(0L)
+                        .setDuration(160L)
+                        .setInterpolator(ARC_EASE_OUT_INTERPOLATOR)
+                        .start();
+            } else {
+                sat.entering = false;
+                sat.animate().setListener(null);
+                sat.animate().cancel();
+                sat.setTranslationX(targetTx);
+                sat.setTranslationY(targetTy);
             }
         }
     }
 
     private void refreshOuterSpecsIfExpanded() {
         if (expandedInnerSlot >= 0 && expandedInnerSlot < RadialControlHubMath.SLOT_COUNT
-                && !outerSatelliteViews.isEmpty()) {
+                && outerCount > 0) {
             outerSpecs = buildOuterSpecsForSlot(expandedInnerSlot);
-            for (int i = 0; i < outerSatelliteViews.size() && i < outerSpecs.size(); i++) {
-                OuterSatelliteView sat = outerSatelliteViews.get(i);
+            OuterSatelliteView[] bankViews = satelliteBanks[activeBank];
+            int limit = Math.min(outerCount, Math.min(outerSpecs.size(), POOL_BANK_SIZE));
+            for (int i = 0; i < limit; i++) {
+                OuterSatelliteView sat = bankViews[i];
                 OuterSpec spec = outerSpecs.get(i);
-                sat.titleLabel.setText(spec.title);
-                sat.iconView.setKind(spec.icon);
+                sat.bindSpec(spec);
+                applyOuterSatelliteStyle(sat, spec, hoveredOuterIndex == i);
             }
         }
     }
@@ -879,32 +953,27 @@ public class StreamRadialMenuOverlay extends FrameLayout {
 
     private void applyOuterSatelliteStyle(OuterSatelliteView sat, OuterSpec spec, boolean isHovered) {
         int accent = spec.accentColor;
-        sat.iconView.setKind(spec.icon);
         if (isHovered) {
-            sat.iconView.setTint(Color.WHITE);
-            sat.pillCircle.setBackground(makeCircleDrawable(
-                    SideLanternTheme.withAlpha(accent, 0x6B), accent, dpF(1.6f)));
-            sat.titleLabel.setTextColor(Color.WHITE);
+            sat.applyVisualStyle(spec.icon, Color.WHITE, SideLanternTheme.withAlpha(accent, 0x6B),
+                    accent, 1.6f, Color.WHITE);
         } else if (spec.active) {
-            sat.iconView.setTint(accent);
-            sat.pillCircle.setBackground(makeCircleDrawable(
-                    COLOR_SAT_ACTIVE_FILL, SideLanternTheme.withAlpha(accent, 0xB8), dpF(1.1f)));
-            sat.titleLabel.setTextColor(accent);
+            sat.applyVisualStyle(spec.icon, accent, COLOR_SAT_ACTIVE_FILL,
+                    SideLanternTheme.withAlpha(accent, 0xB8), 1.1f, accent);
         } else {
-            sat.iconView.setTint(0xEBFFFFFF);
-            sat.pillCircle.setBackground(makeCircleDrawable(
-                    COLOR_SAT_FILL, 0x3DFFFFFF, dpF(0.75f)));
-            sat.titleLabel.setTextColor(0xE6FFFFFF);
+            sat.applyVisualStyle(spec.icon, 0xEBFFFFFF, COLOR_SAT_FILL,
+                    0x3DFFFFFF, 0.75f, 0xE6FFFFFF);
         }
     }
 
     private void refreshOuterSatelliteAppearances(boolean animated) {
-        if (outerSatelliteViews.isEmpty()) {
+        if (outerCount <= 0) {
             return;
         }
-        boolean hasOuterHover = hoveredOuterIndex >= 0 && hoveredOuterIndex < outerSatelliteViews.size();
-        for (int i = 0; i < outerSatelliteViews.size() && i < outerSpecs.size(); i++) {
-            OuterSatelliteView sat = outerSatelliteViews.get(i);
+        OuterSatelliteView[] bankViews = satelliteBanks[activeBank];
+        int limit = Math.min(outerCount, Math.min(outerSpecs.size(), POOL_BANK_SIZE));
+        boolean hasOuterHover = hoveredOuterIndex >= 0 && hoveredOuterIndex < limit;
+        for (int i = 0; i < limit; i++) {
+            OuterSatelliteView sat = bankViews[i];
             OuterSpec spec = outerSpecs.get(i);
             boolean isHovered = (hoveredOuterIndex == i);
 
@@ -914,22 +983,32 @@ public class StreamRadialMenuOverlay extends FrameLayout {
             if (sat.entering && !hasOuterHover) {
                 continue;
             }
-            if (sat.entering && hasOuterHover) {
-                sat.entering = false;
-                sat.animate().cancel();
-                sat.setTranslationX(0f);
-                sat.setTranslationY(0f);
-            }
+            boolean wasEntering = sat.entering;
+            sat.entering = false;
 
             float targetScale = isHovered ? 1.15f : 1.0f;
             float targetAlpha = isHovered ? 1.0f : (spec.active ? (hasOuterHover ? 0.64f : 1.0f) : (hasOuterHover ? 0.60f : 1.0f));
 
             if (animated) {
-                sat.animate().scaleX(targetScale).scaleY(targetScale).alpha(targetAlpha)
-                        .setDuration(130L)
-                        .setInterpolator(SMOOTH_OUT_INTERPOLATOR)
+                sat.animToken++;
+                sat.animate().setListener(null);
+                sat.animate().cancel();
+                sat.animate()
+                        .translationX(sat.targetTranslationX)
+                        .translationY(sat.targetTranslationY)
+                        .scaleX(targetScale)
+                        .scaleY(targetScale)
+                        .alpha(targetAlpha)
+                        .setStartDelay(0L)
+                        .setDuration(wasEntering ? 180L : 160L)
+                        .setInterpolator(HOVER_SPRING_INTERPOLATOR)
                         .start();
             } else {
+                sat.animToken++;
+                sat.animate().setListener(null);
+                sat.animate().cancel();
+                sat.setTranslationX(sat.targetTranslationX);
+                sat.setTranslationY(sat.targetTranslationY);
                 sat.setScaleX(targetScale);
                 sat.setScaleY(targetScale);
                 sat.setAlpha(targetAlpha);
@@ -1019,40 +1098,41 @@ public class StreamRadialMenuOverlay extends FrameLayout {
                 }
             }
 
-            item.iconView.setKind(iconKind);
             int accent = accentColorForSlot(i);
             float targetScale;
             float targetAlpha;
 
             if (isHoveredInner) {
-                item.iconView.setTint(i == RadialControlHubMath.SLOT_DISCONNECT ? COLOR_CORAL : Color.WHITE);
-                item.iconCircle.setBackground(makeCircleDrawable(
-                        SideLanternTheme.withAlpha(accent, 0x57), accent, dpF(1.5f)));
-                item.titleLabel.setTextColor(Color.WHITE);
-                item.outerArcDot.setBackground(SideLanternTheme.roundedRect(accent, dpF(3f)));
+                item.applyVisualStyle(iconKind,
+                        i == RadialControlHubMath.SLOT_DISCONNECT ? COLOR_CORAL : Color.WHITE,
+                        SideLanternTheme.withAlpha(accent, 0x57), accent, 1.5f,
+                        Color.WHITE, accent);
                 targetScale = 1.15f;
                 targetAlpha = 1.0f;
             } else if (isExpandedParent) {
-                item.iconView.setTint(accent);
-                item.iconCircle.setBackground(makeCircleDrawable(
-                        SideLanternTheme.withAlpha(accent, 0x3D), accent, dpF(1.25f)));
-                item.titleLabel.setTextColor(accent);
-                item.outerArcDot.setBackground(SideLanternTheme.roundedRect(accent, dpF(3f)));
+                item.applyVisualStyle(iconKind, accent,
+                        SideLanternTheme.withAlpha(accent, 0x3D), accent, 1.25f,
+                        accent, accent);
                 targetScale = 1.06f;
                 targetAlpha = hoveringOuter ? 0.88f : 1.0f;
             } else {
-                item.iconView.setTint(baseTint);
-                item.iconCircle.setBackground(makeCircleDrawable(baseFill, baseBorder, dpF(0.75f)));
-                item.titleLabel.setTextColor(labelColor);
-                item.outerArcDot.setBackground(SideLanternTheme.roundedRect(0x80FFFFFF, dpF(3f)));
+                item.applyVisualStyle(iconKind, baseTint, baseFill, baseBorder, 0.75f,
+                        labelColor, 0x80FFFFFF);
                 targetScale = 1.0f;
-                targetAlpha = hasFocus ? 0.58f : 1.0f;
+                targetAlpha = hasFocus ? 0.52f : 1.0f;
             }
 
             if (animated) {
-                item.animate().scaleX(targetScale).scaleY(targetScale).alpha(targetAlpha)
-                        .setDuration(150L).start();
+                item.animate()
+                        .scaleX(targetScale)
+                        .scaleY(targetScale)
+                        .alpha(targetAlpha)
+                        .setStartDelay(0L)
+                        .setDuration(180L)
+                        .setInterpolator(HOVER_SPRING_INTERPOLATOR)
+                        .start();
             } else {
+                item.animate().cancel();
                 item.setScaleX(targetScale);
                 item.setScaleY(targetScale);
                 item.setAlpha(targetAlpha);
@@ -1061,14 +1141,25 @@ public class StreamRadialMenuOverlay extends FrameLayout {
 
         // Center hub highlight when hovering inside center cancel deadzone
         float centerScale = hoveringCenter ? 1.07f : 1.0f;
-        centerHub.setBackground(makeCircleDrawable(
-                hoveringCenter ? COLOR_CENTER_HOVER_FILL : COLOR_CENTER_FILL,
-                hoveringCenter ? 0x75FFFFFF : 0x33FFFFFF,
-                dpF(0.75f)));
-        centerCloseIcon.setTint(hoveringCenter ? Color.WHITE : 0xE0FFFFFF);
+        int hubState = hoveringCenter ? 1 : 0;
+        if (centerHubVisualState != hubState) {
+            centerHubVisualState = hubState;
+            centerHubBackground.setColor(hoveringCenter ? COLOR_CENTER_HOVER_FILL : COLOR_CENTER_FILL);
+            centerHubBackground.setStroke(
+                    Math.max(1, Math.round(dpF(0.75f) * ringScale)),
+                    hoveringCenter ? 0x75FFFFFF : 0x33FFFFFF);
+            centerCloseIcon.setTint(hoveringCenter ? Color.WHITE : 0xE0FFFFFF);
+        }
         if (animated) {
-            centerHub.animate().scaleX(centerScale).scaleY(centerScale).setDuration(140L).start();
+            centerHub.animate()
+                    .scaleX(centerScale)
+                    .scaleY(centerScale)
+                    .setStartDelay(0L)
+                    .setDuration(160L)
+                    .setInterpolator(HOVER_SPRING_INTERPOLATOR)
+                    .start();
         } else {
+            centerHub.animate().cancel();
             centerHub.setScaleX(centerScale);
             centerHub.setScaleY(centerScale);
         }
@@ -1077,13 +1168,42 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         updateActiveArcForSlot(activeArcSlot, animated);
     }
 
-    private void updateActiveArcForSlot(int slot, boolean animated) {
+    private void cancelArcAnimators() {
         if (arcAnimator != null) {
             arcAnimator.cancel();
             arcAnimator = null;
         }
+        if (arcAlphaAnimator != null) {
+            arcAlphaAnimator.cancel();
+            arcAlphaAnimator = null;
+        }
+    }
+
+    private void animateArcAlpha(float targetAlpha, long durationMs) {
+        if (arcAlphaAnimator != null) {
+            arcAlphaAnimator.cancel();
+            arcAlphaAnimator = null;
+        }
+        float fromAlpha = wheelDiscView.getArcAlpha();
+        if (durationMs <= 0L || Math.abs(targetAlpha - fromAlpha) < 0.01f) {
+            wheelDiscView.setArcAlpha(targetAlpha);
+            return;
+        }
+        arcAlphaAnimator = ValueAnimator.ofFloat(fromAlpha, targetAlpha);
+        arcAlphaAnimator.setDuration(durationMs);
+        arcAlphaAnimator.setInterpolator(ARC_EASE_OUT_INTERPOLATOR);
+        arcAlphaAnimator.addUpdateListener(a -> wheelDiscView.setArcAlpha((float) a.getAnimatedValue()));
+        arcAlphaAnimator.start();
+    }
+
+    private void updateActiveArcForSlot(int slot, boolean animated) {
         if (slot < 0 || slot >= RadialControlHubMath.SLOT_COUNT) {
-            wheelDiscView.setArcVisible(false);
+            if (arcAnimator != null) {
+                arcAnimator.cancel();
+                arcAnimator = null;
+            }
+            arcTargetVisible = false;
+            animateArcAlpha(0f, animated ? 140L : 0L);
             return;
         }
 
@@ -1096,26 +1216,29 @@ public class StreamRadialMenuOverlay extends FrameLayout {
             double diffRad = RadialControlHubMath.wrapAngleToPi(Math.toRadians(targetAngleDeg - currentArcAngleDeg));
             resolvedAngleDeg = currentArcAngleDeg + (float) Math.toDegrees(diffRad);
         }
+        boolean wasHidden = !arcTargetVisible;
+        arcTargetVisible = true;
         hasArcAngle = true;
         wheelDiscView.setArcColor(arcColor);
-        wheelDiscView.setArcVisible(true);
 
-        if (!animated || Math.abs(resolvedAngleDeg - startAngleDeg) < 0.5f) {
+        if (arcAnimator != null) {
+            arcAnimator.cancel();
+            arcAnimator = null;
+        }
+        if (!animated || wasHidden || Math.abs(resolvedAngleDeg - startAngleDeg) < 0.5f) {
             currentArcAngleDeg = resolvedAngleDeg;
             wheelDiscView.setArcRotationDeg(resolvedAngleDeg);
-            return;
+        } else {
+            arcAnimator = ValueAnimator.ofFloat(startAngleDeg, resolvedAngleDeg);
+            arcAnimator.setDuration(160L);
+            arcAnimator.setInterpolator(ARC_EASE_OUT_INTERPOLATOR);
+            arcAnimator.addUpdateListener(animation -> {
+                currentArcAngleDeg = (float) animation.getAnimatedValue();
+                wheelDiscView.setArcRotationDeg(currentArcAngleDeg);
+            });
+            arcAnimator.start();
         }
-
-        final float fromDeg = startAngleDeg;
-        final float toDeg = resolvedAngleDeg;
-        arcAnimator = ValueAnimator.ofFloat(fromDeg, toDeg);
-        arcAnimator.setDuration(150L);
-        arcAnimator.setInterpolator(new DecelerateInterpolator());
-        arcAnimator.addUpdateListener(animation -> {
-            currentArcAngleDeg = (float) animation.getAnimatedValue();
-            wheelDiscView.setArcRotationDeg(currentArcAngleDeg);
-        });
-        arcAnimator.start();
+        animateArcAlpha(1f, animated ? 160L : 0L);
     }
 
     private void triggerActionAndDismiss(Action action) {
@@ -1174,7 +1297,7 @@ public class StreamRadialMenuOverlay extends FrameLayout {
                         outerOrbitRadiusPx,
                         innerOuterBoundaryRadiusPx,
                         outerMaxReachRadiusPx,
-                        (float) Math.toRadians(26.0));
+                        outerHitMaxAngularRad);
             }
             if (outerHit >= 0) {
                 hoveredInnerSlot = expandedInnerSlot;
@@ -1194,7 +1317,7 @@ public class StreamRadialMenuOverlay extends FrameLayout {
                                 outerOrbitRadiusPx,
                                 innerOuterBoundaryRadiusPx,
                                 outerMaxReachRadiusPx,
-                                (float) Math.toRadians(26.0));
+                                outerHitMaxAngularRad);
                         hoveredInnerSlot = sectorSlot;
                         hoveredOuterIndex = outerHit;
                     } else {
@@ -1272,33 +1395,22 @@ public class StreamRadialMenuOverlay extends FrameLayout {
     // ---- Persistent Tap / Drag Mode Touch Handling ----
 
     private int directOuterSatelliteHitAt(float px, float py) {
-        if (expandedInnerSlot < 0 || outerCount <= 0 || outerSatelliteViews.isEmpty()) {
+        if (expandedInnerSlot < 0 || outerCount <= 0) {
             return -1;
         }
-        int activeCount = Math.min(outerCount, outerSatelliteViews.size());
-        Point2F point = new Point2F(px, py);
-        Point2F center = new Point2F(resolvedCenterX, resolvedCenterY);
-        // Hit-test the static mathematical target positions on the outer orbit, never animated
-        // sat.getX()/getY() which sweep through the inner wheel during the spring-out animation.
-        int closest = RadialControlHubMath.directOuterSatelliteIndexForPoint(
-                point,
-                center,
+        int activeCount = Math.min(outerCount, POOL_BANK_SIZE);
+        // Unified tap + slide hit-test: always rejects points inside innerOuterBoundaryRadiusPx
+        // and evaluates static orbit centers so mid-animation satellites never steal inner taps.
+        return RadialControlHubMath.resolveOuterSatelliteHit(
+                new Point2F(px, py),
+                new Point2F(resolvedCenterX, resolvedCenterY),
                 outerAngles,
                 activeCount,
                 outerOrbitRadiusPx,
-                dpF(30f));
-        if (closest >= 0) {
-            return closest;
-        }
-        return RadialControlHubMath.outerSlotIndexForPoint(
-                point,
-                center,
-                outerAngles,
-                activeCount,
-                outerOrbitRadiusPx,
+                outerDirectHitRadiusPx,
                 innerOuterBoundaryRadiusPx,
                 outerMaxReachRadiusPx,
-                (float) Math.toRadians(24.0));
+                outerHitMaxAngularRad);
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -1516,9 +1628,43 @@ public class StreamRadialMenuOverlay extends FrameLayout {
     @Override
     protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
-        if (arcAnimator != null) {
-            arcAnimator.cancel();
-            arcAnimator = null;
+        cancelArcAnimators();
+        wheelContainer.animate().setListener(null);
+        wheelContainer.animate().cancel();
+        scrimView.animate().cancel();
+        for (int bank = 0; bank < POOL_BANK_COUNT; bank++) {
+            hideBankImmediately(bank);
+        }
+    }
+
+    /**
+     * Analytic damped harmonic oscillator interpolator matching UIKit's
+     * {@code animateWithDuration:delay:usingSpringWithDamping:initialSpringVelocity:}.
+     */
+    private static final class SpringInterpolator implements Interpolator {
+        private final float dampingRatio;
+        private final float omega0;
+        private final float omegaD;
+        private final float initialVelocity;
+
+        SpringInterpolator(float dampingRatio, float omega0, float initialVelocity) {
+            this.dampingRatio = dampingRatio;
+            this.omega0 = omega0;
+            this.omegaD = (float) (omega0 * Math.sqrt(Math.max(1e-4, 1.0 - dampingRatio * dampingRatio)));
+            this.initialVelocity = initialVelocity;
+        }
+
+        @Override
+        public float getInterpolation(float t) {
+            if (t <= 0f) {
+                return 0f;
+            }
+            if (t >= 1f) {
+                return 1f;
+            }
+            double decay = Math.exp(-dampingRatio * omega0 * t);
+            double b = (dampingRatio * omega0 - initialVelocity) / omegaD;
+            return (float) (1.0 - decay * (Math.cos(omegaD * t) + b * Math.sin(omegaD * t)));
         }
     }
 
@@ -1552,8 +1698,10 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         private final Paint activeArcPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
         private final RectF arcRect = new RectF();
 
-        private boolean arcVisible = false;
+        private float arcAlpha = 0f;
         private float arcRotationDeg = 0f;
+        private int arcBaseColor = COLOR_EMERALD;
+        private float visualScale = 1f;
 
         WheelDiscView(Context context) {
             super(context);
@@ -1579,21 +1727,36 @@ public class StreamRadialMenuOverlay extends FrameLayout {
             activeArcPaint.setColor(COLOR_EMERALD);
 
             // Keep Z-elevation at 0 so WheelDiscView stays strictly behind sibling inner slots
-            // and the center '×' hub in wheelContainer's draw order.
+            // and the center '×' hub, and cleanly in front of outerArcHost in draw order.
             setElevation(0f);
         }
 
-        void setArcVisible(boolean visible) {
-            if (this.arcVisible != visible) {
-                this.arcVisible = visible;
+        void setVisualScale(float scale) {
+            this.visualScale = scale;
+            discBorderPaint.setStrokeWidth(Math.max(1f, dpF(0.85f) * scale));
+            innerRingPaint.setStrokeWidth(Math.max(1f, dpF(0.75f) * scale));
+            activeArcGlowPaint.setStrokeWidth(Math.max(2f, dpF(7f) * scale));
+            activeArcPaint.setStrokeWidth(Math.max(1.5f, dpF(3f) * scale));
+            invalidate();
+        }
+
+        float getArcAlpha() {
+            return arcAlpha;
+        }
+
+        void setArcAlpha(float alpha) {
+            float clamped = Math.max(0f, Math.min(1f, alpha));
+            if (Math.abs(this.arcAlpha - clamped) > 0.004f) {
+                this.arcAlpha = clamped;
                 invalidate();
             }
         }
 
         void setArcColor(int color) {
-            activeArcPaint.setColor(color);
-            activeArcGlowPaint.setColor(SideLanternTheme.withAlpha(color, 0x48));
-            invalidate();
+            if (this.arcBaseColor != color) {
+                this.arcBaseColor = color;
+                invalidate();
+            }
         }
 
         void setArcRotationDeg(float deg) {
@@ -1610,15 +1773,19 @@ public class StreamRadialMenuOverlay extends FrameLayout {
             float cy = h * 0.5f;
             float radius = Math.min(w, h) * 0.5f;
 
-            canvas.drawCircle(cx, cy, radius - dpF(0.5f), discFillPaint);
-            canvas.drawCircle(cx, cy, radius - dpF(0.75f), discBorderPaint);
+            canvas.drawCircle(cx, cy, radius - dpF(0.5f) * visualScale, discFillPaint);
+            canvas.drawCircle(cx, cy, radius - dpF(0.75f) * visualScale, discBorderPaint);
             canvas.drawCircle(cx, cy, radius * 0.34f, innerRingPaint);
 
-            if (arcVisible) {
-                float arcR = radius - dpF(2.2f);
+            if (arcAlpha > 0.005f) {
+                float arcR = radius - dpF(2.2f) * visualScale;
                 arcRect.set(cx - arcR, cy - arcR, cx + arcR, cy + arcR);
                 float startDeg = -90f + arcRotationDeg - 27f;
                 float sweepDeg = 54f;
+                int glowAlpha = Math.round(0x48 * arcAlpha);
+                int strokeAlpha = Math.round(0xFF * arcAlpha);
+                activeArcGlowPaint.setColor(SideLanternTheme.withAlpha(arcBaseColor, glowAlpha));
+                activeArcPaint.setColor(SideLanternTheme.withAlpha(arcBaseColor, strokeAlpha));
                 canvas.drawArc(arcRect, startDeg, sweepDeg, false, activeArcGlowPaint);
                 canvas.drawArc(arcRect, startDeg, sweepDeg, false, activeArcPaint);
             }
@@ -1626,24 +1793,37 @@ public class StreamRadialMenuOverlay extends FrameLayout {
     }
 
     private final class SlotItemView extends FrameLayout {
-        final int itemWidthPx;
-        final int itemHeightPx;
+        private final int slot;
+        int itemWidthPx;
+        int itemHeightPx;
+        private float currentScale = 1f;
         final FrameLayout iconCircle;
+        private final GradientDrawable iconCircleBg;
         final RadialIconView iconView;
         final TextView titleLabel;
         final View outerArcDot;
+        private final GradientDrawable outerArcDotBg;
+
+        private int lastFillColor;
+        private int lastBorderColor;
+        private float lastStrokeDp = 0.75f;
+        private int lastTintColor;
+        private int lastLabelColor;
+        private int lastDotColor;
 
         SlotItemView(Context context, int slot, String title) {
             super(context);
-            this.itemWidthPx = dp(62);
-            this.itemHeightPx = dp(58);
+            this.slot = slot;
+            this.itemWidthPx = dp(RadialControlHubMath.INNER_SLOT_WIDTH_DP);
+            this.itemHeightPx = dp(RadialControlHubMath.INNER_SLOT_HEIGHT_DP);
             setClipChildren(false);
             setClipToPadding(false);
             setLayoutParams(new FrameLayout.LayoutParams(itemWidthPx, itemHeightPx));
 
             int circleSize = dp(42);
             iconCircle = new FrameLayout(context);
-            iconCircle.setBackground(makeCircleDrawable(0x14FFFFFF, 0x29FFFFFF, dpF(0.75f)));
+            iconCircleBg = makeCircleDrawable(0x14FFFFFF, 0x29FFFFFF, dpF(0.75f));
+            iconCircle.setBackground(iconCircleBg);
             FrameLayout.LayoutParams circleLp = new FrameLayout.LayoutParams(circleSize, circleSize);
             circleLp.leftMargin = (itemWidthPx - circleSize) / 2;
             circleLp.topMargin = 0;
@@ -1655,7 +1835,7 @@ public class StreamRadialMenuOverlay extends FrameLayout {
 
             titleLabel = new TextView(context);
             titleLabel.setText(title);
-            titleLabel.setTextSize(10.5f);
+            titleLabel.setTextSize(TypedValue.COMPLEX_UNIT_PX, dpF(10.5f) * fontScaleCap);
             titleLabel.setTypeface(null, Typeface.BOLD);
             titleLabel.setTextColor(0xE0FFFFFF);
             titleLabel.setGravity(Gravity.CENTER);
@@ -1669,61 +1849,219 @@ public class StreamRadialMenuOverlay extends FrameLayout {
             // Subtle 4.5dp rim dot signaling expandable outer satellite arc
             int dotSize = Math.max(4, Math.round(dpF(4.5f)));
             outerArcDot = new View(context);
-            outerArcDot.setBackground(SideLanternTheme.roundedRect(0x8CFFFFFF, dotSize * 0.5f));
+            outerArcDotBg = SideLanternTheme.roundedRect(0x8CFFFFFF, dotSize * 0.5f);
+            outerArcDot.setBackground(outerArcDotBg);
             outerArcDot.setVisibility(RadialControlHubMath.innerSlotHasOuterArc(slot) ? VISIBLE : GONE);
+            addView(outerArcDot, new FrameLayout.LayoutParams(dotSize, dotSize));
+            updateDotPosition(1f, circleSize, dotSize);
+        }
+
+        private void updateDotPosition(float scale, int circleSize, int dotSize) {
             float angle = RadialControlHubMath.innerSlotAngleRad(slot);
             float circleCx = itemWidthPx * 0.5f;
             float circleCy = circleSize * 0.5f;
-            float dotCx = circleCx + dpF(25f) * (float) Math.cos(angle);
-            float dotCy = circleCy + dpF(25f) * (float) Math.sin(angle);
-            outerArcDot.setX(dotCx - dotSize * 0.5f);
-            outerArcDot.setY(dotCy - dotSize * 0.5f);
-            addView(outerArcDot, new FrameLayout.LayoutParams(dotSize, dotSize));
+            float dotOrbit = dpF(25f) * scale;
+            outerArcDot.setTranslationX(circleCx + dotOrbit * (float) Math.cos(angle) - dotSize * 0.5f);
+            outerArcDot.setTranslationY(circleCy + dotOrbit * (float) Math.sin(angle) - dotSize * 0.5f);
+        }
+
+        void applyGeometryScale(float scale) {
+            if (Math.abs(this.currentScale - scale) < 0.002f) {
+                return;
+            }
+            this.currentScale = scale;
+            this.itemWidthPx = Math.max(1, Math.round(dpF(RadialControlHubMath.INNER_SLOT_WIDTH_DP) * scale));
+            this.itemHeightPx = Math.max(1, Math.round(dpF(RadialControlHubMath.INNER_SLOT_HEIGHT_DP) * scale));
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) getLayoutParams();
+            lp.width = itemWidthPx;
+            lp.height = itemHeightPx;
+            setLayoutParams(lp);
+
+            int circleSize = Math.max(1, Math.round(dpF(42f) * scale));
+            FrameLayout.LayoutParams circleLp = (FrameLayout.LayoutParams) iconCircle.getLayoutParams();
+            circleLp.width = circleSize;
+            circleLp.height = circleSize;
+            circleLp.leftMargin = (itemWidthPx - circleSize) / 2;
+            iconCircle.setLayoutParams(circleLp);
+            iconCircleBg.setStroke(Math.max(1, Math.round(dpF(lastStrokeDp) * scale)), lastBorderColor);
+
+            int iconSize = Math.max(1, Math.round(dpF(22f) * scale));
+            FrameLayout.LayoutParams iconLp = (FrameLayout.LayoutParams) iconView.getLayoutParams();
+            iconLp.width = iconSize;
+            iconLp.height = iconSize;
+            iconView.setLayoutParams(iconLp);
+
+            titleLabel.setTextSize(TypedValue.COMPLEX_UNIT_PX, dpF(10.5f) * fontScaleCap * scale);
+            FrameLayout.LayoutParams titleLp = (FrameLayout.LayoutParams) titleLabel.getLayoutParams();
+            titleLp.width = itemWidthPx;
+            titleLp.height = Math.max(1, Math.round(dpF(14f) * scale));
+            titleLp.topMargin = Math.round(dpF(44f) * scale);
+            titleLabel.setLayoutParams(titleLp);
+
+            int dotSize = Math.max(3, Math.round(dpF(4.5f) * scale));
+            FrameLayout.LayoutParams dotLp = (FrameLayout.LayoutParams) outerArcDot.getLayoutParams();
+            dotLp.width = dotSize;
+            dotLp.height = dotSize;
+            outerArcDot.setLayoutParams(dotLp);
+            outerArcDotBg.setCornerRadius(dotSize * 0.5f);
+            updateDotPosition(scale, circleSize, dotSize);
+        }
+
+        void applyVisualStyle(IconKind kind,
+                              int tintColor,
+                              int fillColor,
+                              int borderColor,
+                              float strokeDp,
+                              int labelColor,
+                              int dotColor) {
+            iconView.setKind(kind);
+            if (lastTintColor != tintColor) {
+                lastTintColor = tintColor;
+                iconView.setTint(tintColor);
+            }
+            if (lastFillColor != fillColor) {
+                lastFillColor = fillColor;
+                iconCircleBg.setColor(fillColor);
+            }
+            if (lastBorderColor != borderColor || Math.abs(lastStrokeDp - strokeDp) > 0.01f) {
+                lastBorderColor = borderColor;
+                lastStrokeDp = strokeDp;
+                iconCircleBg.setStroke(Math.max(1, Math.round(dpF(strokeDp) * currentScale)), borderColor);
+            }
+            if (lastLabelColor != labelColor) {
+                lastLabelColor = labelColor;
+                titleLabel.setTextColor(labelColor);
+            }
+            if (lastDotColor != dotColor) {
+                lastDotColor = dotColor;
+                outerArcDotBg.setColor(dotColor);
+            }
         }
     }
 
     private final class OuterSatelliteView extends FrameLayout {
-        final int itemWidthPx;
-        final int itemHeightPx;
+        int itemWidthPx;
+        int itemHeightPx;
+        private float currentScale = 1f;
         final FrameLayout pillCircle;
+        private final GradientDrawable pillCircleBg;
         final RadialIconView iconView;
-        boolean entering = false;
         final TextView titleLabel;
+        boolean entering = false;
+        int animToken = 0;
+        float targetTranslationX = 0f;
+        float targetTranslationY = 0f;
 
-        OuterSatelliteView(Context context, OuterSpec spec) {
+        private int lastFillColor;
+        private int lastBorderColor;
+        private float lastStrokeDp = 0.75f;
+        private int lastTintColor;
+        private int lastLabelColor;
+        private String lastTitle;
+
+        OuterSatelliteView(Context context) {
             super(context);
-            this.itemWidthPx = dp(60);
-            this.itemHeightPx = dp(55);
+            this.itemWidthPx = dp(RadialControlHubMath.OUTER_SATELLITE_WIDTH_DP);
+            this.itemHeightPx = dp(RadialControlHubMath.OUTER_SATELLITE_HEIGHT_DP);
             setClipChildren(false);
             setClipToPadding(false);
             setLayoutParams(new FrameLayout.LayoutParams(itemWidthPx, itemHeightPx));
 
             int pillSize = dp(40);
             pillCircle = new FrameLayout(context);
-            pillCircle.setBackground(makeCircleDrawable(COLOR_SAT_FILL, 0x3DFFFFFF, dpF(0.75f)));
-            pillCircle.setElevation(dpF(10f));
+            pillCircleBg = makeCircleDrawable(COLOR_SAT_FILL, 0x3DFFFFFF, dpF(0.75f));
+            pillCircle.setBackground(pillCircleBg);
+            pillCircle.setElevation(dpF(6f));
             FrameLayout.LayoutParams pillLp = new FrameLayout.LayoutParams(pillSize, pillSize);
             pillLp.leftMargin = (itemWidthPx - pillSize) / 2;
             pillLp.topMargin = 0;
             addView(pillCircle, pillLp);
 
-            iconView = new RadialIconView(context, spec.icon);
+            iconView = new RadialIconView(context, IconKind.COMMAND);
             int iconSize = dp(20);
             pillCircle.addView(iconView, new FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER));
 
             titleLabel = new TextView(context);
-            titleLabel.setText(spec.title);
-            titleLabel.setTextSize(10f);
+            titleLabel.setTextSize(TypedValue.COMPLEX_UNIT_PX, dpF(10f) * fontScaleCap);
             titleLabel.setTypeface(null, Typeface.BOLD);
             titleLabel.setTextColor(0xF0FFFFFF);
             titleLabel.setGravity(Gravity.CENTER);
             titleLabel.setMaxLines(1);
             titleLabel.setEllipsize(TextUtils.TruncateAt.END);
             titleLabel.setIncludeFontPadding(false);
-            titleLabel.setShadowLayer(dpF(3f), 0f, dpF(1f), 0xD9000000);
+            titleLabel.setShadowLayer(dpF(2.5f), 0f, dpF(1f), 0xD9000000);
             FrameLayout.LayoutParams titleLp = new FrameLayout.LayoutParams(itemWidthPx, dp(14));
             titleLp.topMargin = dp(41);
             addView(titleLabel, titleLp);
+        }
+
+        void bindSpec(OuterSpec spec) {
+            if (!TextUtils.equals(lastTitle, spec.title)) {
+                lastTitle = spec.title;
+                titleLabel.setText(spec.title);
+            }
+            iconView.setKind(spec.icon);
+        }
+
+        void applyGeometryScale(float scale) {
+            if (Math.abs(this.currentScale - scale) < 0.002f) {
+                return;
+            }
+            this.currentScale = scale;
+            this.itemWidthPx = Math.max(1, Math.round(dpF(RadialControlHubMath.OUTER_SATELLITE_WIDTH_DP) * scale));
+            this.itemHeightPx = Math.max(1, Math.round(dpF(RadialControlHubMath.OUTER_SATELLITE_HEIGHT_DP) * scale));
+            FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) getLayoutParams();
+            lp.width = itemWidthPx;
+            lp.height = itemHeightPx;
+            setLayoutParams(lp);
+
+            int pillSize = Math.max(1, Math.round(dpF(40f) * scale));
+            FrameLayout.LayoutParams pillLp = (FrameLayout.LayoutParams) pillCircle.getLayoutParams();
+            pillLp.width = pillSize;
+            pillLp.height = pillSize;
+            pillLp.leftMargin = (itemWidthPx - pillSize) / 2;
+            pillCircle.setLayoutParams(pillLp);
+            pillCircle.setElevation(dpF(6f) * scale);
+            pillCircleBg.setStroke(Math.max(1, Math.round(dpF(lastStrokeDp) * scale)), lastBorderColor);
+
+            int iconSize = Math.max(1, Math.round(dpF(20f) * scale));
+            FrameLayout.LayoutParams iconLp = (FrameLayout.LayoutParams) iconView.getLayoutParams();
+            iconLp.width = iconSize;
+            iconLp.height = iconSize;
+            iconView.setLayoutParams(iconLp);
+
+            titleLabel.setTextSize(TypedValue.COMPLEX_UNIT_PX, dpF(10f) * fontScaleCap * scale);
+            FrameLayout.LayoutParams titleLp = (FrameLayout.LayoutParams) titleLabel.getLayoutParams();
+            titleLp.width = itemWidthPx;
+            titleLp.height = Math.max(1, Math.round(dpF(14f) * scale));
+            titleLp.topMargin = Math.round(dpF(41f) * scale);
+            titleLabel.setLayoutParams(titleLp);
+        }
+
+        void applyVisualStyle(IconKind kind,
+                              int tintColor,
+                              int fillColor,
+                              int borderColor,
+                              float strokeDp,
+                              int labelColor) {
+            iconView.setKind(kind);
+            if (lastTintColor != tintColor) {
+                lastTintColor = tintColor;
+                iconView.setTint(tintColor);
+            }
+            if (lastFillColor != fillColor) {
+                lastFillColor = fillColor;
+                pillCircleBg.setColor(fillColor);
+            }
+            if (lastBorderColor != borderColor || Math.abs(lastStrokeDp - strokeDp) > 0.01f) {
+                lastBorderColor = borderColor;
+                lastStrokeDp = strokeDp;
+                pillCircleBg.setStroke(Math.max(1, Math.round(dpF(strokeDp) * currentScale)), borderColor);
+            }
+            if (lastLabelColor != labelColor) {
+                lastLabelColor = labelColor;
+                titleLabel.setTextColor(labelColor);
+            }
         }
     }
 
