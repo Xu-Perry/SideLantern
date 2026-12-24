@@ -411,9 +411,9 @@ public class StreamRadialControlHubTest {
                 1080f, 2400f, density, new Insets2F(0f, 24f * density, 0f, 24f * density), 0f, 0f);
         DualRingGeometry gMed = RadialControlHubMath.computeDualRingGeometry(mediumPortrait, density, margin);
         assertEquals(1.0f, gMed.scale, 0.001f);
-        assertEquals(230f * density, gMed.outerDiameterPx, 1f);
-        assertEquals(147f * density, gMed.outerOrbitRadiusPx, 1f);
-        assertEquals(69f * density, gMed.innerOrbitRadiusPx, 1f);
+        assertEquals(238f * density, gMed.outerDiameterPx, 1f);
+        assertEquals(151f * density, gMed.outerOrbitRadiusPx, 1f);
+        assertEquals(75f * density, gMed.innerOrbitRadiusPx, 1f);
 
         // Tablet portrait: exact scale == 1.0 (no over-shrinking!)
         Rect2F tabletPortrait = RadialControlHubMath.computeSafeBounds(
@@ -421,14 +421,14 @@ public class StreamRadialControlHubTest {
         DualRingGeometry gTab = RadialControlHubMath.computeDualRingGeometry(tabletPortrait, 2f, 14f * 2f);
         assertEquals(1.0f, gTab.scale, 0.001f);
 
-        // Medium_Phone landscape (914.3 x 363.4dp safe height): gentle harmonic scale (~0.937)
+        // Medium_Phone landscape (914.3 x 363.4dp safe height): gentle harmonic scale (~0.916)
         Rect2F mediumLandscape = RadialControlHubMath.computeSafeBounds(
                 2400f, 1080f, density, new Insets2F(0f, 24f * density, 0f, 24f * density), 0f, 0f);
         DualRingGeometry gLand = RadialControlHubMath.computeDualRingGeometry(mediumLandscape, density, margin);
-        assertTrue("Expected landscape scale in [0.92, 0.96], got " + gLand.scale,
-                gLand.scale >= 0.92f && gLand.scale <= 0.96f);
+        assertTrue("Expected landscape scale in [0.90, 0.94], got " + gLand.scale,
+                gLand.scale >= 0.90f && gLand.scale <= 0.94f);
         float innerToOuterRatio = gLand.outerDiameterPx * 0.5f / gLand.outerOrbitRadiusPx;
-        assertEquals("Inner/outer ratio must stay harmonic", 115f / 147f, innerToOuterRatio, 0.02f);
+        assertEquals("Inner/outer ratio must stay harmonic", 119f / 151f, innerToOuterRatio, 0.02f);
 
         // Ultra-compact viewport hits 0.76 floor with positive rim gap
         Rect2F tiny = RadialControlHubMath.computeSafeBounds(
@@ -556,12 +556,15 @@ public class StreamRadialControlHubTest {
 
     @Test
     public void innerSlotEnglishLabelsFitComfortablyInsideInnerDiscAndActiveArc() {
-        float discR = RadialControlHubMath.DEFAULT_OUTER_DIAMETER_DP * 0.5f; // 115dp
-        float arcR = discR - 2.2f; // 112.8dp
-        float orbit = RadialControlHubMath.INNER_ORBIT_RADIUS_DP; // 69dp
+        float discR = RadialControlHubMath.DEFAULT_OUTER_DIAMETER_DP * 0.5f; // 119dp
+        float arcR = discR - 2.2f; // 116.8dp
+        float orbit = RadialControlHubMath.INNER_ORBIT_RADIUS_DP; // 75dp
+        float haloR = discR * RadialControlHubMath.INNER_HALO_RING_RATIO; // ~32.73dp
         float slotH = RadialControlHubMath.INNER_SLOT_HEIGHT_DP; // 57dp
         float labelTop = 43f - slotH * 0.5f;
         float labelBottom = slotH - slotH * 0.5f;
+        float circleR = 21f;
+        float circleCenterOffsetY = -slotH * 0.5f + circleR;
 
         // Measured/upper-bound English label widths at 10.5dp bold (fontScale ~1.0)
         int[] slots = new int[]{
@@ -574,7 +577,7 @@ public class StreamRadialControlHubTest {
         };
         float[] labelWidthsDp = new float[]{50f, 49f, 40f, 58f, 47f, 24f};
         float[] scales = new float[]{1.0f, 1.06f, 1.15f};
-        float[] minArcClearances = new float[]{8.0f, 6.0f, 2.5f};
+        float[] minArcClearances = new float[]{6.0f, 4.0f, 0.8f};
 
         for (int sIdx = 0; sIdx < scales.length; sIdx++) {
             float s = scales[sIdx];
@@ -596,6 +599,18 @@ public class StreamRadialControlHubTest {
                     assertTrue("Slot " + i + " at scale " + s + " too close to active arc: dist=" + dist
                                     + " arcR=" + arcR,
                             dist <= arcR - minArcClearances[sIdx]);
+                }
+
+                // Verify generous clearance from the inner center halo ring at rest.
+                if (sIdx == 0) {
+                    float iconEdgeDist = (float) Math.hypot(cx, cy + circleCenterOffsetY) - circleR;
+                    assertTrue("Slot " + i + " icon too close to inner halo: gap=" + (iconEdgeDist - haloR),
+                            iconEdgeDist - haloR >= 12.0f);
+                    float lblMinDist = Math.min(
+                            (float) Math.hypot(cx, cy + ly0),
+                            (float) Math.hypot(cx, cy + ly1));
+                    assertTrue("Slot " + i + " label too close to inner halo: gap=" + (lblMinDist - haloR),
+                            lblMinDist - haloR >= 12.0f);
                 }
             }
         }

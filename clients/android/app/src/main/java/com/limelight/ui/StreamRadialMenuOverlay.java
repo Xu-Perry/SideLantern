@@ -1818,7 +1818,7 @@ public class StreamRadialMenuOverlay extends FrameLayout {
 
             canvas.drawCircle(cx, cy, radius - dpF(0.5f) * visualScale, discFillPaint);
             canvas.drawCircle(cx, cy, radius - dpF(0.75f) * visualScale, discBorderPaint);
-            canvas.drawCircle(cx, cy, radius * 0.31f, innerRingPaint);
+            canvas.drawCircle(cx, cy, radius * RadialControlHubMath.INNER_HALO_RING_RATIO, innerRingPaint);
 
             if (arcAlpha > 0.005f) {
                 float arcR = radius - dpF(2.2f) * visualScale;
