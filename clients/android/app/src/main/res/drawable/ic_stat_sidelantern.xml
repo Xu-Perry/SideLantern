@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <!-- Top cap -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M9.5,3.5 L14.5,3.5 L14.5,6.5 L9.5,6.5 Z" />
+    <!-- Lantern body frame (non-evenOdd for API 21+ compatibility) -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M6.5,6.5 L17.5,6.5 L17.5,8.5 L6.5,8.5 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M6.5,8.5 L9,8.5 L9,15.5 L6.5,15.5 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M15,8.5 L17.5,8.5 L17.5,15.5 L15,15.5 Z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M6.5,15.5 L17.5,15.5 L17.5,17.5 L6.5,17.5 Z" />
+    <!-- Bottom base -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M5.5,18.5 L18.5,18.5 L18.5,21 L5.5,21 Z" />
+</vector>

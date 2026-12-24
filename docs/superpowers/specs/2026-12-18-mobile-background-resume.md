@@ -102,12 +102,13 @@ ANY ──(user explicit Exit)──► EXITING
   - `AndroidAudioRenderer.java`: add `pausePlayback()` / `resumePlayback()` pausing `AudioTrack` and dropping incoming PCM samples while paused so zero audio plays in background.
 - **Two-Tier `Game.java` Lifecycle (`StreamBackgroundStateMachine`)**:
   - Do NOT call `finish()` unconditionally in `onStop()`, and do NOT call `stopConnection()` immediately in `surfaceDestroyed()` when entering Tier 1 background grace (unless `isFinishing()` or PiP / user-initiated exit!).
-  - On `onStop()` (when `!isFinishing()` and `!isChangingConfigurations()` and not in PiP):
+  - On `onPause()` / `onStop()` (when `!isFinishing()` and `!isChangingConfigurations()` and not in PiP):
+    - Start bounded `StreamKeepAliveService` (`foregroundServiceType="mediaPlayback"`, `exported="false"`, `stopWithTask="true"`, `START_NOT_STICKY`, silent `IMPORTANCE_LOW` notification, service-scoped `WifiLock`, and 25 s hard self-stop failsafe) while `Game` is still visible in `onPause()` (with idempotent guard in `ENTER_BACKGROUND_GRACE` and graceful `ForegroundServiceStartNotAllowedException` fallback on API 31+) so Android 12–16 App Freezer / cached-process throttling cannot freeze `graceTimeoutRunnable` or ENet/UDP heartbeats.
     - Enter `BACKGROUND_GRACE`: cancel touches/locked modifiers, pause `ClipboardSyncManager` (preserving `lastLocalHash`!), pause audio + `decoderRenderer.pauseForSurfaceLoss()`, schedule 20 s grace timer on main `Handler`.
   - On `onStart()` / `surfaceCreated(holder)` during `BACKGROUND_GRACE`:
-    - Cancel 20 s timer, call `decoderRenderer.resumeWithRenderTarget(holder)` + `audioRenderer.resumePlayback()` + `clipboardSyncManager.resume()`, return to `ACTIVE` with **zero reload**!
+    - Immediately stop `StreamKeepAliveService`, cancel 20 s timer, call `decoderRenderer.resumeWithRenderTarget(holder)` + `audioRenderer.resumePlayback()` + `clipboardSyncManager.resume()`, return to `ACTIVE` with **zero reload**!
   - On 20 s grace timeout (or connection death while in background):
-    - Transition to `BACKGROUND_STOPPING`: run `stopConnection()` (preserving `clipboardSyncManager`'s `lastLocalHash` via a `String savedLocalClipboardHash` field on `Game`!), transition to `BACKGROUND_SUSPENDED` (record `suspendedAtMs`, do NOT call `finish()`!).
+    - Immediately stop `StreamKeepAliveService`, transition to `BACKGROUND_STOPPING`: run `stopConnection()` (preserving `clipboardSyncManager`'s `lastLocalHash` via a `String savedLocalClipboardHash` field on `Game`!), transition to `BACKGROUND_SUSPENDED` (record `suspendedAtMs`, do NOT call `finish()`!).
   - On `onStart()` / `surfaceCreated(holder)` while `BACKGROUND_SUSPENDED`:
     - If `now - suspendedAtMs > 300_000` (5 min): call `finish()` quietly back to `PcView`.
     - Else: show lightweight resume overlay (`"正在恢复连接…"` / `"Reconnecting…"` + `"退出串流"` / `"Exit"` button), wait for any in-flight `stopConnection()` to finish + `NetworkRouter` overlay route readiness if remote, create fresh `NvConnection` (which calls `/resume` and falls back cleanly to `/launch` if needed), and pass `savedLocalClipboardHash` into `ClipboardSyncManager.startWithPreservedBaseline(savedLocalClipboardHash)` so text copied in WeChat/Browser during backgrounding **automatically pushes to Host** as soon as the stream reconnects!
