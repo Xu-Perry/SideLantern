@@ -2,12 +2,12 @@
 // Hosted installer binaries are served from Cloudflare R2 (https://dl.sidelantern.com/)
 // with GitHub Releases preserved for release notes and historical versions.
 window.SIDELANTERN_RELEASE = {
-  version: "v0.0.5-rc.5",
-  releaseDate: "2026-12-23",
+  version: "v0.0.5-rc.6",
+  releaseDate: "2026-12-24",
   repoUrl: "https://github.com/Xu-Perry/SideLantern",
-  releasesUrl: "https://github.com/Xu-Perry/SideLantern/releases/tag/v0.0.5-rc.5",
+  releasesUrl: "https://github.com/Xu-Perry/SideLantern/releases/tag/v0.0.5-rc.6",
   allReleasesUrl: "https://github.com/Xu-Perry/SideLantern/releases",
-  checksumsUrl: "https://dl.sidelantern.com/v0.0.5-rc.5/SHA256SUMS.txt",
+  checksumsUrl: "https://dl.sidelantern.com/v0.0.5-rc.6/SHA256SUMS.txt",
   platforms: {
     macos: {
       id: "macos",
@@ -42,12 +42,12 @@ window.SIDELANTERN_RELEASE = {
       badgeEn: "TestFlight Public Beta",
       requirementZh: "iOS / iPadOS 15.0+",
       requirementEn: "iOS / iPadOS 15.0+",
-      filename: "TestFlight · 0.0.5 (7)",
+      filename: "TestFlight · 0.0.5 (8)",
       size: "TestFlight",
       url: "https://testflight.apple.com/join/xTmRE2n1",
-      secondaryUrl: "https://dl.sidelantern.com/v0.0.5-rc.5/SideLantern-0.0.5-rc.5-ios-unsigned.ipa",
-      secondaryLabelZh: "未签名 IPA (17.0 MB)",
-      secondaryLabelEn: "Unsigned IPA (17.0 MB)",
+      secondaryUrl: "https://dl.sidelantern.com/v0.0.5-rc.6/SideLantern-0.0.5-rc.6-ios-unsigned.ipa",
+      secondaryLabelZh: "未签名 IPA (17.1 MB)",
+      secondaryLabelEn: "Unsigned IPA (17.1 MB)",
       noteZh: "移动客户端，含触控板与远程 P2P",
       noteEn: "Client with trackpad gestures & P2P"
     },
@@ -58,9 +58,9 @@ window.SIDELANTERN_RELEASE = {
       badgeEn: "Signed APK",
       requirementZh: "Android 5.0+",
       requirementEn: "Android 5.0+",
-      filename: "SideLantern-0.0.5-rc.5-android.apk",
-      size: "50.9 MB",
-      url: "https://dl.sidelantern.com/v0.0.5-rc.5/SideLantern-0.0.5-rc.5-android.apk",
+      filename: "SideLantern-0.0.5-rc.6-android.apk",
+      size: "51.0 MB",
+      url: "https://dl.sidelantern.com/v0.0.5-rc.6/SideLantern-0.0.5-rc.6-android.apk",
       noteZh: "手机、平板与 Android TV 客户端",
       noteEn: "One APK for phone, tablet & TV"
     }
