@@ -235,7 +235,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
 {
     [super viewWillAppear:animated];
     _isReturningToMainFrame = NO;
-    [_loadingOverlayView resumeAnimationsIfActive];
+    [_loadingOverlayView resumeAnimationsAfterAppearance];
 #if !TARGET_OS_TV
     [self captureEntryOrientationIfNeeded];
 #endif
@@ -2580,6 +2580,11 @@ static BOOL StreamHasTextResponder(UIView *view) {
     }
 
     if (actions & SLStreamBackgroundActionHideResumeOverlay) {
+        if (transition.state == SLStreamBackgroundStateBackgroundStopping ||
+            transition.state == SLStreamBackgroundStateBackgroundSuspended ||
+            transition.state == SLStreamBackgroundStateExiting) {
+            [_loadingOverlayView dismissImmediately];
+        }
         [self hideResumeOverlay];
     }
 
@@ -2858,11 +2863,10 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (void)hideResumeOverlay {
-    if (_resumeOverlayView == nil) {
-        return;
+    if (_resumeOverlayView != nil) {
+        [_resumeOverlaySpinner stopAnimating];
+        _resumeOverlayView.hidden = YES;
     }
-    [_resumeOverlaySpinner stopAnimating];
-    _resumeOverlayView.hidden = YES;
     [self syncGravityOrientationMonitorState];
     [self.view setNeedsLayout];
 }
@@ -3539,7 +3543,22 @@ static BOOL StreamHasTextResponder(UIView *view) {
             return;
         }
         [self.view setBackgroundColor:[UIColor blackColor]];
-        [self->_loadingOverlayView dismissWithFirstFrameRevealCompletion:nil];
+        __weak typeof(self) weakSelf = self;
+        dispatch_block_t revealCompletion = ^{
+            StreamFrameViewController *strongSelf = weakSelf;
+            if (strongSelf == nil) {
+                return;
+            }
+            [strongSelf.view setNeedsLayout];
+#if !TARGET_OS_TV
+            [strongSelf syncGravityOrientationMonitorState];
+#endif
+        };
+        if (self->_loadingOverlayView != nil) {
+            [self->_loadingOverlayView dismissWithFirstFrameRevealCompletion:revealCompletion];
+        } else {
+            revealCompletion();
+        }
 #if !TARGET_OS_TV
         SLStreamBackgroundState state = self->_backgroundStateMachine.state;
         if (state == SLStreamBackgroundStateActive ||

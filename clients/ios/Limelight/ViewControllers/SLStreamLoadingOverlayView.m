@@ -54,6 +54,16 @@ BOOL SLStreamLoadingShouldResumeAnimationsOnForeground(SLStreamLoadingState stat
     return state == SLStreamLoadingStateActive;
 }
 
+BOOL SLStreamLoadingShouldResumeAnimations(SLStreamLoadingState state,
+                                         BOOL isHidden,
+                                         BOOL hasWindow,
+                                         BOOL isPaused) {
+    return SLStreamLoadingShouldResumeAnimationsOnForeground(state) &&
+           !isHidden &&
+           hasWindow &&
+           !isPaused;
+}
+
 CGFloat SLStreamLoadingVeilCenterAlpha(BOOL translucentScrim) {
     return translucentScrim ? 0.50 : 1.0;
 }
@@ -198,6 +208,30 @@ static UIColor *SLBeaconRGBA(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
                                              object:nil];
 }
 
+- (void)activateWithTranslucentScrim:(BOOL)translucentScrim {
+    _transitionToken += 1;
+    [_revealAnimator stopAnimation:YES];
+    _revealAnimator = nil;
+
+    _loadingState = SLStreamLoadingStateActive;
+    _animationsPaused = NO;
+    [self applyScrimAppearance:translucentScrim];
+
+    self.hidden = NO;
+    _stageView.alpha = 1.0;
+    _veilView.alpha = 1.0;
+    [self updateLayerGeometryForBounds:self.bounds];
+    if (CGRectIsEmpty(self.bounds)) {
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
+        _stageView.bounds = CGRectMake(0.0, 0.0, kSLBeaconStageSize, kSLBeaconStageSize);
+        _stageView.transform = CGAffineTransformIdentity;
+        [CATransaction commit];
+    }
+    [self registerForegroundObserver];
+    [self attachRepeatingAnimations];
+}
+
 - (void)showInView:(UIView *)container translucentScrim:(BOOL)translucentScrim {
     if (container == nil) {
         return;
@@ -210,25 +244,12 @@ static UIColor *SLBeaconRGBA(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
         return;
     }
 
-    _transitionToken += 1;
-    [_revealAnimator stopAnimation:YES];
-    _revealAnimator = nil;
-
-    _loadingState = SLStreamLoadingStateActive;
-    _animationsPaused = NO;
-    [self applyScrimAppearance:translucentScrim];
-
     if (self.superview != container) {
         [container addSubview:self];
     }
     self.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     self.frame = container.bounds;
-    self.hidden = NO;
-    _stageView.alpha = 1.0;
-    _veilView.alpha = 1.0;
-    [self updateLayerGeometryForBounds:self.bounds];
-    [self registerForegroundObserver];
-    [self attachRepeatingAnimations];
+    [self activateWithTranslucentScrim:translucentScrim];
 }
 
 - (void)showWithTranslucentScrim:(BOOL)translucentScrim {
@@ -236,14 +257,7 @@ static UIColor *SLBeaconRGBA(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
         [self showInView:self.superview translucentScrim:translucentScrim];
         return;
     }
-    _loadingState = SLStreamLoadingStateActive;
-    _animationsPaused = NO;
-    [self applyScrimAppearance:translucentScrim];
-    self.hidden = NO;
-    _stageView.alpha = 1.0;
-    _veilView.alpha = 1.0;
-    [self registerForegroundObserver];
-    [self attachRepeatingAnimations];
+    [self activateWithTranslucentScrim:translucentScrim];
 }
 
 - (void)buildLayers {
@@ -613,11 +627,29 @@ static UIColor *SLBeaconRGBA(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
     [_veilView.layer removeAllAnimations];
 }
 
-- (void)resumeAnimationsIfActive {
-    if (!SLStreamLoadingShouldResumeAnimationsOnForeground(_loadingState) || self.hidden) {
+- (void)resumeAnimationsIfAllowedForceReattach:(BOOL)force {
+    if (!SLStreamLoadingShouldResumeAnimations(_loadingState,
+                                               self.hidden,
+                                               self.window != nil,
+                                               _animationsPaused)) {
         return;
     }
-    if (_animationsPaused || [_glowLayer animationForKey:kSLBeaconAnimGlowBreathe] == nil) {
+    if (force || [_glowLayer animationForKey:kSLBeaconAnimGlowBreathe] == nil) {
+        [self attachRepeatingAnimations];
+    }
+}
+
+- (void)resumeAnimationsIfActive {
+    [self resumeAnimationsIfAllowedForceReattach:NO];
+}
+
+- (void)resumeAnimationsAfterAppearance {
+    if (_loadingState != SLStreamLoadingStateActive || self.hidden || self.superview == nil) {
+        return;
+    }
+    BOOL wasPaused = _animationsPaused;
+    _animationsPaused = NO;
+    if (wasPaused || [_glowLayer animationForKey:kSLBeaconAnimGlowBreathe] == nil) {
         [self attachRepeatingAnimations];
     }
 }
@@ -632,13 +664,7 @@ static UIColor *SLBeaconRGBA(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
 
 - (void)handleWillEnterForeground:(NSNotification *)notification {
     (void)notification;
-    if (!SLStreamLoadingShouldResumeAnimationsOnForeground(_loadingState) ||
-        self.hidden ||
-        self.window == nil ||
-        _animationsPaused) {
-        return;
-    }
-    [self attachRepeatingAnimations];
+    [self resumeAnimationsIfAllowedForceReattach:YES];
 }
 
 - (void)dismissWithFirstFrameRevealCompletion:(nullable dispatch_block_t)completion {
@@ -704,7 +730,9 @@ static UIColor *SLBeaconRGBA(CGFloat r, CGFloat g, CGFloat b, CGFloat a) {
                                                 object:nil];
     [self removeAllBeaconAnimations];
     self.hidden = YES;
+    UIView *parent = self.superview;
     [self removeFromSuperview];
+    [parent setNeedsLayout];
 }
 
 @end

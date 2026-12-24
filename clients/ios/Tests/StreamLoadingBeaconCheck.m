@@ -65,6 +65,14 @@ static void CheckStateMachine(void) {
     Require(!SLStreamLoadingShouldResumeAnimationsOnForeground(SLStreamLoadingStateRevealing), @"revealing must not restart loop");
     Require(!SLStreamLoadingShouldResumeAnimationsOnForeground(SLStreamLoadingStateDismissed), @"dismissed must not restart loop");
 
+    // Unified foreground resume guard (P2-2).
+    Require(SLStreamLoadingShouldResumeAnimations(SLStreamLoadingStateActive, NO, YES, NO), @"active visible windowed unpaused resumes");
+    Require(!SLStreamLoadingShouldResumeAnimations(SLStreamLoadingStateActive, YES, YES, NO), @"hidden overlay must not resume");
+    Require(!SLStreamLoadingShouldResumeAnimations(SLStreamLoadingStateActive, NO, NO, NO), @"windowless overlay must not resume");
+    Require(!SLStreamLoadingShouldResumeAnimations(SLStreamLoadingStateActive, NO, YES, YES), @"paused overlay must not resume");
+    Require(!SLStreamLoadingShouldResumeAnimations(SLStreamLoadingStateRevealing, NO, YES, NO), @"revealing must not resume");
+    Require(!SLStreamLoadingShouldResumeAnimations(SLStreamLoadingStateDismissed, NO, YES, NO), @"dismissed must not resume");
+
     Require(NearlyEqual(SLStreamLoadingVeilCenterAlpha(NO), 1.0, 0.001), @"opaque veil center alpha must be 1.0");
     Require(NearlyEqual(SLStreamLoadingVeilOuterAlpha(NO), 1.0, 0.001), @"opaque veil outer alpha must be 1.0");
     Require(NearlyEqual(SLStreamLoadingVeilCenterAlpha(YES), 0.50, 0.001), @"translucent scrim center alpha must be 0.50");
@@ -134,12 +142,33 @@ static void CheckSourceAndStoryboards(NSString *iosRoot) {
     Require([vcSrc containsString:@"dismissImmediately"], @"immediate dismissal must be wired");
     Require([vcSrc containsString:@"resumeAnimationsIfActive"], @"foreground resume must be wired");
 
-    // Confirm videoContentShownForGeneration dispatches to main queue.
+    // Confirm videoContentShownForGeneration dispatches to main queue and refreshes layout/gravity monitor on reveal completion (P1).
     NSRange videoShown = [vcSrc rangeOfString:@"- (void)videoContentShownForGeneration:(NSUInteger)generation"];
     Require(videoShown.location != NSNotFound, @"videoContentShownForGeneration: missing");
-    NSString *videoShownSnippet = [vcSrc substringWithRange:NSMakeRange(videoShown.location, MIN(400, vcSrc.length - videoShown.location))];
+    NSString *videoShownSnippet = [vcSrc substringWithRange:NSMakeRange(videoShown.location, MIN(950, vcSrc.length - videoShown.location))];
     Require([videoShownSnippet containsString:@"dispatch_async(dispatch_get_main_queue(),"],
             @"videoContentShownForGeneration: must dispatch to main queue");
+    Require([videoShownSnippet containsString:@"[strongSelf.view setNeedsLayout];"],
+            @"reveal completion must call setNeedsLayout so _settingsFloatButton reappears (P1)");
+    Require([videoShownSnippet containsString:@"[strongSelf syncGravityOrientationMonitorState];"],
+            @"reveal completion must sync gravity orientation monitor (P1/P2-1)");
+
+    // Confirm hideResumeOverlay syncs gravity monitor and layout even when _resumeOverlayView is nil (P2-1).
+    NSRange hideResume = [vcSrc rangeOfString:@"- (void)hideResumeOverlay {"];
+    Require(hideResume.location != NSNotFound, @"hideResumeOverlay missing");
+    NSString *hideResumeSnippet = [vcSrc substringWithRange:NSMakeRange(hideResume.location, MIN(280, vcSrc.length - hideResume.location))];
+    Require(![hideResumeSnippet containsString:@"if (_resumeOverlayView == nil) {\n        return;\n    }"],
+            @"hideResumeOverlay must not early-return when _resumeOverlayView is nil (P2-1)");
+    Require([hideResumeSnippet containsString:@"[self syncGravityOrientationMonitorState];"],
+            @"hideResumeOverlay must always sync gravity orientation monitor (P2-1)");
+
+    // Confirm BackgroundStopping/Suspended/Exiting dismiss the beacon on HideResumeOverlay (P2-4).
+    NSRange hideAction = [vcSrc rangeOfString:@"if (actions & SLStreamBackgroundActionHideResumeOverlay) {"];
+    Require(hideAction.location != NSNotFound, @"SLStreamBackgroundActionHideResumeOverlay handling missing");
+    NSString *hideActionSnippet = [vcSrc substringWithRange:NSMakeRange(hideAction.location, MIN(340, vcSrc.length - hideAction.location))];
+    Require([hideActionSnippet containsString:@"SLStreamBackgroundStateBackgroundStopping"] &&
+            [hideActionSnippet containsString:@"[_loadingOverlayView dismissImmediately];"],
+            @"HideResumeOverlay must dismiss beacon when entering BackgroundStopping (P2-4)");
 
     // Confirm Tier 2 auto-resume reuses the full 148pt beacon with translucent scrim and hides legacy card.
     NSRange resumeLoading = [vcSrc rangeOfString:@"- (void)showResumeOverlayLoading {"];
@@ -176,10 +205,16 @@ static void CheckSourceAndStoryboards(NSString *iosRoot) {
     Require([overlaySrc containsString:@"removedOnCompletion = NO;"], @"CAAnimations must survive backgrounding");
     Require([overlaySrc containsString:@"kCAFillRuleEvenOdd"], @"lantern must use even-odd fill rule");
     Require([overlaySrc containsString:@"UIApplicationWillEnterForegroundNotification"], @"overlay must observe foreground return");
-    Require([overlaySrc containsString:@"self.window == nil"] && [overlaySrc containsString:@"_animationsPaused"],
-            @"handleWillEnterForeground: must guard on window and paused state");
+    Require([overlaySrc containsString:@"SLStreamLoadingShouldResumeAnimations(_loadingState,"] &&
+            [overlaySrc containsString:@"self.window != nil"] &&
+            [overlaySrc containsString:@"_animationsPaused"],
+            @"foreground resume paths must share unified window/paused guard (P2-2)");
     Require([overlaySrc containsString:@"showInView:(UIView *)container translucentScrim:(BOOL)translucentScrim"],
             @"overlay must expose showInView:translucentScrim:");
+    Require([overlaySrc containsString:@"[self activateWithTranslucentScrim:translucentScrim];"],
+            @"showInView: and showWithTranslucentScrim: must share activateWithTranslucentScrim: reset (P2-3)");
+    Require([overlaySrc containsString:@"[parent setNeedsLayout];"],
+            @"finalizeDismissal must notify parent layout after detachment (P1)");
 
     NSArray<NSString *> *storyboards = @[
         @"iPhone.storyboard",

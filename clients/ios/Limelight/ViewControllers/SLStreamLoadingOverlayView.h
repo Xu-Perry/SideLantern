@@ -69,6 +69,20 @@ BOOL SLStreamLoadingCanStartFirstFrameReveal(SLStreamLoadingState state);
 BOOL SLStreamLoadingShouldResumeAnimationsOnForeground(SLStreamLoadingState state);
 
 /**
+ * @brief Unified guard controlling whether repeating beacon animations may resume automatically.
+ *
+ * @param state Current loading overlay state.
+ * @param isHidden Whether the overlay view is currently hidden.
+ * @param hasWindow Whether the overlay is attached to a window (`self.window != nil`).
+ * @param isPaused Whether animations were explicitly paused (e.g. during view disappearance).
+ * @return `YES` only when active, visible, attached to a window, and not explicitly paused.
+ */
+BOOL SLStreamLoadingShouldResumeAnimations(SLStreamLoadingState state,
+                                         BOOL isHidden,
+                                         BOOL hasWindow,
+                                         BOOL isPaused);
+
+/**
  * @brief Return the radial veil center alpha for opaque initial-entry vs translucent resume scrim mode.
  *
  * @param translucentScrim `YES` for Tier 2 auto-resume over the frozen video frame; `NO` for initial stream entry.
@@ -129,11 +143,18 @@ CGPathRef SLBeaconCreateLanternPath(CGSize targetSize) CF_RETURNS_RETAINED;
 - (void)showWithTranslucentScrim:(BOOL)translucentScrim;
 
 /**
- * @brief Ensure all repeating animations are attached when the overlay is active and visible.
+ * @brief Resume repeating animations on foreground events if active, visible, windowed, and unpaused.
  *
- * Safe to call repeatedly after foregrounding or re-appearing.
+ * Shares the exact same guard as `UIApplicationWillEnterForegroundNotification`.
  */
 - (void)resumeAnimationsIfActive;
+
+/**
+ * @brief Resume repeating animations when the host view controller re-appears on screen.
+ *
+ * Clears an appearance-driven pause set by `pauseAnimationsIfActive` when the overlay is still active.
+ */
+- (void)resumeAnimationsAfterAppearance;
 
 /**
  * @brief Pause repeating layer animations without dismissing the overlay.
