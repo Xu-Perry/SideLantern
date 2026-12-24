@@ -1,5 +1,7 @@
 #import "SLDiagnosticsLog.h"
+#import "SLEasyTierState.h"
 #import "SLLanguageManager.h"
+#import "TailscaleState.h"
 #import <TargetConditionals.h>
 #import <sys/utsname.h>
 
@@ -21,6 +23,37 @@ static NSUInteger const SLDiagnosticsOSLogMaxEntries = 1000;
 static NSUInteger const SLDiagnosticsOSLogMaxScannedEntries = 50000;
 static NSTimeInterval const SLDiagnosticsOSLogWindowSeconds = 2.0 * 60.0 * 60.0;
 static NSTimeInterval const SLDiagnosticsOSLogMaxScanSeconds = 2.5;
+static NSUInteger const SLDiagnosticsMeshMaxPeers = 32;
+
+static NSString *SLDiagnosticsMeshValue(NSString * _Nullable value, NSString *fallback) {
+    return value.length > 0 ? value : fallback;
+}
+
+static NSArray *SLDiagnosticsBoundedPeers(NSArray * _Nullable peers,
+                                          BOOL (^isOnline)(id peer),
+                                          NSString *(^displayName)(id peer),
+                                          NSString *(^tieBreaker)(id peer)) {
+    NSArray *sorted = [peers sortedArrayUsingComparator:^NSComparisonResult(id a, id b) {
+        BOOL onlineA = isOnline(a);
+        BOOL onlineB = isOnline(b);
+        if (onlineA != onlineB) {
+            return onlineA ? NSOrderedAscending : NSOrderedDescending;
+        }
+        NSString *nameA = displayName(a) ?: @"";
+        NSString *nameB = displayName(b) ?: @"";
+        NSComparisonResult nameCmp = [nameA localizedCaseInsensitiveCompare:nameB];
+        if (nameCmp != NSOrderedSame) {
+            return nameCmp;
+        }
+        NSString *idA = tieBreaker(a) ?: @"";
+        NSString *idB = tieBreaker(b) ?: @"";
+        return [idA compare:idB];
+    }];
+    if (sorted.count > SLDiagnosticsMeshMaxPeers) {
+        return [sorted subarrayWithRange:NSMakeRange(0, SLDiagnosticsMeshMaxPeers)];
+    }
+    return sorted;
+}
 
 @interface SLRedactionRule : NSObject
 @property (nonatomic, strong) NSRegularExpression *regex;
@@ -53,6 +86,15 @@ static NSTimeInterval const SLDiagnosticsOSLogMaxScanSeconds = 2.5;
 @interface SLDiagnosticsLog ()
 @property (nonatomic, strong) dispatch_queue_t ioQueue;
 @property (nonatomic, strong) NSDateFormatter *lineTimestampFormatter;
++ (NSString *)buildNetworkMeshSummaryWithActiveProviderId:(nullable NSString *)activeProviderId
+                                           activeTargetIP:(nullable NSString *)activeTargetIP
+                                        tailscaleEnabled:(BOOL)tailscaleEnabled
+                                      tailscaleAvailable:(BOOL)tailscaleAvailable
+                                         tailscaleState:(nullable TailscaleState *)tailscaleState
+                                       easytierEnabled:(BOOL)easytierEnabled
+                                     easytierAvailable:(BOOL)easytierAvailable
+                                         easytierState:(nullable SLEasyTierState *)easytierState
+                                        easytierNodes:(nullable NSArray<NSString *> *)easytierNodes;
 @end
 
 @implementation SLDiagnosticsLog
@@ -111,7 +153,7 @@ static NSTimeInterval const SLDiagnosticsOSLogMaxScanSeconds = 2.5;
             };
 
         NSString * const sensitiveKeys =
-            @"rikey|rikeyhex|networksecret|network_secret|password|pin|clientpairingsecret|serverchallengeresp";
+            @"rikey|rikeyhex|networksecret|network_secret|authkey|auth_key|password|pin|clientpairingsecret|serverchallengeresp";
 
         // 1. PEM private keys (multiline, including PKCS8 / EC / RSA)
         addRule(@"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
@@ -388,66 +430,146 @@ static NSTimeInterval const SLDiagnosticsOSLogMaxScanSeconds = 2.5;
     return [out copy];
 }
 
-- (NSString *)buildNetworkMeshSummary {
++ (NSString *)buildNetworkMeshSummaryWithActiveProviderId:(nullable NSString *)activeProviderId
+                                           activeTargetIP:(nullable NSString *)activeTargetIP
+                                        tailscaleEnabled:(BOOL)tailscaleEnabled
+                                      tailscaleAvailable:(BOOL)tailscaleAvailable
+                                         tailscaleState:(nullable TailscaleState *)tailscaleState
+                                       easytierEnabled:(BOOL)easytierEnabled
+                                     easytierAvailable:(BOOL)easytierAvailable
+                                         easytierState:(nullable SLEasyTierState *)easytierState
+                                        easytierNodes:(nullable NSArray<NSString *> *)easytierNodes {
     NSMutableString *out = [NSMutableString string];
     [out appendString:@"\n=== Network / Mesh Summary ===\n"];
+    [out appendFormat:@"SLNetworkRouter: activeProviderId=%@, activeTargetIP=%@\n",
+     SLDiagnosticsMeshValue(activeProviderId, @"none"),
+     SLDiagnosticsMeshValue(activeTargetIP, @"none")];
 
-#if TARGET_OS_IOS && !TARGET_OS_TV
-    SLNetworkRouter *router = [SLNetworkRouter sharedRouter];
-    NSString *activeProvider = router.activeProviderId.length > 0 ? router.activeProviderId : @"none";
-    NSString *activeTargetIP = router.activeTargetIP.length > 0 ? router.activeTargetIP : @"none";
-    [out appendFormat:@"SLNetworkRouter: activeProviderId=%@, activeTargetIP=%@\n", activeProvider, activeTargetIP];
-
-    TailscaleManager *ts = [TailscaleManager sharedManager];
-    TailscaleState *tsState = ts.state;
     NSUInteger tsOnlinePeers = 0;
-    for (TailscalePeer *peer in tsState.peers) {
+    for (TailscalePeer *peer in tailscaleState.peers) {
         if (peer.online) {
             tsOnlinePeers++;
         }
     }
-    [out appendFormat:@"Tailscale: enabled=%@, available=%@, phase=%@, ip=%@, connectionMode=%@, relay=%@, peers=%lu (online=%lu)\n",
-     ts.enabled ? @"YES" : @"NO",
-     ts.isAvailable ? @"YES" : @"NO",
-     tsState.phaseString.length > 0 ? tsState.phaseString : @"stopped",
-     tsState.ip.length > 0 ? tsState.ip : @"none",
-     tsState.connectionMode.length > 0 ? tsState.connectionMode : @"none",
-     tsState.relay.length > 0 ? tsState.relay : @"none",
-     (unsigned long)tsState.peers.count,
+    [out appendFormat:@"Tailscale: enabled=%@, available=%@, phase=%@, ip=%@, connectionMode=%@, relay=%@, customListenPort=%ld, listenPort=%ld, listenPortFallback=%@, peers=%lu (online=%lu)\n",
+     tailscaleEnabled ? @"YES" : @"NO",
+     tailscaleAvailable ? @"YES" : @"NO",
+     SLDiagnosticsMeshValue(tailscaleState.phaseString, @"stopped"),
+     SLDiagnosticsMeshValue(tailscaleState.ip, @"none"),
+     SLDiagnosticsMeshValue(tailscaleState.connectionMode, @"none"),
+     SLDiagnosticsMeshValue(tailscaleState.relay, @"none"),
+     (long)tailscaleState.customListenPort,
+     (long)tailscaleState.listenPort,
+     tailscaleState.listenPortFallback ? @"YES" : @"NO",
+     (unsigned long)tailscaleState.peers.count,
      (unsigned long)tsOnlinePeers];
 
-    SLEasyTierManager *et = [SLEasyTierManager sharedManager];
-    SLEasyTierState *etState = et.state;
+    NSArray *tsPeers = SLDiagnosticsBoundedPeers(tailscaleState.peers,
+                                                 ^BOOL(id peer) { return ((TailscalePeer *)peer).online; },
+                                                 ^NSString *(id peer) { return ((TailscalePeer *)peer).displayName; },
+                                                 ^NSString *(id peer) { return ((TailscalePeer *)peer).peerID; });
+    for (TailscalePeer *peer in tsPeers) {
+        NSString *mode = SLDiagnosticsMeshValue(peer.connectionMode, @"none");
+        BOOL isDirect = [[mode lowercaseString] isEqualToString:@"direct"];
+        [out appendFormat:@"TailscalePeer: name=%@, ip=%@, os=%@, online=%@, sideLantern=%@, basePort=%ld, discoveredBasePort=%@, connectionMode=%@, isDirect=%@, relay=%@\n",
+         SLDiagnosticsMeshValue(peer.displayName, @"unknown"),
+         SLDiagnosticsMeshValue(peer.ip, @"none"),
+         SLDiagnosticsMeshValue(peer.os, @"none"),
+         peer.online ? @"YES" : @"NO",
+         peer.isSideLantern ? @"YES" : @"NO",
+         (long)peer.basePort,
+         peer.hasDiscoveredBasePort ? @"YES" : @"NO",
+         mode,
+         isDirect ? @"YES" : @"NO",
+         SLDiagnosticsMeshValue(peer.relay, @"none")];
+    }
+    if (tailscaleState.peers.count > tsPeers.count) {
+        [out appendFormat:@"TailscalePeers: truncated showing=%lu, total=%lu, max=%lu (online first)\n",
+         (unsigned long)tsPeers.count,
+         (unsigned long)tailscaleState.peers.count,
+         (unsigned long)SLDiagnosticsMeshMaxPeers];
+    }
+
     NSUInteger etOnlinePeers = 0;
-    for (SLEasyTierPeer *peer in etState.peers) {
+    for (SLEasyTierPeer *peer in easytierState.peers) {
         if (peer.online) {
             etOnlinePeers++;
         }
     }
     NSMutableArray<NSString *> *sanitizedNodes = [NSMutableArray array];
-    for (NSString *rawNode in et.customPeers) {
+    for (NSString *rawNode in easytierNodes) {
         [sanitizedNodes addObject:[SLDiagnosticsLog sanitizedHostPortFromNodeURL:rawNode]];
     }
     NSString *nodeList = sanitizedNodes.count > 0 ? [sanitizedNodes componentsJoinedByString:@", "] : @"none";
-    [out appendFormat:@"EasyTier: enabled=%@, available=%@, phase=%@, signalingConnected=%@, ip=%@, connectionMode=%@, directIpFamily=%@, relay=%@, peers=%lu (online=%lu), nodes=[%@]\n",
-     et.enabled ? @"YES" : @"NO",
-     et.isAvailable ? @"YES" : @"NO",
-     etState.phaseString.length > 0 ? etState.phaseString : @"stopped",
-     etState.signalingConnected ? @"YES" : @"NO",
-     etState.ip.length > 0 ? etState.ip : @"none",
-     etState.connectionMode.length > 0 ? etState.connectionMode : @"none",
-     etState.directIpFamily.length > 0 ? etState.directIpFamily : @"none",
-     etState.relay.length > 0 ? etState.relay : @"none",
-     (unsigned long)etState.peers.count,
+    [out appendFormat:@"EasyTier: enabled=%@, available=%@, phase=%@, signalingConnected=%@, ip=%@, connectionMode=%@, directIpFamily=%@, relay=%@, customListenPort=%ld, listenPort=%ld, listenPortFallback=%@, peers=%lu (online=%lu), nodes=[%@]\n",
+     easytierEnabled ? @"YES" : @"NO",
+     easytierAvailable ? @"YES" : @"NO",
+     SLDiagnosticsMeshValue(easytierState.phaseString, @"stopped"),
+     easytierState.signalingConnected ? @"YES" : @"NO",
+     SLDiagnosticsMeshValue(easytierState.ip, @"none"),
+     SLDiagnosticsMeshValue(easytierState.connectionMode, @"none"),
+     SLDiagnosticsMeshValue(easytierState.directIpFamily, @"none"),
+     SLDiagnosticsMeshValue(easytierState.relay, @"none"),
+     (long)easytierState.customListenPort,
+     (long)easytierState.listenPort,
+     easytierState.listenPortFallback ? @"YES" : @"NO",
+     (unsigned long)easytierState.peers.count,
      (unsigned long)etOnlinePeers,
      nodeList];
+
+    NSArray *etPeers = SLDiagnosticsBoundedPeers(easytierState.peers,
+                                                 ^BOOL(id peer) { return ((SLEasyTierPeer *)peer).online; },
+                                                 ^NSString *(id peer) { return ((SLEasyTierPeer *)peer).displayName; },
+                                                 ^NSString *(id peer) { return ((SLEasyTierPeer *)peer).peerID; });
+    for (SLEasyTierPeer *peer in etPeers) {
+        NSString *mode = SLDiagnosticsMeshValue(peer.connectionMode, @"none");
+        BOOL isDirect = [[mode lowercaseString] isEqualToString:@"direct"];
+        [out appendFormat:@"EasyTierPeer: name=%@, ip=%@, os=%@, online=%@, sideLantern=%@, basePort=%ld, discoveredBasePort=%@, connectionMode=%@, isDirect=%@, directIpFamily=%@, relay=%@, rttMs=%ld\n",
+         SLDiagnosticsMeshValue(peer.displayName, @"unknown"),
+         SLDiagnosticsMeshValue(peer.ip, @"none"),
+         SLDiagnosticsMeshValue(peer.os, @"none"),
+         peer.online ? @"YES" : @"NO",
+         peer.isSideLantern ? @"YES" : @"NO",
+         (long)peer.basePort,
+         peer.hasDiscoveredBasePort ? @"YES" : @"NO",
+         mode,
+         isDirect ? @"YES" : @"NO",
+         SLDiagnosticsMeshValue(peer.directIpFamily, @"none"),
+         SLDiagnosticsMeshValue(peer.relay, @"none"),
+         (long)peer.rttMs];
+    }
+    if (easytierState.peers.count > etPeers.count) {
+        [out appendFormat:@"EasyTierPeers: truncated showing=%lu, total=%lu, max=%lu (online first)\n",
+         (unsigned long)etPeers.count,
+         (unsigned long)easytierState.peers.count,
+         (unsigned long)SLDiagnosticsMeshMaxPeers];
+    }
+
+    return [out copy];
+}
+
+- (NSString *)buildNetworkMeshSummary {
+#if TARGET_OS_IOS && !TARGET_OS_TV
+    SLNetworkRouter *router = [SLNetworkRouter sharedRouter];
+    TailscaleManager *ts = [TailscaleManager sharedManager];
+    SLEasyTierManager *et = [SLEasyTierManager sharedManager];
+    return [SLDiagnosticsLog buildNetworkMeshSummaryWithActiveProviderId:router.activeProviderId
+                                                         activeTargetIP:router.activeTargetIP
+                                                      tailscaleEnabled:ts.enabled
+                                                    tailscaleAvailable:ts.isAvailable
+                                                       tailscaleState:ts.state
+                                                     easytierEnabled:et.enabled
+                                                   easytierAvailable:et.isAvailable
+                                                       easytierState:et.state
+                                                      easytierNodes:et.customPeers];
 #else
+    NSMutableString *out = [NSMutableString string];
+    [out appendString:@"\n=== Network / Mesh Summary ===\n"];
     [out appendString:@"SLNetworkRouter: unavailable on non-iOS build\n"];
     [out appendString:@"Tailscale: unavailable on non-iOS build\n"];
     [out appendString:@"EasyTier: unavailable on non-iOS build\n"];
-#endif
-
     return [out copy];
+#endif
 }
 
 #if TARGET_OS_IOS && !TARGET_OS_TV

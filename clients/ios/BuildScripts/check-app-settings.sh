@@ -6,6 +6,7 @@ tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/app-settings-check.XXXXXX")"
 trap 'rm -rf "$tmp_dir"' EXIT
 
 xcrun --sdk macosx clang -fobjc-arc -framework Foundation \
+    -I "$ios_root/Limelight/Network" \
     -I "$ios_root/Limelight/Utility" \
     "$ios_root/Tests/AppSettingsCheck.m" \
     "$ios_root/Limelight/Utility/SLLanguageManager.m" \
