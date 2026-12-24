@@ -50,4 +50,9 @@
         android:preferKeepClear="true"
         android:visibility="gone" />
 
+    <com.limelight.ui.StreamLoadingOverlay
+        android:id="@+id/streamLoadingOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
 </merge>
