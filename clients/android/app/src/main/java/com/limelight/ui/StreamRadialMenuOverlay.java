@@ -1534,7 +1534,9 @@ public class StreamRadialMenuOverlay extends FrameLayout {
             activeArcPaint.setStrokeWidth(dpF(3f));
             activeArcPaint.setColor(COLOR_EMERALD);
 
-            setElevation(dpF(16f));
+            // Keep Z-elevation at 0 so WheelDiscView stays strictly behind sibling inner slots
+            // and the center '×' hub in wheelContainer's draw order.
+            setElevation(0f);
         }
 
         void setArcVisible(boolean visible) {
