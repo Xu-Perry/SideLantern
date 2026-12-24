@@ -64,6 +64,7 @@ import com.limelight.ui.KeyboardShortcutBar;
 import com.limelight.ui.MicStatusBadgeView;
 import com.limelight.ui.RadialControlHubMath;
 import com.limelight.ui.SideLanternTheme;
+import com.limelight.ui.StreamDisconnectConfirmOverlay;
 import com.limelight.ui.StreamLoadingOverlay;
 import com.limelight.ui.StreamPopoverCardOverlay;
 import com.limelight.ui.StreamRadialMenuOverlay;
@@ -84,7 +85,6 @@ import android.Manifest;
 import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
-import android.app.AlertDialog;
 import android.app.ForegroundServiceStartNotAllowedException;
 import android.app.PictureInPictureParams;
 import android.app.Service;
@@ -336,11 +336,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private StreamSidebarOverlay sidebarOverlay;
     private StreamRadialMenuOverlay radialMenuOverlay;
     private StreamPopoverCardOverlay popoverCardOverlay;
+    private StreamDisconnectConfirmOverlay disconnectConfirmOverlay;
     private GravityOrientationMonitor gravityOrientationMonitor;
     private TextView streamMicroToastView;
     private Runnable streamMicroToastDismissRunnable;
     private MicStateMachine.StatusSnapshot lastMicSnapshot;
-    private AlertDialog disconnectConfirmDialog;
     private VirtualControllerEditorOverlay gamepadLayoutEditorOverlay;
     private KeyboardShortcutStore shortcutStore;
     private LinearLayout keyboardDockContainer;
@@ -756,6 +756,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 if (popoverCardOverlay != null && popoverCardOverlay.isOpen()) {
                     popoverCardOverlay.updateCardLayout();
                 }
+                if (disconnectConfirmOverlay != null && disconnectConfirmOverlay.isOpen()) {
+                    disconnectConfirmOverlay.updateCardLayout();
+                }
             });
         }
 
@@ -989,6 +992,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         if (resumeOverlayContainer != null && resumeOverlayContainer.getVisibility() == View.VISIBLE) {
             exitStreamSession();
+            return;
+        }
+        if (disconnectConfirmOverlay != null && disconnectConfirmOverlay.isOpen()) {
+            disconnectConfirmOverlay.cancelAnimated();
             return;
         }
         if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
@@ -1476,9 +1483,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             gravityOrientationMonitor.stop();
         }
         hideStreamMicroToast(false);
-        if (disconnectConfirmDialog != null) {
-            disconnectConfirmDialog.dismiss();
-            disconnectConfirmDialog = null;
+        if (disconnectConfirmOverlay != null) {
+            disconnectConfirmOverlay.dismissImmediately();
         }
     }
 
@@ -1571,6 +1577,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             SpinnerDialog.closeDialogs(this);
             Dialog.closeDialogs();
             dismissStreamLoadingImmediately();
+            if (disconnectConfirmOverlay != null) {
+                disconnectConfirmOverlay.dismissImmediately();
+            }
 
             if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
                 gamepadLayoutEditorOverlay.cancelAndClose();
@@ -1950,6 +1959,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         return resumeOverlayContainer != null && resumeOverlayContainer.getVisibility() == View.VISIBLE;
     }
 
+    private boolean isDisconnectConfirmVisible() {
+        return disconnectConfirmOverlay != null && disconnectConfirmOverlay.isOpen();
+    }
+
     private boolean isRadialOrPopoverVisible() {
         return (radialMenuOverlay != null && radialMenuOverlay.isPresented())
                 || (popoverCardOverlay != null && popoverCardOverlay.isOpen());
@@ -1999,6 +2012,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private boolean isOverlayBlockingStreamInput() {
         return isStreamLoadingOverlayBlocking()
+                || isDisconnectConfirmVisible()
                 || (sidebarOverlay != null && sidebarOverlay.isOpen())
                 || isRadialOrPopoverVisible()
                 || isResumeOverlayVisible();
@@ -2091,6 +2105,28 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
             return true;
         }
+        StreamDisconnectConfirmOverlay.OverlayKeyAction disconnectAction =
+                StreamDisconnectConfirmOverlay.resolveKeyAction(
+                        isDisconnectConfirmVisible(),
+                        keyCode,
+                        KeyEvent.ACTION_DOWN,
+                        event != null ? event.getRepeatCount() : 0);
+        switch (disconnectAction) {
+            case DISMISS_CANCEL:
+                swallowedBackOrMenuKeyCode = keyCode;
+                swallowedBackOrMenuDeviceId = event != null ? event.getDeviceId() : Integer.MIN_VALUE;
+                if (disconnectConfirmOverlay != null) {
+                    disconnectConfirmOverlay.cancelAnimated();
+                }
+                return true;
+            case CONSUME_NOOP:
+                return true;
+            case PASSTHROUGH_TO_UI:
+                return super.onKeyDown(keyCode, event);
+            case PASSTHROUGH_TO_STREAM:
+            default:
+                break;
+        }
         RadialPopoverKeyAction radialPopoverAction = resolveRadialOrPopoverKeyAction(
                 isRadialOrPopoverVisible(),
                 keyCode,
@@ -2130,6 +2166,28 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public boolean handleKeyDown(KeyEvent event) {
+        StreamDisconnectConfirmOverlay.OverlayKeyAction disconnectAction =
+                StreamDisconnectConfirmOverlay.resolveKeyAction(
+                        isDisconnectConfirmVisible(),
+                        event.getKeyCode(),
+                        KeyEvent.ACTION_DOWN,
+                        event.getRepeatCount());
+        switch (disconnectAction) {
+            case DISMISS_CANCEL:
+                swallowedBackOrMenuKeyCode = event.getKeyCode();
+                swallowedBackOrMenuDeviceId = event.getDeviceId();
+                if (disconnectConfirmOverlay != null) {
+                    disconnectConfirmOverlay.cancelAnimated();
+                }
+                return true;
+            case CONSUME_NOOP:
+                return true;
+            case PASSTHROUGH_TO_UI:
+                return false;
+            case PASSTHROUGH_TO_STREAM:
+            default:
+                break;
+        }
         RadialPopoverKeyAction radialPopoverAction = resolveRadialOrPopoverKeyAction(
                 isRadialOrPopoverVisible(),
                 event.getKeyCode(),
@@ -2255,6 +2313,21 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
             return true;
         }
+        StreamDisconnectConfirmOverlay.OverlayKeyAction disconnectAction =
+                StreamDisconnectConfirmOverlay.resolveKeyAction(
+                        isDisconnectConfirmVisible(),
+                        keyCode,
+                        KeyEvent.ACTION_UP,
+                        event != null ? event.getRepeatCount() : 0);
+        switch (disconnectAction) {
+            case CONSUME_NOOP:
+                return true;
+            case PASSTHROUGH_TO_UI:
+                return super.onKeyUp(keyCode, event);
+            case PASSTHROUGH_TO_STREAM:
+            default:
+                break;
+        }
         RadialPopoverKeyAction radialPopoverAction = resolveRadialOrPopoverKeyAction(
                 isRadialOrPopoverVisible(),
                 keyCode,
@@ -2288,6 +2361,21 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public boolean handleKeyUp(KeyEvent event) {
         if (consumeSwallowedKeyUp(event.getKeyCode(), event)) {
             return true;
+        }
+        StreamDisconnectConfirmOverlay.OverlayKeyAction disconnectAction =
+                StreamDisconnectConfirmOverlay.resolveKeyAction(
+                        isDisconnectConfirmVisible(),
+                        event.getKeyCode(),
+                        KeyEvent.ACTION_UP,
+                        event.getRepeatCount());
+        switch (disconnectAction) {
+            case CONSUME_NOOP:
+                return true;
+            case PASSTHROUGH_TO_UI:
+                return false;
+            case PASSTHROUGH_TO_STREAM:
+            default:
+                break;
         }
         RadialPopoverKeyAction radialPopoverAction = resolveRadialOrPopoverKeyAction(
                 isRadialOrPopoverVisible(),
@@ -4495,6 +4583,25 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             setupTouchRadialControlHubOverlays();
         }
 
+        // Shared dark glass disconnect confirmation micro-card (phone, tablet, and Android TV)
+        disconnectConfirmOverlay = new StreamDisconnectConfirmOverlay(this);
+        disconnectConfirmOverlay.setCallbacks(new StreamDisconnectConfirmOverlay.Callbacks() {
+            @Override
+            public void onConfirmDisconnect() {
+                exitStreamSession();
+            }
+
+            @Override
+            public void onCancel() {
+                syncControllerOverlayBlocking(true);
+                restoreStreamViewFocus();
+                hideSystemUi(300);
+                updateFloatingHubInteractionActive();
+            }
+        });
+        rootOverlayContainer.addView(disconnectConfirmOverlay, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
         // Virtual gamepad layout editor overlay
         gamepadLayoutEditorOverlay = new VirtualControllerEditorOverlay(this);
         gamepadLayoutEditorOverlay.setCallbacks(new VirtualControllerEditorOverlay.Callbacks() {
@@ -5162,6 +5269,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private void restoreStreamViewFocus() {
         if (streamView != null
                 && !softKeyboardVisible
+                && !isDisconnectConfirmVisible()
                 && (sidebarOverlay == null || !sidebarOverlay.isOpen())
                 && (radialMenuOverlay == null || !radialMenuOverlay.isPresented())
                 && (popoverCardOverlay == null || !popoverCardOverlay.isOpen())
@@ -5185,6 +5293,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         if (popoverCardOverlay != null && popoverCardOverlay.isOpen()) {
             popoverCardOverlay.dismissImmediately();
+        }
+        if (disconnectConfirmOverlay != null && disconnectConfirmOverlay.isOpen()) {
+            disconnectConfirmOverlay.dismissImmediately();
         }
         if (gravityOrientationMonitor != null) {
             gravityOrientationMonitor.stop();
@@ -5227,6 +5338,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (sidebarOverlay != null) sidebarOverlay.bringToFront();
         if (radialMenuOverlay != null) radialMenuOverlay.bringToFront();
         if (popoverCardOverlay != null) popoverCardOverlay.bringToFront();
+        if (disconnectConfirmOverlay != null) disconnectConfirmOverlay.bringToFront();
         if (streamMicroToastView != null) streamMicroToastView.bringToFront();
         if (resumeOverlayContainer != null) resumeOverlayContainer.bringToFront();
         if (streamLoadingOverlay != null && streamLoadingOverlay.getVisibility() == View.VISIBLE) {
@@ -5495,7 +5607,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             return;
         }
         boolean active = (radialMenuOverlay != null && radialMenuOverlay.isPresented())
-                || (popoverCardOverlay != null && popoverCardOverlay.isOpen());
+                || (popoverCardOverlay != null && popoverCardOverlay.isOpen())
+                || isDisconnectConfirmVisible();
         settingsButton.setInteractionActive(active);
     }
 
@@ -5558,6 +5671,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         if (popoverCardOverlay != null && popoverCardOverlay.isOpen()) {
             popoverCardOverlay.dismissImmediately();
+        }
+        if (disconnectConfirmOverlay != null && disconnectConfirmOverlay.isOpen()) {
+            disconnectConfirmOverlay.dismissImmediately();
         }
         cancelAllTouches();
         if (controllerHandler != null) {
@@ -5776,19 +5892,28 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void showDisconnectConfirmationDialog() {
-        if (isFinishing() || isDestroyed()) {
+        if (isFinishing() || isDestroyed() || disconnectConfirmOverlay == null) {
             return;
         }
-        if (disconnectConfirmDialog != null && disconnectConfirmDialog.isShowing()) {
+        if (disconnectConfirmOverlay.isOpen()) {
             return;
         }
-        disconnectConfirmDialog = new AlertDialog.Builder(this)
-                .setTitle(R.string.sl_radial_disconnect_title)
-                .setMessage(R.string.sl_radial_disconnect_message)
-                .setNegativeButton(R.string.sl_cancel, null)
-                .setPositiveButton(R.string.sl_radial_disconnect_confirm, (d, which) -> exitStreamSession())
-                .setOnDismissListener(d -> disconnectConfirmDialog = null)
-                .show();
+        if (isResumeOverlayVisible() || isStreamLoadingOverlayBlocking()) {
+            return;
+        }
+        cancelAllTouches();
+        if (controllerHandler != null) {
+            controllerHandler.setOverlayBlockingInput(true);
+            controllerHandler.clearInputState();
+        }
+        if (streamView != null) {
+            streamView.setFocusable(false);
+            streamView.setFocusableInTouchMode(false);
+            streamView.clearFocus();
+        }
+        disconnectConfirmOverlay.show();
+        bringSideLanternOverlaysToFront();
+        updateFloatingHubInteractionActive();
     }
 
     private void presentPopoverCard(StreamPopoverCardOverlay.CardType cardType) {
@@ -5802,6 +5927,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         cancelAllTouches();
         hideSoftKeyboard();
+        if (disconnectConfirmOverlay != null && disconnectConfirmOverlay.isOpen()) {
+            disconnectConfirmOverlay.dismissImmediately();
+        }
         if (cardType == StreamPopoverCardOverlay.CardType.DISPLAY
                 && manualVideoController != null && manualVideoController.canRetryRefresh()) {
             manualVideoController.refresh();
@@ -7167,6 +7295,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         if (popoverCardOverlay != null) {
             popoverCardOverlay.dismissImmediately();
+        }
+        if (disconnectConfirmOverlay != null) {
+            disconnectConfirmOverlay.dismissImmediately();
         }
         if (gravityOrientationMonitor != null) {
             gravityOrientationMonitor.stop();
