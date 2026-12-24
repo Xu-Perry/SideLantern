@@ -76,6 +76,20 @@ NSInteger SLRadialMenuSlotIndexForVector(CGVector delta,
 - (void)presentFromAnchor:(CGPoint)anchorCenter inSafeBounds:(CGRect)safeBounds slideMode:(BOOL)slideMode;
 
 /**
+ * @brief Spring-glide the radial wheel open from `anchorCenter` to a clamped center within `safeBounds`,
+ *        anchoring the long-press slide-engage guard to the exact initial touch point.
+ *
+ * @param anchorCenter Center of the floating hub in this view's coordinate space.
+ * @param initialTouchPoint Exact initial touch location in this view's coordinate space when entering slide mode.
+ * @param safeBounds Clamped safe area bounds for the wheel (fullscreen or hinged operations region).
+ * @param slideMode YES when driven by a long-press & slide gesture from the floating hub; NO for persistent tap mode.
+ */
+- (void)presentFromAnchor:(CGPoint)anchorCenter
+        initialTouchPoint:(CGPoint)initialTouchPoint
+             inSafeBounds:(CGRect)safeBounds
+                slideMode:(BOOL)slideMode;
+
+/**
  * @brief Update wheel geometry smoothly if layout bounds or orientation change while presented.
  */
 - (void)updateLayoutInSafeBounds:(CGRect)safeBounds anchor:(CGPoint)anchorCenter;

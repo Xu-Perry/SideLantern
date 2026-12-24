@@ -69,6 +69,11 @@ typedef NS_ENUM(NSInteger, SLStreamPopoverCardType) {
 - (void)animateDismissalWithCompletion:(nullable void (^)(void))completion;
 - (void)saveSettingsIfNeeded;
 
+/**
+ * @brief Detach any embedded child view controllers in strict UIKit containment order.
+ */
+- (void)detachEmbeddedChildViewControllers;
+
 - (void)updateManualVideoSettings:(nullable ManualVideoSettings *)settings
                         available:(BOOL)available
                          updating:(BOOL)updating

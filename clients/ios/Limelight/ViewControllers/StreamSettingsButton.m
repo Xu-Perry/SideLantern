@@ -133,9 +133,33 @@ static UIColor *SLCoralColor(void) {
         self.accessibilityIdentifier = @"stream-settings-button";
         self.accessibilityTraits = UIAccessibilityTraitButton;
 
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(handleApplicationWillResignActive:)
+                                                     name:UIApplicationWillResignActiveNotification
+                                                   object:nil];
+
         [self layoutInternalSubviews];
     }
     return self;
+}
+
+- (void)setHidden:(BOOL)hidden {
+    [super setHidden:hidden];
+    if (hidden) {
+        [self cancelActiveGesture];
+    }
+}
+
+- (void)willMoveToWindow:(UIWindow *)newWindow {
+    [super willMoveToWindow:newWindow];
+    if (newWindow == nil) {
+        [self cancelActiveGesture];
+    }
+}
+
+- (void)handleApplicationWillResignActive:(NSNotification *)notification {
+    (void)notification;
+    [self cancelActiveGesture];
 }
 
 - (BOOL)isRadialSlideActive {
@@ -174,15 +198,14 @@ static UIColor *SLCoralColor(void) {
 #pragma mark - Integrated Mic Status Badge
 
 - (void)updateMicStatusSnapshot:(SLMicStatusSnapshot *)snapshot {
-    BOOL hideBadge = (snapshot == nil ||
-                      !snapshot.supported ||
-                      !snapshot.hostEnabled ||
-                      snapshot.mode == SLMicModeOff ||
-                      snapshot.uiState == SLMicUiStateUnavailable ||
-                      snapshot.uiState == SLMicUiStateDisabled ||
-                      snapshot.uiState == SLMicUiStateIdle);
+    BOOL unavailable = (snapshot == nil ||
+                        !snapshot.supported ||
+                        !snapshot.hostEnabled ||
+                        snapshot.mode == SLMicModeOff ||
+                        snapshot.uiState == SLMicUiStateUnavailable ||
+                        snapshot.uiState == SLMicUiStateDisabled);
 
-    if (hideBadge) {
+    if (unavailable) {
         _micBadgeRing.hidden = YES;
         [self setBadgePulsing:NO color:nil];
         return;
@@ -195,6 +218,10 @@ static UIColor *SLCoralColor(void) {
         dotColor = SLCoralColor();
     } else if (snapshot.muted || snapshot.uiState == SLMicUiStateMuted) {
         dotColor = SLAmberColor();
+    } else if (snapshot.uiState == SLMicUiStateIdle) {
+        _micBadgeRing.hidden = YES;
+        [self setBadgePulsing:NO color:nil];
+        return;
     } else if (snapshot.capturing) {
         dotColor = SLEmeraldColor();
         shouldPulse = YES;
@@ -345,6 +372,32 @@ static UIColor *SLCoralColor(void) {
     }
 }
 
+- (void)cancelActiveGesture {
+    BOOL hadPending = (_longPressBlock != nil);
+    BOOL hadTouch = (_activeTouch != nil);
+    SLFloatingHubGestureMode mode = _gestureMode;
+    CGPoint lastPoint = _lastTouchPointInSuperview;
+
+    if (!hadPending && !hadTouch && mode == SLFloatingHubGestureModeNone) {
+        return;
+    }
+
+    [self cancelPendingLongPress];
+    [self setPressedVisual:NO];
+    _activeTouch = nil;
+    _gestureMode = SLFloatingHubGestureModeNone;
+
+    if (mode == SLFloatingHubGestureModeDragging) {
+        [self snapToEdgeAnimated:(!self.hidden && self.window != nil)];
+    } else if (mode == SLFloatingHubGestureModeRadialSlide) {
+        if (self.onEndRadialSlide) {
+            self.onEndRadialSlide(lastPoint, YES);
+        }
+    }
+
+    [self endInteraction];
+}
+
 - (void)setPressedVisual:(BOOL)pressed {
     CGAffineTransform target = pressed ? CGAffineTransformMakeScale(0.92, 0.92) : CGAffineTransformIdentity;
     [UIView animateWithDuration:0.12
@@ -357,7 +410,7 @@ static UIColor *SLCoralColor(void) {
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
-    if (_activeTouch != nil) return;
+    if (_activeTouch != nil || self.hidden || self.window == nil) return;
     UITouch *touch = touches.anyObject;
     if (touch == nil || self.superview == nil) return;
 
@@ -375,10 +428,16 @@ static UIColor *SLCoralColor(void) {
     __weak typeof(self) weakSelf = self;
     dispatch_block_t block = dispatch_block_create(0, ^{
         StreamSettingsButton *strongSelf = weakSelf;
-        if (strongSelf == nil || strongSelf->_gestureMode != SLFloatingHubGestureModePending) {
+        if (strongSelf == nil) {
             return;
         }
         strongSelf->_longPressBlock = nil;
+        if (strongSelf->_gestureMode != SLFloatingHubGestureModePending ||
+            strongSelf.hidden ||
+            strongSelf.window == nil ||
+            strongSelf->_activeTouch == nil) {
+            return;
+        }
         strongSelf->_gestureMode = SLFloatingHubGestureModeRadialSlide;
         [strongSelf setPressedVisual:NO];
         [strongSelf->_longPressHaptic impactOccurred];
@@ -395,6 +454,10 @@ static UIColor *SLCoralColor(void) {
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
     if (_activeTouch == nil || ![touches containsObject:_activeTouch] || self.superview == nil) return;
+    if (self.hidden || self.window == nil) {
+        [self cancelActiveGesture];
+        return;
+    }
 
     CGPoint point = [_activeTouch locationInView:self.superview];
     _lastTouchPointInSuperview = point;
@@ -469,7 +532,18 @@ static UIColor *SLCoralColor(void) {
     }
 }
 
+- (BOOL)accessibilityActivate {
+    if (self.hidden || self.window == nil) return NO;
+    if (self.onTapRadialMenu) {
+        self.onTapRadialMenu();
+        return YES;
+    }
+    [self sendActionsForControlEvents:UIControlEventTouchUpInside];
+    return YES;
+}
+
 - (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
     [_fadeTimer invalidate];
     [self cancelPendingLongPress];
 }

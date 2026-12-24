@@ -90,11 +90,28 @@ static UIColor *RadialCoral(void) {
     return [UIColor colorWithRed:248.0 / 255.0 green:113.0 / 255.0 blue:113.0 / 255.0 alpha:1.0]; // #F87171
 }
 
+@interface SLRadialCenterHubView : UIView
+@property (nonatomic, copy, nullable) void (^onAccessibilityActivate)(void);
+@end
+
+@implementation SLRadialCenterHubView
+
+- (BOOL)accessibilityActivate {
+    if (self.onAccessibilityActivate) {
+        self.onAccessibilityActivate();
+        return YES;
+    }
+    return NO;
+}
+
+@end
+
 @interface SLRadialSlotItemView : UIView
 @property (nonatomic, readonly) SLStreamRadialSlot slot;
 @property (nonatomic, readonly) UIView *iconCircle;
 @property (nonatomic, readonly) UIImageView *iconView;
 @property (nonatomic, readonly) UILabel *titleLabel;
+@property (nonatomic, copy, nullable) void (^onAccessibilityActivate)(SLStreamRadialSlot slot);
 - (instancetype)initWithSlot:(SLStreamRadialSlot)slot title:(NSString *)title;
 @end
 
@@ -134,6 +151,14 @@ static UIColor *RadialCoral(void) {
     return self;
 }
 
+- (BOOL)accessibilityActivate {
+    if (self.onAccessibilityActivate) {
+        self.onAccessibilityActivate(_slot);
+        return YES;
+    }
+    return NO;
+}
+
 @end
 
 @implementation SLStreamRadialMenuView {
@@ -144,7 +169,7 @@ static UIColor *RadialCoral(void) {
     UIView *_tintOverlay;
     CAShapeLayer *_innerRingLayer;
     CAShapeLayer *_activeArcLayer;
-    UIView *_centerHub;
+    SLRadialCenterHubView *_centerHub;
     UIImageView *_centerCloseGlyph;
     NSArray<SLRadialSlotItemView *> *_slotViews;
 
@@ -238,7 +263,8 @@ static UIColor *RadialCoral(void) {
         [_wheelContainer.layer addSublayer:_activeArcLayer];
 
         // Pure minimalist center hub (44x44pt, ONLY xmark glyph, NO center text label)
-        _centerHub = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, 44.0, 44.0)];
+        __weak typeof(self) weakSelf = self;
+        _centerHub = [[SLRadialCenterHubView alloc] initWithFrame:CGRectMake(0.0, 0.0, 44.0, 44.0)];
         _centerHub.userInteractionEnabled = NO;
         _centerHub.backgroundColor = [UIColor colorWithRed:20.0 / 255.0 green:28.0 / 255.0 blue:25.0 / 255.0 alpha:0.84];
         _centerHub.layer.cornerRadius = 22.0;
@@ -248,6 +274,9 @@ static UIColor *RadialCoral(void) {
         _centerHub.isAccessibilityElement = YES;
         _centerHub.accessibilityTraits = UIAccessibilityTraitButton;
         _centerHub.accessibilityLabel = RadialLocalized(@"radial.close.accessibility");
+        _centerHub.onAccessibilityActivate = ^{
+            [weakSelf dismissAnimated:YES];
+        };
         [_wheelContainer addSubview:_centerHub];
 
         UIImageSymbolConfiguration *closeConfig = [UIImageSymbolConfiguration configurationWithPointSize:15.0 weight:UIImageSymbolWeightSemibold];
@@ -278,6 +307,15 @@ static UIColor *RadialCoral(void) {
         for (NSInteger i = 0; i < SLStreamRadialSlotCount; i++) {
             SLRadialSlotItemView *item = [[SLRadialSlotItemView alloc] initWithSlot:(SLStreamRadialSlot)i title:titles[i]];
             item.accessibilityIdentifier = ids[i];
+            item.onAccessibilityActivate = ^(SLStreamRadialSlot selectedSlot) {
+                SLStreamRadialMenuView *strongSelf = weakSelf;
+                if (!strongSelf || !strongSelf->_presented) return;
+                void (^onSelectCopy)(SLStreamRadialSlot) = strongSelf.onSelectSlot;
+                [strongSelf dismissAnimated:YES];
+                if (onSelectCopy) {
+                    onSelectCopy(selectedSlot);
+                }
+            };
             [_wheelContainer addSubview:item];
             [items addObject:item];
         }
@@ -399,11 +437,14 @@ static UIColor *RadialCoral(void) {
             UIColor *baseFill = [UIColor colorWithWhite:1.0 alpha:0.08];
             UIColor *baseBorder = [UIColor colorWithWhite:1.0 alpha:0.16];
             UIColor *labelColor = [UIColor colorWithWhite:1.0 alpha:0.86];
+            BOOL slotActive = NO;
+            NSString *a11yValue = nil;
 
             switch (slot) {
                 case SLStreamRadialSlotKeyboard:
                     symbolName = @"keyboard";
                     if (self->_keyboardActive) {
+                        slotActive = YES;
                         baseTint = RadialEmerald();
                         baseFill = [RadialEmerald() colorWithAlphaComponent:0.20];
                         baseBorder = [RadialEmerald() colorWithAlphaComponent:0.55];
@@ -413,6 +454,7 @@ static UIColor *RadialCoral(void) {
                 case SLStreamRadialSlotGamepad:
                     symbolName = @"gamecontroller.fill";
                     if (self->_gamepadActive) {
+                        slotActive = YES;
                         baseTint = RadialEmerald();
                         baseFill = [RadialEmerald() colorWithAlphaComponent:0.20];
                         baseBorder = [RadialEmerald() colorWithAlphaComponent:0.55];
@@ -440,22 +482,27 @@ static UIColor *RadialCoral(void) {
                         baseFill = [RadialCoral() colorWithAlphaComponent:0.18];
                         baseBorder = [RadialCoral() colorWithAlphaComponent:0.50];
                         labelColor = RadialCoral();
+                        a11yValue = RadialLocalized(snap.uiState == SLMicUiStateDriverMissing ? @"mic.hud.driver_missing" : @"mic.hud.error");
                     } else if (snap != nil && (snap.muted || snap.uiState == SLMicUiStateMuted)) {
                         symbolName = @"mic.slash.fill";
                         baseTint = RadialAmber();
                         baseFill = [RadialAmber() colorWithAlphaComponent:0.18];
                         baseBorder = [RadialAmber() colorWithAlphaComponent:0.52];
                         labelColor = RadialAmber();
+                        a11yValue = RadialLocalized(@"mic.hud.muted");
                     } else if (snap != nil && snap.capturing) {
+                        slotActive = YES;
                         symbolName = @"mic.fill";
                         baseTint = RadialEmerald();
                         baseFill = [RadialEmerald() colorWithAlphaComponent:0.22];
                         baseBorder = [RadialEmerald() colorWithAlphaComponent:0.60];
                         labelColor = RadialEmerald();
+                        a11yValue = RadialLocalized(@"mic.hud.live");
                     } else {
                         symbolName = @"mic";
                         baseTint = [UIColor colorWithWhite:1.0 alpha:0.68];
                         labelColor = [UIColor colorWithWhite:1.0 alpha:0.70];
+                        a11yValue = RadialLocalized(@"mic.hud.standby");
                     }
                     break;
                 }
@@ -463,6 +510,8 @@ static UIColor *RadialCoral(void) {
                     break;
             }
 
+            item.accessibilityTraits = UIAccessibilityTraitButton | (slotActive ? UIAccessibilityTraitSelected : 0);
+            item.accessibilityValue = a11yValue;
             item.iconView.image = [UIImage systemImageNamed:symbolName withConfiguration:iconConfig];
 
             if (isHovered) {
@@ -564,11 +613,21 @@ static UIColor *RadialCoral(void) {
 #pragma mark - Presentation & Layout
 
 - (void)presentFromAnchor:(CGPoint)anchorCenter inSafeBounds:(CGRect)safeBounds slideMode:(BOOL)slideMode {
+    [self presentFromAnchor:anchorCenter
+          initialTouchPoint:anchorCenter
+               inSafeBounds:safeBounds
+                  slideMode:slideMode];
+}
+
+- (void)presentFromAnchor:(CGPoint)anchorCenter
+        initialTouchPoint:(CGPoint)initialTouchPoint
+             inSafeBounds:(CGRect)safeBounds
+                slideMode:(BOOL)slideMode {
     _anchorCenter = anchorCenter;
     _safeBounds = safeBounds;
     _slideMode = slideMode;
     _slideEngaged = NO;
-    _slideStartPoint = anchorCenter;
+    _slideStartPoint = (isfinite(initialTouchPoint.x) && isfinite(initialTouchPoint.y)) ? initialTouchPoint : anchorCenter;
     _presented = YES;
     _hoveredSlot = -1;
     _hoveringCenter = NO;
@@ -623,7 +682,8 @@ static UIColor *RadialCoral(void) {
 }
 
 - (void)dismissAnimated:(BOOL)animated {
-    if (!_presented && self.hidden) return;
+    BOOL wasPresented = _presented;
+    if (!wasPresented && self.hidden) return;
     _presented = NO;
     _slideMode = NO;
     _slideEngaged = NO;
@@ -636,12 +696,16 @@ static UIColor *RadialCoral(void) {
     void (^onDismissCopy)(void) = self.onDismiss;
 
     if (!animated) {
+        [_wheelContainer.layer removeAllAnimations];
+        [_scrimView.layer removeAllAnimations];
         _wheelContainer.transform = CGAffineTransformIdentity;
         _wheelContainer.alpha = 0.0;
         _scrimView.alpha = 0.0;
         self.hidden = YES;
-        if (onDismissCopy) onDismissCopy();
-        UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, nil);
+        if (wasPresented) {
+            if (onDismissCopy) onDismissCopy();
+            UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, nil);
+        }
         return;
     }
 
@@ -661,8 +725,10 @@ static UIColor *RadialCoral(void) {
         }
     }];
 
-    if (onDismissCopy) onDismissCopy();
-    UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, nil);
+    if (wasPresented) {
+        if (onDismissCopy) onDismissCopy();
+        UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, nil);
+    }
 }
 
 - (void)dismissImmediately {

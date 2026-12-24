@@ -58,8 +58,15 @@ static void PinViewToEdges(UIView *child, UIView *parent) {
     UIScrollView *_presetScrollView;
     UIStackView *_presetPillsStack;
     UISelectionFeedbackGenerator *_selectionHaptic;
+    BOOL _isApplyingGamepadPreset;
+    NSString *_lastPresetPillsSignature;
 
     // Shortcuts & Clipboard card controls
+    UIView *_shortcutsQuickBar;
+    UIView *_shortcutsContainer;
+    NSLayoutConstraint *_shortcutsContainerTopToQuickBarConstraint;
+    NSLayoutConstraint *_shortcutsContainerTopToBodyConstraint;
+    BOOL _shortcutsQuickBarCollapsed;
     UIButton *_showDesktopButton;
     UIButton *_sendClipboardButton;
     UISwitch *_clipboardSyncSwitch;
@@ -192,8 +199,39 @@ static void PinViewToEdges(UIView *child, UIView *parent) {
     }
 }
 
+- (void)detachChildViewController:(UIViewController *)child {
+    if (child == nil) return;
+    [child willMoveToParentViewController:nil];
+    if (child.isViewLoaded) {
+        [child.view removeFromSuperview];
+    }
+    [child removeFromParentViewController];
+}
+
+- (void)detachEmbeddedChildViewControllers {
+    UIViewController *shortcuts = _shortcutsVC;
+    _shortcutsVC = nil;
+    if (shortcuts != nil) {
+        [self detachChildViewController:shortcuts];
+    }
+
+    UIViewController *settings = _settingsVC;
+    _settingsVC = nil;
+    if (settings != nil) {
+        [self detachChildViewController:settings];
+    }
+}
+
+- (void)didMoveToParentViewController:(UIViewController *)parent {
+    [super didMoveToParentViewController:parent];
+    if (parent == nil) {
+        [self detachEmbeddedChildViewControllers];
+    }
+}
+
 - (void)dealloc {
     [NSNotificationCenter.defaultCenter removeObserver:self];
+    [self detachEmbeddedChildViewControllers];
 }
 
 - (NSString *)accessibilityIdentifierForCardType:(SLStreamPopoverCardType)type {
@@ -461,10 +499,6 @@ static void PinViewToEdges(UIView *child, UIView *parent) {
 
 - (void)rebuildGamepadPresetPills {
     if (_presetPillsStack == nil) return;
-    for (UIView *sub in [_presetPillsStack.arrangedSubviews copy]) {
-        [_presetPillsStack removeArrangedSubview:sub];
-        [sub removeFromSuperview];
-    }
 
     VirtualGamepadLayout *layout = [[VirtualGamepadLayoutStore sharedStore] loadLayout];
     CGSize refSize = self.view.bounds.size;
@@ -475,6 +509,20 @@ static void PinViewToEdges(UIView *child, UIView *parent) {
     VirtualGamepadProfile *activeProfile = [layout profileForOrientation:orientation];
     NSString *activeCustomId = layout.activeCustomPresetId;
     NSString *activeBuiltInId = (activeCustomId.length == 0) ? activeProfile.presetIdentifier : nil;
+
+    NSMutableString *signature = [NSMutableString stringWithFormat:@"c:%@|b:%@", activeCustomId ?: @"", activeBuiltInId ?: @""];
+    for (VirtualGamepadCustomPreset *preset in layout.customPresets) {
+        [signature appendFormat:@"|%@=%@", preset.presetId ?: @"", preset.name ?: @""];
+    }
+    if (_presetPillsStack.arrangedSubviews.count > 0 && [_lastPresetPillsSignature isEqualToString:signature]) {
+        return;
+    }
+    _lastPresetPillsSignature = [signature copy];
+
+    for (UIView *sub in [_presetPillsStack.arrangedSubviews copy]) {
+        [_presetPillsStack removeArrangedSubview:sub];
+        [sub removeFromSuperview];
+    }
 
     __weak typeof(self) weakSelf = self;
 
@@ -491,7 +539,9 @@ static void PinViewToEdges(UIView *child, UIView *parent) {
             VirtualGamepadLayoutStore *store = [VirtualGamepadLayoutStore sharedStore];
             VirtualGamepadLayout *latest = [store loadLayout];
             if ([latest applyCustomPresetWithId:presetId]) {
+                strongSelf->_isApplyingGamepadPreset = YES;
                 [store saveLayout:latest];
+                strongSelf->_isApplyingGamepadPreset = NO;
                 [strongSelf->_selectionHaptic selectionChanged];
                 if (strongSelf.onGamepadPresetApplied) strongSelf.onGamepadPresetApplied();
                 [strongSelf rebuildGamepadPresetPills];
@@ -523,7 +573,9 @@ static void PinViewToEdges(UIView *child, UIView *parent) {
             [latest applyPreset:presetEnum forOrientation:VirtualGamepadOrientationLandscape];
             [latest applyPreset:presetEnum forOrientation:VirtualGamepadOrientationPortrait];
             latest.activeCustomPresetId = nil;
+            strongSelf->_isApplyingGamepadPreset = YES;
             [store saveLayout:latest];
+            strongSelf->_isApplyingGamepadPreset = NO;
             [strongSelf->_selectionHaptic selectionChanged];
             if (strongSelf.onGamepadPresetApplied) strongSelf.onGamepadPresetApplied();
             [strongSelf rebuildGamepadPresetPills];
@@ -534,7 +586,7 @@ static void PinViewToEdges(UIView *child, UIView *parent) {
 
 - (void)handleGamepadLayoutDidChange:(NSNotification *)notification {
     (void)notification;
-    if (_cardType == SLStreamPopoverCardTypeGamepad) {
+    if (_cardType == SLStreamPopoverCardTypeGamepad && !_isApplyingGamepadPreset) {
         [self rebuildGamepadPresetPills];
     }
 }
@@ -593,10 +645,14 @@ static void PinViewToEdges(UIView *child, UIView *parent) {
 }
 
 - (void)buildShortcutsCardBody {
+    [self detachEmbeddedChildViewControllers];
+
     UIView *quickBar = [[UIView alloc] init];
     quickBar.translatesAutoresizingMaskIntoConstraints = NO;
     quickBar.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.03];
+    quickBar.clipsToBounds = YES;
     [_bodyHost addSubview:quickBar];
+    _shortcutsQuickBar = quickBar;
 
     _showDesktopButton = [self makeQuickActionButtonWithTitle:CardLocalized(@"sidebar.desktop")
                                                        symbol:@"macwindow"
@@ -653,6 +709,11 @@ static void PinViewToEdges(UIView *child, UIView *parent) {
     shortcutsContainer.backgroundColor = UIColor.clearColor;
     shortcutsContainer.clipsToBounds = YES;
     [_bodyHost addSubview:shortcutsContainer];
+    _shortcutsContainer = shortcutsContainer;
+
+    _shortcutsQuickBarCollapsed = NO;
+    _shortcutsContainerTopToQuickBarConstraint = [shortcutsContainer.topAnchor constraintEqualToAnchor:quickBar.bottomAnchor];
+    _shortcutsContainerTopToBodyConstraint = [shortcutsContainer.topAnchor constraintEqualToAnchor:_bodyHost.topAnchor];
 
     [NSLayoutConstraint activateConstraints:@[
         [quickBar.topAnchor constraintEqualToAnchor:_bodyHost.topAnchor],
@@ -669,7 +730,7 @@ static void PinViewToEdges(UIView *child, UIView *parent) {
         [divider.bottomAnchor constraintEqualToAnchor:quickBar.bottomAnchor],
         [divider.heightAnchor constraintEqualToConstant:0.5],
 
-        [shortcutsContainer.topAnchor constraintEqualToAnchor:quickBar.bottomAnchor],
+        _shortcutsContainerTopToQuickBarConstraint,
         [shortcutsContainer.leadingAnchor constraintEqualToAnchor:_bodyHost.leadingAnchor],
         [shortcutsContainer.trailingAnchor constraintEqualToAnchor:_bodyHost.trailingAnchor],
         [shortcutsContainer.bottomAnchor constraintEqualToAnchor:_bodyHost.bottomAnchor],
@@ -729,6 +790,7 @@ static void PinViewToEdges(UIView *child, UIView *parent) {
 #pragma mark - 3. Stream Settings Card
 
 - (void)buildSettingsCardBody {
+    [self detachEmbeddedChildViewControllers];
     if (_storyboard == nil) {
         return;
     }
@@ -886,7 +948,8 @@ static void PinViewToEdges(UIView *child, UIView *parent) {
 
     // Avoid active keyboard cleanly without UIKit keyboardLayoutGuide
     CGRect keyboard = [SLKeyboardFrameTracker.sharedTracker effectiveKeyboardLayoutFrameInView:self.view];
-    if (keyboard.size.height > self.view.safeAreaInsets.bottom + 1.0 && CGRectIntersectsRect(container, keyboard)) {
+    BOOL keyboardVisible = (keyboard.size.height > self.view.safeAreaInsets.bottom + 1.0 && CGRectIntersectsRect(container, keyboard));
+    if (keyboardVisible) {
         CGFloat maxBottom = CGRectGetMinY(keyboard) - 8.0;
         if (maxBottom > CGRectGetMinY(container) + 120.0) {
             container.size.height = MIN(container.size.height, maxBottom - CGRectGetMinY(container));
@@ -925,6 +988,23 @@ static void PinViewToEdges(UIView *child, UIView *parent) {
     _shadowContainer.center = CGPointMake(CGRectGetMidX(targetFrame), CGRectGetMidY(targetFrame));
     _cardContainer.frame = _shadowContainer.bounds;
     _shadowContainer.layer.shadowPath = [UIBezierPath bezierPathWithRoundedRect:_shadowContainer.bounds cornerRadius:kCardCornerRadius].CGPath;
+
+    if (_cardType == SLStreamPopoverCardTypeShortcuts && _shortcutsQuickBar != nil) {
+        BOOL shouldCollapseQuickBar = (desiredHeight < 260.0) || (keyboardVisible && desiredHeight < 300.0);
+        if (_shortcutsQuickBarCollapsed != shouldCollapseQuickBar) {
+            _shortcutsQuickBarCollapsed = shouldCollapseQuickBar;
+            _shortcutsQuickBar.hidden = shouldCollapseQuickBar;
+            _shortcutsQuickBar.alpha = shouldCollapseQuickBar ? 0.0 : 1.0;
+            if (shouldCollapseQuickBar) {
+                _shortcutsContainerTopToQuickBarConstraint.active = NO;
+                _shortcutsContainerTopToBodyConstraint.active = YES;
+            } else {
+                _shortcutsContainerTopToBodyConstraint.active = NO;
+                _shortcutsContainerTopToQuickBarConstraint.active = YES;
+            }
+            [_cardContainer layoutIfNeeded];
+        }
+    }
 
     if (_cardType == SLStreamPopoverCardTypeSettings && _settingsVC != nil) {
         _settingsVC.usesFullBounds = YES;

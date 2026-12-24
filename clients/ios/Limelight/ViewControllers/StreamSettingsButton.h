@@ -25,6 +25,11 @@ NS_ASSUME_NONNULL_BEGIN
  */
 - (void)updateMicStatusSnapshot:(nullable SLMicStatusSnapshot *)snapshot;
 
+/**
+ * @brief Cancel any in-flight tap, edge-drag, pending long-press, or radial-slide gesture cleanly.
+ */
+- (void)cancelActiveGesture;
+
 @end
 
 NS_ASSUME_NONNULL_END

@@ -119,6 +119,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
     StreamSettingsButton *_settingsFloatButton;
     SLStreamRadialMenuView *_radialMenuView;
     SLStreamPopoverCardViewController *_activePopoverCard;
+    SLStreamPopoverCardViewController *_dismissingPopoverCard;
+    dispatch_block_t _pendingPopoverCardDetach;
     SLComposeInputBar *_composeInputBar;
     UIView *_controlsSurface;
     SettingsSidebar *_settingsSidebar;
@@ -515,6 +517,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
         if (!controller) return;
         if (visible) {
             [controller->_settingsSidebar close];
+            [controller->_settingsFloatButton cancelActiveGesture];
             [controller->_radialMenuView dismissAnimated:NO];
         }
         [controller refreshKeyboardState];
@@ -841,11 +844,10 @@ static BOOL StreamHasTextResponder(UIView *view) {
         [_radialMenuView dismissAnimated:YES];
         return;
     }
-    [self openRadialMenuWithSlideMode:NO];
+    [self openRadialMenuWithSlideMode:NO initialTouchPointInView:_settingsFloatButton.center];
 }
 
 - (void)handleFloatingHubBeginRadialSlideAtPoint:(CGPoint)pointInSuperview {
-    (void)pointInSuperview;
     BOOL resumeOverlayVisible = (_resumeOverlayView != nil && !_resumeOverlayView.hidden);
     if (_isEditingGamepadLayout || resumeOverlayVisible) return;
     if (_activePopoverCard != nil) {
@@ -854,10 +856,10 @@ static BOOL StreamHasTextResponder(UIView *view) {
     if (_settingsSidebar.visible) {
         [_settingsSidebar closeImmediately];
     }
-    [self openRadialMenuWithSlideMode:YES];
+    [self openRadialMenuWithSlideMode:YES initialTouchPointInView:pointInSuperview];
 }
 
-- (void)openRadialMenuWithSlideMode:(BOOL)slideMode {
+- (void)openRadialMenuWithSlideMode:(BOOL)slideMode initialTouchPointInView:(CGPoint)touchPointInView {
     if (_radialMenuView == nil) return;
     [_streamView cancelTouchInput];
     _radialMenuView.frame = self.view.bounds;
@@ -866,7 +868,10 @@ static BOOL StreamHasTextResponder(UIView *view) {
     _radialMenuView.micStatusSnapshot = _lastMicSnapshot;
     _settingsFloatButton.interactionActive = YES;
     [self.view bringSubviewToFront:_radialMenuView];
-    [_radialMenuView presentFromAnchor:_settingsFloatButton.center
+    CGPoint anchorInMenu = [_radialMenuView convertPoint:_settingsFloatButton.center fromView:self.view];
+    CGPoint touchInMenu = [_radialMenuView convertPoint:touchPointInView fromView:self.view];
+    [_radialMenuView presentFromAnchor:anchorInMenu
+                     initialTouchPoint:touchInMenu
                           inSafeBounds:[self radialSafeBounds]
                              slideMode:slideMode];
 }
@@ -899,6 +904,9 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (void)presentDisconnectConfirmationAlert {
+    if (self.presentedViewController != nil) {
+        return;
+    }
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"radial.disconnect.title", @"StreamTarget", nil)
                                                                    message:NSLocalizedStringFromTable(@"radial.disconnect.message", @"StreamTarget", nil)
                                                             preferredStyle:UIAlertControllerStyleAlert];
@@ -1062,28 +1070,52 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (void)dismissActivePopoverCardAnimated:(BOOL)animated {
+    if (!animated && _pendingPopoverCardDetach != nil) {
+        dispatch_block_t pending = _pendingPopoverCardDetach;
+        _pendingPopoverCardDetach = nil;
+        _dismissingPopoverCard = nil;
+        pending();
+    }
+
     SLStreamPopoverCardViewController *card = _activePopoverCard;
     if (card == nil) return;
     _activePopoverCard = nil;
     [card.view endEditing:YES];
     [card saveSettingsIfNeeded];
     [card willMoveToParentViewController:nil];
-    [card removeFromParentViewController];
     _settingsFloatButton.interactionActive = [self hasActiveOverlayUI] || _userIsInteracting;
     [self.view setNeedsLayout];
 
-    if (animated && card.view.window != nil) {
-        [card animateDismissalWithCompletion:^{
+    __weak typeof(self) weakSelf = self;
+    __block BOOL detached = NO;
+    dispatch_block_t finishDetach = ^{
+        if (detached) return;
+        detached = YES;
+        StreamFrameViewController *strongSelf = weakSelf;
+        if (strongSelf != nil && strongSelf->_dismissingPopoverCard == card) {
+            strongSelf->_dismissingPopoverCard = nil;
+            strongSelf->_pendingPopoverCardDetach = nil;
+        }
+        [card detachEmbeddedChildViewControllers];
+        if (card.isViewLoaded) {
             [card.view removeFromSuperview];
-        }];
+        }
+        [card removeFromParentViewController];
+    };
+
+    if (animated && card.isViewLoaded && card.view.window != nil) {
+        _dismissingPopoverCard = card;
+        _pendingPopoverCardDetach = [finishDetach copy];
+        [card animateDismissalWithCompletion:finishDetach];
     } else {
-        [card.view removeFromSuperview];
+        finishDetach();
     }
 }
 
 - (void)toggleStreamSettings {
     if (_isEditingGamepadLayout) return;
-    [_radialMenuView dismissImmediately];
+    [_settingsFloatButton cancelActiveGesture];
+    [_radialMenuView dismissAnimated:NO];
     [self dismissActivePopoverCardAnimated:NO];
     if (!_settingsSidebar.visible && _streamView.keyboardVisible) [_streamView hideKeyboard];
     [_streamView cancelTouchInput];
@@ -1103,7 +1135,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
 
 - (void)beginEditingGamepadLayout {
     if (_isEditingGamepadLayout) return;
-    [_radialMenuView dismissImmediately];
+    [_settingsFloatButton cancelActiveGesture];
+    [_radialMenuView dismissAnimated:NO];
     [self dismissActivePopoverCardAnimated:NO];
     [_settingsSidebar closeImmediately];
     [_streamView hideKeyboard];
@@ -2013,7 +2046,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
         [self stopClipboardSync];
         [self teardownRelayUpgradeObserver];
         [self cancelEditingGamepadLayout];
-        [_radialMenuView dismissImmediately];
+        [_settingsFloatButton cancelActiveGesture];
+        [_radialMenuView dismissAnimated:NO];
         [self dismissActivePopoverCardAnimated:NO];
         [_settingsSidebar closeImmediately];
         [_streamView cancelTouchInput];
@@ -2316,6 +2350,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
 - (void)teardownLiveStreamHelpers {
     _connectionStarted = NO;
 #if !TARGET_OS_TV
+    [_settingsFloatButton cancelActiveGesture];
+    [_radialMenuView dismissAnimated:NO];
     [_streamView cancelTouchInput];
 #endif
     [_streamView cancelPendingTextInput];
@@ -2646,7 +2682,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
 
 - (void)showResumeOverlayLoading {
     [self ensureResumeOverlayView];
-    [_radialMenuView dismissImmediately];
+    [_settingsFloatButton cancelActiveGesture];
+    [_radialMenuView dismissAnimated:NO];
     [self dismissActivePopoverCardAnimated:NO];
     [_settingsSidebar closeImmediately];
     _resumeOverlayTitleLabel.text = NSLocalizedStringFromTable(@"stream.resume.reconnecting", @"StreamTarget", nil);
@@ -2662,7 +2699,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
 
 - (void)showResumeOverlayErrorWithMessage:(NSString *)message {
     [self ensureResumeOverlayView];
-    [_radialMenuView dismissImmediately];
+    [_settingsFloatButton cancelActiveGesture];
+    [_radialMenuView dismissAnimated:NO];
     [self dismissActivePopoverCardAnimated:NO];
     [_settingsSidebar closeImmediately];
     [_resumeOverlaySpinner stopAnimating];
@@ -2752,7 +2790,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
     [self stopClipboardSync];
     [self stopMicForwarding];
     [self teardownRelayUpgradeObserver];
-    [_radialMenuView dismissImmediately];
+    [_settingsFloatButton cancelActiveGesture];
+    [_radialMenuView dismissAnimated:NO];
     [self dismissActivePopoverCardAnimated:NO];
     [_settingsSidebar close];
     [_streamMan stopStream];
@@ -2773,6 +2812,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
 // This will fire if the user opens control center or gets a low battery message
 - (void)applicationWillResignActive:(NSNotification *)notification {
 #if !TARGET_OS_TV
+    [_settingsFloatButton cancelActiveGesture];
+    [_radialMenuView dismissAnimated:NO];
     [_streamView cancelTouchInput];
     [_clipboardSyncManager pause];
     if (_backgroundStateMachine.state == SLStreamBackgroundStateActive) {
@@ -2850,7 +2891,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
     [self returnToMainFrame];
 #else
     Log(LOG_I, @"Entering two-tier background handling (state=%ld)", (long)_backgroundStateMachine.state);
-    [_radialMenuView dismissImmediately];
+    [_settingsFloatButton cancelActiveGesture];
+    [_radialMenuView dismissAnimated:NO];
     [_streamView cancelTouchInput];
     [_streamView cancelPendingTextInput];
     [self.view endEditing:YES];

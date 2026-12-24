@@ -248,7 +248,6 @@
 "mic.toast.driver_missing" = "主机麦克风未就绪";
 "mic.toast.error" = "麦克风不可用";
 "mic.toast.standby" = "麦克风待机中";
-"mic.toast.off" = "麦克风已关闭";
 "radial.gamepad.title" = "虚拟手柄";
 "radial.gamepad.show_toggle" = "显示虚拟手柄";
 "radial.gamepad.presets_header" = "布局预设";

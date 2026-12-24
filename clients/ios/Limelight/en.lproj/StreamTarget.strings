@@ -248,7 +248,6 @@
 "mic.toast.driver_missing" = "Host Mic Unavailable";
 "mic.toast.error" = "Mic Unavailable";
 "mic.toast.standby" = "Mic Standby";
-"mic.toast.off" = "Mic Off";
 "radial.gamepad.title" = "Virtual Gamepad";
 "radial.gamepad.show_toggle" = "Show Virtual Gamepad";
 "radial.gamepad.presets_header" = "Layout Presets";
