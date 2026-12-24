@@ -1,17 +1,48 @@
 const { spawn } = require('node:child_process');
-const { closeSync, openSync } = require('node:fs');
+const { createBoundedLogWriter } = require('./diagnostics-log.cjs');
+
+const EXIT_STREAM_GRACE_MS = 250;
 
 let child;
 let terminationHelper;
 let executable;
 let stopping = false;
+let consoleLogWriter = null;
+let exiting = false;
+let exitPayload = null;
+let exitGraceTimer = null;
+let stdoutEnded = false;
+let stderrEnded = false;
 
 function tell(message) {
   if (process.connected) process.send(message, () => {});
 }
 
+function closeConsoleLog() {
+  if (!consoleLogWriter) return;
+  try {
+    consoleLogWriter.close();
+  } catch {}
+  consoleLogWriter = null;
+}
+
 function finish() {
+  if (exiting) return;
+  exiting = true;
+  if (exitGraceTimer) {
+    clearTimeout(exitGraceTimer);
+    exitGraceTimer = null;
+  }
+  closeConsoleLog();
   if (process.connected) process.disconnect();
+}
+
+function maybeFinishExit() {
+  if (!exitPayload || !stdoutEnded || !stderrEnded) return;
+  const payload = exitPayload;
+  exitPayload = null;
+  tell(payload);
+  finish();
 }
 
 function stop() {
@@ -64,35 +95,60 @@ process.on('message', message => {
   }
   if (child) return;
   try {
-    const log = openSync(message.consoleLog, 'a');
-    try {
-      const env = {...process.env};
-      delete env.ELECTRON_RUN_AS_NODE;
-      if (message.disableGlobalNvidiaPreferences) {
-        // Sunshine skips all NVIDIA profile changes when ProgramData is unavailable.
-        for (const key of Object.keys(env)) if (key.toLowerCase() === 'programdata') delete env[key];
-      }
-      if (message.envOverrides && typeof message.envOverrides === 'object' && !Array.isArray(message.envOverrides)) {
-        for (const [key, value] of Object.entries(message.envOverrides)) {
-          if (typeof value === 'string') env[key] = value;
-        }
-      }
-      terminationHelper = message.terminationHelper;
-      executable = message.executable;
-      child = spawn(executable, message.args, {
-        cwd: message.cwd, env, stdio: ['ignore', log, log], windowsHide: true
-      });
-    } finally {
-      closeSync(log);
+    terminationHelper = message.terminationHelper;
+    executable = message.executable;
+    const writer = createBoundedLogWriter({
+      filePath: message.consoleLog,
+      maxBytes: message.consoleLogMaxBytes
+    });
+    consoleLogWriter = writer;
+    const forward = chunk => {
+      try {
+        writer.write(chunk);
+      } catch {}
+    };
+    const env = {...process.env};
+    delete env.ELECTRON_RUN_AS_NODE;
+    if (message.disableGlobalNvidiaPreferences) {
+      // Sunshine skips all NVIDIA profile changes when ProgramData is unavailable.
+      for (const key of Object.keys(env)) if (key.toLowerCase() === 'programdata') delete env[key];
     }
-    child.once('spawn', () => tell({type: 'started', pid: child.pid}));
-    child.once('error', error => {
+    if (message.envOverrides && typeof message.envOverrides === 'object' && !Array.isArray(message.envOverrides)) {
+      for (const [key, value] of Object.entries(message.envOverrides)) {
+        if (typeof value === 'string') env[key] = value;
+      }
+    }
+    const proc = spawn(executable, message.args, {
+      cwd: message.cwd, env, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true
+    });
+    child = proc;
+    stdoutEnded = false;
+    stderrEnded = false;
+    proc.stdout?.on('data', forward);
+    proc.stdout?.once('end', () => { stdoutEnded = true; maybeFinishExit(); });
+    proc.stdout?.once('close', () => { stdoutEnded = true; maybeFinishExit(); });
+    proc.stderr?.on('data', forward);
+    proc.stdout?.on('error', () => {});
+    proc.stderr?.on('error', () => {});
+    proc.stderr?.once('end', () => { stderrEnded = true; maybeFinishExit(); });
+    proc.stderr?.once('close', () => { stderrEnded = true; maybeFinishExit(); });
+    proc.once('spawn', () => tell({type: 'started', pid: proc.pid}));
+    proc.once('error', error => {
       tell({type: 'error', code: error.code ?? 'ENGINE_ERROR'});
       finish();
     });
-    child.once('exit', (code, signal) => {
-      tell({type: 'exit', code, signal});
-      finish();
+    proc.once('exit', (code, signal) => {
+      exitPayload = {type: 'exit', code, signal};
+      maybeFinishExit();
+      if (!exitPayload) return;
+      exitGraceTimer = setTimeout(() => {
+        exitGraceTimer = null;
+        try { proc.stdout?.destroy(); } catch {}
+        try { proc.stderr?.destroy(); } catch {}
+        stdoutEnded = true;
+        stderrEnded = true;
+        maybeFinishExit();
+      }, EXIT_STREAM_GRACE_MS);
     });
   } catch (error) {
     tell({type: 'error', code: error.code ?? 'ENGINE_ERROR'});
