@@ -12,6 +12,7 @@ import android.os.Handler;
 import android.os.Looper;
 
 import com.limelight.LimeLog;
+import com.limelight.network.MeshListenPort;
 import com.limelight.network.MeshRoute;
 import com.limelight.network.NetworkRouter;
 import com.limelight.nvstream.http.ComputerDetails;
@@ -55,6 +56,7 @@ public final class EasyTierManager {
     public static final String KEY_NETWORK_NAME = "network_name";
     public static final String KEY_NETWORK_SECRET = "network_secret";
     public static final String KEY_CUSTOM_PEERS = "custom_peers_json";
+    public static final String KEY_LISTEN_PORT = "listen_port";
 
     private static final long NETWORK_CHANGE_DEBOUNCE_MS = 600L;
     private static final long LONG_BACKGROUND_THRESHOLD_MS = 15000L;
@@ -74,6 +76,22 @@ public final class EasyTierManager {
         void putBoolean(String key, boolean value);
         String getString(String key, String defaultValue);
         void putString(String key, String value);
+
+        default int getInt(String key, int defaultValue) {
+            String raw = getString(key, null);
+            if (raw == null || raw.isEmpty()) {
+                return defaultValue;
+            }
+            try {
+                return Integer.parseInt(raw.trim());
+            } catch (NumberFormatException ignored) {
+                return defaultValue;
+            }
+        }
+
+        default void putInt(String key, int value) {
+            putString(key, Integer.toString(value));
+        }
     }
 
     public interface NativeBackend {
@@ -208,6 +226,16 @@ public final class EasyTierManager {
             public void putString(String key, String value) {
                 prefs.edit().putString(key, value).apply();
             }
+
+            @Override
+            public int getInt(String key, int defaultValue) {
+                return prefs.getInt(key, defaultValue);
+            }
+
+            @Override
+            public void putInt(String key, int value) {
+                prefs.edit().putInt(key, value).apply();
+            }
         };
         this.backend = JNI_BACKEND;
         this.explicitRouter = null;
@@ -227,6 +255,7 @@ public final class EasyTierManager {
         this.executor = exec;
         this.stateExecutor = createStateExecutor();
         initializeConfig();
+        this.state = EasyTierState.stopped().withCustomListenPort(getCustomListenPort());
     }
 
     /**
@@ -251,6 +280,7 @@ public final class EasyTierManager {
         this.executor = executor != null ? executor : Runnable::run;
         this.stateExecutor = createStateExecutor();
         initializeConfig();
+        this.state = EasyTierState.stopped().withCustomListenPort(getCustomListenPort());
     }
 
     private static ExecutorService createStateExecutor() {
@@ -359,6 +389,43 @@ public final class EasyTierManager {
         synchronized (configLock) {
             return readCustomPeersLocked();
         }
+    }
+
+    /**
+     * Returns the persisted custom UDP+TCP listen port ({@code 0} = default {@value EasyTierState#DEFAULT_LISTEN_PORT}).
+     */
+    public int getCustomListenPort() {
+        synchronized (configLock) {
+            return MeshListenPort.normalizeStored(store.getInt(KEY_LISTEN_PORT, 0));
+        }
+    }
+
+    /**
+     * Validates and persists the custom UDP+TCP listen port ({@code 0} = default {@value EasyTierState#DEFAULT_LISTEN_PORT},
+     * or {@code 1024..65535}). If EasyTier is enabled and the value changed, restarts the engine cleanly
+     * so the new port takes effect immediately.
+     *
+     * @throws IllegalArgumentException if {@code rawPort} is out of range.
+     */
+    public int setCustomListenPort(int rawPort) {
+        int validated = MeshListenPort.validate(rawPort);
+        boolean changed;
+        boolean shouldRestart;
+        synchronized (configLock) {
+            int previous = MeshListenPort.normalizeStored(store.getInt(KEY_LISTEN_PORT, 0));
+            store.putInt(KEY_LISTEN_PORT, validated);
+            changed = previous != validated;
+            shouldRestart = changed && store.getBoolean(KEY_ENABLED, false) && !readCustomPeersLocked().isEmpty();
+        }
+        if (changed) {
+            this.state = this.state.withCustomListenPort(validated);
+            if (shouldRestart) {
+                executor.execute(() -> startOrRestartInternal(true));
+            } else {
+                publishState(this.state);
+            }
+        }
+        return validated;
     }
 
     public EasyTierState getState() {
@@ -1324,7 +1391,8 @@ public final class EasyTierManager {
             }
             String networkName = store.getString(KEY_NETWORK_NAME, "");
             String networkSecret = store.getString(KEY_NETWORK_SECRET, "");
-            configJson = buildStartConfigJson(networkName, networkSecret, peers, clientHostname);
+            int listenPort = MeshListenPort.normalizeStored(store.getInt(KEY_LISTEN_PORT, 0));
+            configJson = buildStartConfigJson(networkName, networkSecret, peers, clientHostname, listenPort);
         }
 
         if (!backend.isAvailable()) {
@@ -1461,7 +1529,8 @@ public final class EasyTierManager {
     }
 
     private void publishState(EasyTierState next) {
-        EasyTierState resolved = next != null ? next : EasyTierState.stopped();
+        EasyTierState resolved = (next != null ? next : EasyTierState.stopped())
+                .withCustomListenPort(getCustomListenPort());
         this.state = resolved;
 
         NetworkRouter router = getRouter();
@@ -1541,6 +1610,14 @@ public final class EasyTierManager {
                                        String networkSecret,
                                        List<String> peers,
                                        String hostname) {
+        return buildStartConfigJson(networkName, networkSecret, peers, hostname, 0);
+    }
+
+    static String buildStartConfigJson(String networkName,
+                                       String networkSecret,
+                                       List<String> peers,
+                                       String hostname,
+                                       int listenPort) {
         try {
             JSONObject obj = new JSONObject();
             obj.put("networkName", networkName != null ? networkName : "");
@@ -1553,6 +1630,7 @@ public final class EasyTierManager {
             }
             obj.put("peers", peersArr);
             obj.put("hostname", hostname != null ? hostname : "");
+            obj.put("listenPort", MeshListenPort.normalizeStored(listenPort));
             return obj.toString();
         } catch (JSONException e) {
             throw new IllegalStateException("Failed to build EasyTier start config JSON", e);

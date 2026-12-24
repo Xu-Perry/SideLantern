@@ -20,6 +20,7 @@ import android.widget.Toast;
 
 import com.limelight.LimeLog;
 import com.limelight.R;
+import com.limelight.network.MeshListenPort;
 import com.limelight.network.MeshRoute;
 import com.limelight.network.NetworkRouter;
 import com.limelight.nvstream.http.ComputerDetails;
@@ -60,6 +61,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 public final class TailscaleManager {
     private static final String PREFS_NAME = "sidelantern_tailscale";
     private static final String KEY_ENABLED = "enabled";
+    private static final String KEY_LISTEN_PORT = "listen_port";
     private static final String KEY_PEER_BINDINGS = "peer_bindings_json";
     private static final String KEY_LAST_TARGET_UUID = "last_active_target_uuid";
     private static final String KEY_LAST_TARGET_IP = "last_active_target_ip";
@@ -94,7 +96,9 @@ public final class TailscaleManager {
     private static volatile Method markStaleMethod;
     private static volatile Method warmupPeersMethod;
     private static volatile Method waitForDirectMethod;
+    private static volatile Method setListenPortMethod;
     private static volatile boolean waitForDirectTakesInt = false;
+    private static final AtomicBoolean loggedMissingSetListenPort = new AtomicBoolean(false);
 
     private final Context appContext;
     private final SharedPreferences prefs;
@@ -149,6 +153,7 @@ public final class TailscaleManager {
         this.appContext = context.getApplicationContext();
         this.prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
         loadPersistedState();
+        this.state = TailscaleState.stopped().withCustomListenPort(getCustomListenPort());
     }
 
     public static TailscaleManager getInstance(Context context) {
@@ -195,6 +200,36 @@ public final class TailscaleManager {
 
     public boolean isEnabled() {
         return prefs.getBoolean(KEY_ENABLED, false);
+    }
+
+    /**
+     * Returns the persisted custom UDP listen port ({@code 0} = default {@value TailscaleState#DEFAULT_LISTEN_PORT}).
+     */
+    public int getCustomListenPort() {
+        return MeshListenPort.normalizeStored(prefs.getInt(KEY_LISTEN_PORT, 0));
+    }
+
+    /**
+     * Validates and persists the custom UDP listen port ({@code 0} = default {@value TailscaleState#DEFAULT_LISTEN_PORT},
+     * or {@code 1024..65535}). If Tailscale is enabled and the value changed, restarts the client cleanly
+     * so the new port takes effect immediately.
+     *
+     * @throws IllegalArgumentException if {@code rawPort} is out of range.
+     */
+    public int setCustomListenPort(int rawPort) {
+        int validated = MeshListenPort.validate(rawPort);
+        int previous = getCustomListenPort();
+        prefs.edit().putInt(KEY_LISTEN_PORT, validated).apply();
+        if (previous == validated) {
+            return validated;
+        }
+        this.state = this.state.withCustomListenPort(validated);
+        if (isEnabled()) {
+            executor.execute(this::restartForListenPortBlocking);
+        } else {
+            publishState(this.state);
+        }
+        return validated;
     }
 
     public TailscaleState getState() {
@@ -1370,6 +1405,7 @@ public final class TailscaleManager {
                     };
                     client = Tsnetmobile.newClient(stateDir.getAbsolutePath(), hostname, listener);
                 }
+                invokeSetListenPortQuietly(client, getCustomListenPort());
                 client.start();
                 started = true;
                 publishState(TailscaleState.parse(client.getStateJSON()));
@@ -1392,6 +1428,7 @@ public final class TailscaleManager {
         final String savedTargetUuid = activeTargetUuid != null ? activeTargetUuid : lastActiveTargetUuid;
 
         syncAndroidNetworkInterfaces();
+        invokeSetListenPortQuietly(client, getCustomListenPort());
         ensureReflectionResolved();
         Method resume = resumeMethod;
         if (resume != null) {
@@ -1422,6 +1459,7 @@ public final class TailscaleManager {
             LimeLog.warning("Tailscale fallback stop failed: " + e.getMessage());
         }
         started = false;
+        invokeSetListenPortQuietly(client, getCustomListenPort());
         client.start();
         started = true;
         publishState(TailscaleState.parse(client.getStateJSON()));
@@ -1454,6 +1492,47 @@ public final class TailscaleManager {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 return;
+            }
+        }
+    }
+
+    private void restartForListenPortBlocking() {
+        if (!isEnabled()) {
+            return;
+        }
+        final String savedTargetIp;
+        final int savedBasePort;
+        final String savedTargetUuid;
+        synchronized (clientLock) {
+            if (!isEnabled()) {
+                return;
+            }
+            savedTargetIp = !activeTargetIp.isEmpty() ? activeTargetIp : lastActiveTargetIp;
+            savedBasePort = activeTargetBasePort > 0 ? activeTargetBasePort : lastActiveTargetPort;
+            savedTargetUuid = activeTargetUuid != null ? activeTargetUuid : lastActiveTargetUuid;
+            publishState(TailscaleState.recoveringFrom(state));
+            if (client != null) {
+                try {
+                    client.stop();
+                } catch (Exception e) {
+                    LimeLog.warning("Tailscale stop before listen port restart failed: " + e.getMessage());
+                }
+            }
+            started = false;
+            ensureStartedLocked();
+            waitForStartupSettledLocked();
+            if (client != null && state.isRunning() && savedTargetIp != null && !savedTargetIp.isEmpty()) {
+                int safePort = savedBasePort > 0 ? savedBasePort : TailscaleState.DEFAULT_BASE_PORT;
+                try {
+                    client.setTarget(savedTargetIp, safePort);
+                    activeTargetIp = savedTargetIp;
+                    activeTargetBasePort = safePort;
+                    activeTargetUuid = savedTargetUuid;
+                    publishState(TailscaleState.parse(client.getStateJSON()));
+                } catch (Exception e) {
+                    LimeLog.warning("Tailscale target restore after listen port restart failed: " + e.getMessage());
+                    clearTargetMetadata(false);
+                }
             }
         }
     }
@@ -1541,6 +1620,11 @@ public final class TailscaleManager {
                 warmupPeersMethod = null;
             }
             try {
+                setListenPortMethod = Client.class.getMethod("setListenPort", long.class);
+            } catch (NoSuchMethodException ignored) {
+                setListenPortMethod = null;
+            }
+            try {
                 Method waitLong = Client.class.getMethod("waitForDirect", String.class, long.class);
                 waitForDirectTakesInt = false;
                 waitForDirectMethod = waitLong;
@@ -1555,6 +1639,60 @@ public final class TailscaleManager {
                 }
             }
             reflectionResolved = true;
+        }
+    }
+
+    private static void invokeSetListenPortQuietly(Client client, int port) {
+        if (client == null) {
+            return;
+        }
+        ensureReflectionResolved();
+        Method method = setListenPortMethod;
+        if (method == null) {
+            if (loggedMissingSetListenPort.compareAndSet(false, true)) {
+                LimeLog.info("Tailscale setListenPort(long) unavailable on this tsnet-mobile.aar; using AAR default");
+            }
+            return;
+        }
+        try {
+            invokeSetListenPortOn(client, method, port);
+        } catch (Exception e) {
+            LimeLog.warning("Tailscale setListenPort(" + port + ") failed: " + e.getMessage());
+        }
+    }
+
+    /**
+     * Looks up and invokes {@code setListenPort(long)} on {@code target} via reflection.
+     *
+     * @return {@code true} if the method existed and was invoked; {@code false} if absent.
+     * @throws Exception unwrapped cause if the target method throws.
+     */
+    static boolean invokeSetListenPortOn(Object target, int port) throws Exception {
+        if (target == null) {
+            return false;
+        }
+        final Method method;
+        try {
+            method = target.getClass().getMethod("setListenPort", long.class);
+        } catch (NoSuchMethodException ignored) {
+            return false;
+        }
+        return invokeSetListenPortOn(target, method, port);
+    }
+
+    private static boolean invokeSetListenPortOn(Object target, Method method, int port) throws Exception {
+        if (target == null || method == null) {
+            return false;
+        }
+        try {
+            method.invoke(target, (long) port);
+            return true;
+        } catch (InvocationTargetException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof Exception) {
+                throw (Exception) cause;
+            }
+            throw new RuntimeException(cause != null ? cause : e);
         }
     }
 
@@ -1613,7 +1751,8 @@ public final class TailscaleManager {
 
     private void publishState(TailscaleState next) {
         TailscaleState previous = this.state;
-        TailscaleState resolved = next != null ? next : TailscaleState.stopped();
+        TailscaleState resolved = (next != null ? next : TailscaleState.stopped())
+                .withCustomListenPort(getCustomListenPort());
         this.state = resolved;
         if (resolved.isRunning() && (previous == null || !previous.isRunning())) {
             beginDirectOptimizationGrace();

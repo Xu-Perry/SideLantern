@@ -256,6 +256,19 @@
     <string name="sl_ts_mode_relay_region">DERP 中继 (%1$s)</string>
     <string name="sl_ts_relay_bitrate_capped">当前网络走中继，已自动降低码率保障流畅</string>
     <string name="sl_ts_direct_quality_restored">已切换为直连，已恢复清晰画质</string>
+    <string name="sl_ts_listen_port_label">P2P 端口：UDP %1$d</string>
+    <string name="sl_ts_listen_port_fallback_label">P2P 端口：UDP %1$d（临时端口）</string>
+    <string name="sl_ts_listen_port_fallback_unknown">P2P 端口：UDP 临时端口</string>
+    <string name="sl_ts_listen_port_placeholder">41643（默认）</string>
+    <string name="sl_ts_listen_port_hint">留空或输入 0 使用默认 UDP 41643（冲突时自动切换为临时端口）。</string>
+    <string name="sl_mesh_listen_port_heading">自定义监听端口</string>
+    <string name="sl_mesh_listen_port_save">应用</string>
+    <string name="sl_mesh_listen_port_fallback_notice">默认或指定端口已被占用，已自动切换为临时端口。</string>
+    <string name="sl_mesh_listen_port_invalid">请输入 1024–65535 之间的整数端口，或留空 / 输入 0 使用默认端口。</string>
+    <string name="sl_mesh_listen_port_saved">监听端口已保存（下次启动生效）。</string>
+    <string name="sl_mesh_listen_port_saved_restarting">监听端口已保存并重新连接。</string>
+    <string name="sl_mesh_listen_port_reset">已恢复默认监听端口（下次启动生效）。</string>
+    <string name="sl_mesh_listen_port_reset_restarting">已恢复默认监听端口并重新连接。</string>
 
     <!-- Secondary Remote Access (EasyTier BYO Node) -->
     <string name="sl_et_entry_title">自带节点直连 (EasyTier)</string>
@@ -303,6 +316,11 @@
     <string name="sl_et_peer_connect_failed">无法通过 EasyTier 连接 %1$s，请确认主机上的 SideLantern 正在运行。</string>
     <string name="sl_et_connect_via_easytier">通过 EasyTier 连接</string>
     <string name="sl_et_network_info">网络名：%1$s</string>
+    <string name="sl_et_listen_port_label">P2P 端口：UDP+TCP %1$d</string>
+    <string name="sl_et_listen_port_fallback_label">P2P 端口：UDP+TCP %1$d（临时端口）</string>
+    <string name="sl_et_listen_port_fallback_unknown">P2P 端口：UDP+TCP 临时端口</string>
+    <string name="sl_et_listen_port_placeholder">11013（默认）</string>
+    <string name="sl_et_listen_port_hint">留空或输入 0 使用默认 UDP+TCP 11013（冲突时自动切换为临时端口）。</string>
 
     <!-- UX Redesign: Offline sheet, host management, display modes, 4-section settings -->
     <string name="sl_offline_message">此设备当前处于离线状态，或在局域网内无法连接。</string>

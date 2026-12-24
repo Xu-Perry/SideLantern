@@ -539,4 +539,38 @@ public class TailscaleStateTest {
         assertTrue(state.peers.get(3).hasDiscoveredBasePort);
         assertEquals(47989, TailscaleState.resolvePeerBasePort(state.peers.get(3), staleCustomBinding));
     }
+
+    @Test
+    public void parsesListenPortAndFallbackWithBackwardCompatibility() {
+        assertEquals(41643, TailscaleState.DEFAULT_LISTEN_PORT);
+
+        TailscaleState legacy = TailscaleState.parse("{\"phase\":\"running\",\"ip\":\"100.64.0.10\"}");
+        assertEquals(0, legacy.customListenPort);
+        assertEquals(0, legacy.listenPort);
+        assertFalse(legacy.listenPortFallback);
+
+        TailscaleState fixed = TailscaleState.parse(
+                "{\"phase\":\"running\",\"ip\":\"100.64.0.10\",\"listenPort\":41643,\"listenPortFallback\":false}");
+        assertEquals(41643, fixed.listenPort);
+        assertFalse(fixed.listenPortFallback);
+
+        TailscaleState fallback = TailscaleState.parse(
+                "{\"phase\":\"running\",\"ip\":\"100.64.0.10\",\"listenPort\":51234,\"listenPortFallback\":true}")
+                .withCustomListenPort(42000);
+        assertEquals(42000, fallback.customListenPort);
+        assertEquals(51234, fallback.listenPort);
+        assertTrue(fallback.listenPortFallback);
+
+        TailscaleState recovering = TailscaleState.recoveringFrom(fallback);
+        assertEquals(42000, recovering.customListenPort);
+        assertEquals(51234, recovering.listenPort);
+        assertTrue(recovering.listenPortFallback);
+
+        TailscaleState outOfRange = TailscaleState.parse(
+                "{\"phase\":\"running\",\"listenPort\":70000,\"listenPortFallback\":true}")
+                .withCustomListenPort(80);
+        assertEquals(0, outOfRange.customListenPort);
+        assertEquals(0, outOfRange.listenPort);
+        assertTrue(outOfRange.listenPortFallback);
+    }
 }

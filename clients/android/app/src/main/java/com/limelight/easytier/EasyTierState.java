@@ -1,5 +1,6 @@
 package com.limelight.easytier;
 
+import com.limelight.network.MeshListenPort;
 import com.limelight.network.MeshRoute;
 import com.limelight.network.NetworkRouter;
 
@@ -27,6 +28,7 @@ public final class EasyTierState {
     public static final int DEFAULT_BASE_PORT = 47989;
     public static final int MIN_BASE_PORT = 1029;
     public static final int MAX_BASE_PORT = 65514;
+    public static final int DEFAULT_LISTEN_PORT = MeshListenPort.EASYTIER_DEFAULT_PORT;
 
     private static final String ANDROID_HOSTNAME_SUFFIX = "-sl-android";
     private static final String DEFAULT_HOSTNAME_BASE = "sidelantern";
@@ -153,6 +155,9 @@ public final class EasyTierState {
     public final int targetBasePort;
     public final String error;
     public final List<Peer> peers;
+    public final int customListenPort;
+    public final int listenPort;
+    public final boolean listenPortFallback;
 
     public EasyTierState(Phase phase,
                          boolean signalingConnected,
@@ -166,6 +171,25 @@ public final class EasyTierState {
                          int targetBasePort,
                          String error,
                          List<Peer> peers) {
+        this(phase, signalingConnected, ip, cidr, hostname, connectionMode, directIpFamily,
+                relay, targetIp, targetBasePort, error, peers, 0, 0, false);
+    }
+
+    public EasyTierState(Phase phase,
+                         boolean signalingConnected,
+                         String ip,
+                         String cidr,
+                         String hostname,
+                         String connectionMode,
+                         String directIpFamily,
+                         String relay,
+                         String targetIp,
+                         int targetBasePort,
+                         String error,
+                         List<Peer> peers,
+                         int customListenPort,
+                         int listenPort,
+                         boolean listenPortFallback) {
         this.phase = phase != null ? phase : Phase.STOPPED;
         this.signalingConnected = signalingConnected;
         this.ip = ip != null ? ip.trim() : "";
@@ -183,6 +207,20 @@ public final class EasyTierState {
         this.peers = peers != null
                 ? Collections.unmodifiableList(new ArrayList<>(peers))
                 : Collections.emptyList();
+        this.customListenPort = MeshListenPort.normalizeStored(customListenPort);
+        this.listenPort = MeshListenPort.sanitizeReportedPort(listenPort);
+        this.listenPortFallback = listenPortFallback;
+    }
+
+    public EasyTierState withCustomListenPort(int customListenPort) {
+        int normalized = MeshListenPort.normalizeStored(customListenPort);
+        if (this.customListenPort == normalized) {
+            return this;
+        }
+        return new EasyTierState(
+                phase, signalingConnected, ip, cidr, hostname, connectionMode, directIpFamily,
+                relay, targetIp, targetBasePort, error, peers,
+                normalized, listenPort, listenPortFallback);
     }
 
     public static EasyTierState stopped() {
@@ -246,6 +284,8 @@ public final class EasyTierState {
             String targetIp = obj.optString("targetIp", "");
             int targetBasePort = obj.optInt("targetBasePort", 0);
             String error = obj.optString("error", "");
+            int listenPort = MeshListenPort.sanitizeReportedPort(obj.optInt("listenPort", 0));
+            boolean listenPortFallback = obj.optBoolean("listenPortFallback", false);
 
             List<Peer> parsedPeers = new ArrayList<>();
             JSONArray peersArr = obj.optJSONArray("peers");
@@ -295,7 +335,10 @@ public final class EasyTierState {
                     targetIp,
                     targetBasePort,
                     error,
-                    parsedPeers);
+                    parsedPeers,
+                    0,
+                    listenPort,
+                    listenPortFallback);
         } catch (JSONException e) {
             return stopped();
         }

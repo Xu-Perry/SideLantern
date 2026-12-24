@@ -256,6 +256,19 @@
     <string name="sl_ts_mode_relay_region">DERP Relay (%1$s)</string>
     <string name="sl_ts_relay_bitrate_capped">Using relay — bitrate reduced for smoothness</string>
     <string name="sl_ts_direct_quality_restored">Direct P2P active — full quality restored</string>
+    <string name="sl_ts_listen_port_label">P2P port: UDP %1$d</string>
+    <string name="sl_ts_listen_port_fallback_label">P2P port: UDP %1$d (fallback)</string>
+    <string name="sl_ts_listen_port_fallback_unknown">P2P port: UDP temporary (fallback)</string>
+    <string name="sl_ts_listen_port_placeholder">41643 (default)</string>
+    <string name="sl_ts_listen_port_hint">Leave blank or enter 0 for default UDP 41643. Automatically falls back if busy.</string>
+    <string name="sl_mesh_listen_port_heading">Custom listen port</string>
+    <string name="sl_mesh_listen_port_save">Apply</string>
+    <string name="sl_mesh_listen_port_fallback_notice">The configured port was already in use; switched to a temporary port automatically.</string>
+    <string name="sl_mesh_listen_port_invalid">Enter an integer port between 1024 and 65535, or leave blank (or 0) for default.</string>
+    <string name="sl_mesh_listen_port_saved">Listen port saved (applies on next start).</string>
+    <string name="sl_mesh_listen_port_saved_restarting">Listen port saved and reconnecting.</string>
+    <string name="sl_mesh_listen_port_reset">Reset to default listen port (applies on next start).</string>
+    <string name="sl_mesh_listen_port_reset_restarting">Reset to default listen port and reconnecting.</string>
 
     <!-- Secondary Remote Access (EasyTier BYO Node) -->
     <string name="sl_et_entry_title">BYO Node Direct (EasyTier)</string>
@@ -303,6 +316,11 @@
     <string name="sl_et_peer_connect_failed">Could not reach %1$s over EasyTier. Make sure SideLantern is running on the host.</string>
     <string name="sl_et_connect_via_easytier">Connect via EasyTier</string>
     <string name="sl_et_network_info">Network: %1$s</string>
+    <string name="sl_et_listen_port_label">P2P port: UDP+TCP %1$d</string>
+    <string name="sl_et_listen_port_fallback_label">P2P port: UDP+TCP %1$d (fallback)</string>
+    <string name="sl_et_listen_port_fallback_unknown">P2P port: UDP+TCP temporary (fallback)</string>
+    <string name="sl_et_listen_port_placeholder">11013 (default)</string>
+    <string name="sl_et_listen_port_hint">Leave blank or enter 0 for default UDP+TCP 11013. Automatically falls back if busy.</string>
 
     <!-- UX Redesign: Offline sheet, host management, display modes, 4-section settings -->
     <string name="sl_offline_message">This device is currently offline or unreachable on the local network.</string>
