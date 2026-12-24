@@ -5,6 +5,7 @@
 #import "VirtualGamepadLayout.h"
 #import "SLVirtualGamepadMacroEngine.h"
 #import "SLVirtualGamepadArt.h"
+#import "SLStreamRadialMenuView.h"
 
 static void Require(BOOL condition, NSString *message) {
     if (!condition) {
@@ -1353,6 +1354,105 @@ static void TestVirtualGamepadArtRenderer(void) {
     puts("PASS: TestVirtualGamepadArtRenderer");
 }
 
+static void TestRadialControlHubGeometry(void) {
+    const CGFloat deadzone = kSLRadialMenuDeadzoneRadius; // 30pt
+    const CGFloat maxReach = kSLRadialMenuMaxReachRadius; // 210pt
+    const NSInteger slots = SLStreamRadialSlotCount;      // 6
+
+    // 1) All 6 exact clockwise slot center angles starting from top (-90 deg)
+    const double slotAnglesDeg[6] = { -90.0, -30.0, 30.0, 90.0, 150.0, -150.0 };
+    for (NSInteger i = 0; i < slots; i++) {
+        double rad = slotAnglesDeg[i] * M_PI / 180.0;
+        CGVector v = CGVectorMake((CGFloat)(80.0 * cos(rad)), (CGFloat)(80.0 * sin(rad)));
+        NSInteger idx = SLRadialMenuSlotIndexForVector(v, deadzone, maxReach, slots);
+        Require(idx == i, [NSString stringWithFormat:@"Angle %.0f deg must map to slot %ld (got %ld)",
+                           slotAnglesDeg[i], (long)i, (long)idx]);
+
+        // Also test +/- 25 deg within each 60-deg sector
+        double radMinus = (slotAnglesDeg[i] - 25.0) * M_PI / 180.0;
+        double radPlus  = (slotAnglesDeg[i] + 25.0) * M_PI / 180.0;
+        Require(SLRadialMenuSlotIndexForVector(CGVectorMake((CGFloat)(90.0 * cos(radMinus)), (CGFloat)(90.0 * sin(radMinus))),
+                                               deadzone, maxReach, slots) == i,
+                [NSString stringWithFormat:@"Angle %.0f - 25 deg must stay in slot %ld", slotAnglesDeg[i], (long)i]);
+        Require(SLRadialMenuSlotIndexForVector(CGVectorMake((CGFloat)(90.0 * cos(radPlus)), (CGFloat)(90.0 * sin(radPlus))),
+                                               deadzone, maxReach, slots) == i,
+                [NSString stringWithFormat:@"Angle %.0f + 25 deg must stay in slot %ld", slotAnglesDeg[i], (long)i]);
+    }
+
+    // 2) Wrap-around across +/-180 deg (pure left boundary between Shortcuts (+150) and Mic (-150))
+    Require(SLRadialMenuSlotIndexForVector(CGVectorMake(-80.0, 4.0), deadzone, maxReach, slots) == SLStreamRadialSlotShortcuts,
+            @"Slightly below pure left (+177 deg) must map to Shortcuts (slot 4)");
+    Require(SLRadialMenuSlotIndexForVector(CGVectorMake(-80.0, -4.0), deadzone, maxReach, slots) == SLStreamRadialSlotMic,
+            @"Slightly above pure left (-177 deg) must map to Mic (slot 5)");
+    Require(SLRadialMenuSlotIndexForVector(CGVectorMake(-4.0, -80.0), deadzone, maxReach, slots) == SLStreamRadialSlotKeyboard,
+            @"Slightly left of top (-93 deg) must wrap cleanly into Keyboard (slot 0)");
+    Require(SLRadialMenuSlotIndexForVector(CGVectorMake(4.0, -80.0), deadzone, maxReach, slots) == SLStreamRadialSlotKeyboard,
+            @"Slightly right of top (-87 deg) must map to Keyboard (slot 0)");
+
+    // 3) Center deadzone (< 30pt) and max reach (> 210pt)
+    Require(SLRadialMenuSlotIndexForVector(CGVectorMake(0.0, 0.0), deadzone, maxReach, slots) == -1,
+            @"Zero vector must be inside center deadzone");
+    Require(SLRadialMenuSlotIndexForVector(CGVectorMake(0.0, -29.9), deadzone, maxReach, slots) == -1,
+            @"29.9pt must stay inside 30pt deadzone");
+    Require(SLRadialMenuSlotIndexForVector(CGVectorMake(0.0, -30.0), deadzone, maxReach, slots) == SLStreamRadialSlotKeyboard,
+            @"30.0pt at top must trigger Keyboard");
+    Require(SLRadialMenuSlotIndexForVector(CGVectorMake(0.0, 210.0), deadzone, maxReach, slots) == SLStreamRadialSlotDisconnect,
+            @"210.0pt at bottom must stay within max reach and trigger Disconnect");
+    Require(SLRadialMenuSlotIndexForVector(CGVectorMake(0.0, 210.1), deadzone, maxReach, slots) == -1,
+            @"210.1pt beyond max reach must return -1");
+    Require(SLRadialMenuSlotIndexForVector(CGVectorMake(300.0, 0.0), deadzone, 0.0, slots) != -1,
+            @"maxReachRadius <= 0 disables outer reach cap");
+    Require(SLRadialMenuSlotIndexForVector(CGVectorMake(NAN, 50.0), deadzone, maxReach, slots) == -1,
+            @"NaN delta must safely return -1");
+    Require(SLRadialMenuSlotIndexForVector(CGVectorMake(0.0, -80.0), deadzone, maxReach, 0) == -1,
+            @"Zero slotCount must safely return -1");
+
+    // 4) Edge clamping in normal iPhone portrait/landscape bounds
+    const CGFloat wheelRadius = kSLRadialMenuDefaultOuterDiameter * 0.5; // 118pt
+    const CGFloat margin = kSLRadialMenuDefaultMargin;                   // 16pt
+    const CGFloat extent = wheelRadius + margin;                         // 134pt
+
+    CGRect portraitSafe = CGRectMake(0.0, 59.0, 393.0, 759.0);
+    // Right edge snapped near top -> glides inward & down cleanly
+    CGPoint rightTop = SLRadialMenuClampCenter(CGPointMake(371.0, 90.0), portraitSafe, wheelRadius, margin);
+    Require(NearEqual(rightTop.x, CGRectGetMaxX(portraitSafe) - extent, 0.01) &&
+            NearEqual(rightTop.y, CGRectGetMinY(portraitSafe) + extent, 0.01),
+            @"Top-right edge anchor must glide inward by wheelRadius + margin");
+    // Left edge snapped near bottom -> glides inward & up cleanly
+    CGPoint leftBottom = SLRadialMenuClampCenter(CGPointMake(22.0, 800.0), portraitSafe, wheelRadius, margin);
+    Require(NearEqual(leftBottom.x, CGRectGetMinX(portraitSafe) + extent, 0.01) &&
+            NearEqual(leftBottom.y, CGRectGetMaxY(portraitSafe) - extent, 0.01),
+            @"Bottom-left edge anchor must glide inward by wheelRadius + margin");
+    // Interior anchor remains untouched
+    CGPoint interior = SLRadialMenuClampCenter(CGPointMake(200.0, 400.0), portraitSafe, wheelRadius, margin);
+    Require(NearEqual(interior.x, 200.0, 0.01) && NearEqual(interior.y, 400.0, 0.01),
+            @"Interior anchor must stay unchanged");
+
+    // 5) Compact iPhone Duo hinged split bounds (lower operations area)
+    CGRect duoSplitBounds = CGRectMake(0.0, 440.0, 393.0, 260.0);
+    CGFloat compactRadius = 94.0; // 188pt diameter
+    CGPoint duoRight = SLRadialMenuClampCenter(CGPointMake(371.0, 470.0), duoSplitBounds, compactRadius, margin);
+    Require(NearEqual(duoRight.x, CGRectGetMaxX(duoSplitBounds) - (compactRadius + margin), 0.01),
+            @"iPhone Duo split X must clamp inward inside right edge");
+    Require(duoRight.y - compactRadius >= CGRectGetMinY(duoSplitBounds) + margin - 0.01 &&
+            duoRight.y + compactRadius <= CGRectGetMaxY(duoSplitBounds) - margin + 0.01,
+            @"iPhone Duo split Y must keep full wheel inside hinged operations bounds");
+
+    // Ultra-tight split pane narrower than 2*(radius + margin) centers along constrained axis
+    CGRect ultraTightSplit = CGRectMake(0.0, 500.0, 393.0, 220.0);
+    CGPoint tightClamped = SLRadialMenuClampCenter(CGPointMake(380.0, 510.0), ultraTightSplit, wheelRadius, margin);
+    Require(NearEqual(tightClamped.x, CGRectGetMaxX(ultraTightSplit) - extent, 0.01) &&
+            NearEqual(tightClamped.y, CGRectGetMidY(ultraTightSplit), 0.01),
+            @"When height <= 2*(wheelRadius + margin), Y must center cleanly at midY");
+
+    // Degenerate bounds return anchor safely
+    CGPoint emptyResult = SLRadialMenuClampCenter(CGPointMake(50.0, 60.0), CGRectZero, wheelRadius, margin);
+    Require(NearEqual(emptyResult.x, 50.0, 0.01) && NearEqual(emptyResult.y, 60.0, 0.01),
+            @"Empty bounds must return anchor safely");
+
+    puts("PASS: TestRadialControlHubGeometry");
+}
+
 int main(void) {
     @autoreleasepool {
         TestJSONRoundTripAndBackwardCompat();
@@ -1363,6 +1463,7 @@ int main(void) {
         TestCustomPresetsAndMacroPreservation();
         TestPresetFileExportImportAndMinOpacity();
         TestVirtualGamepadArtRenderer();
+        TestRadialControlHubGeometry();
         puts("ALL GAMEPAD MACRO CHECKS PASSED");
     }
     return 0;

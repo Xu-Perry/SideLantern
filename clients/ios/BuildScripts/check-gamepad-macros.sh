@@ -8,10 +8,12 @@ trap 'rm -rf "$tmp_dir"' EXIT
 xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror \
     -framework Foundation -framework CoreGraphics -framework CoreText \
     -I "$ios_root/Limelight/Input" \
+    -I "$ios_root/Limelight/ViewControllers" \
     "$ios_root/Tests/GamepadMacroCheck.m" \
     "$ios_root/Limelight/Input/VirtualGamepadLayout.m" \
     "$ios_root/Limelight/Input/SLVirtualGamepadMacroEngine.m" \
     "$ios_root/Limelight/Input/SLVirtualGamepadArt.m" \
+    "$ios_root/Limelight/ViewControllers/SLStreamRadialMenuView.m" \
     -o "$tmp_dir/check-gamepad-macros"
 
 "$tmp_dir/check-gamepad-macros"

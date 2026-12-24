@@ -17,6 +17,8 @@
 #import "SettingsSidebar.h"
 #import "SLComposeInputBar.h"
 #import "SLKeyboardFrameTracker.h"
+#import "SLStreamPopoverCardView.h"
+#import "SLStreamRadialMenuView.h"
 #import "SLTextInputSender.h"
 #import "SideLanternNavigationController.h"
 #import "StreamSettingsButton.h"
@@ -37,116 +39,6 @@ static BOOL StreamHasTextResponder(UIView *view) {
     for (UIView *child in view.subviews) if (StreamHasTextResponder(child)) return YES;
     return NO;
 }
-
-@interface SLMicHudButton : UIButton
-@end
-
-@implementation SLMicHudButton {
-    UIView *_dotView;
-    UIImageView *_iconView;
-    UILabel *_titleLabel;
-}
-
-- (instancetype)initWithFrame:(CGRect)frame {
-    if ((self = [super initWithFrame:frame])) {
-        self.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.80];
-        self.layer.cornerRadius = 16.0;
-        self.layer.borderWidth = 0.75;
-        self.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
-        self.accessibilityIdentifier = @"stream-mic-hud-button";
-
-        _dotView = [[UIView alloc] init];
-        _dotView.layer.cornerRadius = 3.5;
-        _dotView.userInteractionEnabled = NO;
-
-        _iconView = [[UIImageView alloc] init];
-        _iconView.contentMode = UIViewContentModeScaleAspectFit;
-        _iconView.userInteractionEnabled = NO;
-
-        _titleLabel = [[UILabel alloc] init];
-        _titleLabel.font = [UIFont systemFontOfSize:12.0 weight:UIFontWeightSemibold];
-        _titleLabel.textColor = UIColor.whiteColor;
-        _titleLabel.userInteractionEnabled = NO;
-
-        [self addSubview:_dotView];
-        [self addSubview:_iconView];
-        [self addSubview:_titleLabel];
-    }
-    return self;
-}
-
-- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
-    CGRect expanded = CGRectInset(self.bounds, -6.0, -8.0);
-    return CGRectContainsPoint(expanded, point) || [super pointInside:point withEvent:event];
-}
-
-- (void)applySnapshot:(SLMicStatusSnapshot *)snap {
-    NSString *text = NSLocalizedStringFromTable(@"mic.hud.standby", @"StreamTarget", nil);
-    NSString *symbol = @"mic.fill";
-    UIColor *dotColor = [UIColor colorWithWhite:0.65 alpha:1.0];
-    UIColor *tint = UIColor.whiteColor;
-    CGFloat alpha = 0.58;
-    UIColor *borderColor = [UIColor colorWithWhite:1.0 alpha:0.18];
-
-    if (snap.uiState == SLMicUiStateDriverMissing) {
-        text = NSLocalizedStringFromTable(@"mic.hud.driver_missing", @"StreamTarget", nil);
-        symbol = @"exclamationmark.triangle.fill";
-        dotColor = UIColor.systemOrangeColor;
-        tint = UIColor.systemOrangeColor;
-        alpha = 0.88;
-        borderColor = [UIColor.systemOrangeColor colorWithAlphaComponent:0.55];
-    } else if (snap.uiState == SLMicUiStateError) {
-        text = NSLocalizedStringFromTable(@"mic.hud.error", @"StreamTarget", nil);
-        symbol = @"exclamationmark.triangle.fill";
-        dotColor = UIColor.systemRedColor;
-        tint = UIColor.systemRedColor;
-        alpha = 0.90;
-        borderColor = [UIColor.systemRedColor colorWithAlphaComponent:0.60];
-    } else if (snap.uiState == SLMicUiStateMuted || snap.muted) {
-        text = NSLocalizedStringFromTable(@"mic.hud.muted", @"StreamTarget", nil);
-        symbol = @"mic.slash.fill";
-        dotColor = UIColor.systemOrangeColor;
-        tint = UIColor.systemOrangeColor;
-        alpha = 0.85;
-        borderColor = [UIColor.systemOrangeColor colorWithAlphaComponent:0.50];
-    } else if (snap.capturing) {
-        text = NSLocalizedStringFromTable(@"mic.hud.live", @"StreamTarget", nil);
-        symbol = @"mic.fill";
-        dotColor = UIColor.systemGreenColor;
-        tint = [UIColor colorWithRed:155.0 / 255.0 green:213.0 / 255.0 blue:173.0 / 255.0 alpha:1.0];
-        alpha = 0.92;
-        borderColor = [UIColor.systemGreenColor colorWithAlphaComponent:0.65];
-    }
-
-    _dotView.backgroundColor = dotColor;
-    _iconView.image = [UIImage systemImageNamed:symbol];
-    _iconView.tintColor = tint;
-    _titleLabel.text = text;
-    _titleLabel.textColor = tint;
-    self.alpha = alpha;
-    self.layer.borderColor = borderColor.CGColor;
-    self.accessibilityLabel = [NSString stringWithFormat:@"%@: %@",
-        NSLocalizedStringFromTable(@"mic.title", @"StreamTarget", nil), text];
-    [self sizeToFit];
-}
-
-- (CGSize)sizeThatFits:(CGSize)size {
-    (void)size;
-    CGSize textSize = [_titleLabel sizeThatFits:CGSizeMake(160.0, 20.0)];
-    CGFloat width = ceil(10.0 + 7.0 + 5.0 + 15.0 + 5.0 + textSize.width + 12.0);
-    return CGSizeMake(MAX(76.0, width), 32.0);
-}
-
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    CGFloat h = self.bounds.size.height;
-    _dotView.frame = CGRectMake(10.0, floor((h - 7.0) * 0.5), 7.0, 7.0);
-    _iconView.frame = CGRectMake(CGRectGetMaxX(_dotView.frame) + 5.0, floor((h - 15.0) * 0.5), 15.0, 15.0);
-    CGFloat labelX = CGRectGetMaxX(_iconView.frame) + 5.0;
-    _titleLabel.frame = CGRectMake(labelX, 0.0, MAX(0.0, self.bounds.size.width - labelX - 10.0), h);
-}
-
-@end
 
 @interface UIScrollView (StreamScrollViewGestureDelegate)
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch;
@@ -225,6 +117,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
 #if !TARGET_OS_TV
     UIScreenEdgePanGestureRecognizer *_exitSwipeRecognizer;
     StreamSettingsButton *_settingsFloatButton;
+    SLStreamRadialMenuView *_radialMenuView;
+    SLStreamPopoverCardViewController *_activePopoverCard;
     SLComposeInputBar *_composeInputBar;
     UIView *_controlsSurface;
     SettingsSidebar *_settingsSidebar;
@@ -232,7 +126,6 @@ static BOOL StreamHasTextResponder(UIView *view) {
     ManualVideoController *_manualVideoController;
     SLClipboardSyncManager *_clipboardSyncManager;
     SLMicForwarder *_micForwarder;
-    SLMicHudButton *_micHudButton;
     SLMicStatusSnapshot *_lastMicSnapshot;
     BOOL _shownFirstAutoMicBanner;
     BOOL _shownMacOSNativeTouchFallbackToast;
@@ -620,7 +513,10 @@ static BOOL StreamHasTextResponder(UIView *view) {
     _streamView.keyboardVisibilityChanged = ^(BOOL visible) {
         StreamFrameViewController *controller = weakSelf;
         if (!controller) return;
-        if (visible) [controller->_settingsSidebar close];
+        if (visible) {
+            [controller->_settingsSidebar close];
+            [controller->_radialMenuView dismissAnimated:NO];
+        }
         [controller refreshKeyboardState];
         [controller layoutComposeInputBarAnimated:NO duration:0 options:0];
         [controller.view setNeedsLayout];
@@ -665,17 +561,47 @@ static BOOL StreamHasTextResponder(UIView *view) {
         StreamFrameViewController *controller = weakSelf;
         if (controller) {
             [controller->_streamView cancelTouchInput];
-            controller->_settingsFloatButton.interactionActive = visible || controller->_userIsInteracting;
+            controller->_settingsFloatButton.interactionActive = [controller hasActiveOverlayUI] || controller->_userIsInteracting;
             [controller.view setNeedsLayout];
         }
     };
     _settingsFloatButton = [[StreamSettingsButton alloc] initWithFrame:CGRectZero];
-    [_settingsFloatButton addTarget:self action:@selector(toggleStreamSettings) forControlEvents:UIControlEventTouchUpInside];
+    _settingsFloatButton.onTapRadialMenu = ^{
+        StreamFrameViewController *controller = weakSelf;
+        if (!controller) return;
+        [controller handleFloatingHubTapped];
+    };
+    _settingsFloatButton.onBeginRadialSlide = ^(CGPoint pointInSuperview) {
+        StreamFrameViewController *controller = weakSelf;
+        if (!controller) return;
+        [controller handleFloatingHubBeginRadialSlideAtPoint:pointInSuperview];
+    };
+    _settingsFloatButton.onUpdateRadialSlide = ^(CGPoint pointInSuperview) {
+        StreamFrameViewController *controller = weakSelf;
+        if (!controller) return;
+        [controller->_radialMenuView updateSlidePoint:pointInSuperview];
+    };
+    _settingsFloatButton.onEndRadialSlide = ^(CGPoint pointInSuperview, BOOL cancelled) {
+        StreamFrameViewController *controller = weakSelf;
+        if (!controller) return;
+        [controller->_radialMenuView endSlideAtPoint:pointInSuperview cancelled:cancelled];
+    };
     [self.view addSubview:_settingsFloatButton];
-    _micHudButton = [[SLMicHudButton alloc] initWithFrame:CGRectZero];
-    _micHudButton.hidden = YES;
-    [_micHudButton addTarget:self action:@selector(handleMicToggleMuteOrManual) forControlEvents:UIControlEventTouchUpInside];
-    [self.view addSubview:_micHudButton];
+
+    _radialMenuView = [[SLStreamRadialMenuView alloc] initWithFrame:self.view.bounds];
+    _radialMenuView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    _radialMenuView.onSelectSlot = ^(SLStreamRadialSlot slot) {
+        StreamFrameViewController *controller = weakSelf;
+        if (!controller) return;
+        [controller handleRadialSlotSelected:slot];
+    };
+    _radialMenuView.onDismiss = ^{
+        StreamFrameViewController *controller = weakSelf;
+        if (!controller) return;
+        controller->_settingsFloatButton.interactionActive = [controller hasActiveOverlayUI] || controller->_userIsInteracting;
+        [controller.view setNeedsLayout];
+    };
+    [self.view addSubview:_radialMenuView];
     if (@available(iOS 27.1, *)) {
         // Hinge updates invalidate the custom layout; the geometry itself still
         // comes from the system's division reserved region.
@@ -781,7 +707,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     BOOL separate = !CGRectIsNull(fold);
     CGRect workspaceFrame = self.view.bounds;
     _workspace.view.frame = workspaceFrame;
-    [_workspace updateLayoutForFoldRegion:fold settingsVisible:_settingsSidebar.visible];
+    [_workspace updateLayoutForFoldRegion:fold settingsVisible:(_settingsSidebar.visible || _activePopoverCard != nil)];
     [self layoutComposeInputBarAnimated:NO duration:0 options:0];
     [self updateKeyboardPanAnimated:NO duration:0];
     CGRect videoFrame = _workspace.videoFrame;
@@ -810,19 +736,26 @@ static BOOL StreamHasTextResponder(UIView *view) {
         }
     }
     BOOL resumeOverlayVisible = (_resumeOverlayView != nil && !_resumeOverlayView.hidden);
-    _settingsFloatButton.hidden = resumeOverlayVisible || _isEditingGamepadLayout || (_settingsSidebar.visible && (separate || bottomSheet || buttonArea.size.width < 76));
+    _settingsFloatButton.hidden = resumeOverlayVisible || _isEditingGamepadLayout || (_activePopoverCard != nil) || (_settingsSidebar.visible && (separate || bottomSheet || buttonArea.size.width < 76));
     if (!CGRectIsEmpty(buttonArea)) _settingsFloatButton.movementBounds = buttonArea;
-    [self layoutMicHudButtonInButtonArea:buttonArea
-                      resumeOverlayVisible:resumeOverlayVisible];
     if (_composeInputBar != nil && !_composeInputBar.hidden) {
         [self.view bringSubviewToFront:_composeInputBar];
     }
     if (_settingsSidebar.view && !bottomSheet) [self.view bringSubviewToFront:_settingsSidebar.view];
-    [self layoutStreamNoticeBannerInVideoFrame:videoFrame];
-    if (!_micHudButton.hidden) {
-        [self.view bringSubviewToFront:_micHudButton];
+    if (_activePopoverCard != nil) {
+        _activePopoverCard.view.frame = self.view.bounds;
+        _activePopoverCard.presentationContainerFrame = [self popoverPresentationContainerFrame];
+        [self.view bringSubviewToFront:_activePopoverCard.view];
     }
     [self.view bringSubviewToFront:_settingsFloatButton];
+    if (_radialMenuView != nil) {
+        _radialMenuView.frame = self.view.bounds;
+        if (_radialMenuView.presented) {
+            [_radialMenuView updateLayoutInSafeBounds:[self radialSafeBounds] anchor:_settingsFloatButton.center];
+            [self.view bringSubviewToFront:_radialMenuView];
+        }
+    }
+    [self layoutStreamNoticeBannerInVideoFrame:videoFrame];
     if (_layoutEditorView != nil) {
         _controlsSurface.hidden = YES;
         _layoutEditorView.separateControlsSurface = separate;
@@ -859,8 +792,299 @@ static BOOL StreamHasTextResponder(UIView *view) {
     } completion:nil];
 }
 
+- (BOOL)hasActiveOverlayUI {
+    return _settingsSidebar.visible || _radialMenuView.presented || _activePopoverCard != nil;
+}
+
+- (CGRect)radialSafeBounds {
+    CGRect area = (_separateControls && _workspace != nil && !CGRectIsEmpty(_workspace.operationsFrame))
+        ? _workspace.operationsFrame
+        : self.view.bounds;
+    CGRect safe = CGRectIntersection(area, self.view.safeAreaLayoutGuide.layoutFrame);
+    if (CGRectIsNull(safe) || CGRectIsEmpty(safe)) {
+        safe = area;
+    }
+    CGRect keyboard = [SLKeyboardFrameTracker.sharedTracker effectiveKeyboardLayoutFrameInView:self.view];
+    CGFloat composeHeight = [self visibleComposeInputBarHeight];
+    if (_streamView.keyboardVisible && (keyboard.size.height + composeHeight) > self.view.safeAreaInsets.bottom + 1.0) {
+        CGFloat kbTop = CGRectGetMinY(keyboard) - composeHeight;
+        if (CGRectGetMaxY(safe) > kbTop && (kbTop - CGRectGetMinY(safe)) >= 196.0) {
+            safe.size.height = kbTop - CGRectGetMinY(safe);
+        }
+    }
+    return safe;
+}
+
+- (CGRect)popoverPresentationContainerFrame {
+    CGRect area = (_separateControls && _workspace != nil && !CGRectIsEmpty(_workspace.operationsFrame))
+        ? _workspace.operationsFrame
+        : self.view.bounds;
+    CGRect safe = CGRectIntersection(area, self.view.safeAreaLayoutGuide.layoutFrame);
+    if (CGRectIsNull(safe) || CGRectIsEmpty(safe)) {
+        safe = area;
+    }
+    return safe;
+}
+
+- (void)handleFloatingHubTapped {
+    BOOL resumeOverlayVisible = (_resumeOverlayView != nil && !_resumeOverlayView.hidden);
+    if (_isEditingGamepadLayout || resumeOverlayVisible) return;
+    if (_activePopoverCard != nil) {
+        [self dismissActivePopoverCardAnimated:YES];
+        return;
+    }
+    if (_settingsSidebar.visible) {
+        [_settingsSidebar close];
+        return;
+    }
+    if (_radialMenuView.presented) {
+        [_radialMenuView dismissAnimated:YES];
+        return;
+    }
+    [self openRadialMenuWithSlideMode:NO];
+}
+
+- (void)handleFloatingHubBeginRadialSlideAtPoint:(CGPoint)pointInSuperview {
+    (void)pointInSuperview;
+    BOOL resumeOverlayVisible = (_resumeOverlayView != nil && !_resumeOverlayView.hidden);
+    if (_isEditingGamepadLayout || resumeOverlayVisible) return;
+    if (_activePopoverCard != nil) {
+        [self dismissActivePopoverCardAnimated:NO];
+    }
+    if (_settingsSidebar.visible) {
+        [_settingsSidebar closeImmediately];
+    }
+    [self openRadialMenuWithSlideMode:YES];
+}
+
+- (void)openRadialMenuWithSlideMode:(BOOL)slideMode {
+    if (_radialMenuView == nil) return;
+    [_streamView cancelTouchInput];
+    _radialMenuView.frame = self.view.bounds;
+    _radialMenuView.keyboardActive = StreamHasTextResponder(self.view);
+    _radialMenuView.gamepadActive = ([_streamView getCurrentOscState] != OnScreenControlsLevelOff);
+    _radialMenuView.micStatusSnapshot = _lastMicSnapshot;
+    _settingsFloatButton.interactionActive = YES;
+    [self.view bringSubviewToFront:_radialMenuView];
+    [_radialMenuView presentFromAnchor:_settingsFloatButton.center
+                          inSafeBounds:[self radialSafeBounds]
+                             slideMode:slideMode];
+}
+
+- (void)handleRadialSlotSelected:(SLStreamRadialSlot)slot {
+    switch (slot) {
+        case SLStreamRadialSlotKeyboard:
+            [self dismissActivePopoverCardAnimated:NO];
+            [_settingsSidebar closeImmediately];
+            [self toggleStreamKeyboard];
+            break;
+        case SLStreamRadialSlotGamepad:
+            [self presentPopoverCardOfType:SLStreamPopoverCardTypeGamepad];
+            break;
+        case SLStreamRadialSlotSettings:
+            [self presentPopoverCardOfType:SLStreamPopoverCardTypeSettings];
+            break;
+        case SLStreamRadialSlotDisconnect:
+            [self presentDisconnectConfirmationAlert];
+            break;
+        case SLStreamRadialSlotShortcuts:
+            [self presentPopoverCardOfType:SLStreamPopoverCardTypeShortcuts];
+            break;
+        case SLStreamRadialSlotMic:
+            [self handleRadialMicSlotTapped];
+            break;
+        case SLStreamRadialSlotCount:
+            break;
+    }
+}
+
+- (void)presentDisconnectConfirmationAlert {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"radial.disconnect.title", @"StreamTarget", nil)
+                                                                   message:NSLocalizedStringFromTable(@"radial.disconnect.message", @"StreamTarget", nil)
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"radial.disconnect.cancel", @"StreamTarget", nil)
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"radial.disconnect.confirm", @"StreamTarget", nil)
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction * _Nonnull action) {
+        (void)action;
+        [weakSelf returnToMainFrame];
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)handleRadialMicSlotTapped {
+    SLMicStatusSnapshot *snap = _lastMicSnapshot ?: (_micForwarder ? _micForwarder.statusSnapshot : nil);
+    if (_micForwarder == nil || snap == nil || !snap.supported) {
+        [self showStreamNoticeToast:NSLocalizedStringFromTable(@"mic.toast.error", @"StreamTarget", nil) duration:1.8];
+        return;
+    }
+    if (!snap.hostEnabled) {
+        [self showStreamNoticeToast:NSLocalizedStringFromTable(@"mic.status.host_disabled", @"StreamTarget", nil) duration:1.8];
+        return;
+    }
+    if (snap.uiState == SLMicUiStateDriverMissing) {
+        [self showStreamNoticeToast:NSLocalizedStringFromTable(@"mic.toast.driver_missing", @"StreamTarget", nil) duration:1.8];
+        return;
+    }
+    if (snap.uiState == SLMicUiStateError) {
+        [self showStreamNoticeToast:NSLocalizedStringFromTable(@"mic.toast.error", @"StreamTarget", nil) duration:1.8];
+        return;
+    }
+    [self handleMicToggleMuteOrManual];
+}
+
+- (void)presentPopoverCardOfType:(SLStreamPopoverCardType)cardType {
+    BOOL resumeOverlayVisible = (_resumeOverlayView != nil && !_resumeOverlayView.hidden);
+    if (_isEditingGamepadLayout || resumeOverlayVisible) return;
+
+    [self dismissActivePopoverCardAnimated:NO];
+    [_settingsSidebar closeImmediately];
+    if (_streamView.keyboardVisible) {
+        [_streamView hideKeyboard];
+    }
+    [_streamView cancelTouchInput];
+
+    SLStreamPopoverCardViewController *card =
+        [[SLStreamPopoverCardViewController alloc] initWithCardType:cardType
+                                                         storyboard:self.storyboard
+                                                               host:self.streamConfig.settingsHost];
+    card.presentationContainerFrame = [self popoverPresentationContainerFrame];
+    card.gamepadEnabled = ([_streamView getCurrentOscState] != OnScreenControlsLevelOff);
+    TouchMode effectiveTouchMode = (TouchMode)SLEffectiveTouchModeValueForHostPlatform(_settings.touchMode,
+                                                                                       self.streamConfig.settingsHost.hostPlatform,
+                                                                                       NULL);
+    card.onScreenControlsAvailable = (effectiveTouchMode == TouchModeRelative);
+    card.remoteRoute = self.streamConfig.remoteRoute;
+    card.clipboardSyncEnabled = [SLClipboardSyncManager isClipboardSyncEnabled];
+    card.micStatusSnapshot = _lastMicSnapshot;
+
+    __weak typeof(self) weakSelf = self;
+    card.onDismiss = ^{
+        [weakSelf dismissActivePopoverCardAnimated:YES];
+    };
+    card.onGamepadEnabledChanged = ^(BOOL enabled) {
+        StreamFrameViewController *controller = weakSelf;
+        if (!controller) return;
+        DataManager *dataManager = [[DataManager alloc] init];
+        if (enabled) {
+            if (controller->_streamView.touchMode != TouchModeRelative) {
+                [dataManager saveTouchMode:TouchModeRelative];
+            }
+            [dataManager saveLiveControls:@(OnScreenControlsLevelFull) statistics:nil];
+            [controller applyLiveSettings];
+            [controller->_streamView showOnScreenControls];
+        } else {
+            [dataManager saveLiveControls:@(OnScreenControlsLevelOff) statistics:nil];
+            [controller applyLiveSettings];
+        }
+    };
+    card.onGamepadPresetApplied = ^{
+        StreamFrameViewController *controller = weakSelf;
+        if (!controller) return;
+        [controller->_streamView reloadVirtualGamepadLayout];
+    };
+    card.onEditGamepadLayout = ^{
+        StreamFrameViewController *controller = weakSelf;
+        if (!controller) return;
+        [controller dismissActivePopoverCardAnimated:NO];
+        [controller beginEditingGamepadLayout];
+    };
+    card.onRotateScreen = ^{
+        [weakSelf toggleStreamOrientation];
+    };
+    card.onSettingsChanged = ^{
+        [weakSelf applyLiveSettings];
+    };
+    card.onKeyboardShortcut = ^(KeyboardShortcut *shortcut) {
+        StreamFrameViewController *controller = weakSelf;
+        if (controller) [controller->_streamView sendKeyboardShortcut:shortcut];
+    };
+    card.onShortcutEditing = ^{
+        StreamFrameViewController *controller = weakSelf;
+        if (controller) {
+            [controller.view endEditing:YES];
+            [controller->_streamView hideKeyboard];
+        }
+    };
+    card.onBitrateInteractionStarted = ^{
+        StreamFrameViewController *controller = weakSelf;
+        if (controller) [controller->_relayUpgradeController markUserManuallyAdjustedBitrate];
+    };
+    card.onVideoSettingsChanged = ^(ManualVideoSettings *settings, ManualVideoFields fields) {
+        StreamFrameViewController *controller = weakSelf;
+        if (!controller) return;
+        if (fields & ManualVideoBitrate) {
+            [controller->_relayUpgradeController markUserManuallyAdjustedBitrate];
+        }
+        [controller->_manualVideoController requestSettings:settings fields:fields bitrateBudget:settings.bitrate];
+    };
+    card.onClipboardSyncChanged = ^(BOOL enabled) {
+        [weakSelf handleClipboardSyncToggled:enabled];
+    };
+    card.onSendClipboard = ^(void (^completion)(NSString *statusMessage, BOOL isError)) {
+        [weakSelf handleSendClipboardToHostWithCompletion:completion];
+    };
+    card.onSendClipboardText = ^(NSString *text, void (^completion)(NSString *statusMessage, BOOL isError)) {
+        [weakSelf handleSendClipboardTextToHost:text completion:completion];
+    };
+    card.onMicModeChanged = ^(SLMicMode mode) {
+        [weakSelf handleMicModeChanged:mode];
+    };
+    card.onMicToggleMuteOrManual = ^{
+        [weakSelf handleMicToggleMuteOrManual];
+    };
+    card.onMicKeepBluetoothA2DPChanged = ^(BOOL keepA2DP) {
+        [weakSelf handleMicKeepBluetoothA2DPChanged:keepA2DP];
+    };
+
+    _activePopoverCard = card;
+    [self addChildViewController:card];
+    card.view.frame = self.view.bounds;
+    card.view.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self.view addSubview:card.view];
+    [card didMoveToParentViewController:self];
+
+    _settingsFloatButton.interactionActive = YES;
+    if (cardType == SLStreamPopoverCardTypeSettings) {
+        [self updateManualVideoUI];
+        [self updateClipboardUI];
+        [self updateMicUI];
+        [_manualVideoController refresh];
+    } else if (cardType == SLStreamPopoverCardTypeShortcuts) {
+        [self updateClipboardUI];
+    }
+    [self.view setNeedsLayout];
+    [self.view layoutIfNeeded];
+    [card animatePresentation];
+}
+
+- (void)dismissActivePopoverCardAnimated:(BOOL)animated {
+    SLStreamPopoverCardViewController *card = _activePopoverCard;
+    if (card == nil) return;
+    _activePopoverCard = nil;
+    [card.view endEditing:YES];
+    [card saveSettingsIfNeeded];
+    [card willMoveToParentViewController:nil];
+    [card removeFromParentViewController];
+    _settingsFloatButton.interactionActive = [self hasActiveOverlayUI] || _userIsInteracting;
+    [self.view setNeedsLayout];
+
+    if (animated && card.view.window != nil) {
+        [card animateDismissalWithCompletion:^{
+            [card.view removeFromSuperview];
+        }];
+    } else {
+        [card.view removeFromSuperview];
+    }
+}
+
 - (void)toggleStreamSettings {
     if (_isEditingGamepadLayout) return;
+    [_radialMenuView dismissImmediately];
+    [self dismissActivePopoverCardAnimated:NO];
     if (!_settingsSidebar.visible && _streamView.keyboardVisible) [_streamView hideKeyboard];
     [_streamView cancelTouchInput];
     _settingsSidebar.bottomSheetMode = [self usesBottomSheetSettings];
@@ -879,6 +1103,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
 
 - (void)beginEditingGamepadLayout {
     if (_isEditingGamepadLayout) return;
+    [_radialMenuView dismissImmediately];
+    [self dismissActivePopoverCardAnimated:NO];
     [_settingsSidebar closeImmediately];
     [_streamView hideKeyboard];
     [_streamView cancelTouchInput];
@@ -994,7 +1220,11 @@ static BOOL StreamHasTextResponder(UIView *view) {
     }
 }
 
-- (void)refreshKeyboardState { _settingsSidebar.keyboardVisible = StreamHasTextResponder(self.view); }
+- (void)refreshKeyboardState {
+    BOOL visible = StreamHasTextResponder(self.view);
+    _settingsSidebar.keyboardVisible = visible;
+    _radialMenuView.keyboardActive = visible;
+}
 - (void)keyboardFrameDidChange:(NSNotification *)notification {
     _keyboardOverlap = [SLKeyboardFrameTracker.sharedTracker keyboardOverlapInView:self.view];
     NSTimeInterval duration = [notification.userInfo[UIKeyboardAnimationDurationUserInfoKey] doubleValue];
@@ -1116,6 +1346,9 @@ static BOOL StreamHasTextResponder(UIView *view) {
     if (_isEditingGamepadLayout || (_resumeOverlayView != nil && !_resumeOverlayView.hidden)) {
         return NO;
     }
+    if (_radialMenuView.presented || _activePopoverCard != nil || _settingsFloatButton.radialSlideActive) {
+        return NO;
+    }
     if ([_streamView shouldOnScreenControlsClaimTouch:touch] || [_streamView hasActiveOnScreenControlTouches]) {
         return NO;
     }
@@ -1127,8 +1360,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
         [touch respondsToSelector:@selector(view)] && [touch.view isDescendantOfView:_composeInputBar]) {
         return NO;
     }
-    if (_micHudButton != nil && !_micHudButton.hidden &&
-        [touch respondsToSelector:@selector(view)] && [touch.view isDescendantOfView:_micHudButton]) {
+    if (_settingsFloatButton != nil && !_settingsFloatButton.hidden &&
+        [touch respondsToSelector:@selector(view)] && [touch.view isDescendantOfView:_settingsFloatButton]) {
         return NO;
     }
     return YES;
@@ -1136,11 +1369,10 @@ static BOOL StreamHasTextResponder(UIView *view) {
 
 - (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
     if (_isEditingGamepadLayout || (_resumeOverlayView != nil && !_resumeOverlayView.hidden)) return NO;
-    // A drag starting on the docked button, mic badge, compose bar, or an interactive virtual gamepad control must not trigger exit.
+    // A drag starting on the docked hub, radial wheel, floating card, compose bar, or interactive gamepad control must not trigger exit.
     if (gestureRecognizer == _exitSwipeRecognizer) {
         if ([touch respondsToSelector:@selector(view)] && [touch.view isDescendantOfView:_settingsFloatButton]) return NO;
-        if (_micHudButton != nil && !_micHudButton.hidden &&
-            [touch respondsToSelector:@selector(view)] && [touch.view isDescendantOfView:_micHudButton]) return NO;
+        if (_radialMenuView.presented || _activePopoverCard != nil || _settingsFloatButton.radialSlideActive) return NO;
         if (_composeInputBar != nil && !_composeInputBar.hidden &&
             [touch respondsToSelector:@selector(view)] && [touch.view isDescendantOfView:_composeInputBar]) return NO;
         if (_settingsSidebar.visible) return NO;
@@ -1174,8 +1406,13 @@ static BOOL StreamHasTextResponder(UIView *view) {
     _settings.touchMode = effectiveTouchMode;
     _settings.absoluteTouchMode = (effectiveTouchMode == TouchModeAbsolute);
     _settingsSidebar.onScreenControlsAvailable = (effectiveTouchMode == TouchModeRelative);
-    [_streamView applyOnScreenControlsLevel:(effectiveTouchMode != TouchModeRelative) ? OnScreenControlsLevelOff :
-        (OnScreenControlsLevel)settings.onscreenControls.integerValue];
+    _activePopoverCard.onScreenControlsAvailable = (effectiveTouchMode == TouchModeRelative);
+    OnScreenControlsLevel oscLevel = (effectiveTouchMode != TouchModeRelative) ? OnScreenControlsLevelOff :
+        (OnScreenControlsLevel)settings.onscreenControls.integerValue;
+    [_streamView applyOnScreenControlsLevel:oscLevel];
+    BOOL oscActive = ([_streamView getCurrentOscState] != OnScreenControlsLevelOff);
+    _radialMenuView.gamepadActive = oscActive;
+    _activePopoverCard.gamepadEnabled = oscActive;
     [self updateScrollViewGestureState];
     if (didFallbackToTrackpad && !_shownMacOSNativeTouchFallbackToast) {
         _shownMacOSNativeTouchFallbackToast = YES;
@@ -1439,6 +1676,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
         isError = YES;
     }
     [_settingsSidebar updateClipboardSyncEnabled:enabled statusMessage:statusMessage isError:isError];
+    [_activePopoverCard updateClipboardSyncEnabled:enabled statusMessage:statusMessage isError:isError];
 }
 
 - (void)startMicForwarding {
@@ -1456,11 +1694,13 @@ static BOOL StreamHasTextResponder(UIView *view) {
         if (strongSelf == nil) {
             return;
         }
+        BOOL showedFirstAuto = NO;
         if (snapshot.firstAutoBanner && !strongSelf->_shownFirstAutoMicBanner) {
             strongSelf->_shownFirstAutoMicBanner = YES;
-            [strongSelf showStreamNoticeToast:NSLocalizedStringFromTable(@"mic.toast.first_auto", @"StreamTarget", nil)];
+            showedFirstAuto = YES;
+            [strongSelf showStreamNoticeToast:NSLocalizedStringFromTable(@"mic.toast.first_auto", @"StreamTarget", nil) duration:2.4];
         }
-        [strongSelf updateMicUIWithSnapshot:snapshot];
+        [strongSelf updateMicUIWithSnapshot:snapshot suppressTransitionToast:showedFirstAuto];
     };
     _micForwarder = forwarder;
     [forwarder start];
@@ -1471,7 +1711,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     [_micForwarder stop];
     _micForwarder = nil;
     _shownFirstAutoMicBanner = NO;
-    [self updateMicUIWithSnapshot:nil];
+    [self updateMicUIWithSnapshot:nil suppressTransitionToast:YES];
 }
 
 - (void)handleMicModeChanged:(SLMicMode)mode {
@@ -1489,60 +1729,48 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (void)updateMicUI {
-    [self updateMicUIWithSnapshot:_micForwarder ? _micForwarder.statusSnapshot : nil];
+    [self updateMicUIWithSnapshot:_micForwarder ? _micForwarder.statusSnapshot : nil suppressTransitionToast:NO];
 }
 
-- (void)updateMicUIWithSnapshot:(SLMicStatusSnapshot *)snapshot {
+- (void)updateMicUIWithSnapshot:(SLMicStatusSnapshot *)snapshot suppressTransitionToast:(BOOL)suppressToast {
     SLMicStatusSnapshot *previous = _lastMicSnapshot;
-    BOOL visualChanged = (previous == nil && snapshot != nil) ||
-                         (previous != nil && snapshot == nil) ||
-                         (previous != nil && snapshot != nil &&
-                          (previous.supported != snapshot.supported ||
-                           previous.hostEnabled != snapshot.hostEnabled ||
-                           previous.mode != snapshot.mode ||
-                           previous.uiState != snapshot.uiState ||
-                           previous.capturing != snapshot.capturing ||
-                           previous.muted != snapshot.muted ||
-                           previous.driverReady != snapshot.driverReady ||
-                           previous.errorReason != snapshot.errorReason));
     _lastMicSnapshot = [snapshot copy];
+    [_settingsFloatButton updateMicStatusSnapshot:snapshot];
+    _radialMenuView.micStatusSnapshot = snapshot;
+    [_activePopoverCard updateMicStatusSnapshot:snapshot];
     [_settingsSidebar updateMicStatusSnapshot:snapshot];
-    if (visualChanged) {
-        if (_micHudButton != nil && snapshot != nil) {
-            [_micHudButton applySnapshot:snapshot];
-        }
-        [self.view setNeedsLayout];
-    }
-}
 
-- (void)layoutMicHudButtonInButtonArea:(CGRect)buttonArea resumeOverlayVisible:(BOOL)resumeOverlayVisible {
-    if (_micHudButton == nil) {
+    if (suppressToast || snapshot == nil || !snapshot.supported || !snapshot.hostEnabled) {
         return;
     }
-    SLMicStatusSnapshot *snap = _lastMicSnapshot ?: (_micForwarder ? _micForwarder.statusSnapshot : nil);
-    BOOL shouldShow = !resumeOverlayVisible &&
-                      !_isEditingGamepadLayout &&
-                      !_settingsSidebar.visible &&
-                      snap != nil &&
-                      snap.supported &&
-                      snap.hostEnabled &&
-                      snap.mode != SLMicModeOff &&
-                      !CGRectIsEmpty(buttonArea);
-    _micHudButton.hidden = !shouldShow;
-    if (!shouldShow) {
-        return;
+
+    // Emit concise 1.8s ephemeral micro-toast on meaningful mic state transitions (zero permanent pill on screen).
+    BOOL wasError = (previous != nil && previous.uiState == SLMicUiStateError);
+    BOOL wasDriverMissing = (previous != nil && previous.uiState == SLMicUiStateDriverMissing);
+    BOOL wasMuted = (previous != nil && (previous.muted || previous.uiState == SLMicUiStateMuted));
+    BOOL wasCapturing = (previous != nil && previous.capturing);
+
+    BOOL isError = (snapshot.uiState == SLMicUiStateError);
+    BOOL isDriverMissing = (snapshot.uiState == SLMicUiStateDriverMissing);
+    BOOL isMuted = (snapshot.muted || snapshot.uiState == SLMicUiStateMuted);
+    BOOL isCapturing = snapshot.capturing;
+
+    NSString *toastMessage = nil;
+    if (isDriverMissing && !wasDriverMissing) {
+        toastMessage = NSLocalizedStringFromTable(@"mic.toast.driver_missing", @"StreamTarget", nil);
+    } else if (isError && !wasError) {
+        toastMessage = NSLocalizedStringFromTable(@"mic.toast.error", @"StreamTarget", nil);
+    } else if (isMuted && !wasMuted) {
+        toastMessage = NSLocalizedStringFromTable(@"mic.toast.muted", @"StreamTarget", nil);
+    } else if (isCapturing && !wasCapturing) {
+        toastMessage = NSLocalizedStringFromTable(@"mic.toast.live", @"StreamTarget", nil);
+    } else if (wasCapturing && !isCapturing && !isMuted && !isError && !isDriverMissing && snapshot.uiState == SLMicUiStateIdle && snapshot.mode == SLMicModeManual) {
+        toastMessage = NSLocalizedStringFromTable(@"mic.toast.standby", @"StreamTarget", nil);
     }
-    CGSize micSize = [_micHudButton sizeThatFits:buttonArea.size];
-    BOOL settingsOnLeft = !_settingsFloatButton.hidden && (_settingsFloatButton.center.x < CGRectGetMidX(buttonArea));
-    CGFloat micX = settingsOnLeft
-        ? (CGRectGetMaxX(buttonArea) - micSize.width - 12.0)
-        : (CGRectGetMinX(buttonArea) + 12.0);
-    CGFloat micY = CGRectGetMinY(buttonArea) + 12.0;
-    CGRect candidate = CGRectMake(floor(micX), floor(micY), micSize.width, micSize.height);
-    if (_overlayView != nil && !_overlayView.hidden && CGRectIntersectsRect(candidate, _overlayView.frame)) {
-        candidate.origin.y = floor(CGRectGetMaxY(_overlayView.frame) + 8.0);
+
+    if (toastMessage.length > 0) {
+        [self showStreamNoticeToast:toastMessage duration:1.8];
     }
-    _micHudButton.frame = candidate;
 }
 
 - (void)relayBitrateCappedFromBitrate:(int)originalBitrateKbps toBitrate:(int)cappedBitrateKbps {
@@ -1566,13 +1794,17 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (void)showStreamNoticeToast:(NSString *)message {
+    [self showStreamNoticeToast:message duration:3.8];
+}
+
+- (void)showStreamNoticeToast:(NSString *)message duration:(NSTimeInterval)duration {
     if (message.length == 0) return;
     if (_streamNoticeBanner == nil) {
         _streamNoticeBanner = [[UIView alloc] init];
-        _streamNoticeBanner.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.84];
+        _streamNoticeBanner.backgroundColor = [UIColor colorWithRed:14.0 / 255.0 green:20.0 / 255.0 blue:18.0 / 255.0 alpha:0.88];
         _streamNoticeBanner.layer.cornerRadius = 16.0;
-        _streamNoticeBanner.layer.borderWidth = 0.5;
-        _streamNoticeBanner.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
+        _streamNoticeBanner.layer.borderWidth = 0.75;
+        _streamNoticeBanner.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.18].CGColor;
         _streamNoticeBanner.userInteractionEnabled = NO;
         _streamNoticeBanner.alpha = 0.0;
         _streamNoticeBanner.hidden = YES;
@@ -1595,7 +1827,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     _streamNoticeBanner.hidden = NO;
     CGRect videoFrame = _workspace ? _workspace.videoFrame : self.view.bounds;
     [self layoutStreamNoticeBannerInVideoFrame:videoFrame];
-    [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
+    [UIView animateWithDuration:0.20 delay:0 options:UIViewAnimationOptionBeginFromCurrentState animations:^{
         self->_streamNoticeBanner.alpha = 1.0;
     } completion:nil];
 
@@ -1604,7 +1836,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
         [weakSelf hideStreamNoticeToastAnimated:YES];
     });
     _streamNoticeDismissBlock = dismiss;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.8 * NSEC_PER_SEC)), dispatch_get_main_queue(), dismiss);
+    NSTimeInterval clampedDuration = MAX(0.8, duration);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(clampedDuration * NSEC_PER_SEC)), dispatch_get_main_queue(), dismiss);
 }
 
 - (void)hideStreamNoticeToastAnimated:(BOOL)animated {
@@ -1748,6 +1981,12 @@ static BOOL StreamHasTextResponder(UIView *view) {
                                         message:message
                                         isError:isError
                          confirmedBitrateBudget:self.streamConfig.bitRate];
+    [_activePopoverCard updateManualVideoSettings:_manualVideoController.response.settings
+                                        available:_manualVideoController.available
+                                         updating:_manualVideoController.state == ManualVideoApplying
+                                          message:message
+                                          isError:isError
+                           confirmedBitrateBudget:self.streamConfig.bitRate];
 }
 #endif
 
@@ -1774,6 +2013,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
         [self stopClipboardSync];
         [self teardownRelayUpgradeObserver];
         [self cancelEditingGamepadLayout];
+        [_radialMenuView dismissImmediately];
+        [self dismissActivePopoverCardAnimated:NO];
         [_settingsSidebar closeImmediately];
         [_streamView cancelTouchInput];
 #endif
@@ -2405,6 +2646,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
 
 - (void)showResumeOverlayLoading {
     [self ensureResumeOverlayView];
+    [_radialMenuView dismissImmediately];
+    [self dismissActivePopoverCardAnimated:NO];
     [_settingsSidebar closeImmediately];
     _resumeOverlayTitleLabel.text = NSLocalizedStringFromTable(@"stream.resume.reconnecting", @"StreamTarget", nil);
     _resumeOverlayDetailLabel.text = nil;
@@ -2419,6 +2662,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
 
 - (void)showResumeOverlayErrorWithMessage:(NSString *)message {
     [self ensureResumeOverlayView];
+    [_radialMenuView dismissImmediately];
+    [self dismissActivePopoverCardAnimated:NO];
     [_settingsSidebar closeImmediately];
     [_resumeOverlaySpinner stopAnimating];
     _resumeOverlayTitleLabel.text = NSLocalizedStringFromTable(@"stream.resume.failed_title", @"StreamTarget", nil);
@@ -2507,6 +2752,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
     [self stopClipboardSync];
     [self stopMicForwarding];
     [self teardownRelayUpgradeObserver];
+    [_radialMenuView dismissImmediately];
+    [self dismissActivePopoverCardAnimated:NO];
     [_settingsSidebar close];
     [_streamMan stopStream];
     _streamMan = nil;
@@ -2603,6 +2850,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     [self returnToMainFrame];
 #else
     Log(LOG_I, @"Entering two-tier background handling (state=%ld)", (long)_backgroundStateMachine.state);
+    [_radialMenuView dismissImmediately];
     [_streamView cancelTouchInput];
     [_streamView cancelPendingTextInput];
     [self.view endEditing:YES];
@@ -3186,7 +3434,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     // Enable home bar hiding again if conditions allow
     _userIsInteracting = NO;
 #if !TARGET_OS_TV
-    _settingsFloatButton.interactionActive = _settingsSidebar.visible;
+    _settingsFloatButton.interactionActive = [self hasActiveOverlayUI];
     if (@available(iOS 11.0, *)) {
         [self setNeedsUpdateOfHomeIndicatorAutoHidden];
     }

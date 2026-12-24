@@ -4,65 +4,273 @@
 static NSString *const EdgePreference = @"SideLantern.SettingsButton.Edge";
 static NSString *const PositionPreference = @"SideLantern.SettingsButton.Position";
 
+static const CGFloat kHubDiameter = 44.0;
+static const CGFloat kHubIdleAlpha = 0.42;
+static const CGFloat kHubActiveAlpha = 1.0;
+static const CGFloat kHubEdgeInset = 32.0; // 22pt radius + 10pt edge margin
+static const CGFloat kHubDragThresholdPt = 10.0;
+static const NSTimeInterval kHubLongPressDelaySec = 0.22;
+static const CGFloat kBadgeDotDiameter = 9.0;
+static const CGFloat kBadgeRingWidth = 1.5;
+
+typedef NS_ENUM(NSInteger, SLFloatingHubGestureMode) {
+    SLFloatingHubGestureModeNone = 0,
+    SLFloatingHubGestureModePending = 1,
+    SLFloatingHubGestureModeDragging = 2,
+    SLFloatingHubGestureModeRadialSlide = 3,
+};
+
+static UIColor *SLEmeraldColor(void) {
+    return [UIColor colorWithRed:52.0 / 255.0 green:211.0 / 255.0 blue:153.0 / 255.0 alpha:1.0]; // #34D399
+}
+
+static UIColor *SLAmberColor(void) {
+    return [UIColor colorWithRed:245.0 / 255.0 green:158.0 / 255.0 blue:11.0 / 255.0 alpha:1.0]; // #F59E0B
+}
+
+static UIColor *SLCoralColor(void) {
+    return [UIColor colorWithRed:248.0 / 255.0 green:113.0 / 255.0 blue:113.0 / 255.0 alpha:1.0]; // #F87171
+}
+
 @implementation StreamSettingsButton {
-    UIPanGestureRecognizer *_pan;
+    UIView *_glassBody;
+    UIVisualEffectView *_blurView;
+    UIView *_tintOverlay;
+    UIImageView *_glyphView;
+
+    UIView *_micBadgeRing;
+    UIView *_micBadgeDot;
+    UIView *_micBadgePulseRing;
+
     NSTimer *_fadeTimer;
-    CGPoint _dragStart;
-    BOOL _dragging;
+    dispatch_block_t _longPressBlock;
+    UIImpactFeedbackGenerator *_longPressHaptic;
+
+    UITouch *_activeTouch;
+    SLFloatingHubGestureMode _gestureMode;
+    CGPoint _touchDownPointInSuperview;
+    CGPoint _dragStartCenter;
+    CGPoint _lastTouchPointInSuperview;
+
     BOOL _rightEdge;
     CGFloat _verticalPosition;
+    BOOL _badgePulsing;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
-    if ((self = [super initWithFrame:CGRectMake(frame.origin.x, frame.origin.y, 52, 52)])) {
+    if ((self = [super initWithFrame:CGRectMake(frame.origin.x, frame.origin.y, kHubDiameter, kHubDiameter)])) {
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
         _rightEdge = ![[defaults stringForKey:EdgePreference] isEqualToString:@"left"];
-        _verticalPosition = [defaults objectForKey:PositionPreference] ? [defaults doubleForKey:PositionPreference] : 0.1;
-        if (!isfinite(_verticalPosition)) _verticalPosition = 0.1;
-        _verticalPosition = MIN(1, MAX(0, _verticalPosition));
-        self.backgroundColor = [UIColor colorWithWhite:0.16 alpha:1];
-        self.tintColor = UIColor.whiteColor;
-        self.layer.cornerRadius = 26;
-        self.layer.borderWidth = 1;
-        self.layer.borderColor = [UIColor colorWithWhite:0.5 alpha:0.6].CGColor;
-        self.alpha = 0.45;
-        [self setImage:[UIImage systemImageNamed:@"gearshape.fill"] forState:UIControlStateNormal];
-        self.accessibilityLabel = NSLocalizedStringFromTable(@"settings.title", @"StreamTarget", nil);
+        _verticalPosition = [defaults objectForKey:PositionPreference] ? [defaults doubleForKey:PositionPreference] : 0.14;
+        if (!isfinite(_verticalPosition)) _verticalPosition = 0.14;
+        _verticalPosition = MIN(1.0, MAX(0.0, _verticalPosition));
+
+        self.backgroundColor = UIColor.clearColor;
+        self.clipsToBounds = NO;
+        self.exclusiveTouch = YES;
+        self.multipleTouchEnabled = NO;
+        self.alpha = kHubIdleAlpha;
+
+        // Subtle ambient drop shadow on outer container
+        self.layer.shadowColor = UIColor.blackColor.CGColor;
+        self.layer.shadowOpacity = 0.36;
+        self.layer.shadowRadius = 8.0;
+        self.layer.shadowOffset = CGSizeMake(0.0, 3.0);
+
+        // Clipped circular frosted dark-glass body
+        _glassBody = [[UIView alloc] initWithFrame:self.bounds];
+        _glassBody.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _glassBody.userInteractionEnabled = NO;
+        _glassBody.layer.cornerRadius = kHubDiameter * 0.5;
+        _glassBody.clipsToBounds = YES;
+        _glassBody.layer.borderWidth = 0.75;
+        _glassBody.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
+        [self addSubview:_glassBody];
+
+        _blurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemUltraThinMaterialDark]];
+        _blurView.frame = _glassBody.bounds;
+        _blurView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _blurView.userInteractionEnabled = NO;
+        [_glassBody addSubview:_blurView];
+
+        _tintOverlay = [[UIView alloc] initWithFrame:_glassBody.bounds];
+        _tintOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        _tintOverlay.userInteractionEnabled = NO;
+        _tintOverlay.backgroundColor = [UIColor colorWithRed:16.0 / 255.0 green:22.0 / 255.0 blue:20.0 / 255.0 alpha:0.62];
+        [_glassBody addSubview:_tintOverlay];
+
+        UIImageSymbolConfiguration *symbolConfig = [UIImageSymbolConfiguration configurationWithPointSize:18.0 weight:UIImageSymbolWeightMedium];
+        _glyphView = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"circle.grid.2x2.fill" withConfiguration:symbolConfig]];
+        _glyphView.tintColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+        _glyphView.contentMode = UIViewContentModeScaleAspectFit;
+        _glyphView.userInteractionEnabled = NO;
+        [_glassBody addSubview:_glyphView];
+
+        // Integrated 9pt Mic Status Corner Badge with 1.5pt dark cutout ring
+        CGFloat ringDiameter = kBadgeDotDiameter + kBadgeRingWidth * 2.0; // 12pt
+        _micBadgeRing = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, ringDiameter, ringDiameter)];
+        _micBadgeRing.backgroundColor = [UIColor colorWithRed:10.0 / 255.0 green:14.0 / 255.0 blue:13.0 / 255.0 alpha:0.95];
+        _micBadgeRing.layer.cornerRadius = ringDiameter * 0.5;
+        _micBadgeRing.userInteractionEnabled = NO;
+        _micBadgeRing.hidden = YES;
+        _micBadgeRing.accessibilityIdentifier = @"stream-hub-mic-badge";
+        [self addSubview:_micBadgeRing];
+
+        _micBadgePulseRing = [[UIView alloc] initWithFrame:CGRectMake(kBadgeRingWidth, kBadgeRingWidth, kBadgeDotDiameter, kBadgeDotDiameter)];
+        _micBadgePulseRing.layer.cornerRadius = kBadgeDotDiameter * 0.5;
+        _micBadgePulseRing.userInteractionEnabled = NO;
+        _micBadgePulseRing.hidden = YES;
+        [_micBadgeRing addSubview:_micBadgePulseRing];
+
+        _micBadgeDot = [[UIView alloc] initWithFrame:CGRectMake(kBadgeRingWidth, kBadgeRingWidth, kBadgeDotDiameter, kBadgeDotDiameter)];
+        _micBadgeDot.layer.cornerRadius = kBadgeDotDiameter * 0.5;
+        _micBadgeDot.userInteractionEnabled = NO;
+        [_micBadgeRing addSubview:_micBadgeDot];
+
+        _longPressHaptic = [[UIImpactFeedbackGenerator alloc] initWithStyle:UIImpactFeedbackStyleMedium];
+
+        self.accessibilityLabel = NSLocalizedStringFromTable(@"radial.hub.accessibility", @"StreamTarget", nil);
         self.accessibilityIdentifier = @"stream-settings-button";
-        [self addTarget:self action:@selector(beginInteraction) forControlEvents:UIControlEventTouchDown | UIControlEventTouchDragEnter];
-        [self addTarget:self action:@selector(endInteraction) forControlEvents:
-            UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
-        _pan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(dragged:)];
-        _pan.maximumNumberOfTouches = 1;
-        _pan.cancelsTouchesInView = YES;
-        [self addGestureRecognizer:_pan];
+        self.accessibilityTraits = UIAccessibilityTraitButton;
+
+        [self layoutInternalSubviews];
     }
     return self;
 }
 
+- (BOOL)isRadialSlideActive {
+    return _gestureMode == SLFloatingHubGestureModeRadialSlide;
+}
+
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    CGRect expanded = CGRectInset(self.bounds, -4.0, -4.0);
+    return CGRectContainsPoint(expanded, point) || [super pointInside:point withEvent:event];
+}
+
+- (void)layoutSubviews {
+    [super layoutSubviews];
+    [self layoutInternalSubviews];
+}
+
+- (void)layoutInternalSubviews {
+    CGRect b = self.bounds;
+    _glassBody.frame = b;
+    _glassBody.layer.cornerRadius = MIN(b.size.width, b.size.height) * 0.5;
+    self.layer.shadowPath = [UIBezierPath bezierPathWithOvalInRect:b].CGPath;
+
+    CGFloat iconSize = 20.0;
+    _glyphView.frame = CGRectMake(round((b.size.width - iconSize) * 0.5),
+                                  round((b.size.height - iconSize) * 0.5),
+                                  iconSize,
+                                  iconSize);
+
+    // Position the 9pt mic badge on the upper-inner rim so it never clips off left/right screen edges
+    CGFloat ringDiameter = kBadgeDotDiameter + kBadgeRingWidth * 2.0;
+    CGFloat badgeX = _rightEdge ? -1.0 : (b.size.width - ringDiameter + 1.0);
+    CGFloat badgeY = -1.0;
+    _micBadgeRing.frame = CGRectMake(badgeX, badgeY, ringDiameter, ringDiameter);
+}
+
+#pragma mark - Integrated Mic Status Badge
+
+- (void)updateMicStatusSnapshot:(SLMicStatusSnapshot *)snapshot {
+    BOOL hideBadge = (snapshot == nil ||
+                      !snapshot.supported ||
+                      !snapshot.hostEnabled ||
+                      snapshot.mode == SLMicModeOff ||
+                      snapshot.uiState == SLMicUiStateUnavailable ||
+                      snapshot.uiState == SLMicUiStateDisabled ||
+                      snapshot.uiState == SLMicUiStateIdle);
+
+    if (hideBadge) {
+        _micBadgeRing.hidden = YES;
+        [self setBadgePulsing:NO color:nil];
+        return;
+    }
+
+    UIColor *dotColor = nil;
+    BOOL shouldPulse = NO;
+
+    if (snapshot.uiState == SLMicUiStateError || snapshot.uiState == SLMicUiStateDriverMissing) {
+        dotColor = SLCoralColor();
+    } else if (snapshot.muted || snapshot.uiState == SLMicUiStateMuted) {
+        dotColor = SLAmberColor();
+    } else if (snapshot.capturing) {
+        dotColor = SLEmeraldColor();
+        shouldPulse = YES;
+    } else {
+        _micBadgeRing.hidden = YES;
+        [self setBadgePulsing:NO color:nil];
+        return;
+    }
+
+    _micBadgeRing.hidden = NO;
+    _micBadgeDot.backgroundColor = dotColor;
+    [self setBadgePulsing:shouldPulse color:dotColor];
+}
+
+- (void)setBadgePulsing:(BOOL)pulsing color:(UIColor *)color {
+    if (!pulsing) {
+        _badgePulsing = NO;
+        [_micBadgePulseRing.layer removeAllAnimations];
+        _micBadgePulseRing.hidden = YES;
+        return;
+    }
+    _micBadgePulseRing.backgroundColor = [color colorWithAlphaComponent:0.55];
+    _micBadgePulseRing.hidden = NO;
+    if (_badgePulsing && [_micBadgePulseRing.layer animationForKey:@"sl.mic.pulse"] != nil) {
+        return;
+    }
+    _badgePulsing = YES;
+    [_micBadgePulseRing.layer removeAllAnimations];
+
+    CABasicAnimation *scale = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+    scale.fromValue = @(1.0);
+    scale.toValue = @(2.05);
+
+    CABasicAnimation *opacity = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    opacity.fromValue = @(0.75);
+    opacity.toValue = @(0.0);
+
+    CAAnimationGroup *group = [CAAnimationGroup animation];
+    group.animations = @[scale, opacity];
+    group.duration = 1.45;
+    group.repeatCount = HUGE_VALF;
+    group.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+    group.removedOnCompletion = NO;
+    [_micBadgePulseRing.layer addAnimation:group forKey:@"sl.mic.pulse"];
+}
+
+#pragma mark - Movement Bounds & Edge Snapping
+
 - (CGRect)centerBounds {
-    CGRect bounds = CGRectInset(self.movementBounds, 38, 38);
-    if (bounds.size.width < 0) { bounds.origin.x = CGRectGetMidX(self.movementBounds); bounds.size.width = 0; }
-    if (bounds.size.height < 0) { bounds.origin.y = CGRectGetMidY(self.movementBounds); bounds.size.height = 0; }
+    CGRect bounds = CGRectInset(self.movementBounds, kHubEdgeInset, kHubEdgeInset);
+    if (bounds.size.width < 0.0) {
+        bounds.origin.x = CGRectGetMidX(self.movementBounds);
+        bounds.size.width = 0.0;
+    }
+    if (bounds.size.height < 0.0) {
+        bounds.origin.y = CGRectGetMidY(self.movementBounds);
+        bounds.size.height = 0.0;
+    }
     return bounds;
 }
 
 - (CGPoint)clampedCenter:(CGPoint)center {
     CGRect bounds = [self centerBounds];
     return CGPointMake(MIN(CGRectGetMaxX(bounds), MAX(CGRectGetMinX(bounds), center.x)),
-        MIN(CGRectGetMaxY(bounds), MAX(CGRectGetMinY(bounds), center.y)));
+                       MIN(CGRectGetMaxY(bounds), MAX(CGRectGetMinY(bounds), center.y)));
 }
 
 - (void)setMovementBounds:(CGRect)movementBounds {
     if (CGRectEqualToRect(_movementBounds, movementBounds)) return;
     _movementBounds = movementBounds;
     if (CGRectIsEmpty(movementBounds) || CGRectIsNull(movementBounds)) return;
-    if (_dragging) {
+    if (_gestureMode == SLFloatingHubGestureModeDragging) {
         self.center = [self clampedCenter:self.center];
-        _dragStart = self.center;
-        [_pan setTranslation:CGPointZero inView:self.superview];
-    }
-    else {
+        _dragStartCenter = self.center;
+        _touchDownPointInSuperview = _lastTouchPointInSuperview;
+    } else {
         [self snapToEdgeAnimated:NO];
     }
 }
@@ -70,30 +278,50 @@ static NSString *const PositionPreference = @"SideLantern.SettingsButton.Positio
 - (void)snapToEdgeAnimated:(BOOL)animated {
     CGRect bounds = [self centerBounds];
     CGPoint center = CGPointMake(_rightEdge ? CGRectGetMaxX(bounds) : CGRectGetMinX(bounds),
-        CGRectGetMinY(bounds) + bounds.size.height * _verticalPosition);
+                                 CGRectGetMinY(bounds) + bounds.size.height * _verticalPosition);
     if (animated) {
-        [UIView animateWithDuration:0.22 delay:0 options:UIViewAnimationOptionBeginFromCurrentState |
-            UIViewAnimationOptionAllowUserInteraction | UIViewAnimationOptionCurveEaseOut animations:^{ self.center = center; }
-            completion:nil];
+        [UIView animateWithDuration:0.24
+                              delay:0.0
+             usingSpringWithDamping:0.84
+              initialSpringVelocity:0.35
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:^{
+            self.center = center;
+            [self layoutInternalSubviews];
+        } completion:nil];
+    } else {
+        self.center = center;
+        [self layoutInternalSubviews];
     }
-    else self.center = center;
 }
+
+#pragma mark - Opacity & Active State
 
 - (void)beginInteraction {
     [_fadeTimer invalidate];
     _fadeTimer = nil;
-    [self.layer removeAllAnimations];
-    self.alpha = 1;
+    [UIView animateWithDuration:0.12
+                          delay:0.0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        self.alpha = kHubActiveAlpha;
+    } completion:nil];
 }
 
 - (void)endInteraction {
-    if (_dragging || self.interactionActive) return;
+    if (_gestureMode != SLFloatingHubGestureModeNone || self.interactionActive) return;
     [_fadeTimer invalidate];
     __weak typeof(self) weakSelf = self;
     _fadeTimer = [NSTimer scheduledTimerWithTimeInterval:1.6 repeats:NO block:^(NSTimer *timer) {
+        (void)timer;
         StreamSettingsButton *button = weakSelf;
-        if (button && !button->_dragging && !button.interactionActive) {
-            [UIView animateWithDuration:0.2 animations:^{ button.alpha = 0.45; }];
+        if (button && button->_gestureMode == SLFloatingHubGestureModeNone && !button.interactionActive) {
+            [UIView animateWithDuration:0.22
+                                  delay:0.0
+                                options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                             animations:^{
+                button.alpha = kHubIdleAlpha;
+            } completion:nil];
         }
     }];
 }
@@ -101,29 +329,149 @@ static NSString *const PositionPreference = @"SideLantern.SettingsButton.Positio
 - (void)setInteractionActive:(BOOL)interactionActive {
     if (_interactionActive == interactionActive) return;
     _interactionActive = interactionActive;
-    if (interactionActive) [self beginInteraction];
-    else [self endInteraction];
-}
-
-- (void)dragged:(UIPanGestureRecognizer *)gesture {
-    if (gesture.state == UIGestureRecognizerStateBegan) {
-        _dragging = YES;
-        _dragStart = self.layer.presentationLayer ? self.layer.presentationLayer.position : self.center;
+    if (interactionActive) {
         [self beginInteraction];
-    }
-    CGPoint translation = [gesture translationInView:self.superview];
-    self.center = [self clampedCenter:CGPointMake(_dragStart.x + translation.x, _dragStart.y + translation.y)];
-    if (gesture.state == UIGestureRecognizerStateEnded || gesture.state == UIGestureRecognizerStateCancelled) {
-        _dragging = NO;
-        CGRect bounds = [self centerBounds];
-        _rightEdge = self.center.x >= CGRectGetMidX(self.movementBounds);
-        _verticalPosition = bounds.size.height > 0 ? (self.center.y - CGRectGetMinY(bounds)) / bounds.size.height : 0.5;
-        [NSUserDefaults.standardUserDefaults setObject:_rightEdge ? @"right" : @"left" forKey:EdgePreference];
-        [NSUserDefaults.standardUserDefaults setDouble:_verticalPosition forKey:PositionPreference];
-        [self snapToEdgeAnimated:YES];
+    } else {
         [self endInteraction];
     }
 }
 
-- (void)dealloc { [_fadeTimer invalidate]; }
+#pragma mark - 3-Way Zero-Conflict Touch Controller
+
+- (void)cancelPendingLongPress {
+    if (_longPressBlock != nil) {
+        dispatch_block_cancel(_longPressBlock);
+        _longPressBlock = nil;
+    }
+}
+
+- (void)setPressedVisual:(BOOL)pressed {
+    CGAffineTransform target = pressed ? CGAffineTransformMakeScale(0.92, 0.92) : CGAffineTransformIdentity;
+    [UIView animateWithDuration:0.12
+                          delay:0.0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                     animations:^{
+        self->_glassBody.transform = target;
+    } completion:nil];
+}
+
+- (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    if (_activeTouch != nil) return;
+    UITouch *touch = touches.anyObject;
+    if (touch == nil || self.superview == nil) return;
+
+    _activeTouch = touch;
+    _gestureMode = SLFloatingHubGestureModePending;
+    _touchDownPointInSuperview = [touch locationInView:self.superview];
+    _lastTouchPointInSuperview = _touchDownPointInSuperview;
+    _dragStartCenter = self.layer.presentationLayer ? self.layer.presentationLayer.position : self.center;
+
+    [self beginInteraction];
+    [self setPressedVisual:YES];
+    [_longPressHaptic prepare];
+
+    [self cancelPendingLongPress];
+    __weak typeof(self) weakSelf = self;
+    dispatch_block_t block = dispatch_block_create(0, ^{
+        StreamSettingsButton *strongSelf = weakSelf;
+        if (strongSelf == nil || strongSelf->_gestureMode != SLFloatingHubGestureModePending) {
+            return;
+        }
+        strongSelf->_longPressBlock = nil;
+        strongSelf->_gestureMode = SLFloatingHubGestureModeRadialSlide;
+        [strongSelf setPressedVisual:NO];
+        [strongSelf->_longPressHaptic impactOccurred];
+        if (strongSelf.onBeginRadialSlide) {
+            strongSelf.onBeginRadialSlide(strongSelf->_lastTouchPointInSuperview);
+        }
+    });
+    _longPressBlock = block;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(kHubLongPressDelaySec * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(),
+                   block);
+}
+
+- (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    if (_activeTouch == nil || ![touches containsObject:_activeTouch] || self.superview == nil) return;
+
+    CGPoint point = [_activeTouch locationInView:self.superview];
+    _lastTouchPointInSuperview = point;
+    CGFloat dx = point.x - _touchDownPointInSuperview.x;
+    CGFloat dy = point.y - _touchDownPointInSuperview.y;
+    CGFloat distance = hypot(dx, dy);
+
+    if (_gestureMode == SLFloatingHubGestureModePending) {
+        if (distance >= kHubDragThresholdPt) {
+            // Immediate edge drag before 220ms: cancel long-press, zero radial popup
+            [self cancelPendingLongPress];
+            _gestureMode = SLFloatingHubGestureModeDragging;
+            [self setPressedVisual:NO];
+            self.center = [self clampedCenter:CGPointMake(_dragStartCenter.x + dx, _dragStartCenter.y + dy)];
+        }
+    } else if (_gestureMode == SLFloatingHubGestureModeDragging) {
+        self.center = [self clampedCenter:CGPointMake(_dragStartCenter.x + dx, _dragStartCenter.y + dy)];
+    } else if (_gestureMode == SLFloatingHubGestureModeRadialSlide) {
+        if (self.onUpdateRadialSlide) {
+            self.onUpdateRadialSlide(point);
+        }
+    }
+}
+
+- (void)finishTouch:(UITouch *)touch cancelled:(BOOL)cancelled {
+    if (_activeTouch == nil || touch != _activeTouch) return;
+    CGPoint endPoint = self.superview ? [touch locationInView:self.superview] : _lastTouchPointInSuperview;
+    SLFloatingHubGestureMode mode = _gestureMode;
+
+    [self cancelPendingLongPress];
+    [self setPressedVisual:NO];
+    _activeTouch = nil;
+    _gestureMode = SLFloatingHubGestureModeNone;
+
+    if (mode == SLFloatingHubGestureModePending) {
+        if (!cancelled) {
+            if (self.onTapRadialMenu) {
+                self.onTapRadialMenu();
+            } else {
+                [self sendActionsForControlEvents:UIControlEventTouchUpInside];
+            }
+        }
+    } else if (mode == SLFloatingHubGestureModeDragging) {
+        CGRect bounds = [self centerBounds];
+        _rightEdge = self.center.x >= CGRectGetMidX(self.movementBounds);
+        _verticalPosition = bounds.size.height > 0.0
+            ? MIN(1.0, MAX(0.0, (self.center.y - CGRectGetMinY(bounds)) / bounds.size.height))
+            : 0.5;
+        [NSUserDefaults.standardUserDefaults setObject:_rightEdge ? @"right" : @"left" forKey:EdgePreference];
+        [NSUserDefaults.standardUserDefaults setDouble:_verticalPosition forKey:PositionPreference];
+        [self snapToEdgeAnimated:YES];
+    } else if (mode == SLFloatingHubGestureModeRadialSlide) {
+        if (self.onEndRadialSlide) {
+            self.onEndRadialSlide(endPoint, cancelled);
+        }
+    }
+
+    [self endInteraction];
+}
+
+- (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    if (_activeTouch != nil && [touches containsObject:_activeTouch]) {
+        [self finishTouch:_activeTouch cancelled:NO];
+    }
+}
+
+- (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
+    (void)event;
+    if (_activeTouch != nil && [touches containsObject:_activeTouch]) {
+        [self finishTouch:_activeTouch cancelled:YES];
+    }
+}
+
+- (void)dealloc {
+    [_fadeTimer invalidate];
+    [self cancelPendingLongPress];
+}
+
 @end
