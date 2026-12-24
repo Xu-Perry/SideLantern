@@ -1517,3 +1517,66 @@ func TestNetnsDisabledForUserspaceHelper(t *testing.T) {
 		t.Fatalf("expected netns to be disabled at package init (Dialer.ControlContext == nil), got non-nil ControlContext")
 	}
 }
+
+func TestHelperStartRejectsInvalidWGPortAndEmitsFallback(t *testing.T) {
+	var buf bytes.Buffer
+	out := newEmitterWithWriter(&buf)
+	h := newHelper(out)
+
+	h.handleCommand(Command{
+		Type:     "start",
+		StateDir: t.TempDir(),
+		Hostname: "test-pc",
+		WGPort:   1023,
+	})
+	events := readEvents(t, &buf)
+	foundErr := false
+	for _, ev := range events {
+		if ev.Type == "error" && strings.Contains(ev.Message, "wgPort") {
+			foundErr = true
+		}
+	}
+	if !foundErr {
+		t.Fatalf("expected wgPort validation error event, got %+v", events)
+	}
+
+	buf.Reset()
+	fakeLC := &mockStatusClient{
+		statusFn: func(context.Context) (*ipnstate.Status, error) {
+			return &ipnstate.Status{
+				BackendState: "Running",
+				TailscaleIPs: []netip.Addr{netip.MustParseAddr("100.64.0.10")},
+			}, nil
+		},
+	}
+	h.mu.Lock()
+	h.ctx, h.cancel = context.WithCancel(context.Background())
+	h.server = &mockBidirectionalNode{}
+	h.lc = fakeLC
+	h.wgPort = 0
+	h.wgPortFallback = true
+	h.hostingEnabled = false
+	h.mu.Unlock()
+
+	h.refreshStatus()
+	events = readEvents(t, &buf)
+	found := false
+	for _, ev := range events {
+		if ev.Type == "status" && ev.Phase == "running" {
+			found = true
+			if ev.WGPort != 0 || !ev.WGPortFallback {
+				t.Fatalf("status event = (wgPort=%d, fallback=%v), want (0, true)", ev.WGPort, ev.WGPortFallback)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected running status event, got %+v", events)
+	}
+
+	h.stop()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.wgPort != 0 || h.wgPortFallback || h.requestedWGPort != 0 {
+		t.Fatalf("stop did not reset listen port state: wgPort=%d fallback=%v req=%d", h.wgPort, h.wgPortFallback, h.requestedWGPort)
+	}
+}

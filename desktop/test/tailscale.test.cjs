@@ -748,3 +748,60 @@ test('createTailscaleController parses wgPort from status events, logs it, and r
   assert.match(combined, /status phase=starting ip=- mode=- hosting=true wgPort=41649/);
   assert.match(combined, /status phase=running ip=100\.64\.0\.10 mode=direct family=ipv4 hosting=true wgPort=41644/);
 });
+
+test('createTailscaleController validates, persists, sends custom wgPort, and tracks wgPortFallback', async (t) => {
+  const stateDir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sl-tsnet-custom-port-')));
+  t.after(() => fs.rm(stateDir, { recursive: true, force: true }));
+  const spawned = [];
+  const spawn = () => {
+    const proc = new FakeHelperProcess();
+    spawned.push(proc);
+    return proc;
+  };
+
+  const controller = createTailscaleController({
+    binaryPath: '/fake/side-lantern-tsnet',
+    stateDirectory: stateDir,
+    port: 47989,
+    spawn
+  });
+
+  await controller.load();
+  assert.equal(controller.getState().customListenPort, 0);
+  assert.equal(controller.getState().wgPortFallback, false);
+
+  // Reject out-of-range and non-integer values
+  for (const invalid of [-1, 1, 1023, 65536, 'abc', 1234.5]) {
+    await assert.rejects(() => controller.setListenPort(invalid));
+  }
+
+  // Persist custom port and pass it to helper on start
+  await controller.setListenPort(45000);
+  assert.equal(controller.getState().customListenPort, 45000);
+  await controller.setEnabled(true);
+  await new Promise((r) => setImmediate(r));
+  const startCmd1 = spawned[0].commands.find((c) => c.type === 'start');
+  assert.equal(startCmd1.wgPort, 45000);
+
+  // Fallback status event sets wgPortFallback = true
+  spawned[0].emitEvent({ type: 'status', phase: 'running', ip: '100.64.0.10', wgPort: 54321, wgPortFallback: true, hostingEnabled: true });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(controller.getState().wgPort, 54321);
+  assert.equal(controller.getState().wgPortFallback, true);
+
+  // Reset to default restarts helper and omits wgPort from start command
+  const resetPromise = controller.setListenPort('');
+  await new Promise((r) => setImmediate(r));
+  spawned[0].emit('exit', 0, null);
+  await resetPromise;
+  await new Promise((r) => setImmediate(r));
+  assert.equal(controller.getState().customListenPort, 0);
+  assert.equal(controller.getState().wgPortFallback, false);
+  const startCmd2 = spawned[1].commands.find((c) => c.type === 'start');
+  assert.equal(startCmd2.wgPort, undefined);
+
+  const stopPromise = controller.teardown();
+  await new Promise((r) => setImmediate(r));
+  spawned[1].emit('exit', 0, null);
+  await stopPromise;
+});

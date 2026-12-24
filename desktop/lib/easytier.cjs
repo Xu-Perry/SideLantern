@@ -16,7 +16,42 @@ const MAX_CONSECUTIVE_RESTARTS = 5;
 
 const EASYTIER_HOSTNAME_SUFFIX = '-sl-server';
 const MAX_DNS_LABEL_LENGTH = 63;
+const DEFAULT_LISTEN_PORT = 11012;
+const MIN_CUSTOM_LISTEN_PORT = 1024;
+const MAX_CUSTOM_LISTEN_PORT = 65535;
 const INVITE_TOKEN_PREFIX = 'sl-et://v1/';
+
+function validateListenPort(rawPort) {
+  if (rawPort === undefined || rawPort === null) return 0;
+  if (typeof rawPort === 'string') {
+    const trimmed = rawPort.trim();
+    if (!trimmed) return 0;
+    if (!/^\d+$/.test(trimmed)) {
+      throw new Error(`监听端口必须是 ${MIN_CUSTOM_LISTEN_PORT}–${MAX_CUSTOM_LISTEN_PORT} 之间的整数，或留空使用默认端口 ${DEFAULT_LISTEN_PORT}。`);
+    }
+    const parsed = Number(trimmed);
+    if (parsed === 0) return 0;
+    if (!Number.isInteger(parsed) || parsed < MIN_CUSTOM_LISTEN_PORT || parsed > MAX_CUSTOM_LISTEN_PORT) {
+      throw new Error(`监听端口必须是 ${MIN_CUSTOM_LISTEN_PORT}–${MAX_CUSTOM_LISTEN_PORT} 之间的整数，或留空使用默认端口 ${DEFAULT_LISTEN_PORT}。`);
+    }
+    return parsed;
+  }
+  if (typeof rawPort === 'number') {
+    if (rawPort === 0) return 0;
+    if (!Number.isInteger(rawPort) || rawPort < MIN_CUSTOM_LISTEN_PORT || rawPort > MAX_CUSTOM_LISTEN_PORT) {
+      throw new Error(`监听端口必须是 ${MIN_CUSTOM_LISTEN_PORT}–${MAX_CUSTOM_LISTEN_PORT} 之间的整数，或留空使用默认端口 ${DEFAULT_LISTEN_PORT}。`);
+    }
+    return rawPort;
+  }
+  throw new Error(`监听端口必须是 ${MIN_CUSTOM_LISTEN_PORT}–${MAX_CUSTOM_LISTEN_PORT} 之间的整数，或留空使用默认端口 ${DEFAULT_LISTEN_PORT}。`);
+}
+
+function normalizeListenPort(rawPort) {
+  if (typeof rawPort !== 'number' && typeof rawPort !== 'string') return 0;
+  if (typeof rawPort === 'string' && !rawPort.trim()) return 0;
+  const port = Number(rawPort);
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 0;
+}
 const ALLOWED_PEER_PROTOCOLS = new Set(['tcp:', 'udp:']);
 const MISSING_PEERS_ERROR = '请先填写至少一个 EasyTier 节点地址（如自有轻量云、公网 IP 或 IPv6 节点）';
 const MISSING_PEERS_FOR_INVITE_ERROR = '请先配置至少一个 EasyTier 节点地址，再生成组网口令。';
@@ -184,7 +219,8 @@ function createEasyTierController({
     enabled: false,
     networkName: '',
     networkSecret: '',
-    customPeers: []
+    customPeers: [],
+    listenPort: 0
   };
 
   function emitLog(data, isChunk = false) {
@@ -207,6 +243,9 @@ function createEasyTierController({
     connectionMode: '',
     directIpFamily: '',
     relay: '',
+    listenPort: 0,
+    listenPortFallback: false,
+    customListenPort: 0,
     networkName: '',
     hasCredentials: false,
     customPeers: [],
@@ -483,6 +522,11 @@ function createEasyTierController({
         ? normalizeDirectIpFamily(event.directIpFamily)
         : '';
       const nextRelay = phase === 'running' && typeof event.relay === 'string' ? event.relay : '';
+      const nextListenPort = phase === 'running' || phase === 'starting' || phase === 'reconnecting'
+        ? normalizeListenPort(event.listenPort)
+        : 0;
+      const nextListenPortFallback = (phase === 'running' || phase === 'starting' || phase === 'reconnecting')
+        && event.listenPortFallback === true;
       const nextHosting = typeof event.hostingEnabled === 'boolean' ? event.hostingEnabled : state.hostingEnabled;
       if (phase === 'running') {
         consecutiveRestarts = 0;
@@ -494,10 +538,15 @@ function createEasyTierController({
         nextCidr !== state.cidr ||
         nextMode !== state.connectionMode ||
         nextDirectIpFamily !== state.directIpFamily ||
+        nextListenPort !== state.listenPort ||
+        nextListenPortFallback !== state.listenPortFallback ||
         nextHosting !== state.hostingEnabled
       ) {
         const familySuffix = nextMode === 'direct' && nextDirectIpFamily ? ` family=${nextDirectIpFamily}` : '';
-        emitLog(`[lifecycle] state phase=${phase} signaling=${nextSignalingConnected} ip=${nextIp || '-'} cidr=${nextCidr || '-'} mode=${nextMode || '-'}${familySuffix} hosting=${nextHosting}`);
+        const listenSuffix = nextListenPort > 0 || nextListenPortFallback
+          ? ` listenPort=${nextListenPort}${nextListenPortFallback ? ' (fallback)' : ''}`
+          : '';
+        emitLog(`[lifecycle] state phase=${phase} signaling=${nextSignalingConnected} ip=${nextIp || '-'} cidr=${nextCidr || '-'} mode=${nextMode || '-'}${familySuffix} hosting=${nextHosting}${listenSuffix}`);
       }
       update({
         phase,
@@ -508,6 +557,8 @@ function createEasyTierController({
         connectionMode: nextMode,
         directIpFamily: nextDirectIpFamily,
         relay: nextRelay,
+        listenPort: nextListenPort,
+        listenPortFallback: nextListenPortFallback,
         hostingEnabled: nextHosting,
         ...(phase !== 'running'
           ? {
@@ -544,7 +595,8 @@ function createEasyTierController({
       networkName: config.networkName,
       hasCredentials: Boolean(config.networkName && config.networkSecret),
       customPeers: [...config.customPeers],
-      effectivePeers: effectivePeersFor(config.customPeers)
+      effectivePeers: effectivePeersFor(config.customPeers),
+      customListenPort: config.listenPort || 0
     });
   }
 
@@ -557,6 +609,7 @@ function createEasyTierController({
       networkSecret: config.networkSecret,
       customPeers: [...config.customPeers]
     };
+    if (config.listenPort > 0) payload.listenPort = config.listenPort;
     await fs.writeFile(temporaryFile, JSON.stringify(payload, null, 2), { mode: 0o600 });
     await fs.rename(temporaryFile, configFile);
   }
@@ -570,17 +623,24 @@ function createEasyTierController({
       } catch {
         customPeers = [];
       }
+      let listenPort = 0;
+      try {
+        listenPort = validateListenPort(parsed?.listenPort);
+      } catch {
+        listenPort = 0;
+      }
       config = {
         enabled: parsed?.enabled === true,
         networkName: typeof parsed?.networkName === 'string' ? parsed.networkName.trim() : '',
         networkSecret: typeof parsed?.networkSecret === 'string' ? parsed.networkSecret.trim() : '',
-        customPeers
+        customPeers,
+        listenPort
       };
     } catch (error) {
       if (error.code !== 'ENOENT') {
         console.error('Could not read EasyTier config:', error.message);
       }
-      config = { enabled: false, networkName: '', networkSecret: '', customPeers: [] };
+      config = { enabled: false, networkName: '', networkSecret: '', customPeers: [], listenPort: 0 };
     }
     syncConfigToState();
     return config;
@@ -663,6 +723,8 @@ function createEasyTierController({
           connectionMode: '',
           directIpFamily: '',
           relay: '',
+          listenPort: 0,
+          listenPortFallback: false,
           peers: [],
           activeTarget: null,
           error: error.message
@@ -684,6 +746,8 @@ function createEasyTierController({
             connectionMode: '',
             directIpFamily: '',
             relay: '',
+            listenPort: 0,
+            listenPortFallback: false,
             peers: [],
             activeTarget: null
           });
@@ -696,6 +760,8 @@ function createEasyTierController({
             connectionMode: '',
             directIpFamily: '',
             relay: '',
+            listenPort: 0,
+            listenPortFallback: false,
             peers: [],
             activeTarget: null,
             error: `EasyTier 服务意外退出（${signal ?? code ?? 'unknown'}）。`
@@ -706,7 +772,7 @@ function createEasyTierController({
       rejectAllPendingRpc('EasyTier 服务已停止。');
     });
 
-    update({ phase: 'starting', signalingConnected: false, error: null });
+    update({ phase: 'starting', signalingConnected: false, listenPort: 0, listenPortFallback: false, error: null });
     const startCmd = {
       type: 'start',
       networkName: config.networkName,
@@ -717,6 +783,9 @@ function createEasyTierController({
       hostingEnabled: desiredHostingEnabled,
       stateDir: stateDirectory
     };
+    if (config.listenPort > 0) {
+      startCmd.listenPort = config.listenPort;
+    }
     sendCommand(startCmd);
   }
 
@@ -733,6 +802,8 @@ function createEasyTierController({
         connectionMode: '',
         directIpFamily: '',
         relay: '',
+        listenPort: 0,
+        listenPortFallback: false,
         peers: [],
         activeTarget: null,
         error: null
@@ -768,6 +839,8 @@ function createEasyTierController({
       connectionMode: '',
       directIpFamily: '',
       relay: '',
+      listenPort: 0,
+      listenPortFallback: false,
       peers: [],
       activeTarget: null,
       error: null
@@ -1077,13 +1150,29 @@ function createEasyTierController({
       return state;
     }),
 
+    setListenPort: (rawPort) => schedule(async () => {
+      const nextPort = validateListenPort(rawPort);
+      const changed = nextPort !== config.listenPort;
+      config.listenPort = nextPort;
+      await saveConfig();
+      syncConfigToState();
+      update({ error: null });
+      if (changed && config.enabled && available && config.customPeers.length > 0) {
+        await restartHelperIfEnabled();
+      }
+      return state;
+    }),
+
     teardown: () => schedule(() => stopHelper())
   };
 }
 
 module.exports = {
+  DEFAULT_LISTEN_PORT,
   INVITE_MISSING_PEERS_ERROR,
   INVITE_TOKEN_PREFIX,
+  MAX_CUSTOM_LISTEN_PORT,
+  MIN_CUSTOM_LISTEN_PORT,
   MISSING_PEERS_ERROR,
   MISSING_PEERS_FOR_INVITE_ERROR,
   createEasyTierController,
@@ -1092,5 +1181,6 @@ module.exports = {
   formatEasyTierHostname,
   generateCredentials,
   normalizeCustomPeers,
+  validateListenPort,
   validatePeerUrl
 };

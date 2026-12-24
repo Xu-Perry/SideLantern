@@ -2363,3 +2363,59 @@ test('tailscale summary card shows localized P2P UDP port when active and hides 
   assert.equal(renderer.element('tailscale-summary-port').hidden, true);
   assert.equal(renderer.element('tailscale-summary-port').textContent, '');
 });
+
+test('mesh cards show fallback notices and easytier active listen port in EN and zh-CN', async () => {
+  const makeState = (language, tsOverrides = {}, etOverrides = {}) => getState({
+    platform: 'darwin',
+    preferences: { theme: 'system', launchAtLogin: false, language },
+    remoteAccess: {
+      available: true,
+      enabled: true,
+      phase: 'running',
+      ip: '100.64.0.10',
+      dnsName: 'host.tailnet.ts.net',
+      displayAddress: '100.64.0.10',
+      connectionMode: 'direct',
+      directIpFamily: 'ipv4',
+      wgPort: 54321,
+      wgPortFallback: true,
+      customListenPort: 0,
+      error: null,
+      ...tsOverrides
+    },
+    easytier: {
+      available: true,
+      enabled: true,
+      phase: 'running',
+      signalingConnected: true,
+      ip: '10.126.126.2',
+      cidr: '10.126.126.0/24',
+      displayAddress: '10.126.126.2',
+      connectionMode: 'direct',
+      directIpFamily: 'ipv4',
+      listenPort: 11012,
+      listenPortFallback: false,
+      customListenPort: 0,
+      peers: [],
+      customPeers: ['tcp://node.example.com:11010'],
+      error: null,
+      ...etOverrides
+    }
+  });
+
+  const renderer = mount(makeState('en'));
+  await nextTurn();
+  assert.equal(renderer.element('tailscale-summary-port').textContent, 'P2P port: UDP 54321 (fallback)');
+  assert.equal(renderer.element('tailscale-summary-fallback').hidden, false);
+  assert.equal(renderer.element('remote-access-fallback').hidden, false);
+  assert.equal(renderer.element('easytier-summary-port').hidden, false);
+  assert.equal(renderer.element('easytier-summary-port').textContent, 'P2P port: UDP/TCP 11012');
+  assert.equal(renderer.element('easytier-summary-fallback').hidden, true);
+  assert.match(renderer.element('easytier-host-detail').textContent, /UDP\/TCP 11012/);
+
+  renderer.publish(makeState('zh-CN', { wgPort: 0, wgPortFallback: true }, { listenPort: 55111, listenPortFallback: true }));
+  assert.equal(renderer.element('tailscale-summary-port').textContent, 'P2P 端口：临时端口');
+  assert.equal(renderer.element('easytier-summary-port').textContent, 'P2P 端口：UDP/TCP 55111（临时端口）');
+  assert.equal(renderer.element('easytier-summary-fallback').hidden, false);
+  assert.equal(renderer.element('easytier-host-fallback').hidden, false);
+});

@@ -103,7 +103,9 @@ type helper struct {
 	proxy             *PortProxy
 	outbound          *OutboundProxy
 	basePort          int
+	requestedWGPort   uint16
 	wgPort            uint16
+	wgPortFallback    bool
 	hostname          string
 	hostingEnabled    bool
 	lastAuth          string
@@ -153,6 +155,11 @@ func (h *helper) start(cmd Command) {
 		h.emitError(err)
 		return
 	}
+	requestedWGPort, err := ValidateListenPort(cmd.WGPort)
+	if err != nil {
+		h.emitError(err)
+		return
+	}
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		h.emitError(fmt.Errorf("create state directory: %w", err))
 		return
@@ -165,8 +172,8 @@ func (h *helper) start(cmd Command) {
 
 	hostname := SanitizeHostname(cmd.Hostname)
 	ctx, cancel := context.WithCancel(context.Background())
-	wgPort := PickListenPortForSeed(DefaultWGPortStart, DefaultWGPortEnd, hostname)
-	log.Printf("tsnet wireguard listen udp port=%d (preferred range %d-%d, hostname=%s)", wgPort, DefaultWGPortStart, DefaultWGPortEnd, hostname)
+	wgPort, wgPortFallback := ResolveListenPort(requestedWGPort)
+	log.Printf("tsnet wireguard listen udp port=%d (preferred=%d, fallback=%v, hostname=%s)", wgPort, requestedWGPort, wgPortFallback, hostname)
 
 	netns.SetEnabled(false)
 	srv := &tsnet.Server{
@@ -187,7 +194,9 @@ func (h *helper) start(cmd Command) {
 	h.proxy = &PortProxy{}
 	h.outbound = &OutboundProxy{}
 	h.basePort = basePort
+	h.requestedWGPort = requestedWGPort
 	h.wgPort = wgPort
+	h.wgPortFallback = wgPortFallback
 	h.hostname = hostname
 	h.hostingEnabled = hostingEnabled
 	h.lastAuth = ""
@@ -210,12 +219,24 @@ func (h *helper) start(cmd Command) {
 		Hostname:       hostname,
 		HostingEnabled: boolPtr(hostingEnabled),
 		WGPort:         wgPort,
+		WGPortFallback: wgPortFallback,
 	})
 
 	if err := srv.Start(); err != nil {
 		h.emitError(fmt.Errorf("start tsnet server: %w", err))
 		h.stop()
 		return
+	}
+
+	if actual := magicsockLocalPort(srv); actual > 0 {
+		h.mu.Lock()
+		if h.server == tsnetNode(srv) {
+			h.wgPort = actual
+			if !h.wgPortFallback && h.requestedWGPort > 0 && actual != h.requestedWGPort {
+				h.wgPortFallback = true
+			}
+		}
+		h.mu.Unlock()
 	}
 
 	lc, err := srv.LocalClient()
@@ -734,13 +755,21 @@ func (h *helper) refreshStatus() {
 	}
 	proxy := h.proxy
 	basePort := h.basePort
+	if actual := nodeLocalPort(srv); actual > 0 {
+		h.wgPort = actual
+		if !h.wgPortFallback && h.requestedWGPort > 0 && actual != h.requestedWGPort {
+			h.wgPortFallback = true
+		}
+	}
 	wgPort := h.wgPort
+	wgPortFallback := h.wgPortFallback
 	hostname := h.hostname
 	hostingEnabled = h.hostingEnabled
 	h.mu.Unlock()
 
 	ev := statusToEvent(st, hostname, hostingEnabled)
 	ev.WGPort = wgPort
+	ev.WGPortFallback = wgPortFallback
 	if ev.Phase == "running" && ev.IP != "" && hostingEnabled {
 		if err := proxy.Start(ctx, srv, basePort, tailscaleBindIPs(st, ev.IP)); err != nil {
 			h.emitError(err)
@@ -798,9 +827,16 @@ func (h *helper) refreshStatusIfChanged() (*ipnstate.Status, []PeerInfo) {
 	}
 	h.applyPeerDiscoveryLocked(peers)
 	peersEncoded, _ := json.Marshal(peers)
+	if actual := nodeLocalPort(h.server); actual > 0 {
+		h.wgPort = actual
+		if !h.wgPortFallback && h.requestedWGPort > 0 && actual != h.requestedWGPort {
+			h.wgPortFallback = true
+		}
+	}
 	peersSerialized := string(peersEncoded)
 	ev := statusToEvent(st, h.hostname, h.hostingEnabled)
 	ev.WGPort = h.wgPort
+	ev.WGPortFallback = h.wgPortFallback
 
 	statusChanged := false
 	if encoded, err := json.Marshal(ev); err == nil {
@@ -1368,6 +1404,25 @@ func statusToEvent(st *ipnstate.Status, fallbackHostname string, hostingEnabled 
 	return ev
 }
 
+func magicsockLocalPort(srv *tsnet.Server) uint16 {
+	if srv == nil {
+		return 0
+	}
+	if sys := srv.Sys(); sys != nil {
+		if ms, ok := sys.MagicSock.GetOK(); ok && ms != nil {
+			return ms.LocalPort()
+		}
+	}
+	return 0
+}
+
+func nodeLocalPort(node tsnetNode) uint16 {
+	if srv, ok := node.(*tsnet.Server); ok {
+		return magicsockLocalPort(srv)
+	}
+	return 0
+}
+
 func (h *helper) stop() {
 	h.proxyMu.Lock()
 	h.mu.Lock()
@@ -1384,7 +1439,9 @@ func (h *helper) stop() {
 	h.warmupLastPing = nil
 	h.server = nil
 	h.lc = nil
+	h.requestedWGPort = 0
 	h.wgPort = 0
+	h.wgPortFallback = false
 	h.lastAuth = ""
 	h.lastStatusJSON = ""
 	h.lastPeersJSON = ""

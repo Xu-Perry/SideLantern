@@ -3,6 +3,7 @@ package tsnetmobile
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/netip"
 	"net/url"
 	"sort"
@@ -17,6 +18,52 @@ const (
 	// DiscoveryPort is the Tailnet-only TCP port serving a SideLantern host's active basePort.
 	DiscoveryPort = 47980
 )
+
+// DefaultListenPort is the unified non-official WireGuard UDP listen port for mobile clients
+// (avoiding official Tailscale's 41641 and desktop's 41642).
+const (
+	DefaultListenPort   = 41643
+	MinCustomListenPort = 1024
+	MaxCustomListenPort = 65535
+)
+
+// ValidateListenPort validates an optional custom WireGuard UDP listen port.
+// Passing 0 resolves to DefaultListenPort (41643); custom ports must be in [1024, 65535].
+func ValidateListenPort(port int) (int, error) {
+	if port == 0 {
+		return DefaultListenPort, nil
+	}
+	if port < MinCustomListenPort || port > MaxCustomListenPort {
+		return 0, fmt.Errorf("listenPort %d out of valid range [%d, %d]", port, MinCustomListenPort, MaxCustomListenPort)
+	}
+	return port, nil
+}
+
+// ResolveListenPort probes UDP4 availability for the requested port (or DefaultListenPort when 0).
+// Returns (port, false) when available, or (0, true) to fall back to an OS ephemeral port.
+func ResolveListenPort(requested int) (int, bool) {
+	return resolveListenPortWithProbe(requested, probeUDPPortAvailable)
+}
+
+func resolveListenPortWithProbe(requested int, available func(int) bool) (int, bool) {
+	target := requested
+	if target == 0 {
+		target = DefaultListenPort
+	}
+	if available == nil || !available(target) {
+		return 0, true
+	}
+	return target, false
+}
+
+func probeUDPPortAvailable(port int) bool {
+	conn, err := net.ListenPacket("udp4", fmt.Sprintf(":%d", port))
+	if err != nil {
+		return false
+	}
+	_ = conn.Close()
+	return true
+}
 
 // EventListener receives JSON-encoded state snapshots whenever Tailscale or forwarder state changes.
 type EventListener interface {
@@ -40,18 +87,20 @@ type Peer struct {
 
 // State is the JSON-serialized snapshot delivered to mobile clients.
 type State struct {
-	Phase          string `json:"phase"`
-	IP             string `json:"ip"`
-	DNSName        string `json:"dnsName"`
-	Hostname       string `json:"hostname"`
-	AuthURL        string `json:"authUrl"`
-	TargetIP       string `json:"targetIp"`
-	TargetBasePort int    `json:"targetBasePort"`
-	ConnectionMode string `json:"connectionMode"`
-	DirectIPFamily string `json:"directIpFamily,omitempty"`
-	Relay          string `json:"relay"`
-	Error          string `json:"error"`
-	Peers          []Peer `json:"peers"`
+	Phase              string `json:"phase"`
+	IP                 string `json:"ip"`
+	DNSName            string `json:"dnsName"`
+	Hostname           string `json:"hostname"`
+	AuthURL            string `json:"authUrl"`
+	TargetIP           string `json:"targetIp"`
+	TargetBasePort     int    `json:"targetBasePort"`
+	ConnectionMode     string `json:"connectionMode"`
+	DirectIPFamily     string `json:"directIpFamily,omitempty"`
+	Relay              string `json:"relay"`
+	Error              string `json:"error"`
+	ListenPort         int    `json:"listenPort"`
+	ListenPortFallback bool   `json:"listenPortFallback"`
+	Peers              []Peer `json:"peers"`
 }
 
 // MarshalJSONString serializes State into a compact JSON string with a non-null peers array.

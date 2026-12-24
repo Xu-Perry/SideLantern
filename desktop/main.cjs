@@ -811,9 +811,12 @@ async function exportLogs() {
     tailscaleMode: snapshot.remoteAccess?.connectionMode || '',
     tailscaleDirectIpFamily: snapshot.remoteAccess?.directIpFamily || '',
     tailscaleWgPort: snapshot.remoteAccess?.wgPort || 0,
+    tailscaleWgPortFallback: Boolean(snapshot.remoteAccess?.wgPortFallback),
     easytierPhase: snapshot.easytier?.phase || 'stopped',
     easytierMode: snapshot.easytier?.connectionMode || '',
     easytierIp: snapshot.easytier?.ip || '',
+    easytierListenPort: snapshot.easytier?.listenPort || 0,
+    easytierListenPortFallback: Boolean(snapshot.easytier?.listenPortFallback),
     easytierPeerCount: Array.isArray(snapshot.easytier?.peers) ? snapshot.easytier.peers.length : 0,
     playerPhase: snapshot.player?.phase || 'idle',
     clientResolution: snapshot.clientSettings?.resolution,
@@ -960,6 +963,7 @@ function registerIpc() {
     },
     applyVirtualDisplay: async value => {await virtualDisplay.apply(value); await refreshDisplay(true); return state();},
     setRemoteAccessEnabled: async value => {await tailscaleProvider.setEnabled(Boolean(value)); await syncRemoteAccessToEngine(); return state();},
+    setRemoteAccessListenPort: async value => {await tailscaleProvider.setListenPort(value); await syncRemoteAccessToEngine(); return state();},
     loginRemoteAccess: async () => {await tailscaleProvider.login(); await syncRemoteAccessToEngine(); return state();},
     logoutRemoteAccess: async () => {await tailscaleProvider.logout(); await syncRemoteAccessToEngine(); return state();},
     'easytier:set-enabled': async value => {await easytierProvider.setEnabled(Boolean(value)); await syncRemoteAccessToEngine(); return state();},
@@ -967,6 +971,7 @@ function registerIpc() {
     'easytier:import-invite': async value => {await easytierProvider.importInviteToken(String(value ?? '')); await syncRemoteAccessToEngine(); return state();},
     'easytier:regenerate': async () => {await easytierProvider.regenerateCredentials(); await syncRemoteAccessToEngine(); return state();},
     'easytier:set-peers': async value => {await easytierProvider.setCustomPeers(value); await syncRemoteAccessToEngine(); return state();},
+    'easytier:set-listen-port': async value => {await easytierProvider.setListenPort(value); await syncRemoteAccessToEngine(); return state();},
     probeTailscaleHost: async value => {
       const providerId = value?.providerId ||
         networkRouter.resolveProviderForAddress(value?.targetIp)?.id ||

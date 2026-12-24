@@ -67,6 +67,7 @@ type tsnetBackend interface {
 	Logout(ctx context.Context) error
 	WatchIPNBus(ctx context.Context, mask ipn.NotifyWatchOpt) (ipnBusWatcher, error)
 	KickNetwork()
+	LocalPort() uint16
 }
 
 type realTsnetBackend struct {
@@ -75,12 +76,17 @@ type realTsnetBackend struct {
 }
 
 func newRealTsnetBackend(stateDir, hostname string) tsnetBackend {
+	return newRealTsnetBackendWithPort(stateDir, hostname, 0)
+}
+
+func newRealTsnetBackendWithPort(stateDir, hostname string, port uint16) tsnetBackend {
 	netns.SetEnabled(false)
 	ensureRuntimeEnv(stateDir)
 	return &realTsnetBackend{
 		srv: &tsnet.Server{
 			Dir:       stateDir,
 			Hostname:  hostname,
+			Port:      port,
 			Ephemeral: false,
 			Logf:      func(string, ...any) {},
 			UserLogf:  func(string, ...any) {},
@@ -201,6 +207,18 @@ func (b *realTsnetBackend) KickNetwork() {
 	}
 }
 
+func (b *realTsnetBackend) LocalPort() uint16 {
+	if b.srv == nil {
+		return 0
+	}
+	if sys := b.srv.Sys(); sys != nil {
+		if ms, ok := sys.MagicSock.GetOK(); ok && ms != nil {
+			return ms.LocalPort()
+		}
+	}
+	return 0
+}
+
 type resumeFlight struct {
 	done chan struct{}
 	err  error
@@ -213,6 +231,7 @@ type Client struct {
 	listener EventListener
 
 	backendFactory          func(stateDir, hostname string) tsnetBackend
+	portProbe               func(port int) bool
 	resumeHealthTimeout     time.Duration
 	resumeQuickProbeTimeout time.Duration
 	resumeStartTimeout      time.Duration
@@ -225,25 +244,29 @@ type Client struct {
 	peerPortCooldown        time.Duration
 	peerPortTimeout         time.Duration
 
-	mu                sync.Mutex
-	ctx               context.Context
-	cancel            context.CancelFunc
-	backend           tsnetBackend
-	proxy             *LoopbackProxy
-	state             State
-	lastJSON          string
-	lifecycleGen      uint64
-	recovering        bool
-	resumeFlight      *resumeFlight
-	peerBasePorts     map[string]int
-	peerPortLastProbe map[string]time.Time
-	peerPortSem       chan struct{}
-	warmupLastPing    map[string]time.Time
-	warmupSem      chan struct{}
-	burstCancel    context.CancelFunc
-	burstTargets   map[string]struct{}
-	burstGen       uint64
-	watchWG        sync.WaitGroup
+	mu                 sync.Mutex
+	ctx                context.Context
+	cancel             context.CancelFunc
+	backend            tsnetBackend
+	proxy              *LoopbackProxy
+	state              State
+	lastJSON           string
+	lifecycleGen       uint64
+	recovering         bool
+	resumeFlight       *resumeFlight
+	configuredPort     int
+	requestedPort      int
+	activeListenPort   int
+	listenPortFallback bool
+	peerBasePorts      map[string]int
+	peerPortLastProbe  map[string]time.Time
+	peerPortSem        chan struct{}
+	warmupLastPing     map[string]time.Time
+	warmupSem          chan struct{}
+	burstCancel        context.CancelFunc
+	burstTargets       map[string]struct{}
+	burstGen           uint64
+	watchWG            sync.WaitGroup
 }
 
 // NewClient creates a new embedded Tailscale mobile client storing state under stateDir.
@@ -257,7 +280,6 @@ func NewClient(stateDir string, hostname string, listener EventListener) (*Clien
 		stateDir:            cleanDir,
 		hostname:            cleanHost,
 		listener:            listener,
-		backendFactory:      newRealTsnetBackend,
 		resumeHealthTimeout: defaultResumeHealthTimeout,
 		resumeStartTimeout:  defaultResumeStartTimeout,
 		resumePollInterval:  defaultResumePollInterval,
@@ -271,6 +293,37 @@ func NewClient(stateDir string, hostname string, listener EventListener) (*Clien
 	}, nil
 }
 
+// SetListenPort configures the preferred WireGuard UDP listen port for the next Start.
+// Passing 0 resets to DefaultListenPort (41643). Custom ports must be in [1024, 65535].
+func (c *Client) SetListenPort(port int) error {
+	if port != 0 {
+		if _, err := ValidateListenPort(port); err != nil {
+			return err
+		}
+	}
+	c.mu.Lock()
+	c.configuredPort = port
+	c.mu.Unlock()
+	return nil
+}
+
+func (c *Client) resolveStartListenPort() (requested int, bindPort int, fallback bool) {
+	c.mu.Lock()
+	configured := c.configuredPort
+	probe := c.portProbe
+	c.mu.Unlock()
+
+	requested = configured
+	if requested == 0 {
+		requested = DefaultListenPort
+	}
+	if probe == nil {
+		probe = probeUDPPortAvailable
+	}
+	bindPort, fallback = resolveListenPortWithProbe(requested, probe)
+	return requested, bindPort, fallback
+}
+
 // Start launches the embedded tsnet node and begins watching Tailscale status and peers.
 func (c *Client) Start() error {
 	_ = c.Stop()
@@ -280,8 +333,9 @@ func (c *Client) Start() error {
 		return err
 	}
 
+	requestedPort, bindPort, fallback := c.resolveStartListenPort()
 	ctx, cancel := context.WithCancel(context.Background())
-	backend := c.newBackend()
+	backend := c.newBackend(uint16(bindPort))
 	proxy := &LoopbackProxy{}
 
 	c.mu.Lock()
@@ -292,6 +346,9 @@ func (c *Client) Start() error {
 	c.backend = backend
 	c.proxy = proxy
 	c.recovering = false
+	c.requestedPort = requestedPort
+	c.activeListenPort = bindPort
+	c.listenPortFallback = fallback
 	c.peerBasePorts = nil
 	c.peerPortLastProbe = nil
 	c.warmupLastPing = nil
@@ -299,10 +356,12 @@ func (c *Client) Start() error {
 	c.burstTargets = nil
 	c.burstGen = 0
 	c.state = State{
-		Phase:          "starting",
-		Hostname:       c.hostname,
-		TargetBasePort: DefaultBasePort,
-		Peers:          []Peer{},
+		Phase:              "starting",
+		Hostname:           c.hostname,
+		TargetBasePort:     DefaultBasePort,
+		ListenPort:         bindPort,
+		ListenPortFallback: fallback,
+		Peers:              []Peer{},
 	}
 	c.mu.Unlock()
 	c.notifyIfChanged(true)
@@ -320,8 +379,10 @@ func (c *Client) Start() error {
 		_ = backend.Close()
 		return nil
 	}
+	c.syncLocalPortLocked(backend)
 	c.watchWG.Add(2)
 	c.mu.Unlock()
+	c.notifyIfChanged(false)
 
 	go c.watchLoop(ctx, backend)
 	go c.pollLoop(ctx, backend)
@@ -329,11 +390,26 @@ func (c *Client) Start() error {
 	return nil
 }
 
-func (c *Client) newBackend() tsnetBackend {
+func (c *Client) syncLocalPortLocked(backend tsnetBackend) {
+	if backend == nil {
+		return
+	}
+	actual := int(backend.LocalPort())
+	if actual > 0 {
+		c.activeListenPort = actual
+		if !c.listenPortFallback && c.requestedPort > 0 && actual != c.requestedPort {
+			c.listenPortFallback = true
+		}
+	}
+	c.state.ListenPort = c.activeListenPort
+	c.state.ListenPortFallback = c.listenPortFallback
+}
+
+func (c *Client) newBackend(port uint16) tsnetBackend {
 	if c.backendFactory != nil {
 		return c.backendFactory(c.stateDir, c.hostname)
 	}
-	return newRealTsnetBackend(c.stateDir, c.hostname)
+	return newRealTsnetBackendWithPort(c.stateDir, c.hostname, port)
 }
 
 func (c *Client) abortFailedStart(gen uint64, cancel context.CancelFunc, backend tsnetBackend, proxy *LoopbackProxy) {
@@ -397,6 +473,9 @@ func (c *Client) Stop() error {
 	c.watchWG.Wait()
 
 	c.mu.Lock()
+	c.requestedPort = 0
+	c.activeListenPort = 0
+	c.listenPortFallback = false
 	c.state = State{
 		Phase:          "stopped",
 		Hostname:       c.hostname,
@@ -667,8 +746,9 @@ func (c *Client) runResume(
 		return c.finishResumeWithError(startGen, savedTargetIP, savedBasePort, fmt.Errorf("create state directory: %w", err))
 	}
 
+	requestedPort, bindPort, fallback := c.resolveStartListenPort()
 	newCtx, newCancel := context.WithCancel(context.Background())
-	newBackend := c.newBackend()
+	newBackend := c.newBackend(uint16(bindPort))
 	newProxy := &LoopbackProxy{}
 
 	c.mu.Lock()
@@ -681,6 +761,9 @@ func (c *Client) runResume(
 	c.cancel = newCancel
 	c.backend = newBackend
 	c.proxy = newProxy
+	c.requestedPort = requestedPort
+	c.activeListenPort = bindPort
+	c.listenPortFallback = fallback
 	c.warmupLastPing = nil
 	c.burstCancel = nil
 	c.burstTargets = nil
@@ -699,6 +782,7 @@ func (c *Client) runResume(
 		_ = newBackend.Close()
 		return errors.New("tailscale client stopped during resume")
 	}
+	c.syncLocalPortLocked(newBackend)
 	c.watchWG.Add(2)
 	c.mu.Unlock()
 
@@ -1740,6 +1824,9 @@ func (c *Client) applyStatusWithDiscovery(st *ipnstate.Status, authURL string, f
 		next.Phase = "recovering"
 		next.Error = ""
 	}
+	c.syncLocalPortLocked(c.backend)
+	next.ListenPort = c.activeListenPort
+	next.ListenPortFallback = c.listenPortFallback
 	if len(c.peerBasePorts) > 0 {
 		for i := range next.Peers {
 			if port, ok := c.peerBasePorts[next.Peers[i].IP]; ok && port > 0 {

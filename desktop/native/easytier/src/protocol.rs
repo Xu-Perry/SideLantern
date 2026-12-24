@@ -16,6 +16,68 @@ pub const DISCOVERY_PORT: u16 = 47980;
 pub const DISCOVERY_COLLISION_BASE_PORTS: [u16; 3] = [47959, 47980, 47985];
 /// Maximum allowed `wait_for_direct` timeout in milliseconds.
 pub const MAX_WAIT_DIRECT_TIMEOUT_MS: u64 = 3000;
+/// Default EasyTier underlay UDP+TCP listen port on desktop (avoiding official 11010/11011 and mobile 11013).
+pub const DEFAULT_LISTEN_PORT: u16 = 11012;
+/// Minimum allowed custom underlay listen port.
+pub const MIN_CUSTOM_LISTEN_PORT: u16 = 1024;
+/// Maximum allowed custom underlay listen port.
+pub const MAX_CUSTOM_LISTEN_PORT: u16 = 65535;
+
+/// Validates an optional custom underlay listen port.
+/// `0` resolves to `default_port`; custom values must be in `1024..=65535`.
+pub fn validate_listen_port(port: u16, default_port: u16) -> Result<u16> {
+    if port == 0 {
+        return Ok(default_port);
+    }
+    if port < MIN_CUSTOM_LISTEN_PORT {
+        bail!(
+            "listenPort {} out of valid range [{}, {}]",
+            port,
+            MIN_CUSTOM_LISTEN_PORT,
+            MAX_CUSTOM_LISTEN_PORT
+        );
+    }
+    Ok(port)
+}
+
+/// Probes whether both UDP and TCP can bind `0.0.0.0:<port>`.
+pub fn probe_udp_and_tcp_available(port: u16) -> bool {
+    let udp_ok = std::net::UdpSocket::bind(("0.0.0.0", port)).is_ok();
+    if !udp_ok {
+        return false;
+    }
+    std::net::TcpListener::bind(("0.0.0.0", port)).is_ok()
+}
+
+/// Validates and resolves `requested` using `available`.
+/// Returns `(target, false)` when available, or `(0, true)` to fall back to OS ephemeral port `0`.
+pub fn resolve_listen_port_with_probe<F>(
+    requested: u16,
+    default_port: u16,
+    available: F,
+) -> Result<(u16, bool)>
+where
+    F: Fn(u16) -> bool,
+{
+    let target = validate_listen_port(requested, default_port)?;
+    if available(target) {
+        Ok((target, false))
+    } else {
+        Ok((0, true))
+    }
+}
+
+/// Reports whether an error message looks like a local listener bind failure (e.g. TOCTOU race).
+pub fn is_listener_bind_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("addrinuse")
+        || lower.contains("address already in use")
+        || lower.contains("only one usage of each socket address")
+        || lower.contains("permission denied")
+        || lower.contains("eacces")
+        || lower.contains("failed to listen")
+        || lower.contains("bind")
+}
 
 /// Strict 6-port GameStream whitelist derived from a `basePort`.
 /// Management port (`basePort + 1`) is intentionally never included.
@@ -149,6 +211,8 @@ pub struct Command {
     #[serde(default)]
     pub listeners: Option<Vec<String>>,
     #[serde(default)]
+    pub listen_port: Option<u16>,
+    #[serde(default)]
     pub state_dir: String,
     #[serde(default)]
     pub hostname: String,
@@ -277,6 +341,10 @@ pub struct Event {
     pub base_port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_ports: Option<LocalPorts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen_port: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen_port_fallback: Option<bool>,
 }
 
 impl Event {
@@ -368,5 +436,55 @@ mod tests {
         assert_eq!(direct_addr_ip_family("[fe80::1]:11010"), "ipv6");
         assert_eq!(direct_addr_ip_family(""), "");
         assert_eq!(direct_addr_ip_family("not-an-addr"), "");
+    }
+
+    #[test]
+    fn listen_port_validation_probe_and_fallback() {
+        assert_eq!(DEFAULT_LISTEN_PORT, 11012);
+        assert_eq!(validate_listen_port(0, DEFAULT_LISTEN_PORT).unwrap(), 11012);
+        assert_eq!(
+            validate_listen_port(1024, DEFAULT_LISTEN_PORT).unwrap(),
+            1024
+        );
+        assert_eq!(
+            validate_listen_port(65535, DEFAULT_LISTEN_PORT).unwrap(),
+            65535
+        );
+        assert!(validate_listen_port(1, DEFAULT_LISTEN_PORT).is_err());
+        assert!(validate_listen_port(1023, DEFAULT_LISTEN_PORT).is_err());
+
+        assert_eq!(
+            resolve_listen_port_with_probe(0, DEFAULT_LISTEN_PORT, |p| p == 11012).unwrap(),
+            (11012, false)
+        );
+        assert_eq!(
+            resolve_listen_port_with_probe(15000, DEFAULT_LISTEN_PORT, |p| p == 15000).unwrap(),
+            (15000, false)
+        );
+        assert_eq!(
+            resolve_listen_port_with_probe(0, DEFAULT_LISTEN_PORT, |_| false).unwrap(),
+            (0, true)
+        );
+        assert_eq!(
+            resolve_listen_port_with_probe(15000, DEFAULT_LISTEN_PORT, |_| false).unwrap(),
+            (0, true)
+        );
+
+        // Dual probe detects occupied UDP port.
+        let udp = std::net::UdpSocket::bind(("0.0.0.0", 0)).unwrap();
+        let busy_udp = udp.local_addr().unwrap().port();
+        assert!(!probe_udp_and_tcp_available(busy_udp));
+
+        // Dual probe detects occupied TCP port.
+        let tcp = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        let busy_tcp = tcp.local_addr().unwrap().port();
+        assert!(!probe_udp_and_tcp_available(busy_tcp));
+
+        // Command JSON supports optional camelCase listenPort.
+        let parsed: Command =
+            serde_json::from_str(r#"{"type":"start","listenPort":12345}"#).unwrap();
+        assert_eq!(parsed.listen_port, Some(12345));
+        let omitted: Command = serde_json::from_str(r#"{"type":"start"}"#).unwrap();
+        assert_eq!(omitted.listen_port, None);
     }
 }

@@ -25,8 +25,9 @@ use crate::forward::{
     query_peer_discovery,
 };
 use crate::protocol::{
-    Command, DEFAULT_BASE_PORT, Event, MAX_WAIT_DIRECT_TIMEOUT_MS, PeerInfo, allowed_ports,
-    direct_addr_ip_family, is_sidelantern_hostname, sanitize_hostname, sort_peers,
+    Command, DEFAULT_BASE_PORT, DEFAULT_LISTEN_PORT, Event, MAX_WAIT_DIRECT_TIMEOUT_MS, PeerInfo,
+    allowed_ports, direct_addr_ip_family, is_listener_bind_error, is_sidelantern_hostname,
+    probe_udp_and_tcp_available, resolve_listen_port_with_probe, sanitize_hostname, sort_peers,
 };
 use crate::rtsp::parse_rtsp_key_hex;
 
@@ -68,6 +69,11 @@ struct HelperState {
     cancel: Option<CancellationToken>,
     tasks: JoinSet<()>,
     base_port: u16,
+    listen_port: u16,
+    listen_port_fallback: bool,
+    listen_port_explicit: bool,
+    listen_port_toctou_retried: bool,
+    last_start_cmd: Option<Command>,
     hostname: String,
     hosting_enabled: bool,
     requires_signaling: bool,
@@ -106,6 +112,11 @@ impl EasyTierHelper {
                 cancel: None,
                 tasks: JoinSet::new(),
                 base_port: DEFAULT_BASE_PORT,
+                listen_port: 0,
+                listen_port_fallback: false,
+                listen_port_explicit: false,
+                listen_port_toctou_retried: false,
+                last_start_cmd: None,
                 hostname: "sidelantern-desktop".to_string(),
                 hosting_enabled: true,
                 requires_signaling: false,
@@ -207,6 +218,15 @@ impl EasyTierHelper {
     }
 
     pub async fn start(&self, cmd: Command) {
+        self.start_inner(cmd, false).await;
+    }
+
+    fn start_inner<'a>(
+        &'a self,
+        cmd: Command,
+        force_ephemeral_fallback: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'a>> {
+        Box::pin(async move {
         self.stop_internal(false).await;
 
         let req_id = opt_non_empty(&cmd.request_id);
@@ -233,8 +253,28 @@ impl EasyTierHelper {
 
         let hosting_enabled = cmd.hosting_enabled.unwrap_or(true);
         let hostname = sanitize_hostname(&cmd.hostname);
+        let explicit_listeners = cmd.listeners.is_some();
 
-        let config = match build_easytier_config(
+        let (mut effective_listen_port, mut listen_port_fallback) = if explicit_listeners {
+            (0u16, false)
+        } else if force_ephemeral_fallback {
+            (0u16, true)
+        } else {
+            let requested = cmd.listen_port.unwrap_or(0);
+            match resolve_listen_port_with_probe(
+                requested,
+                DEFAULT_LISTEN_PORT,
+                probe_udp_and_tcp_available,
+            ) {
+                Ok(res) => res,
+                Err(err) => {
+                    self.emit_error(err.to_string(), req_id);
+                    return;
+                }
+            }
+        };
+
+        let config = match build_easytier_config_with_port(
             &network_name,
             &network_secret,
             &hostname,
@@ -242,6 +282,7 @@ impl EasyTierHelper {
             cmd.listeners.as_deref(),
             cmd.ipv4.as_deref(),
             &cmd.state_dir,
+            effective_listen_port,
         ) {
             Ok(cfg) => cfg,
             Err(err) => {
@@ -260,45 +301,34 @@ impl EasyTierHelper {
             hosting_enabled: Some(hosting_enabled),
             signaling_connected: Some(false),
             base_port: Some(base_port),
+            listen_port: (!explicit_listeners).then_some(effective_listen_port),
+            listen_port_fallback: (!explicit_listeners).then_some(listen_port_fallback),
             ..Default::default()
         };
         let starting_json = serde_json::to_string(&starting_event).unwrap_or_default();
         self.emit(starting_event);
 
-        let instance = match create_native_instance(config) {
-            Ok(inst) => inst,
-            Err(err) => {
-                let msg = format!("create easytier instance: {err:#}");
-                self.emit_error(msg.clone(), req_id);
-                self.emit(Event {
-                    kind: "state".to_string(),
-                    phase: Some("error".to_string()),
-                    hostname: Some(hostname),
-                    hosting_enabled: Some(hosting_enabled),
-                    signaling_connected: Some(false),
-                    base_port: Some(base_port),
-                    message: Some(msg),
-                    ..Default::default()
-                });
-                return;
-            }
+        let mut toctou_retried = force_ephemeral_fallback;
+        let instance = match self
+            .create_and_start_instance(
+                config,
+                &network_name,
+                &network_secret,
+                &hostname,
+                &cmd,
+                base_port,
+                hosting_enabled,
+                explicit_listeners,
+                &mut effective_listen_port,
+                &mut listen_port_fallback,
+                &mut toctou_retried,
+                &req_id,
+            )
+            .await
+        {
+            Some(inst) => inst,
+            None => return,
         };
-
-        if let Err(err) = instance.start().await {
-            let msg = format!("start easytier instance: {err:#}");
-            self.emit_error(msg.clone(), req_id);
-            self.emit(Event {
-                kind: "state".to_string(),
-                phase: Some("error".to_string()),
-                hostname: Some(hostname),
-                hosting_enabled: Some(hosting_enabled),
-                signaling_connected: Some(false),
-                base_port: Some(base_port),
-                message: Some(msg),
-                ..Default::default()
-            });
-            return;
-        }
 
         let cancel = CancellationToken::new();
         {
@@ -306,6 +336,11 @@ impl EasyTierHelper {
             guard.instance = Some(instance.clone());
             guard.cancel = Some(cancel.clone());
             guard.base_port = base_port;
+            guard.listen_port = effective_listen_port;
+            guard.listen_port_fallback = listen_port_fallback;
+            guard.listen_port_explicit = explicit_listeners;
+            guard.listen_port_toctou_retried = toctou_retried;
+            guard.last_start_cmd = Some(cmd.clone());
             guard.hostname = hostname;
             guard.hosting_enabled = hosting_enabled;
             guard.requires_signaling = requires_signaling;
@@ -353,6 +388,48 @@ impl EasyTierHelper {
                                         g.last_connect_error = Some(detail);
                                     }
                                 }
+                                Ok(GlobalCtxEvent::ListenerAdded(_)) => {
+                                    ev_helper.refresh_state_and_peers(false, false).await;
+                                }
+                                Ok(GlobalCtxEvent::ListenerAddFailed(url, err_msg)) => {
+                                    let fallback_cmd = {
+                                        let mut g = ev_helper.inner.lock().await;
+                                        let matches_active = g.instance.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &ev_inst));
+                                        let matches_fixed = !g.listen_port_explicit
+                                            && !g.listen_port_fallback
+                                            && !g.listen_port_toctou_retried
+                                            && g.listen_port > 0
+                                            && matches!(url.scheme(), "udp" | "tcp")
+                                            && url.port() == Some(g.listen_port)
+                                            && is_listener_bind_error(&err_msg);
+                                        if matches_active && matches_fixed {
+                                            g.listen_port_toctou_retried = true;
+                                            g.last_start_cmd.clone()
+                                        } else {
+                                            None
+                                        }
+                                    };
+                                    if let Some(restart_cmd) = fallback_cmd {
+                                        eprintln!(
+                                            "[easytier] fixed listener {url} bind failed ({err_msg}); falling back to ephemeral port 0"
+                                        );
+                                        let helper_spawn = ev_helper.clone_handle();
+                                        let inst_check = ev_inst.clone();
+                                        tokio::spawn(async move {
+                                            let still_current = helper_spawn
+                                                .inner
+                                                .lock()
+                                                .await
+                                                .instance
+                                                .as_ref()
+                                                .is_some_and(|cur| Arc::ptr_eq(cur, &inst_check));
+                                            if still_current {
+                                                helper_spawn.start_inner(restart_cmd, true).await;
+                                            }
+                                        });
+                                        break;
+                                    }
+                                }
                                 Ok(GlobalCtxEvent::PeerConnAdded(_))
                                 | Ok(GlobalCtxEvent::PeerConnRemoved(_)) => {
                                     ev_helper.refresh_state_and_peers(false, false).await;
@@ -368,6 +445,99 @@ impl EasyTierHelper {
         }
 
         self.refresh_state_and_peers(false, false).await;
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn create_and_start_instance(
+        &self,
+        initial_config: TomlConfig,
+        network_name: &str,
+        network_secret: &str,
+        hostname: &str,
+        cmd: &Command,
+        base_port: u16,
+        hosting_enabled: bool,
+        explicit_listeners: bool,
+        effective_listen_port: &mut u16,
+        listen_port_fallback: &mut bool,
+        toctou_retried: &mut bool,
+        req_id: &Option<String>,
+    ) -> Option<Arc<NativeCoreInstance>> {
+        let mut config = Some(initial_config);
+        loop {
+            let cfg = config.take().expect("config available on start attempt");
+            let err_msg = match create_native_instance(cfg) {
+                Ok(inst) => match inst.start().await {
+                    Ok(()) => return Some(inst),
+                    Err(err) => format!("start easytier instance: {err:#}"),
+                },
+                Err(err) => format!("create easytier instance: {err:#}"),
+            };
+
+            let can_retry = !explicit_listeners
+                && !*listen_port_fallback
+                && !*toctou_retried
+                && *effective_listen_port > 0
+                && is_listener_bind_error(&err_msg);
+
+            if can_retry {
+                eprintln!(
+                    "[easytier] fixed port {} bind failed ({err_msg}); retrying with ephemeral port 0",
+                    *effective_listen_port
+                );
+                *effective_listen_port = 0;
+                *listen_port_fallback = true;
+                *toctou_retried = true;
+                match build_easytier_config_with_port(
+                    network_name,
+                    network_secret,
+                    hostname,
+                    cmd.peers.as_deref(),
+                    cmd.listeners.as_deref(),
+                    cmd.ipv4.as_deref(),
+                    &cmd.state_dir,
+                    0,
+                ) {
+                    Ok(retry_cfg) => {
+                        config = Some(retry_cfg);
+                        continue;
+                    }
+                    Err(err) => {
+                        let msg = format!("invalid easytier fallback config: {err:#}");
+                        self.emit_error(msg.clone(), req_id.clone());
+                        self.emit(Event {
+                            kind: "state".to_string(),
+                            phase: Some("error".to_string()),
+                            hostname: Some(hostname.to_string()),
+                            hosting_enabled: Some(hosting_enabled),
+                            signaling_connected: Some(false),
+                            base_port: Some(base_port),
+                            listen_port: Some(0),
+                            listen_port_fallback: Some(true),
+                            message: Some(msg),
+                            ..Default::default()
+                        });
+                        return None;
+                    }
+                }
+            }
+
+            self.emit_error(err_msg.clone(), req_id.clone());
+            self.emit(Event {
+                kind: "state".to_string(),
+                phase: Some("error".to_string()),
+                hostname: Some(hostname.to_string()),
+                hosting_enabled: Some(hosting_enabled),
+                signaling_connected: Some(false),
+                base_port: Some(base_port),
+                listen_port: (!explicit_listeners).then_some(*effective_listen_port),
+                listen_port_fallback: (!explicit_listeners).then_some(*listen_port_fallback),
+                message: Some(err_msg),
+                ..Default::default()
+            });
+            return None;
+        }
     }
 
     pub async fn stop(&self) {
@@ -383,6 +553,11 @@ impl EasyTierHelper {
             guard.is_running = false;
             guard.disconnected_since = None;
             guard.last_connect_error = None;
+            guard.listen_port = 0;
+            guard.listen_port_fallback = false;
+            guard.listen_port_explicit = false;
+            guard.listen_port_toctou_retried = false;
+            guard.last_start_cmd = None;
             guard.last_state_json.clear();
             guard.last_peers_json.clear();
             guard.peer_discovery.clear();
@@ -963,11 +1138,22 @@ impl EasyTierHelper {
         force_emit_state: bool,
         force_emit_peers: bool,
     ) -> (Option<Arc<NativeCoreInstance>>, Vec<PeerInfo>, bool) {
-        let (instance, base_port, fallback_hostname, hosting_enabled) = {
+        let (
+            instance,
+            base_port,
+            configured_listen_port,
+            listen_port_fallback,
+            listen_port_explicit,
+            fallback_hostname,
+            hosting_enabled,
+        ) = {
             let guard = self.inner.lock().await;
             (
                 guard.instance.clone(),
                 guard.base_port,
+                guard.listen_port,
+                guard.listen_port_fallback,
+                guard.listen_port_explicit,
                 guard.hostname.clone(),
                 guard.hosting_enabled,
             )
@@ -1070,12 +1256,21 @@ impl EasyTierHelper {
             None
         };
 
+        let actual_listen_port = extract_listen_port_from_urls(&node.listeners);
+        let active_listen_port = if actual_listen_port > 0 {
+            actual_listen_port
+        } else {
+            configured_listen_port
+        };
+
         let state_event = build_state_event(StateEventInputs {
             node: &node,
             peers: &peers,
             fallback_hostname: &fallback_hostname,
             hosting_enabled,
             base_port,
+            listen_port: (!listen_port_explicit).then_some(active_listen_port),
+            listen_port_fallback: (!listen_port_explicit).then_some(listen_port_fallback),
             requires_signaling,
             has_active_conn,
             was_connected,
@@ -1273,6 +1468,23 @@ fn apply_peer_discovery_outcome(
     }
 }
 
+/// Extracts the active bound listener port from EasyTier's running listener URLs.
+/// Prefers `udp://` with a nonzero port, falling back to `tcp://`, and ignoring `ring://`.
+pub fn extract_listen_port_from_urls(urls: &[Url]) -> u16 {
+    let mut tcp_port = 0u16;
+    for url in urls {
+        let Some(port) = url.port().filter(|p| *p > 0) else {
+            continue;
+        };
+        match url.scheme() {
+            "udp" => return port,
+            "tcp" if tcp_port == 0 => tcp_port = port,
+            _ => {}
+        }
+    }
+    tcp_port
+}
+
 /// Builds a streaming-safe pure-userspace EasyTier `TomlConfig`.
 pub fn build_easytier_config(
     network_name: &str,
@@ -1282,6 +1494,31 @@ pub fn build_easytier_config(
     listeners: Option<&[String]>,
     static_ipv4: Option<&str>,
     state_dir: &str,
+) -> Result<TomlConfig> {
+    build_easytier_config_with_port(
+        network_name,
+        network_secret,
+        hostname,
+        peers,
+        listeners,
+        static_ipv4,
+        state_dir,
+        0,
+    )
+}
+
+/// Builds a streaming-safe pure-userspace EasyTier `TomlConfig` with an explicit UDP+TCP listen port.
+/// `listen_port == 0` binds OS ephemeral ports `udp://0.0.0.0:0` and `tcp://0.0.0.0:0`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_easytier_config_with_port(
+    network_name: &str,
+    network_secret: &str,
+    hostname: &str,
+    peers: Option<&[String]>,
+    listeners: Option<&[String]>,
+    static_ipv4: Option<&str>,
+    state_dir: &str,
+    listen_port: u16,
 ) -> Result<TomlConfig> {
     let config = TomlConfig::default();
 
@@ -1362,13 +1599,14 @@ pub fn build_easytier_config(
     }
     config.set_peers(parsed_peers);
 
-    // Listeners: default to ephemeral UDP + TCP on 0.0.0.0:0 (IPv6 shadow added automatically).
+    // Listeners: explicit override when provided; otherwise UDP + TCP on the resolved port
+    // (0 for OS ephemeral fallback; IPv6 shadow added automatically).
     let listener_urls: Vec<String> = if listeners.is_some() {
         explicit_listeners
     } else {
         vec![
-            "udp://0.0.0.0:0".to_string(),
-            "tcp://0.0.0.0:0".to_string(),
+            format!("udp://0.0.0.0:{listen_port}"),
+            format!("tcp://0.0.0.0:{listen_port}"),
         ]
     };
     let mut parsed_listeners = Vec::with_capacity(listener_urls.len());
@@ -1588,6 +1826,8 @@ struct StateEventInputs<'a> {
     fallback_hostname: &'a str,
     hosting_enabled: bool,
     base_port: u16,
+    listen_port: Option<u16>,
+    listen_port_fallback: Option<bool>,
     requires_signaling: bool,
     has_active_conn: bool,
     was_connected: bool,
@@ -1602,6 +1842,8 @@ fn build_state_event(inputs: StateEventInputs<'_>) -> Event {
         fallback_hostname,
         hosting_enabled,
         base_port,
+        listen_port,
+        listen_port_fallback,
         requires_signaling,
         has_active_conn,
         was_connected,
@@ -1625,6 +1867,8 @@ fn build_state_event(inputs: StateEventInputs<'_>) -> Event {
             hosting_enabled: Some(hosting_enabled),
             signaling_connected: Some(has_active_conn),
             base_port: Some(base_port),
+            listen_port,
+            listen_port_fallback,
             message: Some(err.to_string()),
             ..Default::default()
         };
@@ -1700,6 +1944,8 @@ fn build_state_event(inputs: StateEventInputs<'_>) -> Event {
         hosting_enabled: Some(hosting_enabled),
         signaling_connected: Some(has_active_conn),
         base_port: Some(base_port),
+        listen_port,
+        listen_port_fallback,
         message,
         ..Default::default()
     }
@@ -1924,6 +2170,8 @@ mod tests {
             fallback_hostname: "self-sl-desktop",
             hosting_enabled: true,
             base_port: DEFAULT_BASE_PORT,
+            listen_port: Some(DEFAULT_LISTEN_PORT),
+            listen_port_fallback: Some(false),
             requires_signaling: true,
             has_active_conn: true,
             was_connected: false,
@@ -1940,6 +2188,8 @@ mod tests {
             fallback_hostname: "self-sl-desktop",
             hosting_enabled: true,
             base_port: DEFAULT_BASE_PORT,
+            listen_port: Some(DEFAULT_LISTEN_PORT),
+            listen_port_fallback: Some(false),
             requires_signaling: true,
             has_active_conn: false,
             was_connected: false,
@@ -1961,6 +2211,8 @@ mod tests {
             fallback_hostname: "self-sl-desktop",
             hosting_enabled: true,
             base_port: DEFAULT_BASE_PORT,
+            listen_port: Some(DEFAULT_LISTEN_PORT),
+            listen_port_fallback: Some(false),
             requires_signaling: true,
             has_active_conn: false,
             was_connected: true,
@@ -1979,6 +2231,8 @@ mod tests {
             fallback_hostname: "self-sl-desktop",
             hosting_enabled: true,
             base_port: DEFAULT_BASE_PORT,
+            listen_port: Some(54321),
+            listen_port_fallback: Some(true),
             requires_signaling: true,
             has_active_conn: true,
             was_connected: true,
@@ -1987,6 +2241,8 @@ mod tests {
         });
         assert_eq!(running_ev.phase.as_deref(), Some("running"));
         assert_eq!(running_ev.signaling_connected, Some(true));
+        assert_eq!(running_ev.listen_port, Some(54321));
+        assert_eq!(running_ev.listen_port_fallback, Some(true));
         assert_eq!(running_ev.message, None);
 
         // Pure-listener hub mode (requires_signaling == false) enters running once IP is assigned.
@@ -1996,6 +2252,8 @@ mod tests {
             fallback_hostname: "hub-sl-server",
             hosting_enabled: true,
             base_port: DEFAULT_BASE_PORT,
+            listen_port: None,
+            listen_port_fallback: None,
             requires_signaling: false,
             has_active_conn: false,
             was_connected: false,
@@ -2329,5 +2587,40 @@ mod tests {
         let active_refusal = Err(DiscoveryError::ActiveRefusal("connection refused".to_string()));
         assert!(apply_peer_discovery_outcome(&mut cache, ip, &active_refusal));
         assert!(!cache.contains_key(&ip));
+    }
+
+    #[test]
+    fn extract_listen_port_and_config_with_port() {
+        let urls = vec![
+            Url::parse("ring://00000000-0000-0000-0000-000000000000").unwrap(),
+            Url::parse("tcp://0.0.0.0:11099").unwrap(),
+            Url::parse("udp://0.0.0.0:11012").unwrap(),
+        ];
+        assert_eq!(extract_listen_port_from_urls(&urls), 11012);
+
+        let tcp_only = vec![Url::parse("tcp://0.0.0.0:11099").unwrap()];
+        assert_eq!(extract_listen_port_from_urls(&tcp_only), 11099);
+        assert_eq!(extract_listen_port_from_urls(&[]), 0);
+
+        let dir = tempfile::tempdir().unwrap();
+        let peers = vec!["tcp://node.example.com:11010".to_string()];
+        let cfg = build_easytier_config_with_port(
+            "sl-net",
+            "sl-secret",
+            "host-sl-server",
+            Some(&peers),
+            None,
+            None,
+            dir.path().to_str().unwrap(),
+            11012,
+        )
+        .unwrap();
+        let listeners: Vec<String> = cfg
+            .get_listeners()
+            .unwrap()
+            .into_iter()
+            .map(|u| u.to_string())
+            .collect();
+        assert_eq!(listeners, vec!["udp://0.0.0.0:11012", "tcp://0.0.0.0:11012"]);
     }
 }

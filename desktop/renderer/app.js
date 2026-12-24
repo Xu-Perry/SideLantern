@@ -163,6 +163,9 @@ let currentLogSource = 'all';
 let logsLoading = false;
 let currentLogText = '';
 let easytierPeersDirty = false;
+let easytierListenPortDirty = false;
+let tailscaleListenPortDirty = false;
+let tailscalePortFeedback = { message: '', key: '', isError: false };
 let easytierFeedback = { key: '', text: '', isError: false };
 
 function t(key, values) {
@@ -185,8 +188,8 @@ function updateLanguage() {
   if (clientSettingsFeedback.key) {
     setStatusMessage('client-settings-feedback', t(clientSettingsFeedback.key));
   }
-  if (easytierFeedback.key) {
-    setEasyTierFeedback('', { key: easytierFeedback.key, isError: easytierFeedback.isError });
+  if (tailscalePortFeedback.key) {
+    setTailscalePortFeedback('', { key: tailscalePortFeedback.key, isError: tailscalePortFeedback.isError });
   }
   const notice = byId('action-notice');
   if (activeNoticeKey && notice && !notice.hidden) {
@@ -577,6 +580,26 @@ function renderDevicesDashboard(snapshot) {
   }
 }
 
+function setTailscalePortFeedback(message, { isError = false, key = '' } = {}) {
+  tailscalePortFeedback = { message: message || '', key: key || '', isError: Boolean(isError) };
+  const text = key ? t(key) : (message || '');
+  const el = byId('tailscale-port-feedback');
+  if (!el) return;
+  el.hidden = !text;
+  el.textContent = text;
+  el.className = `inline-message easytier-feedback${text && isError ? ' error' : ''}`;
+}
+
+function parseOptionalListenPortInput(rawValue) {
+  const trimmed = String(rawValue ?? '').trim();
+  if (!trimmed) return { ok: true, port: 0 };
+  if (!/^\d+$/.test(trimmed)) return { ok: false, port: 0 };
+  const parsed = Number(trimmed);
+  if (parsed === 0) return { ok: true, port: 0 };
+  if (!Number.isInteger(parsed) || parsed < 1024 || parsed > 65535) return { ok: false, port: 0 };
+  return { ok: true, port: parsed };
+}
+
 function setEasyTierFeedback(message, { isError = false, key = '' } = {}) {
   easytierFeedback = { key, text: message, isError };
   const text = key ? t(key) : message;
@@ -662,6 +685,8 @@ function renderEasyTierSummaryCard(snapshot) {
   }
   setText('easytier-summary-detail', detail);
   setStatusMessage('easytier-summary-error', et.error || '');
+  const showFallback = available && (phase === 'running' || phase === 'starting' || phase === 'reconnecting') && et.listenPortFallback === true;
+  setStatusMessage('easytier-summary-fallback', showFallback ? t('meshPortFallbackNotice') : '');
   setText('easytier-summary-ip', phase === 'running' ? (et.displayAddress || et.ip || '') : '');
 
   const peerBadge = byId('easytier-summary-peers');
@@ -669,6 +694,22 @@ function renderEasyTierSummaryCard(snapshot) {
     peerBadge.hidden = phase !== 'running';
     if (phase === 'running') {
       peerBadge.textContent = t('easytierPeerCount', { count: onlinePeers });
+    }
+  }
+  const etPortBadge = byId('easytier-summary-port');
+  if (etPortBadge) {
+    const listenPort = Number.isInteger(et.listenPort) && et.listenPort > 0 && et.listenPort <= 65535 ? et.listenPort : 0;
+    const isFallback = et.listenPortFallback === true;
+    const showPort = available && (phase === 'running' || phase === 'starting' || phase === 'reconnecting') && (listenPort > 0 || isFallback);
+    etPortBadge.hidden = !showPort;
+    if (!showPort) {
+      etPortBadge.textContent = '';
+    } else if (isFallback && listenPort > 0) {
+      etPortBadge.textContent = t('easytierListenPortFallbackLabel', { port: listenPort });
+    } else if (isFallback) {
+      etPortBadge.textContent = t('easytierListenPortFallbackUnknown');
+    } else {
+      etPortBadge.textContent = t('easytierListenPortLabel', { port: listenPort });
     }
   }
 
@@ -714,6 +755,16 @@ function renderEasyTierSummaryCard(snapshot) {
     savePeersBtn.textContent = t(enabled ? 'easytierSavePeers' : 'easytierSaveAndConnect');
     savePeersBtn.className = 'button small';
   }
+  const etListenPortInput = byId('easytier-listen-port-input');
+  if (etListenPortInput) {
+    etListenPortInput.disabled = busy || !available;
+    if (!easytierListenPortDirty) {
+      const configured = Number.isInteger(et.customListenPort) && et.customListenPort > 0 ? String(et.customListenPort) : '';
+      if (etListenPortInput.value !== configured) etListenPortInput.value = configured;
+    }
+  }
+  const etSavePortBtn = byId('easytier-save-listen-port');
+  if (etSavePortBtn) etSavePortBtn.disabled = busy || !available;
 }
 
 function renderTailscaleSummaryCard(snapshot) {
@@ -741,14 +792,39 @@ function renderTailscaleSummaryCard(snapshot) {
   }
   setText('tailscale-summary-detail', detail);
   setStatusMessage('tailscale-summary-error', ts.error || '');
+  const showTsFallback = available && (phase === 'running' || phase === 'starting') && ts.wgPortFallback === true;
+  setStatusMessage('tailscale-summary-fallback', showTsFallback ? t('meshPortFallbackNotice') : '');
   setText('tailscale-summary-ip', phase === 'running' ? (ts.displayAddress || ts.ip || '') : '');
   const portBadge = byId('tailscale-summary-port');
   if (portBadge) {
     const wgPort = Number.isInteger(ts.wgPort) && ts.wgPort > 0 && ts.wgPort <= 65535 ? ts.wgPort : 0;
-    const showPort = available && (phase === 'running' || phase === 'starting') && wgPort > 0;
+    const isFallback = ts.wgPortFallback === true;
+    const showPort = available && (phase === 'running' || phase === 'starting') && (wgPort > 0 || isFallback);
     portBadge.hidden = !showPort;
-    portBadge.textContent = showPort ? t('tailscaleWgPortLabel', { port: wgPort }) : '';
+    if (!showPort) {
+      portBadge.textContent = '';
+    } else if (isFallback && wgPort > 0) {
+      portBadge.textContent = t('tailscaleWgPortFallbackLabel', { port: wgPort });
+    } else if (isFallback) {
+      portBadge.textContent = t('tailscaleWgPortFallbackUnknown');
+    } else {
+      portBadge.textContent = t('tailscaleWgPortLabel', { port: wgPort });
+    }
   }
+  const tsDetails = byId('tailscale-details');
+  if (tsDetails) {
+    tsDetails.hidden = !available;
+  }
+  const tsPortInput = byId('tailscale-listen-port-input');
+  if (tsPortInput) {
+    tsPortInput.disabled = busy || !available;
+    if (!tailscaleListenPortDirty) {
+      const configured = Number.isInteger(ts.customListenPort) && ts.customListenPort > 0 ? String(ts.customListenPort) : '';
+      if (tsPortInput.value !== configured) tsPortInput.value = configured;
+    }
+  }
+  const tsSavePortBtn = byId('tailscale-save-listen-port');
+  if (tsSavePortBtn) tsSavePortBtn.disabled = busy || !available;
 
   const tsSwitch = byId('tailscale-summary-switch');
   if (tsSwitch) {
@@ -917,8 +993,14 @@ function renderEasyTierHostCard(snapshot) {
   if (phase === 'running' && (et.displayAddress || et.ip)) {
     const onlinePeers = Array.isArray(et.peers) ? et.peers.filter((p) => p && p.online).length : 0;
     detailText = `${formatEasyTierDetail(et)} · ${t('easytierPeerCount', { count: onlinePeers })}`;
+    const listenPort = Number.isInteger(et.listenPort) && et.listenPort > 0 && et.listenPort <= 65535 ? et.listenPort : 0;
+    if (listenPort > 0) {
+      detailText = `${detailText} · UDP/TCP ${listenPort}`;
+    }
   }
   setText('easytier-host-detail', detailText);
+  const showHostFallback = (phase === 'running' || phase === 'starting' || phase === 'reconnecting') && et.listenPortFallback === true;
+  setStatusMessage('easytier-host-fallback', showHostFallback ? t('meshPortFallbackNotice') : '');
   setStatusMessage('easytier-host-error', et.error || '');
 
   const enabled = et.enabled === true;
@@ -966,6 +1048,8 @@ function renderRemoteAccess(snapshot) {
     }
   }
   setText('remote-access-detail', detailText);
+  const showTsHostFallback = (phase === 'running' || phase === 'starting') && ts.wgPortFallback === true;
+  setStatusMessage('remote-access-fallback', showTsHostFallback ? t('meshPortFallbackNotice') : '');
   setStatusMessage('remote-access-error', ts.error || '');
 
   const enabled = ts.enabled === true;
@@ -2150,6 +2234,56 @@ byId('easytier-import-form')?.addEventListener('submit', async (event) => {
 });
 byId('easytier-peers-input')?.addEventListener('input', () => {
   easytierPeersDirty = true;
+});
+byId('easytier-listen-port-input')?.addEventListener('input', () => {
+  easytierListenPortDirty = true;
+});
+byId('easytier-listen-port-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!state || busy || !api?.setEasyTierListenPort) return;
+  const parsed = parseOptionalListenPortInput(byId('easytier-listen-port-input')?.value);
+  if (!parsed.ok) {
+    setEasyTierFeedback('', { key: 'meshListenPortInvalid', isError: true });
+    return;
+  }
+  const ok = await run(
+    () => api.setEasyTierListenPort(parsed.port),
+    (msg) => setEasyTierFeedback(msg, { isError: true })
+  );
+  if (ok) {
+    easytierListenPortDirty = false;
+    const key = parsed.port === 0
+      ? 'meshListenPortReset'
+      : state.easytier?.enabled === true
+        ? 'meshListenPortSavedRestarting'
+        : 'meshListenPortSaved';
+    setEasyTierFeedback('', { key, isError: false });
+  }
+});
+byId('tailscale-listen-port-input')?.addEventListener('input', () => {
+  tailscaleListenPortDirty = true;
+});
+byId('tailscale-listen-port-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!state || busy || !api?.setRemoteAccessListenPort) return;
+  const parsed = parseOptionalListenPortInput(byId('tailscale-listen-port-input')?.value);
+  if (!parsed.ok) {
+    setTailscalePortFeedback('', { key: 'meshListenPortInvalid', isError: true });
+    return;
+  }
+  const ok = await run(
+    () => api.setRemoteAccessListenPort(parsed.port),
+    (msg) => setTailscalePortFeedback(msg, { isError: true })
+  );
+  if (ok) {
+    tailscaleListenPortDirty = false;
+    const key = parsed.port === 0
+      ? 'meshListenPortReset'
+      : state.remoteAccess?.enabled === true
+        ? 'meshListenPortSavedRestarting'
+        : 'meshListenPortSaved';
+    setTailscalePortFeedback('', { key, isError: false });
+  }
 });
 byId('easytier-peers-form')?.addEventListener('submit', async (event) => {
   event.preventDefault();

@@ -13,6 +13,34 @@ const KILL_GRACE_MS = 2000;
 
 const TAILSCALE_HOSTNAME_SUFFIX = '-sl-server';
 const MAX_DNS_LABEL_LENGTH = 63;
+const DEFAULT_LISTEN_PORT = 41642;
+const MIN_CUSTOM_LISTEN_PORT = 1024;
+const MAX_CUSTOM_LISTEN_PORT = 65535;
+
+function validateListenPort(rawPort) {
+  if (rawPort === undefined || rawPort === null) return 0;
+  if (typeof rawPort === 'string') {
+    const trimmed = rawPort.trim();
+    if (!trimmed) return 0;
+    if (!/^\d+$/.test(trimmed)) {
+      throw new Error(`监听端口必须是 ${MIN_CUSTOM_LISTEN_PORT}–${MAX_CUSTOM_LISTEN_PORT} 之间的整数，或留空使用默认端口 ${DEFAULT_LISTEN_PORT}。`);
+    }
+    const parsed = Number(trimmed);
+    if (parsed === 0) return 0;
+    if (!Number.isInteger(parsed) || parsed < MIN_CUSTOM_LISTEN_PORT || parsed > MAX_CUSTOM_LISTEN_PORT) {
+      throw new Error(`监听端口必须是 ${MIN_CUSTOM_LISTEN_PORT}–${MAX_CUSTOM_LISTEN_PORT} 之间的整数，或留空使用默认端口 ${DEFAULT_LISTEN_PORT}。`);
+    }
+    return parsed;
+  }
+  if (typeof rawPort === 'number') {
+    if (rawPort === 0) return 0;
+    if (!Number.isInteger(rawPort) || rawPort < MIN_CUSTOM_LISTEN_PORT || rawPort > MAX_CUSTOM_LISTEN_PORT) {
+      throw new Error(`监听端口必须是 ${MIN_CUSTOM_LISTEN_PORT}–${MAX_CUSTOM_LISTEN_PORT} 之间的整数，或留空使用默认端口 ${DEFAULT_LISTEN_PORT}。`);
+    }
+    return rawPort;
+  }
+  throw new Error(`监听端口必须是 ${MIN_CUSTOM_LISTEN_PORT}–${MAX_CUSTOM_LISTEN_PORT} 之间的整数，或留空使用默认端口 ${DEFAULT_LISTEN_PORT}。`);
+}
 
 function formatTailscaleHostname(rawHostname) {
   const trimmed = typeof rawHostname === 'string'
@@ -77,6 +105,8 @@ function createTailscaleController({
     }
   }
 
+  let configuredListenPort = 0;
+
   let state = {
     available,
     enabled: false,
@@ -88,6 +118,8 @@ function createTailscaleController({
     connectionMode: '',
     directIpFamily: '',
     wgPort: 0,
+    wgPortFallback: false,
+    customListenPort: 0,
     authUrl: '',
     peers: [],
     activeTarget: null,
@@ -304,6 +336,7 @@ function createTailscaleController({
       const nextMode = phase === 'running' && typeof event.connectionMode === 'string' ? event.connectionMode : '';
       const nextDirectIpFamily = phase === 'running' && nextMode === 'direct' ? normalizeDirectIpFamily(event.directIpFamily) : '';
       const nextWgPort = phase === 'running' || phase === 'starting' ? normalizeWgPort(event.wgPort) : 0;
+      const nextWgPortFallback = (phase === 'running' || phase === 'starting') && event.wgPortFallback === true;
       const nextHosting = typeof event.hostingEnabled === 'boolean' ? event.hostingEnabled : state.hostingEnabled;
       if (
         phase !== state.phase ||
@@ -311,10 +344,13 @@ function createTailscaleController({
         nextMode !== state.connectionMode ||
         nextDirectIpFamily !== state.directIpFamily ||
         nextWgPort !== state.wgPort ||
+        nextWgPortFallback !== state.wgPortFallback ||
         nextHosting !== state.hostingEnabled
       ) {
         const familySuffix = nextMode === 'direct' && nextDirectIpFamily ? ` family=${nextDirectIpFamily}` : '';
-        const wgPortSuffix = nextWgPort > 0 ? ` wgPort=${nextWgPort}` : '';
+        const wgPortSuffix = nextWgPort > 0 || nextWgPortFallback
+          ? ` wgPort=${nextWgPort}${nextWgPortFallback ? ' (fallback)' : ''}`
+          : '';
         emitLog(`[lifecycle] status phase=${phase} ip=${nextIp || '-'} mode=${nextMode || '-'}${familySuffix} hosting=${nextHosting}${wgPortSuffix}`);
       }
       update({
@@ -325,6 +361,7 @@ function createTailscaleController({
         connectionMode: nextMode,
         directIpFamily: nextDirectIpFamily,
         wgPort: nextWgPort,
+        wgPortFallback: nextWgPortFallback,
         hostingEnabled: nextHosting,
         authUrl: clearAuth ? '' : state.authUrl,
         ...(phase !== 'running' ? { peers: phase === 'stopped' ? [] : state.peers, activeTarget: phase === 'stopped' ? null : state.activeTarget } : {}),
@@ -349,20 +386,28 @@ function createTailscaleController({
     }
   }
 
-  async function saveConfig(enabled) {
+  async function saveConfig(enabled, listenPort = configuredListenPort) {
     await fs.mkdir(stateDirectory, { recursive: true });
     const temporaryFile = `${configFile}.tmp`;
-    await fs.writeFile(temporaryFile, JSON.stringify({ enabled }, null, 2));
+    const payload = { enabled: Boolean(enabled) };
+    if (listenPort > 0) payload.listenPort = listenPort;
+    await fs.writeFile(temporaryFile, JSON.stringify(payload, null, 2));
     await fs.rename(temporaryFile, configFile);
   }
 
   async function loadConfig() {
     try {
       const parsed = JSON.parse(await fs.readFile(configFile, 'utf8'));
-      return parsed?.enabled === true;
+      let listenPort = 0;
+      try {
+        listenPort = validateListenPort(parsed?.listenPort);
+      } catch {
+        listenPort = 0;
+      }
+      return { enabled: parsed?.enabled === true, listenPort };
     } catch (error) {
       if (error.code !== 'ENOENT') console.error('Could not read Tailscale config:', error.message);
-      return false;
+      return { enabled: false, listenPort: 0 };
     }
   }
 
@@ -397,6 +442,7 @@ function createTailscaleController({
           connectionMode: '',
           directIpFamily: '',
           wgPort: 0,
+          wgPortFallback: false,
           authUrl: '',
           peers: [],
           activeTarget: null,
@@ -417,6 +463,7 @@ function createTailscaleController({
             connectionMode: '',
             directIpFamily: '',
             wgPort: 0,
+            wgPortFallback: false,
             authUrl: '',
             peers: [],
             activeTarget: null
@@ -429,6 +476,7 @@ function createTailscaleController({
             connectionMode: '',
             directIpFamily: '',
             wgPort: 0,
+            wgPortFallback: false,
             authUrl: '',
             peers: [],
             activeTarget: null,
@@ -439,8 +487,11 @@ function createTailscaleController({
       rejectAllPendingRpc('Tailscale 服务已停止。');
     });
 
-    update({ phase: 'starting', wgPort: 0, error: null });
+    update({ phase: 'starting', wgPort: 0, wgPortFallback: false, error: null });
     const startCmd = { type: 'start', stateDir: stateDirectory, hostname, basePort: currentPort };
+    if (configuredListenPort > 0) {
+      startCmd.wgPort = configuredListenPort;
+    }
     if (explicitHostingConfigured) {
       startCmd.hostingEnabled = desiredHostingEnabled;
     }
@@ -457,6 +508,7 @@ function createTailscaleController({
         connectionMode: '',
         directIpFamily: '',
         wgPort: 0,
+        wgPortFallback: false,
         authUrl: '',
         peers: [],
         activeTarget: null,
@@ -492,6 +544,7 @@ function createTailscaleController({
       connectionMode: '',
       directIpFamily: '',
       wgPort: 0,
+      wgPortFallback: false,
       authUrl: '',
       peers: [],
       activeTarget: null,
@@ -509,9 +562,10 @@ function createTailscaleController({
     getState: () => state,
 
     load: () => schedule(async () => {
-      const enabled = await loadConfig();
-      update({ enabled });
-      if (enabled && available) {
+      const loaded = await loadConfig();
+      configuredListenPort = loaded.listenPort;
+      update({ enabled: loaded.enabled, customListenPort: configuredListenPort });
+      if (loaded.enabled && available) {
         await startHelper();
       }
       return state;
@@ -525,6 +579,19 @@ function createTailscaleController({
         await startHelper();
       } else {
         await stopHelper();
+      }
+      return state;
+    }),
+
+    setListenPort: (rawPort) => schedule(async () => {
+      const nextPort = validateListenPort(rawPort);
+      const changed = nextPort !== configuredListenPort;
+      configuredListenPort = nextPort;
+      await saveConfig(state.enabled, configuredListenPort);
+      update({ customListenPort: configuredListenPort, error: null });
+      if (changed && state.enabled && available) {
+        await stopHelper();
+        await startHelper();
       }
       return state;
     }),
@@ -711,7 +778,7 @@ function createTailscaleController({
 
     logout: () => schedule(async () => {
       lastOpenedAuthUrl = '';
-      update({ wgPort: 0 });
+      update({ wgPort: 0, wgPortFallback: false });
       if (child) {
         sendCommand({ type: 'logout' });
       }
@@ -723,7 +790,11 @@ function createTailscaleController({
 }
 
 module.exports = {
+  DEFAULT_LISTEN_PORT,
+  MAX_CUSTOM_LISTEN_PORT,
+  MIN_CUSTOM_LISTEN_PORT,
   createTailscaleController,
   formatTailscaleHostname,
-  isAllowedAuthUrl
+  isAllowedAuthUrl,
+  validateListenPort
 };

@@ -19,6 +19,68 @@ pub const MAX_WAIT_DIRECT_TIMEOUT_MS: u64 = 3000;
 pub const MAX_NETWORK_NAME_LEN: usize = 64;
 /// Maximum allowed `networkSecret` length (aligned with desktop `sl-et://v1/...` token spec).
 pub const MAX_NETWORK_SECRET_LEN: usize = 128;
+/// Default EasyTier underlay UDP+TCP listen port on mobile (avoiding official 11010/11011 and desktop 11012).
+pub const DEFAULT_LISTEN_PORT: u16 = 11013;
+/// Minimum allowed custom underlay listen port.
+pub const MIN_CUSTOM_LISTEN_PORT: u16 = 1024;
+/// Maximum allowed custom underlay listen port.
+pub const MAX_CUSTOM_LISTEN_PORT: u16 = 65535;
+
+/// Validates an optional custom underlay listen port.
+/// `0` resolves to `default_port`; custom values must be in `1024..=65535`.
+pub fn validate_listen_port(port: u16, default_port: u16) -> Result<u16> {
+    if port == 0 {
+        return Ok(default_port);
+    }
+    if port < MIN_CUSTOM_LISTEN_PORT {
+        bail!(
+            "listenPort {} out of valid range [{}, {}]",
+            port,
+            MIN_CUSTOM_LISTEN_PORT,
+            MAX_CUSTOM_LISTEN_PORT
+        );
+    }
+    Ok(port)
+}
+
+/// Probes whether both UDP and TCP can bind `0.0.0.0:<port>`.
+pub fn probe_udp_and_tcp_available(port: u16) -> bool {
+    let udp_ok = std::net::UdpSocket::bind(("0.0.0.0", port)).is_ok();
+    if !udp_ok {
+        return false;
+    }
+    std::net::TcpListener::bind(("0.0.0.0", port)).is_ok()
+}
+
+/// Validates and resolves `requested` using `available`.
+/// Returns `(target, false)` when available, or `(0, true)` to fall back to OS ephemeral port `0`.
+pub fn resolve_listen_port_with_probe<F>(
+    requested: u16,
+    default_port: u16,
+    available: F,
+) -> Result<(u16, bool)>
+where
+    F: Fn(u16) -> bool,
+{
+    let target = validate_listen_port(requested, default_port)?;
+    if available(target) {
+        Ok((target, false))
+    } else {
+        Ok((0, true))
+    }
+}
+
+/// Reports whether an error message looks like a local listener bind failure (e.g. TOCTOU race).
+pub fn is_listener_bind_error(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    lower.contains("addrinuse")
+        || lower.contains("address already in use")
+        || lower.contains("only one usage of each socket address")
+        || lower.contains("permission denied")
+        || lower.contains("eacces")
+        || lower.contains("failed to listen")
+        || lower.contains("bind")
+}
 
 const ALLOWED_PEER_SCHEMES: &[&str] = &["tcp", "udp"];
 
@@ -202,6 +264,9 @@ pub struct StartConfig {
     /// Optional static overlay IPv4 CIDR (e.g., `"10.126.126.4/24"`). If omitted/empty, EasyTier DHCP is used.
     #[serde(default)]
     pub ipv4: Option<String>,
+    /// Optional custom UDP+TCP underlay listen port (`0` or omitted uses mobile default `11013`).
+    #[serde(default)]
+    pub listen_port: u16,
 }
 
 /// Peer descriptor embedded in `MobileState.peers`.
@@ -253,6 +318,10 @@ pub struct MobileState {
     pub target_ip: String,
     pub target_base_port: u16,
     pub error: String,
+    #[serde(default)]
+    pub listen_port: u16,
+    #[serde(default)]
+    pub listen_port_fallback: bool,
     pub peers: Vec<MobilePeer>,
 }
 
@@ -270,6 +339,8 @@ impl MobileState {
             target_ip: String::new(),
             target_base_port: 0,
             error: String::new(),
+            listen_port: 0,
+            listen_port_fallback: false,
             peers: Vec::new(),
         }
     }
@@ -291,7 +362,7 @@ impl MobileState {
 
     pub fn to_json_string(&self) -> String {
         serde_json::to_string(self).unwrap_or_else(|_| {
-            r#"{"phase":"error","signalingConnected":false,"ip":"","cidr":"","hostname":"","connectionMode":"idle","directIpFamily":"","relay":"","targetIp":"","targetBasePort":0,"error":"marshal state failed","peers":[]}"#.to_string()
+            r#"{"phase":"error","signalingConnected":false,"ip":"","cidr":"","hostname":"","connectionMode":"idle","directIpFamily":"","relay":"","targetIp":"","targetBasePort":0,"error":"marshal state failed","listenPort":0,"listenPortFallback":false,"peers":[]}"#.to_string()
         })
     }
 }
@@ -363,6 +434,8 @@ mod tests {
             target_ip: "10.126.126.2".to_string(),
             target_base_port: 47989,
             error: String::new(),
+            listen_port: 11013,
+            listen_port_fallback: false,
             peers: vec![MobilePeer {
                 id: "12345".to_string(),
                 hostname: "HomePC-sl-server".to_string(),
@@ -392,6 +465,8 @@ mod tests {
         assert_eq!(val["targetIp"], "10.126.126.2");
         assert_eq!(val["targetBasePort"], 47989);
         assert_eq!(val["error"], "");
+        assert_eq!(val["listenPort"], 11013);
+        assert_eq!(val["listenPortFallback"], false);
         assert_eq!(val["peers"][0]["isSideLantern"], true);
         assert_eq!(val["peers"][0]["hasDiscoveredBasePort"], true);
         assert_eq!(val["peers"][0]["uniqueId"], "HOST-UID-1");
@@ -408,5 +483,46 @@ mod tests {
         assert!(is_sidelantern_hostname("HomePC-sl-server"));
         assert!(is_sidelantern_hostname("MacBook-sl-desktop"));
         assert!(!is_sidelantern_hostname("iPhone-sl-mobile"));
+    }
+
+    #[test]
+    fn mobile_listen_port_validation_probe_and_config_default() {
+        assert_eq!(DEFAULT_LISTEN_PORT, 11013);
+        assert_eq!(validate_listen_port(0, DEFAULT_LISTEN_PORT).unwrap(), 11013);
+        assert_eq!(
+            validate_listen_port(1024, DEFAULT_LISTEN_PORT).unwrap(),
+            1024
+        );
+        assert_eq!(
+            validate_listen_port(65535, DEFAULT_LISTEN_PORT).unwrap(),
+            65535
+        );
+        assert!(validate_listen_port(1, DEFAULT_LISTEN_PORT).is_err());
+        assert!(validate_listen_port(1023, DEFAULT_LISTEN_PORT).is_err());
+
+        assert_eq!(
+            resolve_listen_port_with_probe(0, DEFAULT_LISTEN_PORT, |p| p == 11013).unwrap(),
+            (11013, false)
+        );
+        assert_eq!(
+            resolve_listen_port_with_probe(0, DEFAULT_LISTEN_PORT, |_| false).unwrap(),
+            (0, true)
+        );
+
+        let udp = std::net::UdpSocket::bind(("0.0.0.0", 0)).unwrap();
+        assert!(!probe_udp_and_tcp_available(udp.local_addr().unwrap().port()));
+        let tcp = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
+        assert!(!probe_udp_and_tcp_available(tcp.local_addr().unwrap().port()));
+
+        let cfg_default: StartConfig = serde_json::from_str(
+            r#"{"networkName":"n","networkSecret":"s","peers":["tcp://a:11010"]}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg_default.listen_port, 0);
+        let cfg_custom: StartConfig = serde_json::from_str(
+            r#"{"networkName":"n","networkSecret":"s","peers":["tcp://a:11010"],"listenPort":12345}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg_custom.listen_port, 12345);
     }
 }
