@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.jcodec.codecs.h264.H264Utils;
@@ -31,6 +32,7 @@ import android.media.MediaCodec.CodecException;
 import android.os.Build;
 import android.os.Handler;
 import android.os.HandlerThread;
+import android.os.Looper;
 import android.os.Process;
 import android.os.SystemClock;
 import android.util.Range;
@@ -85,13 +87,39 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
     private boolean foreground = true;
     private PerfOverlayListener perfListener;
     private VideoSizeListener videoSizeListener;
+    private volatile FirstFrameRenderedListener firstFrameRenderedListener;
+    private final AtomicBoolean firstFrameRendered = new AtomicBoolean(false);
+    private final AtomicBoolean firstFrameNotified = new AtomicBoolean(false);
 
     public interface VideoSizeListener {
         void onVideoSizeChanged(int width, int height);
     }
 
+    public interface FirstFrameRenderedListener {
+        void onFirstFrameRendered();
+    }
+
     public void setVideoSizeListener(VideoSizeListener listener) {
         this.videoSizeListener = listener;
+    }
+
+    public void setFirstFrameRenderedListener(FirstFrameRenderedListener listener) {
+        this.firstFrameRenderedListener = listener;
+        if (listener != null && firstFrameRendered.get() && firstFrameNotified.compareAndSet(false, true)) {
+            listener.onFirstFrameRendered();
+        }
+    }
+
+    public boolean hasRenderedFirstFrame() {
+        return firstFrameRendered.get();
+    }
+
+    private void notifyFirstFrameRendered() {
+        firstFrameRendered.set(true);
+        FirstFrameRenderedListener listener = this.firstFrameRenderedListener;
+        if (listener != null && firstFrameNotified.compareAndSet(false, true)) {
+            listener.onFirstFrameRendered();
+        }
     }
 
     public void updateFrameRate(int newRefreshRate) {
@@ -697,20 +725,22 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             }
         }
 
-        if (USE_FRAME_RENDER_TIME && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M
+                && (USE_FRAME_RENDER_TIME || firstFrameRenderedListener != null)) {
             videoDecoder.setOnFrameRenderedListener(new MediaCodec.OnFrameRenderedListener() {
                 @Override
                 public void onFrameRendered(MediaCodec mediaCodec, long presentationTimeUs, long renderTimeNanos) {
-                    long delta = (renderTimeNanos / 1000000L) - (presentationTimeUs / 1000);
-                    if (delta >= 0 && delta < 1000) {
-                        if (USE_FRAME_RENDER_TIME) {
+                    notifyFirstFrameRendered();
+                    if (USE_FRAME_RENDER_TIME) {
+                        long delta = (renderTimeNanos / 1000000L) - (presentationTimeUs / 1000);
+                        if (delta >= 0 && delta < 1000) {
                             synchronized (videoStatsLock) {
                                 activeWindowVideoStats.totalTimeMs += delta;
                             }
                         }
                     }
                 }
-            }, null);
+            }, new Handler(Looper.getMainLooper()));
         }
 
         return 0;
@@ -1140,6 +1170,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
             if (nextOutputBuffer != null && codec != null) {
                 try {
                     codec.releaseOutputBuffer(nextOutputBuffer, frameTimeNanos);
+                    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                        notifyFirstFrameRendered();
+                    }
 
                     lastRenderedFrameTimeNanos = frameTimeNanos;
                     synchronized (videoStatsLock) {
@@ -1254,6 +1287,9 @@ public class MediaCodecDecoderRenderer extends VideoDecoderRenderer implements C
                                     // Use a PTS that will cause this frame to be dropped if another comes in within
                                     // the same V-sync period
                                     activeDecoder.releaseOutputBuffer(lastIndex, System.nanoTime());
+                                }
+                                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                                    notifyFirstFrameRendered();
                                 }
 
                                 synchronized (videoStatsLock) {
