@@ -110,6 +110,7 @@ public final class TailscaleManager {
     });
     private final List<Listener> listeners = new CopyOnWriteArrayList<>();
     private final Object clientLock = new Object();
+    private final Object configLock = new Object();
     private final Object recoveryLock = new Object();
     private final Object bindingsLock = new Object();
 
@@ -206,7 +207,9 @@ public final class TailscaleManager {
      * Returns the persisted custom UDP listen port ({@code 0} = default {@value TailscaleState#DEFAULT_LISTEN_PORT}).
      */
     public int getCustomListenPort() {
-        return MeshListenPort.normalizeStored(prefs.getInt(KEY_LISTEN_PORT, 0));
+        synchronized (configLock) {
+            return MeshListenPort.normalizeStored(prefs.getInt(KEY_LISTEN_PORT, 0));
+        }
     }
 
     /**
@@ -220,8 +223,8 @@ public final class TailscaleManager {
         int validated = MeshListenPort.validate(rawPort);
         final boolean shouldRestart;
         final TailscaleState nextState;
-        synchronized (clientLock) {
-            int previous = getCustomListenPort();
+        synchronized (configLock) {
+            int previous = MeshListenPort.normalizeStored(prefs.getInt(KEY_LISTEN_PORT, 0));
             if (previous == validated) {
                 return validated;
             }
