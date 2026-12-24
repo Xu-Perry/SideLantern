@@ -6,6 +6,7 @@
 #import "SLVirtualGamepadMacroEngine.h"
 #import "SLVirtualGamepadArt.h"
 #import "SLStreamRadialMenuView.h"
+#import "SLGravityOrientationMonitor.h"
 
 static void Require(BOOL condition, NSString *message) {
     if (!condition) {
@@ -1379,9 +1380,9 @@ static void TestRadialControlHubGeometry(void) {
                 [NSString stringWithFormat:@"Angle %.0f + 25 deg must stay in slot %ld", slotAnglesDeg[i], (long)i]);
     }
 
-    // 2) Wrap-around across +/-180 deg (pure left boundary between Shortcuts (+150) and Mic (-150))
-    Require(SLRadialMenuSlotIndexForVector(CGVectorMake(-80.0, 4.0), deadzone, maxReach, slots) == SLStreamRadialSlotShortcuts,
-            @"Slightly below pure left (+177 deg) must map to Shortcuts (slot 4)");
+    // 2) Wrap-around across +/-180 deg (pure left boundary between Controls (+150) and Mic (-150))
+    Require(SLRadialMenuSlotIndexForVector(CGVectorMake(-80.0, 4.0), deadzone, maxReach, slots) == SLStreamRadialSlotControls,
+            @"Slightly below pure left (+177 deg) must map to Controls (slot 4)");
     Require(SLRadialMenuSlotIndexForVector(CGVectorMake(-80.0, -4.0), deadzone, maxReach, slots) == SLStreamRadialSlotMic,
             @"Slightly above pure left (-177 deg) must map to Mic (slot 5)");
     Require(SLRadialMenuSlotIndexForVector(CGVectorMake(-4.0, -80.0), deadzone, maxReach, slots) == SLStreamRadialSlotKeyboard,
@@ -1389,17 +1390,17 @@ static void TestRadialControlHubGeometry(void) {
     Require(SLRadialMenuSlotIndexForVector(CGVectorMake(4.0, -80.0), deadzone, maxReach, slots) == SLStreamRadialSlotKeyboard,
             @"Slightly right of top (-87 deg) must map to Keyboard (slot 0)");
 
-    // 3) Center deadzone (< 30pt) and max reach (> 210pt)
+    // 3) Center deadzone (< 30pt) and max reach (> 220pt)
     Require(SLRadialMenuSlotIndexForVector(CGVectorMake(0.0, 0.0), deadzone, maxReach, slots) == -1,
             @"Zero vector must be inside center deadzone");
     Require(SLRadialMenuSlotIndexForVector(CGVectorMake(0.0, -29.9), deadzone, maxReach, slots) == -1,
             @"29.9pt must stay inside 30pt deadzone");
     Require(SLRadialMenuSlotIndexForVector(CGVectorMake(0.0, -30.0), deadzone, maxReach, slots) == SLStreamRadialSlotKeyboard,
             @"30.0pt at top must trigger Keyboard");
-    Require(SLRadialMenuSlotIndexForVector(CGVectorMake(0.0, 210.0), deadzone, maxReach, slots) == SLStreamRadialSlotDisconnect,
-            @"210.0pt at bottom must stay within max reach and trigger Disconnect");
-    Require(SLRadialMenuSlotIndexForVector(CGVectorMake(0.0, 210.1), deadzone, maxReach, slots) == -1,
-            @"210.1pt beyond max reach must return -1");
+    Require(SLRadialMenuSlotIndexForVector(CGVectorMake(0.0, maxReach), deadzone, maxReach, slots) == SLStreamRadialSlotDisconnect,
+            @"maxReach at bottom must stay within max reach and trigger Disconnect");
+    Require(SLRadialMenuSlotIndexForVector(CGVectorMake(0.0, maxReach + 0.1), deadzone, maxReach, slots) == -1,
+            @"Beyond max reach must return -1");
     Require(SLRadialMenuSlotIndexForVector(CGVectorMake(300.0, 0.0), deadzone, 0.0, slots) != -1,
             @"maxReachRadius <= 0 disables outer reach cap");
     Require(SLRadialMenuSlotIndexForVector(CGVectorMake(NAN, 50.0), deadzone, maxReach, slots) == -1,
@@ -1450,7 +1451,148 @@ static void TestRadialControlHubGeometry(void) {
     Require(NearEqual(emptyResult.x, 50.0, 0.01) && NearEqual(emptyResult.y, 60.0, 0.01),
             @"Empty bounds must return anchor safely");
 
+    // 6) Dual-Ring Clamping (SLRadialMenuClampCenterForDualRing)
+    const CGFloat outerReach = kSLRadialMenuOuterOrbitRadius + kSLRadialMenuOuterSatelliteHalfExtent; // 170pt
+    const CGFloat dualExtent = outerReach + margin; // 184pt
+    CGPoint dualRightTop = SLRadialMenuClampCenterForDualRing(CGPointMake(371.0, 90.0), portraitSafe, wheelRadius, outerReach, margin);
+    Require(NearEqual(dualRightTop.x, CGRectGetMaxX(portraitSafe) - dualExtent, 0.01) &&
+            NearEqual(dualRightTop.y, CGRectGetMinY(portraitSafe) + dualExtent, 0.01),
+            @"Dual-ring clamp must inset by outerArcReach + margin so expanded outer satellites stay on-screen");
+
+    // Tight iPhone Duo hinged operations area (393x260): height < 2 * dualExtent centers Y cleanly while clamping X
+    CGPoint dualDuo = SLRadialMenuClampCenterForDualRing(CGPointMake(371.0, 460.0), duoSplitBounds, compactRadius, outerReach, margin);
+    Require(NearEqual(dualDuo.x, CGRectGetMaxX(duoSplitBounds) - dualExtent, 0.01) &&
+            NearEqual(dualDuo.y, CGRectGetMidY(duoSplitBounds), 0.01),
+            @"Dual-ring clamp on tight iPhone Duo split must center Y and clamp X inward");
+
+    // 7) Outer Satellite Arc Angles (SLRadialMenuOuterSlotAngles) - symmetric & bounds-aware edge shift
+    CGFloat angles4[4] = {0};
+    CGFloat displayCenterAngle = (CGFloat)(30.0 * M_PI / 180.0);
+    CGFloat spacing30 = (CGFloat)(30.0 * M_PI / 180.0);
+    NSInteger written4 = SLRadialMenuOuterSlotAngles(displayCenterAngle, 4, spacing30,
+                                                     CGPointMake(500.0, 400.0),
+                                                     kSLRadialMenuOuterOrbitRadius,
+                                                     kSLRadialMenuOuterSatelliteHalfExtent,
+                                                     CGRectMake(0.0, 0.0, 1000.0, 800.0),
+                                                     margin,
+                                                     angles4);
+    Require(written4 == 4, @"Expected 4 outer angles for Display slot");
+    // Symmetric fan around +30 deg with 30 deg spacing: -15, +15, +45, +75 deg
+    const double expectedDeg4[4] = { -15.0, 15.0, 45.0, 75.0 };
+    for (int i = 0; i < 4; i++) {
+        Require(NearEqual(angles4[i], (CGFloat)(expectedDeg4[i] * M_PI / 180.0), 1e-4),
+                [NSString stringWithFormat:@"Symmetric outer angle %d mismatch", i]);
+    }
+
+    // Tight vertical bounds near bottom edge: Display (+30 deg) outer arc must shift upward so NO satellite clips!
+    CGRect tightBottomBounds = CGRectMake(0.0, 0.0, 420.0, 320.0);
+    CGPoint nearBottomCenter = CGPointMake(210.0, 200.0);
+    CGFloat shiftedAngles[4] = {0};
+    NSInteger writtenShifted = SLRadialMenuOuterSlotAngles(displayCenterAngle, 4, (CGFloat)(28.0 * M_PI / 180.0),
+                                                           nearBottomCenter, 120.0, 22.0,
+                                                           tightBottomBounds, 10.0, shiftedAngles);
+    Require(writtenShifted == 4, @"Shifted outer arc must still produce 4 angles");
+    for (int i = 0; i < 4; i++) {
+        CGFloat sx = nearBottomCenter.x + 120.0 * cos(shiftedAngles[i]);
+        CGFloat sy = nearBottomCenter.y + 120.0 * sin(shiftedAngles[i]);
+        Require(sx >= CGRectGetMinX(tightBottomBounds) + 31.9 &&
+                sx <= CGRectGetMaxX(tightBottomBounds) - 31.9 &&
+                sy >= CGRectGetMinY(tightBottomBounds) + 31.9 &&
+                sy <= CGRectGetMaxY(tightBottomBounds) - 31.9,
+                @"Edge-shifted outer satellite must stay strictly inside safe bounds with zero clipping");
+    }
+    Require(SLRadialMenuOuterSlotAngles(0.0, 0, spacing30, CGPointZero, 144.0, 26.0, CGRectNull, 14.0, angles4) == 0,
+            @"Zero count must return 0 angles");
+    Require(SLRadialMenuOuterSlotAngles(0.0, 3, spacing30, CGPointZero, 144.0, 26.0, CGRectNull, 14.0, NULL) == 0,
+            @"NULL buffer must return 0 angles");
+
+    // 8) Outer Satellite Hit-Testing (SLRadialMenuOuterSlotIndexForPoint)
+    CGPoint wheelCenter = CGPointMake(200.0, 400.0);
+    CGFloat boundary = kSLRadialMenuInnerOuterBoundaryRadius; // 112pt
+    CGFloat maxAngular = (CGFloat)(26.0 * M_PI / 180.0);
+    for (int i = 0; i < 4; i++) {
+        CGPoint exactPt = CGPointMake(wheelCenter.x + 144.0 * cos(angles4[i]),
+                                      wheelCenter.y + 144.0 * sin(angles4[i]));
+        NSInteger hit = SLRadialMenuOuterSlotIndexForPoint(exactPt, wheelCenter, angles4, 4, 144.0, boundary, maxReach, maxAngular);
+        Require(hit == i, [NSString stringWithFormat:@"Exact outer satellite point %d must hit index %d (got %ld)", i, i, (long)hit]);
+    }
+    // Inside inner ring (< 112pt) must return -1
+    CGPoint innerPt = CGPointMake(wheelCenter.x + 90.0 * cos(angles4[1]), wheelCenter.y + 90.0 * sin(angles4[1]));
+    Require(SLRadialMenuOuterSlotIndexForPoint(innerPt, wheelCenter, angles4, 4, 144.0, boundary, maxReach, maxAngular) == -1,
+            @"Point inside inner boundary must not hit outer satellite");
+    // Beyond maxReach (> 220pt) must return -1
+    CGPoint tooFarPt = CGPointMake(wheelCenter.x + 235.0 * cos(angles4[1]), wheelCenter.y + 235.0 * sin(angles4[1]));
+    Require(SLRadialMenuOuterSlotIndexForPoint(tooFarPt, wheelCenter, angles4, 4, 144.0, boundary, maxReach, maxAngular) == -1,
+            @"Point beyond outer max reach must return -1");
+    // Opposite side of wheel (far from angular span) must return -1
+    CGPoint oppositePt = CGPointMake(wheelCenter.x - 144.0, wheelCenter.y);
+    Require(SLRadialMenuOuterSlotIndexForPoint(oppositePt, wheelCenter, angles4, 4, 144.0, boundary, maxReach, maxAngular) == -1,
+            @"Point outside active outer arc angular span must return -1");
+    // Wrap-around across +/-180 deg (Controls +150 deg outer arc spanning into -168 deg)
+    CGFloat wrapAngles[4] = {0};
+    SLRadialMenuOuterSlotAngles((CGFloat)(150.0 * M_PI / 180.0), 4, (CGFloat)(28.0 * M_PI / 180.0),
+                                wheelCenter, 144.0, 26.0, CGRectNull, 0.0, wrapAngles);
+    // Satellite 3 is at 150 + 42 = +192 deg = -168 deg
+    double testRad = -168.0 * M_PI / 180.0;
+    CGPoint wrapPt = CGPointMake(wheelCenter.x + 144.0 * cos(testRad), wheelCenter.y + 144.0 * sin(testRad));
+    Require(SLRadialMenuOuterSlotIndexForPoint(wrapPt, wheelCenter, wrapAngles, 4, 144.0, boundary, maxReach, maxAngular) == 3,
+            @"Outer satellite hit-testing must wrap cleanly across +/-180 deg");
+    Require(SLRadialMenuOuterSlotIndexForPoint(CGPointMake(NAN, 400.0), wheelCenter, angles4, 4, 144.0, boundary, maxReach, maxAngular) == -1,
+            @"NaN point must safely return -1");
+
     puts("PASS: TestRadialControlHubGeometry");
+}
+
+static void TestGravityOrientationMathAndPrefs(void) {
+    // 1) Upright portrait (gravity along -Y)
+    Require(SLGravityTargetOrientationForAcceleration(0.0, -0.98, 0.10, UIInterfaceOrientationLandscapeRight) == UIInterfaceOrientationPortrait,
+            @"Upright portrait vector (0, -0.98, 0.10) must resolve to Portrait");
+
+    // 2) LandscapeRight (device turned 90 deg CCW: top/camera left, home bar right -> gravity along -X)
+    Require(SLGravityTargetOrientationForAcceleration(-0.96, 0.05, 0.12, UIInterfaceOrientationPortrait) == UIInterfaceOrientationLandscapeRight,
+            @"Gravity along -X must resolve to UIInterfaceOrientationLandscapeRight");
+
+    // 3) LandscapeLeft (device turned 90 deg CW: top/camera right, home bar left -> gravity along +X)
+    Require(SLGravityTargetOrientationForAcceleration(0.96, -0.05, 0.10, UIInterfaceOrientationPortrait) == UIInterfaceOrientationLandscapeLeft,
+            @"Gravity along +X must resolve to UIInterfaceOrientationLandscapeLeft");
+
+    // 4) Flat-on-table / lying-face-up deadzone (|z| > 0.75) locks current orientation
+    Require(SLGravityTargetOrientationForAcceleration(-0.70, 0.0, -0.76, UIInterfaceOrientationPortrait) == UIInterfaceOrientationPortrait,
+            @"Face-up flat (z = -0.76) must preserve current Portrait orientation");
+    Require(SLGravityTargetOrientationForAcceleration(0.0, -0.70, 0.80, UIInterfaceOrientationLandscapeRight) == UIInterfaceOrientationLandscapeRight,
+            @"Face-down flat (z = +0.80) must preserve current LandscapeRight orientation");
+    Require(SLGravityTargetOrientationForAcceleration(0.0, 0.0, -1.0, UIInterfaceOrientationLandscapeLeft) == UIInterfaceOrientationLandscapeLeft,
+            @"Pure flat-on-table (0, 0, -1) must preserve current LandscapeLeft orientation");
+
+    // 5) Diagonal / hysteresis deadzone holds current orientation cleanly without flipping
+    Require(SLGravityTargetOrientationForAcceleration(-0.55, -0.55, 0.0, UIInterfaceOrientationPortrait) == UIInterfaceOrientationPortrait,
+            @"45-deg diagonal (-0.55, -0.55, 0) must keep Portrait via hysteresis");
+    Require(SLGravityTargetOrientationForAcceleration(-0.55, -0.55, 0.0, UIInterfaceOrientationLandscapeRight) == UIInterfaceOrientationLandscapeRight,
+            @"45-deg diagonal (-0.55, -0.55, 0) must keep LandscapeRight via hysteresis");
+    Require(SLGravityTargetOrientationForAcceleration(-0.72, -0.50, 0.0, UIInterfaceOrientationPortrait) == UIInterfaceOrientationPortrait,
+            @"Secondary axis >= 0.45 must stay in hysteresis deadzone");
+    Require(SLGravityTargetOrientationForAcceleration(0.50, -0.72, 0.0, UIInterfaceOrientationLandscapeLeft) == UIInterfaceOrientationLandscapeLeft,
+            @"Portrait with |x| >= 0.45 must stay in hysteresis deadzone");
+
+    // 6) Upside-down portrait is ignored (preserves current orientation on notched iPhones)
+    Require(SLGravityTargetOrientationForAcceleration(0.0, 0.98, 0.05, UIInterfaceOrientationLandscapeRight) == UIInterfaceOrientationLandscapeRight,
+            @"Upside-down portrait (0, +0.98, 0.05) must preserve current orientation");
+
+    // 7) Non-finite input safely preserves current orientation
+    Require(SLGravityTargetOrientationForAcceleration(NAN, -1.0, 0.0, UIInterfaceOrientationLandscapeLeft) == UIInterfaceOrientationLandscapeLeft,
+            @"NaN acceleration must preserve current orientation");
+
+    // 8) NSUserDefaults preference defaults to YES and persists cleanly
+    NSString *suite = [NSString stringWithFormat:@"SideLantern.GravityTest.%@", NSUUID.UUID.UUIDString];
+    NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
+    Require(SLGravityAutoRotateLoadPreference(defaults) == YES, @"Gravity auto-rotate preference must default to YES");
+    SLGravityAutoRotateSavePreference(NO, defaults);
+    Require(SLGravityAutoRotateLoadPreference(defaults) == NO, @"Gravity auto-rotate preference must persist NO");
+    SLGravityAutoRotateSavePreference(YES, defaults);
+    Require(SLGravityAutoRotateLoadPreference(defaults) == YES, @"Gravity auto-rotate preference must persist YES");
+    [defaults removePersistentDomainForName:suite];
+
+    puts("PASS: TestGravityOrientationMathAndPrefs");
 }
 
 int main(void) {
@@ -1464,6 +1606,7 @@ int main(void) {
         TestPresetFileExportImportAndMinOpacity();
         TestVirtualGamepadArtRenderer();
         TestRadialControlHubGeometry();
+        TestGravityOrientationMathAndPrefs();
         puts("ALL GAMEPAD MACRO CHECKS PASSED");
     }
     return 0;

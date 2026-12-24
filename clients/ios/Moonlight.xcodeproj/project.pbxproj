@@ -63,6 +63,7 @@
 		AABB00052026112000000003 /* StreamSettingsButton.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00052026112000000002 /* StreamSettingsButton.m */; };
 		AABB00292026122400000003 /* SLStreamRadialMenuView.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00292026122400000002 /* SLStreamRadialMenuView.m */; };
 		AABB00292026122400000006 /* SLStreamPopoverCardView.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00292026122400000005 /* SLStreamPopoverCardView.m */; };
+		AABB00292026122400000009 /* SLGravityOrientationMonitor.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00292026122400000008 /* SLGravityOrientationMonitor.m */; };
 		AABB00062026112000000003 /* StreamSettingsContainerViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00062026112000000002 /* StreamSettingsContainerViewController.m */; };
 		AABB00072026112000000003 /* StreamWorkspaceViewController.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00072026112000000002 /* StreamWorkspaceViewController.m */; };
 		AABB00082026112000000003 /* ManualVideoSettings.m in Sources */ = {isa = PBXBuildFile; fileRef = AABB00082026112000000002 /* ManualVideoSettings.m */; };
@@ -321,6 +322,8 @@
 		AABB00292026122400000002 /* SLStreamRadialMenuView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SLStreamRadialMenuView.m; sourceTree = "<group>"; };
 		AABB00292026122400000004 /* SLStreamPopoverCardView.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SLStreamPopoverCardView.h; sourceTree = "<group>"; };
 		AABB00292026122400000005 /* SLStreamPopoverCardView.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SLStreamPopoverCardView.m; sourceTree = "<group>"; };
+		AABB00292026122400000007 /* SLGravityOrientationMonitor.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SLGravityOrientationMonitor.h; sourceTree = "<group>"; };
+		AABB00292026122400000008 /* SLGravityOrientationMonitor.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = SLGravityOrientationMonitor.m; sourceTree = "<group>"; };
 		AABB00062026112000000001 /* StreamSettingsContainerViewController.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = StreamSettingsContainerViewController.h; sourceTree = "<group>"; };
 		AABB00062026112000000002 /* StreamSettingsContainerViewController.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = StreamSettingsContainerViewController.m; sourceTree = "<group>"; };
 		AABB00192026121600000001 /* SLKeyboardFrameTracker.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = SLKeyboardFrameTracker.h; sourceTree = "<group>"; };
@@ -845,6 +848,8 @@
 				AABB00292026122400000002 /* SLStreamRadialMenuView.m */,
 				AABB00292026122400000004 /* SLStreamPopoverCardView.h */,
 				AABB00292026122400000005 /* SLStreamPopoverCardView.m */,
+				AABB00292026122400000007 /* SLGravityOrientationMonitor.h */,
+				AABB00292026122400000008 /* SLGravityOrientationMonitor.m */,
 				AABB00042026112000000001 /* SettingsSidebar.h */,
 				AABB00042026112000000002 /* SettingsSidebar.m */,
 				AABB00062026112000000001 /* StreamSettingsContainerViewController.h */,
@@ -1297,6 +1302,7 @@
 				AABB00052026112000000003 /* StreamSettingsButton.m in Sources */,
 				AABB00292026122400000003 /* SLStreamRadialMenuView.m in Sources */,
 				AABB00292026122400000006 /* SLStreamPopoverCardView.m in Sources */,
+				AABB00292026122400000009 /* SLGravityOrientationMonitor.m in Sources */,
 				AABB00042026112000000003 /* SettingsSidebar.m in Sources */,
 				AABB00062026112000000003 /* StreamSettingsContainerViewController.m in Sources */,
 				AABB00192026121600000003 /* SLKeyboardFrameTracker.m in Sources */,

@@ -167,6 +167,9 @@ static UIColor *SLCoralColor(void) {
 }
 
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    if (_radialPresented) {
+        return NO;
+    }
     CGRect expanded = CGRectInset(self.bounds, -4.0, -4.0);
     return CGRectContainsPoint(expanded, point) || [super pointInside:point withEvent:event];
 }
@@ -336,13 +339,13 @@ static UIColor *SLCoralColor(void) {
 }
 
 - (void)endInteraction {
-    if (_gestureMode != SLFloatingHubGestureModeNone || self.interactionActive) return;
+    if (_gestureMode != SLFloatingHubGestureModeNone || self.interactionActive || _radialPresented) return;
     [_fadeTimer invalidate];
     __weak typeof(self) weakSelf = self;
     _fadeTimer = [NSTimer scheduledTimerWithTimeInterval:1.6 repeats:NO block:^(NSTimer *timer) {
         (void)timer;
         StreamSettingsButton *button = weakSelf;
-        if (button && button->_gestureMode == SLFloatingHubGestureModeNone && !button.interactionActive) {
+        if (button && button->_gestureMode == SLFloatingHubGestureModeNone && !button.interactionActive && !button->_radialPresented) {
             [UIView animateWithDuration:0.22
                                   delay:0.0
                                 options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
@@ -360,6 +363,54 @@ static UIColor *SLCoralColor(void) {
         [self beginInteraction];
     } else {
         [self endInteraction];
+    }
+}
+
+- (void)setRadialPresented:(BOOL)radialPresented {
+    [self setRadialPresented:radialPresented animated:YES];
+}
+
+- (void)setRadialPresented:(BOOL)radialPresented animated:(BOOL)animated {
+    if (_radialPresented == radialPresented) return;
+    _radialPresented = radialPresented;
+    self.accessibilityElementsHidden = radialPresented;
+
+    if (radialPresented) {
+        [_fadeTimer invalidate];
+        _fadeTimer = nil;
+    }
+
+    void (^applyVisual)(void) = ^{
+        if (self->_radialPresented) {
+            self->_glassBody.alpha = 0.0;
+            self->_glassBody.transform = CGAffineTransformMakeScale(0.68, 0.68);
+            self->_micBadgeRing.alpha = 0.0;
+            self.layer.shadowOpacity = 0.0;
+        } else {
+            self->_glassBody.alpha = 1.0;
+            self->_glassBody.transform = CGAffineTransformIdentity;
+            self->_micBadgeRing.alpha = 1.0;
+            self.layer.shadowOpacity = 0.36;
+        }
+    };
+
+    if (animated) {
+        NSTimeInterval duration = radialPresented ? 0.12 : 0.18;
+        [UIView animateWithDuration:duration
+                              delay:0.0
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:applyVisual
+                         completion:nil];
+    } else {
+        applyVisual();
+    }
+
+    if (!radialPresented) {
+        if (self.interactionActive || _gestureMode != SLFloatingHubGestureModeNone) {
+            [self beginInteraction];
+        } else {
+            [self endInteraction];
+        }
     }
 }
 
@@ -399,6 +450,7 @@ static UIColor *SLCoralColor(void) {
 }
 
 - (void)setPressedVisual:(BOOL)pressed {
+    if (_radialPresented) return;
     CGAffineTransform target = pressed ? CGAffineTransformMakeScale(0.92, 0.92) : CGAffineTransformIdentity;
     [UIView animateWithDuration:0.12
                           delay:0.0
@@ -410,7 +462,7 @@ static UIColor *SLCoralColor(void) {
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
-    if (_activeTouch != nil || self.hidden || self.window == nil) return;
+    if (_activeTouch != nil || self.hidden || _radialPresented || self.window == nil) return;
     UITouch *touch = touches.anyObject;
     if (touch == nil || self.superview == nil) return;
 
@@ -533,7 +585,7 @@ static UIColor *SLCoralColor(void) {
 }
 
 - (BOOL)accessibilityActivate {
-    if (self.hidden || self.window == nil) return NO;
+    if (self.hidden || _radialPresented || self.window == nil) return NO;
     if (self.onTapRadialMenu) {
         self.onTapRadialMenu();
         return YES;

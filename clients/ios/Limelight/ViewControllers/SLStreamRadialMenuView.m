@@ -1,11 +1,25 @@
 #import "SLStreamRadialMenuView.h"
 #include <math.h>
 
-const CGFloat kSLRadialMenuDefaultOuterDiameter = 236.0;
-const CGFloat kSLRadialMenuMinOuterDiameter     = 188.0;
-const CGFloat kSLRadialMenuDefaultMargin        = 16.0;
-const CGFloat kSLRadialMenuDeadzoneRadius       = 30.0;
-const CGFloat kSLRadialMenuMaxReachRadius       = 210.0;
+const CGFloat kSLRadialMenuDefaultOuterDiameter     = 224.0;
+const CGFloat kSLRadialMenuMinOuterDiameter         = 176.0;
+const CGFloat kSLRadialMenuDefaultMargin            = 14.0;
+const CGFloat kSLRadialMenuDeadzoneRadius           = 30.0;
+const CGFloat kSLRadialMenuMaxReachRadius           = 220.0;
+const CGFloat kSLRadialMenuOuterOrbitRadius         = 144.0;
+const CGFloat kSLRadialMenuOuterSatelliteHalfExtent = 26.0;
+const CGFloat kSLRadialMenuInnerOuterBoundaryRadius = 112.0;
+
+enum { kSLRadialMaxOuterSatellites = 8 };
+
+static double SLWrapAngleToPi(double angle) {
+    double twoPi = 2.0 * M_PI;
+    double wrapped = fmod(angle + M_PI, twoPi);
+    if (wrapped < 0.0) {
+        wrapped += twoPi;
+    }
+    return wrapped - M_PI;
+}
 
 CGPoint SLRadialMenuClampCenter(CGPoint anchor, CGRect bounds, CGFloat wheelRadius, CGFloat margin) {
     if (CGRectIsNull(bounds) || CGRectIsEmpty(bounds)) {
@@ -39,6 +53,17 @@ CGPoint SLRadialMenuClampCenter(CGPoint anchor, CGRect bounds, CGFloat wheelRadi
     return CGPointMake(clampedX, clampedY);
 }
 
+CGPoint SLRadialMenuClampCenterForDualRing(CGPoint anchor,
+                                           CGRect bounds,
+                                           CGFloat innerWheelRadius,
+                                           CGFloat outerArcReach,
+                                           CGFloat margin) {
+    CGFloat safeInner = (isfinite(innerWheelRadius) && innerWheelRadius > 0.0) ? innerWheelRadius : 0.0;
+    CGFloat safeOuter = (isfinite(outerArcReach) && outerArcReach > 0.0) ? outerArcReach : 0.0;
+    CGFloat effectiveRadius = MAX(safeInner, safeOuter);
+    return SLRadialMenuClampCenter(anchor, bounds, effectiveRadius, margin);
+}
+
 NSInteger SLRadialMenuSlotIndexForVector(CGVector delta,
                                          CGFloat deadzoneRadius,
                                          CGFloat maxReachRadius,
@@ -70,6 +95,149 @@ NSInteger SLRadialMenuSlotIndexForVector(CGVector delta,
     return index;
 }
 
+static double SLOuterArcMaxBoundaryViolation(double centerAngleRad,
+                                             double deltaRad,
+                                             NSInteger count,
+                                             double spacingRad,
+                                             CGPoint wheelCenter,
+                                             double outerRadius,
+                                             double minX,
+                                             double maxX,
+                                             double minY,
+                                             double maxY) {
+    double maxViolation = 0.0;
+    double halfCountOffset = 0.5 * (double)(count - 1);
+    for (NSInteger i = 0; i < count; i++) {
+        double angle = centerAngleRad + deltaRad + ((double)i - halfCountOffset) * spacingRad;
+        double px = (double)wheelCenter.x + outerRadius * cos(angle);
+        double py = (double)wheelCenter.y + outerRadius * sin(angle);
+        if (px < minX) maxViolation = fmax(maxViolation, minX - px);
+        if (px > maxX) maxViolation = fmax(maxViolation, px - maxX);
+        if (py < minY) maxViolation = fmax(maxViolation, minY - py);
+        if (py > maxY) maxViolation = fmax(maxViolation, py - maxY);
+    }
+    return maxViolation;
+}
+
+NSInteger SLRadialMenuOuterSlotAngles(CGFloat centerAngleRad,
+                                      NSInteger count,
+                                      CGFloat spacingRad,
+                                      CGPoint wheelCenter,
+                                      CGFloat outerRadius,
+                                      CGFloat satelliteHalfExtent,
+                                      CGRect safeBounds,
+                                      CGFloat margin,
+                                      CGFloat *outAngles) {
+    if (outAngles == NULL || count <= 0 || count > kSLRadialMaxOuterSatellites ||
+        !isfinite(centerAngleRad) || !isfinite(spacingRad) || spacingRad <= 0.0) {
+        return 0;
+    }
+
+    double bestDelta = 0.0;
+    BOOL hasBounds = (!CGRectIsNull(safeBounds) && !CGRectIsEmpty(safeBounds) &&
+                      isfinite(wheelCenter.x) && isfinite(wheelCenter.y) &&
+                      isfinite(outerRadius) && outerRadius > 0.0);
+
+    if (hasBounds) {
+        double safeHalf = (isfinite(satelliteHalfExtent) && satelliteHalfExtent > 0.0) ? (double)satelliteHalfExtent : 0.0;
+        double safeMargin = (isfinite(margin) && margin > 0.0) ? (double)margin : 0.0;
+        double inset = safeHalf + safeMargin;
+
+        double minX = (double)CGRectGetMinX(safeBounds) + inset;
+        double maxX = (double)CGRectGetMaxX(safeBounds) - inset;
+        if (minX > maxX) {
+            minX = maxX = (double)CGRectGetMidX(safeBounds);
+        }
+        double minY = (double)CGRectGetMinY(safeBounds) + inset;
+        double maxY = (double)CGRectGetMaxY(safeBounds) - inset;
+        if (minY > maxY) {
+            minY = maxY = (double)CGRectGetMidY(safeBounds);
+        }
+
+        double bestViolation = SLOuterArcMaxBoundaryViolation((double)centerAngleRad, 0.0, count, (double)spacingRad,
+                                                              wheelCenter, (double)outerRadius,
+                                                              minX, maxX, minY, maxY);
+        if (bestViolation > 0.01) {
+            // Search smallest angular shift (up to +/-90 deg in 2-deg steps) that keeps every satellite inside safeBounds.
+            const double stepRad = 2.0 * M_PI / 180.0;
+            for (int step = 1; step <= 45; step++) {
+                double candidateDeltas[2] = { step * stepRad, -step * stepRad };
+                BOOL foundFit = NO;
+                for (int c = 0; c < 2; c++) {
+                    double cand = candidateDeltas[c];
+                    double v = SLOuterArcMaxBoundaryViolation((double)centerAngleRad, cand, count, (double)spacingRad,
+                                                              wheelCenter, (double)outerRadius,
+                                                              minX, maxX, minY, maxY);
+                    if (v < bestViolation - 0.001) {
+                        bestViolation = v;
+                        bestDelta = cand;
+                    }
+                    if (v <= 0.01) {
+                        bestDelta = cand;
+                        foundFit = YES;
+                        break;
+                    }
+                }
+                if (foundFit) {
+                    break;
+                }
+            }
+        }
+    }
+
+    double halfCountOffset = 0.5 * (double)(count - 1);
+    for (NSInteger i = 0; i < count; i++) {
+        double angle = (double)centerAngleRad + bestDelta + ((double)i - halfCountOffset) * (double)spacingRad;
+        outAngles[i] = (CGFloat)angle;
+    }
+    return count;
+}
+
+NSInteger SLRadialMenuOuterSlotIndexForPoint(CGPoint point,
+                                             CGPoint wheelCenter,
+                                             const CGFloat *outerAngles,
+                                             NSInteger count,
+                                             CGFloat outerRadius,
+                                             CGFloat innerBoundaryRadius,
+                                             CGFloat maxReachRadius,
+                                             CGFloat maxAngularDistanceRad) {
+    (void)outerRadius;
+    if (outerAngles == NULL || count <= 0 ||
+        !isfinite(point.x) || !isfinite(point.y) ||
+        !isfinite(wheelCenter.x) || !isfinite(wheelCenter.y)) {
+        return -1;
+    }
+
+    double dx = (double)point.x - (double)wheelCenter.x;
+    double dy = (double)point.y - (double)wheelCenter.y;
+    double dist = hypot(dx, dy);
+
+    double innerBound = (isfinite(innerBoundaryRadius) && innerBoundaryRadius > 0.0) ? (double)innerBoundaryRadius : 0.0;
+    if (dist < innerBound) {
+        return -1;
+    }
+    if (isfinite(maxReachRadius) && maxReachRadius > 0.0 && dist > (double)maxReachRadius) {
+        return -1;
+    }
+
+    double pointAngle = atan2(dy, dx);
+    double maxAngular = (isfinite(maxAngularDistanceRad) && maxAngularDistanceRad > 0.0)
+        ? (double)maxAngularDistanceRad
+        : (28.0 * M_PI / 180.0);
+
+    NSInteger bestIndex = -1;
+    double bestAbsDiff = maxAngular + 1e-6;
+    for (NSInteger i = 0; i < count; i++) {
+        if (!isfinite(outerAngles[i])) continue;
+        double diff = fabs(SLWrapAngleToPi(pointAngle - (double)outerAngles[i]));
+        if (diff <= maxAngular && diff < bestAbsDiff) {
+            bestAbsDiff = diff;
+            bestIndex = i;
+        }
+    }
+    return bestIndex;
+}
+
 #if TARGET_OS_IPHONE && !TARGET_OS_TV
 
 static const CGFloat kSLRadialSlideEngageDistance = 12.0;
@@ -89,6 +257,48 @@ static UIColor *RadialAmber(void) {
 static UIColor *RadialCoral(void) {
     return [UIColor colorWithRed:248.0 / 255.0 green:113.0 / 255.0 blue:113.0 / 255.0 alpha:1.0]; // #F87171
 }
+
+static CGFloat SLInnerSlotAngleRad(SLStreamRadialSlot slot) {
+    return (CGFloat)(-M_PI_2) + (CGFloat)slot * (CGFloat)((2.0 * M_PI) / (double)SLStreamRadialSlotCount);
+}
+
+static BOOL SLInnerSlotHasOuterArc(SLStreamRadialSlot slot) {
+    switch (slot) {
+        case SLStreamRadialSlotGamepad:
+        case SLStreamRadialSlotDisplay:
+        case SLStreamRadialSlotControls:
+        case SLStreamRadialSlotMic:
+            return YES;
+        case SLStreamRadialSlotKeyboard:
+        case SLStreamRadialSlotDisconnect:
+        case SLStreamRadialSlotCount:
+            return NO;
+    }
+}
+
+static SLStreamRadialAction SLPrimaryActionForInnerSlot(SLStreamRadialSlot slot) {
+    switch (slot) {
+        case SLStreamRadialSlotKeyboard:   return SLStreamRadialActionToggleKeyboard;
+        case SLStreamRadialSlotGamepad:    return SLStreamRadialActionGamepadToggle;
+        case SLStreamRadialSlotDisplay:    return SLStreamRadialActionDisplayQuality;
+        case SLStreamRadialSlotDisconnect: return SLStreamRadialActionDisconnect;
+        case SLStreamRadialSlotControls:   return SLStreamRadialActionControlsShortcuts;
+        case SLStreamRadialSlotMic:        return SLStreamRadialActionMicToggle;
+        case SLStreamRadialSlotCount:      return SLStreamRadialActionToggleKeyboard;
+    }
+}
+
+@interface SLRadialOuterSpec : NSObject
+@property (nonatomic) SLStreamRadialAction action;
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, copy) NSString *symbolName;
+@property (nonatomic, copy) NSString *accessibilityId;
+@property (nonatomic) BOOL active;
+@property (nonatomic, strong, nullable) UIColor *accentColor;
+@end
+
+@implementation SLRadialOuterSpec
+@end
 
 @interface SLRadialCenterHubView : UIView
 @property (nonatomic, copy, nullable) void (^onAccessibilityActivate)(void);
@@ -111,6 +321,7 @@ static UIColor *RadialCoral(void) {
 @property (nonatomic, readonly) UIView *iconCircle;
 @property (nonatomic, readonly) UIImageView *iconView;
 @property (nonatomic, readonly) UILabel *titleLabel;
+@property (nonatomic, readonly) UIView *outerArcDot;
 @property (nonatomic, copy, nullable) void (^onAccessibilityActivate)(SLStreamRadialSlot slot);
 - (instancetype)initWithSlot:(SLStreamRadialSlot)slot title:(NSString *)title;
 @end
@@ -118,23 +329,23 @@ static UIColor *RadialCoral(void) {
 @implementation SLRadialSlotItemView
 
 - (instancetype)initWithSlot:(SLStreamRadialSlot)slot title:(NSString *)title {
-    if ((self = [super initWithFrame:CGRectMake(0.0, 0.0, 62.0, 60.0)])) {
+    if ((self = [super initWithFrame:CGRectMake(0.0, 0.0, 62.0, 58.0)])) {
         _slot = slot;
         self.userInteractionEnabled = NO;
         self.backgroundColor = UIColor.clearColor;
 
-        _iconCircle = [[UIView alloc] initWithFrame:CGRectMake(9.0, 0.0, 44.0, 44.0)];
-        _iconCircle.layer.cornerRadius = 22.0;
+        _iconCircle = [[UIView alloc] initWithFrame:CGRectMake(10.0, 0.0, 42.0, 42.0)];
+        _iconCircle.layer.cornerRadius = 21.0;
         _iconCircle.layer.borderWidth = 0.75;
         _iconCircle.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.16].CGColor;
         _iconCircle.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
         [self addSubview:_iconCircle];
 
-        _iconView = [[UIImageView alloc] initWithFrame:CGRectMake(11.0, 11.0, 22.0, 22.0)];
+        _iconView = [[UIImageView alloc] initWithFrame:CGRectMake(10.0, 10.0, 22.0, 22.0)];
         _iconView.contentMode = UIViewContentModeScaleAspectFit;
         [_iconCircle addSubview:_iconView];
 
-        _titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(0.0, 46.0, 62.0, 14.0)];
+        _titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(0.0, 44.0, 62.0, 14.0)];
         _titleLabel.text = title;
         _titleLabel.font = [UIFont systemFontOfSize:10.5 weight:UIFontWeightMedium];
         _titleLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.88];
@@ -143,6 +354,18 @@ static UIColor *RadialCoral(void) {
         _titleLabel.minimumScaleFactor = 0.78;
         _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
         [self addSubview:_titleLabel];
+
+        // Subtle 4pt rim dot signaling expandable outer satellite arc
+        _outerArcDot = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, 4.5, 4.5)];
+        _outerArcDot.layer.cornerRadius = 2.25;
+        _outerArcDot.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.55];
+        _outerArcDot.hidden = !SLInnerSlotHasOuterArc(slot);
+        [self addSubview:_outerArcDot];
+
+        CGFloat angle = SLInnerSlotAngleRad(slot);
+        CGPoint circleCenter = _iconCircle.center;
+        _outerArcDot.center = CGPointMake(circleCenter.x + 25.0 * cos(angle),
+                                          circleCenter.y + 25.0 * sin(angle));
 
         self.isAccessibilityElement = YES;
         self.accessibilityTraits = UIAccessibilityTraitButton;
@@ -154,6 +377,71 @@ static UIColor *RadialCoral(void) {
 - (BOOL)accessibilityActivate {
     if (self.onAccessibilityActivate) {
         self.onAccessibilityActivate(_slot);
+        return YES;
+    }
+    return NO;
+}
+
+@end
+
+@interface SLRadialOuterSatelliteView : UIView
+@property (nonatomic, readonly) SLStreamRadialAction action;
+@property (nonatomic, readonly) UIView *pillCircle;
+@property (nonatomic, readonly) UIImageView *iconView;
+@property (nonatomic, readonly) UILabel *titleLabel;
+@property (nonatomic, copy, nullable) void (^onAccessibilityActivate)(SLStreamRadialAction action);
+- (instancetype)initWithSpec:(SLRadialOuterSpec *)spec;
+@end
+
+@implementation SLRadialOuterSatelliteView
+
+- (instancetype)initWithSpec:(SLRadialOuterSpec *)spec {
+    if ((self = [super initWithFrame:CGRectMake(0.0, 0.0, 56.0, 54.0)])) {
+        _action = spec.action;
+        self.userInteractionEnabled = NO;
+        self.backgroundColor = UIColor.clearColor;
+        self.clipsToBounds = NO;
+
+        _pillCircle = [[UIView alloc] initWithFrame:CGRectMake(8.0, 0.0, 40.0, 40.0)];
+        _pillCircle.layer.cornerRadius = 20.0;
+        _pillCircle.layer.borderWidth = 0.75;
+        _pillCircle.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.24].CGColor;
+        _pillCircle.backgroundColor = [UIColor colorWithRed:14.0 / 255.0 green:21.0 / 255.0 blue:19.0 / 255.0 alpha:0.88];
+        _pillCircle.layer.shadowColor = UIColor.blackColor.CGColor;
+        _pillCircle.layer.shadowOpacity = 0.42;
+        _pillCircle.layer.shadowRadius = 10.0;
+        _pillCircle.layer.shadowOffset = CGSizeMake(0.0, 4.0);
+        [self addSubview:_pillCircle];
+
+        _iconView = [[UIImageView alloc] initWithFrame:CGRectMake(10.0, 10.0, 20.0, 20.0)];
+        _iconView.contentMode = UIViewContentModeScaleAspectFit;
+        [_pillCircle addSubview:_iconView];
+
+        _titleLabel = [[UILabel alloc] initWithFrame:CGRectMake(-2.0, 41.0, 60.0, 13.0)];
+        _titleLabel.text = spec.title;
+        _titleLabel.font = [UIFont systemFontOfSize:10.0 weight:UIFontWeightSemibold];
+        _titleLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.94];
+        _titleLabel.textAlignment = NSTextAlignmentCenter;
+        _titleLabel.adjustsFontSizeToFitWidth = YES;
+        _titleLabel.minimumScaleFactor = 0.75;
+        _titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        _titleLabel.layer.shadowColor = UIColor.blackColor.CGColor;
+        _titleLabel.layer.shadowOpacity = 0.85;
+        _titleLabel.layer.shadowRadius = 3.0;
+        _titleLabel.layer.shadowOffset = CGSizeMake(0.0, 1.0);
+        [self addSubview:_titleLabel];
+
+        self.isAccessibilityElement = YES;
+        self.accessibilityTraits = UIAccessibilityTraitButton | (spec.active ? UIAccessibilityTraitSelected : 0);
+        self.accessibilityLabel = spec.title;
+        self.accessibilityIdentifier = spec.accessibilityId;
+    }
+    return self;
+}
+
+- (BOOL)accessibilityActivate {
+    if (self.onAccessibilityActivate) {
+        self.onAccessibilityActivate(_action);
         return YES;
     }
     return NO;
@@ -173,25 +461,43 @@ static UIColor *RadialCoral(void) {
     UIImageView *_centerCloseGlyph;
     NSArray<SLRadialSlotItemView *> *_slotViews;
 
+    UIView *_outerArcHost;
+    NSArray<SLRadialOuterSatelliteView *> *_outerSatelliteViews;
+    NSArray<SLRadialOuterSpec *> *_outerSpecs;
+    CGFloat _outerAngles[kSLRadialMaxOuterSatellites];
+    NSInteger _outerCount;
+    NSUInteger _outerGeneration;
+
     UISelectionFeedbackGenerator *_selectionFeedback;
 
     BOOL _presented;
+    BOOL _pendingDismissCompletion;
     BOOL _slideMode;
     BOOL _slideEngaged;
     CGPoint _slideStartPoint;
     CGPoint _anchorCenter;
     CGPoint _resolvedCenter;
     CGRect _safeBounds;
-    CGFloat _outerDiameter;
-    CGFloat _orbitRadius;
 
-    NSInteger _hoveredSlot;
+    CGFloat _outerDiameter;
+    CGFloat _innerOrbitRadius;
+    CGFloat _outerOrbitRadius;
+    CGFloat _outerSatelliteHalfExtent;
+    CGFloat _innerOuterBoundaryRadius;
+    CGFloat _outerMaxReachRadius;
+
+    NSInteger _hoveredInnerSlot;
+    NSInteger _expandedInnerSlot;
+    NSInteger _hoveredOuterIndex;
     BOOL _hoveringCenter;
     BOOL _hasArcAngle;
     CGFloat _currentArcAngle;
 
     UITouch *_tapTouch;
-    BOOL _tapStartedOnWheel;
+    BOOL _tapStartedOnInteractive;
+    NSInteger _expandedSlotAtTouchDown;
+    NSInteger _initialInnerSlotAtTouchDown;
+    BOOL _touchMovedToOuter;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -201,20 +507,29 @@ static UIColor *RadialCoral(void) {
         self.accessibilityIdentifier = @"stream-radial-menu-overlay";
         self.accessibilityViewIsModal = YES;
 
-        _hoveredSlot = -1;
+        _hoveredInnerSlot = -1;
+        _expandedInnerSlot = -1;
+        _hoveredOuterIndex = -1;
+        _expandedSlotAtTouchDown = -1;
+        _initialInnerSlotAtTouchDown = -1;
+
         _outerDiameter = kSLRadialMenuDefaultOuterDiameter;
-        _orbitRadius = 80.0;
+        _innerOrbitRadius = 78.0;
+        _outerOrbitRadius = kSLRadialMenuOuterOrbitRadius;
+        _outerSatelliteHalfExtent = kSLRadialMenuOuterSatelliteHalfExtent;
+        _innerOuterBoundaryRadius = kSLRadialMenuInnerOuterBoundaryRadius;
+        _outerMaxReachRadius = kSLRadialMenuMaxReachRadius;
         _selectionFeedback = [[UISelectionFeedbackGenerator alloc] init];
 
         // 1. Subtle dark scrim
         _scrimView = [[UIView alloc] initWithFrame:self.bounds];
         _scrimView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        _scrimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.24];
+        _scrimView.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.26];
         _scrimView.alpha = 0.0;
         _scrimView.userInteractionEnabled = NO;
         [self addSubview:_scrimView];
 
-        // 2. Wheel container (hosts drop shadow + frosted glass disc + active arc + center hub + 6 slots)
+        // 2. Wheel container (hosts inner dark-glass disc + outer satellite layer)
         _wheelContainer = [[UIView alloc] initWithFrame:CGRectMake(0.0, 0.0, _outerDiameter, _outerDiameter)];
         _wheelContainer.backgroundColor = UIColor.clearColor;
         _wheelContainer.clipsToBounds = NO;
@@ -239,7 +554,7 @@ static UIColor *RadialCoral(void) {
 
         _tintOverlay = [[UIView alloc] initWithFrame:_glassDisc.bounds];
         _tintOverlay.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        _tintOverlay.backgroundColor = [UIColor colorWithRed:14.0 / 255.0 green:20.0 / 255.0 blue:18.0 / 255.0 alpha:0.58];
+        _tintOverlay.backgroundColor = [UIColor colorWithRed:14.0 / 255.0 green:20.0 / 255.0 blue:18.0 / 255.0 alpha:0.60];
         [_glassDisc addSubview:_tintOverlay];
 
         // Subtle inner separator ring separating center hub from slot orbit
@@ -249,7 +564,7 @@ static UIColor *RadialCoral(void) {
         _innerRingLayer.lineWidth = 0.75;
         [_wheelContainer.layer addSublayer:_innerRingLayer];
 
-        // Dynamic 60-degree emerald active arc tracking hovered slot
+        // Dynamic 60-degree emerald active arc tracking hovered/expanded inner slot
         _activeArcLayer = [CAShapeLayer layer];
         _activeArcLayer.fillColor = UIColor.clearColor.CGColor;
         _activeArcLayer.strokeColor = RadialEmerald().CGColor;
@@ -262,11 +577,18 @@ static UIColor *RadialCoral(void) {
         _activeArcLayer.opacity = 0.0;
         [_wheelContainer.layer addSublayer:_activeArcLayer];
 
+        // Outer satellite arc host (unclipped, centered on _wheelContainer)
+        _outerArcHost = [[UIView alloc] initWithFrame:_wheelContainer.bounds];
+        _outerArcHost.backgroundColor = UIColor.clearColor;
+        _outerArcHost.clipsToBounds = NO;
+        _outerArcHost.userInteractionEnabled = NO;
+        [_wheelContainer addSubview:_outerArcHost];
+
         // Pure minimalist center hub (44x44pt, ONLY xmark glyph, NO center text label)
         __weak typeof(self) weakSelf = self;
         _centerHub = [[SLRadialCenterHubView alloc] initWithFrame:CGRectMake(0.0, 0.0, 44.0, 44.0)];
         _centerHub.userInteractionEnabled = NO;
-        _centerHub.backgroundColor = [UIColor colorWithRed:20.0 / 255.0 green:28.0 / 255.0 blue:25.0 / 255.0 alpha:0.84];
+        _centerHub.backgroundColor = [UIColor colorWithRed:20.0 / 255.0 green:28.0 / 255.0 blue:25.0 / 255.0 alpha:0.86];
         _centerHub.layer.cornerRadius = 22.0;
         _centerHub.layer.borderWidth = 0.75;
         _centerHub.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
@@ -286,21 +608,21 @@ static UIColor *RadialCoral(void) {
         _centerCloseGlyph.frame = CGRectMake(13.0, 13.0, 18.0, 18.0);
         [_centerHub addSubview:_centerCloseGlyph];
 
-        // 6 clockwise slots from top (-90 deg)
+        // 6 clockwise inner slots from top (-90 deg)
         NSArray<NSString *> *titles = @[
             RadialLocalized(@"radial.slot.keyboard"),
             RadialLocalized(@"radial.slot.gamepad"),
-            RadialLocalized(@"radial.slot.settings"),
+            RadialLocalized(@"radial.slot.display"),
             RadialLocalized(@"radial.slot.disconnect"),
-            RadialLocalized(@"radial.slot.shortcuts"),
+            RadialLocalized(@"radial.slot.controls"),
             RadialLocalized(@"radial.slot.mic"),
         ];
         NSArray<NSString *> *ids = @[
             @"radial-slot-keyboard",
             @"radial-slot-gamepad",
-            @"radial-slot-settings",
+            @"radial-slot-display",
             @"radial-slot-disconnect",
-            @"radial-slot-shortcuts",
+            @"radial-slot-controls",
             @"radial-slot-mic",
         ];
         NSMutableArray<SLRadialSlotItemView *> *items = [NSMutableArray arrayWithCapacity:SLStreamRadialSlotCount];
@@ -310,10 +632,11 @@ static UIColor *RadialCoral(void) {
             item.onAccessibilityActivate = ^(SLStreamRadialSlot selectedSlot) {
                 SLStreamRadialMenuView *strongSelf = weakSelf;
                 if (!strongSelf || !strongSelf->_presented) return;
-                void (^onSelectCopy)(SLStreamRadialSlot) = strongSelf.onSelectSlot;
-                [strongSelf dismissAnimated:YES];
-                if (onSelectCopy) {
-                    onSelectCopy(selectedSlot);
+                if (SLInnerSlotHasOuterArc(selectedSlot) && strongSelf->_expandedInnerSlot != selectedSlot) {
+                    [strongSelf expandOuterArcForSlot:selectedSlot animated:YES];
+                    [strongSelf refreshAllAppearancesAnimated:YES];
+                } else {
+                    [strongSelf triggerActionAndDismiss:SLPrimaryActionForInnerSlot(selectedSlot)];
                 }
             };
             [_wheelContainer addSubview:item];
@@ -321,8 +644,8 @@ static UIColor *RadialCoral(void) {
         }
         _slotViews = items;
 
-        [self rebuildWheelGeometryForDiameter:_outerDiameter];
-        [self refreshSlotAppearancesAnimated:NO];
+        [self rebuildWheelGeometryForSafeBounds:CGRectMake(0.0, 0.0, 400.0, 800.0)];
+        [self refreshAllAppearancesAnimated:NO];
     }
     return self;
 }
@@ -331,30 +654,38 @@ static UIColor *RadialCoral(void) {
     return _presented;
 }
 
-- (CGFloat)resolvedDiameterForSafeBounds:(CGRect)safeBounds {
+#pragma mark - Dual-Ring Geometry & Scaling
+
+- (void)rebuildWheelGeometryForSafeBounds:(CGRect)safeBounds {
     CGFloat minDim = MIN(CGRectGetWidth(safeBounds), CGRectGetHeight(safeBounds));
-    if (minDim <= 0.0) {
-        return kSLRadialMenuDefaultOuterDiameter;
+    CGFloat scale = 1.0;
+    if (minDim > 0.0) {
+        CGFloat nominalReach = kSLRadialMenuOuterOrbitRadius + kSLRadialMenuOuterSatelliteHalfExtent; // 170pt
+        CGFloat availableReach = (minDim - kSLRadialMenuDefaultMargin * 2.0) * 0.5;
+        if (availableReach < nominalReach) {
+            scale = MIN(1.0, MAX(0.76, availableReach / nominalReach));
+        }
     }
-    CGFloat available = minDim - (kSLRadialMenuDefaultMargin * 2.0);
-    return MIN(kSLRadialMenuDefaultOuterDiameter, MAX(kSLRadialMenuMinOuterDiameter, floor(available)));
-}
 
-- (void)rebuildWheelGeometryForDiameter:(CGFloat)diameter {
-    _outerDiameter = diameter;
-    CGFloat radius = diameter * 0.5;
-    CGFloat scale = diameter / kSLRadialMenuDefaultOuterDiameter;
-    _orbitRadius = round(80.0 * scale);
+    _outerDiameter = MIN(kSLRadialMenuDefaultOuterDiameter,
+                         MAX(kSLRadialMenuMinOuterDiameter, round(kSLRadialMenuDefaultOuterDiameter * scale)));
+    CGFloat innerRadius = _outerDiameter * 0.5;
+    _innerOrbitRadius = round(78.0 * (_outerDiameter / kSLRadialMenuDefaultOuterDiameter));
+    _outerSatelliteHalfExtent = round(kSLRadialMenuOuterSatelliteHalfExtent * scale);
+    _outerOrbitRadius = MAX(innerRadius + 26.0, round(kSLRadialMenuOuterOrbitRadius * scale));
+    _innerOuterBoundaryRadius = innerRadius;
+    _outerMaxReachRadius = MAX(_outerOrbitRadius + 56.0, round(kSLRadialMenuMaxReachRadius * scale));
 
-    _wheelContainer.bounds = CGRectMake(0.0, 0.0, diameter, diameter);
+    _wheelContainer.bounds = CGRectMake(0.0, 0.0, _outerDiameter, _outerDiameter);
     _wheelContainer.layer.shadowPath = [UIBezierPath bezierPathWithOvalInRect:_wheelContainer.bounds].CGPath;
+    _outerArcHost.frame = _wheelContainer.bounds;
 
     _glassDisc.frame = _wheelContainer.bounds;
-    _glassDisc.layer.cornerRadius = radius;
+    _glassDisc.layer.cornerRadius = innerRadius;
 
-    CGPoint mid = CGPointMake(radius, radius);
+    CGPoint mid = CGPointMake(innerRadius, innerRadius);
 
-    CGFloat innerRingRadius = round(radius * 0.34);
+    CGFloat innerRingRadius = round(innerRadius * 0.34);
     _innerRingLayer.frame = _wheelContainer.bounds;
     _innerRingLayer.path = [UIBezierPath bezierPathWithArcCenter:mid
                                                           radius:innerRingRadius
@@ -362,8 +693,7 @@ static UIColor *RadialCoral(void) {
                                                         endAngle:(CGFloat)(2.0 * M_PI)
                                                        clockwise:YES].CGPath;
 
-    // 60-degree arc centered at -90 deg (top); rotated smoothly via transform.rotation.z around wheel center
-    CGFloat arcRadius = radius - 2.0;
+    CGFloat arcRadius = innerRadius - 2.0;
     CGFloat halfSweep = (CGFloat)((54.0 * M_PI / 180.0) * 0.5);
     _activeArcLayer.bounds = _wheelContainer.bounds;
     _activeArcLayer.position = mid;
@@ -375,32 +705,339 @@ static UIColor *RadialCoral(void) {
 
     _centerHub.center = mid;
 
-    CGFloat sector = (CGFloat)((2.0 * M_PI) / (double)SLStreamRadialSlotCount);
     for (NSInteger i = 0; i < (NSInteger)_slotViews.count; i++) {
-        CGFloat angle = (CGFloat)(-M_PI_2) + sector * (CGFloat)i;
-        CGPoint itemCenter = CGPointMake(mid.x + _orbitRadius * cos(angle),
-                                         mid.y + _orbitRadius * sin(angle));
-        _slotViews[i].center = itemCenter;
+        CGFloat angle = SLInnerSlotAngleRad((SLStreamRadialSlot)i);
+        _slotViews[i].center = CGPointMake(mid.x + _innerOrbitRadius * cos(angle),
+                                           mid.y + _innerOrbitRadius * sin(angle));
     }
 }
 
-#pragma mark - State Updates & Slot Styling
+- (CGFloat)dualRingOuterReach {
+    return _outerOrbitRadius + _outerSatelliteHalfExtent;
+}
+
+#pragma mark - Outer Satellite Specifications & Lifecycle
+
+- (NSArray<SLRadialOuterSpec *> *)outerSpecsForSlot:(SLStreamRadialSlot)slot {
+    NSMutableArray<SLRadialOuterSpec *> *specs = [NSMutableArray array];
+    SLRadialOuterSpec * (^makeSpec)(SLStreamRadialAction, NSString *, NSString *, NSString *, BOOL, UIColor *) =
+        ^SLRadialOuterSpec *(SLStreamRadialAction action, NSString *title, NSString *symbol, NSString *a11yId, BOOL active, UIColor *accent) {
+            SLRadialOuterSpec *s = [[SLRadialOuterSpec alloc] init];
+            s.action = action;
+            s.title = title;
+            s.symbolName = symbol;
+            s.accessibilityId = a11yId;
+            s.active = active;
+            s.accentColor = accent;
+            return s;
+        };
+
+    switch (slot) {
+        case SLStreamRadialSlotGamepad:
+            [specs addObject:makeSpec(SLStreamRadialActionGamepadToggle,
+                                      RadialLocalized(@"radial.outer.gamepad_toggle"),
+                                      _gamepadActive ? @"eye.fill" : @"eye.slash.fill",
+                                      @"radial-outer-gamepad-toggle",
+                                      _gamepadActive,
+                                      RadialEmerald())];
+            [specs addObject:makeSpec(SLStreamRadialActionGamepadPresets,
+                                      RadialLocalized(@"radial.outer.gamepad_presets"),
+                                      @"square.grid.2x2",
+                                      @"radial-outer-gamepad-presets",
+                                      NO,
+                                      RadialEmerald())];
+            [specs addObject:makeSpec(SLStreamRadialActionGamepadLayout,
+                                      RadialLocalized(@"radial.outer.gamepad_layout"),
+                                      @"square.and.pencil",
+                                      @"radial-outer-gamepad-layout",
+                                      NO,
+                                      RadialEmerald())];
+            break;
+
+        case SLStreamRadialSlotDisplay:
+            [specs addObject:makeSpec(SLStreamRadialActionDisplayQuality,
+                                      RadialLocalized(@"radial.outer.display_quality"),
+                                      @"slider.horizontal.3",
+                                      @"radial-outer-display-quality",
+                                      NO,
+                                      RadialEmerald())];
+            [specs addObject:makeSpec(SLStreamRadialActionDisplayStatsToggle,
+                                      RadialLocalized(@"radial.outer.display_stats"),
+                                      @"speedometer",
+                                      @"radial-outer-display-stats",
+                                      _statsOverlayActive,
+                                      RadialEmerald())];
+            [specs addObject:makeSpec(SLStreamRadialActionDisplayRotateScreen,
+                                      RadialLocalized(@"radial.outer.display_rotate"),
+                                      @"rotate.right",
+                                      @"radial-outer-display-rotate",
+                                      NO,
+                                      RadialEmerald())];
+            [specs addObject:makeSpec(SLStreamRadialActionDisplayAutoRotate,
+                                      RadialLocalized(@"radial.outer.display_autorotate"),
+                                      @"arrow.triangle.2.circlepath",
+                                      @"radial-outer-display-autorotate",
+                                      _gravityAutoRotateActive,
+                                      RadialEmerald())];
+            break;
+
+        case SLStreamRadialSlotControls:
+            [specs addObject:makeSpec(SLStreamRadialActionControlsShortcuts,
+                                      RadialLocalized(@"radial.outer.controls_shortcuts"),
+                                      @"command",
+                                      @"radial-outer-controls-shortcuts",
+                                      NO,
+                                      RadialEmerald())];
+            [specs addObject:makeSpec(SLStreamRadialActionControlsTouch,
+                                      RadialLocalized(@"radial.outer.controls_touch"),
+                                      @"hand.draw.fill",
+                                      @"radial-outer-controls-touch",
+                                      NO,
+                                      RadialEmerald())];
+            [specs addObject:makeSpec(SLStreamRadialActionControlsShowDesktop,
+                                      RadialLocalized(@"radial.outer.controls_desktop"),
+                                      @"macwindow",
+                                      @"radial-outer-controls-desktop",
+                                      NO,
+                                      RadialEmerald())];
+            [specs addObject:makeSpec(SLStreamRadialActionControlsClipboard,
+                                      RadialLocalized(@"radial.outer.controls_clipboard"),
+                                      @"doc.on.clipboard",
+                                      @"radial-outer-controls-clipboard",
+                                      NO,
+                                      RadialEmerald())];
+            break;
+
+        case SLStreamRadialSlotMic: {
+            SLMicStatusSnapshot *snap = _micStatusSnapshot;
+            BOOL isCapturing = (snap != nil && snap.capturing);
+            BOOL isMuted = (snap != nil && (snap.muted || snap.uiState == SLMicUiStateMuted));
+            BOOL isError = (snap != nil && (snap.uiState == SLMicUiStateError || snap.uiState == SLMicUiStateDriverMissing));
+            NSString *micTitle = isCapturing
+                ? RadialLocalized(@"radial.outer.mic_mute")
+                : RadialLocalized(@"radial.outer.mic_unmute");
+            NSString *micSymbol = isCapturing ? @"mic.slash.fill" : @"mic.fill";
+            UIColor *micAccent = isError ? RadialCoral() : (isMuted ? RadialAmber() : RadialEmerald());
+            [specs addObject:makeSpec(SLStreamRadialActionMicToggle,
+                                      micTitle,
+                                      micSymbol,
+                                      @"radial-outer-mic-toggle",
+                                      isCapturing || isMuted,
+                                      micAccent)];
+            [specs addObject:makeSpec(SLStreamRadialActionMicSettings,
+                                      RadialLocalized(@"radial.outer.mic_settings"),
+                                      @"slider.horizontal.3",
+                                      @"radial-outer-mic-settings",
+                                      NO,
+                                      RadialEmerald())];
+            break;
+        }
+
+        case SLStreamRadialSlotKeyboard:
+        case SLStreamRadialSlotDisconnect:
+        case SLStreamRadialSlotCount:
+            break;
+    }
+    return specs;
+}
+
+- (CGFloat)outerSpacingRadForCount:(NSInteger)count {
+    if (count >= 4) {
+        return (CGFloat)(28.5 * M_PI / 180.0);
+    }
+    if (count == 3) {
+        return (CGFloat)(30.0 * M_PI / 180.0);
+    }
+    return (CGFloat)(32.0 * M_PI / 180.0);
+}
+
+- (void)collapseOuterArcAnimated:(BOOL)animated {
+    _outerGeneration++;
+    NSArray<SLRadialOuterSatelliteView *> *oldViews = _outerSatelliteViews;
+    NSInteger oldSlot = _expandedInnerSlot;
+    _expandedInnerSlot = -1;
+    _hoveredOuterIndex = -1;
+    _outerSatelliteViews = @[];
+    _outerSpecs = @[];
+    _outerCount = 0;
+
+    if (oldViews.count == 0) return;
+
+    CGPoint collapseTarget = CGPointMake(_outerDiameter * 0.5, _outerDiameter * 0.5);
+    if (oldSlot >= 0 && oldSlot < (NSInteger)_slotViews.count) {
+        collapseTarget = _slotViews[oldSlot].center;
+    }
+
+    if (!animated) {
+        for (UIView *v in oldViews) {
+            [v removeFromSuperview];
+        }
+        return;
+    }
+
+    [UIView animateWithDuration:0.12
+                          delay:0.0
+                        options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn
+                     animations:^{
+        for (UIView *v in oldViews) {
+            v.center = collapseTarget;
+            v.transform = CGAffineTransformMakeScale(0.35, 0.35);
+            v.alpha = 0.0;
+        }
+    } completion:^(BOOL finished) {
+        (void)finished;
+        for (UIView *v in oldViews) {
+            [v removeFromSuperview];
+        }
+    }];
+}
+
+- (void)expandOuterArcForSlot:(SLStreamRadialSlot)slot animated:(BOOL)animated {
+    if (!SLInnerSlotHasOuterArc(slot)) {
+        [self collapseOuterArcAnimated:animated];
+        return;
+    }
+    if (_expandedInnerSlot == (NSInteger)slot && _outerSatelliteViews.count > 0) {
+        [self repositionExpandedOuterSatellitesAnimated:animated];
+        return;
+    }
+
+    [self collapseOuterArcAnimated:animated];
+
+    NSArray<SLRadialOuterSpec *> *specs = [self outerSpecsForSlot:slot];
+    if (specs.count == 0) return;
+
+    _expandedInnerSlot = (NSInteger)slot;
+    _hoveredOuterIndex = -1;
+    _outerSpecs = specs;
+    _outerGeneration++;
+    NSUInteger generation = _outerGeneration;
+
+    CGFloat parentAngle = SLInnerSlotAngleRad(slot);
+    CGFloat spacingRad = [self outerSpacingRadForCount:(NSInteger)specs.count];
+    _outerCount = SLRadialMenuOuterSlotAngles(parentAngle,
+                                              (NSInteger)specs.count,
+                                              spacingRad,
+                                              _resolvedCenter,
+                                              _outerOrbitRadius,
+                                              _outerSatelliteHalfExtent,
+                                              _safeBounds,
+                                              kSLRadialMenuDefaultMargin,
+                                              _outerAngles);
+
+    CGPoint mid = CGPointMake(_outerDiameter * 0.5, _outerDiameter * 0.5);
+    CGPoint originPoint = _slotViews[slot].center;
+
+    __weak typeof(self) weakSelf = self;
+    NSMutableArray<SLRadialOuterSatelliteView *> *created = [NSMutableArray arrayWithCapacity:specs.count];
+    for (NSInteger i = 0; i < _outerCount; i++) {
+        SLRadialOuterSpec *spec = specs[(NSUInteger)i];
+        SLRadialOuterSatelliteView *sat = [[SLRadialOuterSatelliteView alloc] initWithSpec:spec];
+        sat.onAccessibilityActivate = ^(SLStreamRadialAction action) {
+            [weakSelf triggerActionAndDismiss:action];
+        };
+        CGPoint targetCenter = CGPointMake(mid.x + _outerOrbitRadius * cos(_outerAngles[i]),
+                                           mid.y + _outerOrbitRadius * sin(_outerAngles[i]));
+        [_outerArcHost addSubview:sat];
+        [created addObject:sat];
+
+        if (animated) {
+            sat.center = originPoint;
+            sat.transform = CGAffineTransformMakeScale(0.35, 0.35);
+            sat.alpha = 0.0;
+            NSTimeInterval stagger = 0.015 * (NSTimeInterval)i;
+            [UIView animateWithDuration:0.24
+                                  delay:stagger
+                 usingSpringWithDamping:0.76
+                  initialSpringVelocity:0.65
+                                options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                             animations:^{
+                if (self->_outerGeneration != generation) return;
+                sat.center = targetCenter;
+                sat.transform = CGAffineTransformIdentity;
+                sat.alpha = 1.0;
+            } completion:nil];
+        } else {
+            sat.center = targetCenter;
+            sat.transform = CGAffineTransformIdentity;
+            sat.alpha = 1.0;
+        }
+    }
+    _outerSatelliteViews = created;
+    [self refreshOuterSatelliteAppearancesAnimated:NO];
+}
+
+- (void)repositionExpandedOuterSatellitesAnimated:(BOOL)animated {
+    if (_expandedInnerSlot < 0 || _outerSatelliteViews.count == 0) return;
+    SLStreamRadialSlot slot = (SLStreamRadialSlot)_expandedInnerSlot;
+    CGFloat parentAngle = SLInnerSlotAngleRad(slot);
+    CGFloat spacingRad = [self outerSpacingRadForCount:(NSInteger)_outerSatelliteViews.count];
+    _outerCount = SLRadialMenuOuterSlotAngles(parentAngle,
+                                              (NSInteger)_outerSatelliteViews.count,
+                                              spacingRad,
+                                              _resolvedCenter,
+                                              _outerOrbitRadius,
+                                              _outerSatelliteHalfExtent,
+                                              _safeBounds,
+                                              kSLRadialMenuDefaultMargin,
+                                              _outerAngles);
+    CGPoint mid = CGPointMake(_outerDiameter * 0.5, _outerDiameter * 0.5);
+    void (^move)(void) = ^{
+        for (NSInteger i = 0; i < self->_outerCount && i < (NSInteger)self->_outerSatelliteViews.count; i++) {
+            self->_outerSatelliteViews[(NSUInteger)i].center = CGPointMake(mid.x + self->_outerOrbitRadius * cos(self->_outerAngles[i]),
+                                                                           mid.y + self->_outerOrbitRadius * sin(self->_outerAngles[i]));
+        }
+    };
+    if (animated) {
+        [UIView animateWithDuration:0.18 animations:move];
+    } else {
+        move();
+    }
+}
+
+#pragma mark - State Updates & Styling
 
 - (void)setKeyboardActive:(BOOL)keyboardActive {
     if (_keyboardActive == keyboardActive) return;
     _keyboardActive = keyboardActive;
-    [self refreshSlotAppearancesAnimated:NO];
+    [self refreshAllAppearancesAnimated:NO];
 }
 
 - (void)setGamepadActive:(BOOL)gamepadActive {
     if (_gamepadActive == gamepadActive) return;
     _gamepadActive = gamepadActive;
-    [self refreshSlotAppearancesAnimated:NO];
+    [self refreshOuterSpecsIfExpanded];
+    [self refreshAllAppearancesAnimated:NO];
+}
+
+- (void)setStatsOverlayActive:(BOOL)statsOverlayActive {
+    if (_statsOverlayActive == statsOverlayActive) return;
+    _statsOverlayActive = statsOverlayActive;
+    [self refreshOuterSpecsIfExpanded];
+    [self refreshAllAppearancesAnimated:NO];
+}
+
+- (void)setGravityAutoRotateActive:(BOOL)gravityAutoRotateActive {
+    if (_gravityAutoRotateActive == gravityAutoRotateActive) return;
+    _gravityAutoRotateActive = gravityAutoRotateActive;
+    [self refreshOuterSpecsIfExpanded];
+    [self refreshAllAppearancesAnimated:NO];
 }
 
 - (void)setMicStatusSnapshot:(SLMicStatusSnapshot *)micStatusSnapshot {
     _micStatusSnapshot = [micStatusSnapshot copy];
-    [self refreshSlotAppearancesAnimated:NO];
+    [self refreshOuterSpecsIfExpanded];
+    [self refreshAllAppearancesAnimated:NO];
+}
+
+- (void)refreshOuterSpecsIfExpanded {
+    if (_expandedInnerSlot >= 0 && _expandedInnerSlot < SLStreamRadialSlotCount && _outerSatelliteViews.count > 0) {
+        _outerSpecs = [self outerSpecsForSlot:(SLStreamRadialSlot)_expandedInnerSlot];
+        for (NSUInteger i = 0; i < _outerSatelliteViews.count && i < _outerSpecs.count; i++) {
+            _outerSatelliteViews[i].titleLabel.text = _outerSpecs[i].title;
+            _outerSatelliteViews[i].accessibilityLabel = _outerSpecs[i].title;
+        }
+    }
 }
 
 - (UIColor *)accentColorForSlot:(SLStreamRadialSlot)slot {
@@ -422,15 +1059,84 @@ static UIColor *RadialCoral(void) {
     }
 }
 
-- (void)refreshSlotAppearancesAnimated:(BOOL)animated {
-    UIImageSymbolConfiguration *iconConfig = [UIImageSymbolConfiguration configurationWithPointSize:18.0 weight:UIImageSymbolWeightMedium];
+- (void)refreshOuterSatelliteAppearancesAnimated:(BOOL)animated {
+    if (_outerSatelliteViews.count == 0) return;
+    UIImageSymbolConfiguration *iconCfg = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
 
     void (^apply)(void) = ^{
-        BOOL hasHover = (self->_hoveredSlot >= 0 && self->_hoveredSlot < SLStreamRadialSlotCount);
+        BOOL hasOuterHover = (self->_hoveredOuterIndex >= 0 && self->_hoveredOuterIndex < (NSInteger)self->_outerSatelliteViews.count);
+        for (NSInteger i = 0; i < (NSInteger)self->_outerSatelliteViews.count && i < (NSInteger)self->_outerSpecs.count; i++) {
+            SLRadialOuterSatelliteView *sat = self->_outerSatelliteViews[(NSUInteger)i];
+            SLRadialOuterSpec *spec = self->_outerSpecs[(NSUInteger)i];
+            BOOL isHovered = (self->_hoveredOuterIndex == i);
+            UIColor *accent = spec.accentColor ?: RadialEmerald();
+
+            sat.iconView.image = [UIImage systemImageNamed:spec.symbolName withConfiguration:iconCfg];
+            sat.accessibilityTraits = UIAccessibilityTraitButton | (spec.active ? UIAccessibilityTraitSelected : 0);
+
+            if (isHovered) {
+                sat.iconView.tintColor = UIColor.whiteColor;
+                sat.pillCircle.backgroundColor = [accent colorWithAlphaComponent:0.42];
+                sat.pillCircle.layer.borderColor = accent.CGColor;
+                sat.pillCircle.layer.borderWidth = 1.6;
+                sat.pillCircle.layer.shadowColor = accent.CGColor;
+                sat.pillCircle.layer.shadowOpacity = 0.72;
+                sat.pillCircle.layer.shadowRadius = 12.0;
+                sat.titleLabel.textColor = UIColor.whiteColor;
+                sat.transform = CGAffineTransformMakeScale(1.15, 1.15);
+                sat.alpha = 1.0;
+            } else if (spec.active) {
+                sat.iconView.tintColor = accent;
+                sat.pillCircle.backgroundColor = [UIColor colorWithRed:18.0 / 255.0 green:36.0 / 255.0 blue:30.0 / 255.0 alpha:0.92];
+                sat.pillCircle.layer.borderColor = [accent colorWithAlphaComponent:0.72].CGColor;
+                sat.pillCircle.layer.borderWidth = 1.1;
+                sat.pillCircle.layer.shadowColor = UIColor.blackColor.CGColor;
+                sat.pillCircle.layer.shadowOpacity = 0.42;
+                sat.pillCircle.layer.shadowRadius = 10.0;
+                sat.titleLabel.textColor = accent;
+                sat.transform = CGAffineTransformIdentity;
+                sat.alpha = hasOuterHover ? 0.64 : 1.0;
+            } else {
+                sat.iconView.tintColor = [UIColor colorWithWhite:1.0 alpha:0.92];
+                sat.pillCircle.backgroundColor = [UIColor colorWithRed:14.0 / 255.0 green:21.0 / 255.0 blue:19.0 / 255.0 alpha:0.88];
+                sat.pillCircle.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.24].CGColor;
+                sat.pillCircle.layer.borderWidth = 0.75;
+                sat.pillCircle.layer.shadowColor = UIColor.blackColor.CGColor;
+                sat.pillCircle.layer.shadowOpacity = 0.42;
+                sat.pillCircle.layer.shadowRadius = 10.0;
+                sat.titleLabel.textColor = [UIColor colorWithWhite:1.0 alpha:0.90];
+                sat.transform = CGAffineTransformIdentity;
+                sat.alpha = hasOuterHover ? 0.60 : 1.0;
+            }
+        }
+    };
+
+    if (animated) {
+        [UIView animateWithDuration:0.16
+                              delay:0.0
+             usingSpringWithDamping:0.80
+              initialSpringVelocity:0.6
+                            options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionAllowUserInteraction
+                         animations:apply
+                         completion:nil];
+    } else {
+        apply();
+    }
+}
+
+- (void)refreshAllAppearancesAnimated:(BOOL)animated {
+    UIImageSymbolConfiguration *iconConfig = [UIImageSymbolConfiguration configurationWithPointSize:17.5 weight:UIImageSymbolWeightMedium];
+    NSInteger activeArcSlot = (_hoveredInnerSlot >= 0) ? _hoveredInnerSlot : _expandedInnerSlot;
+
+    void (^apply)(void) = ^{
+        BOOL hasFocus = (self->_hoveredInnerSlot >= 0 || self->_expandedInnerSlot >= 0);
+        BOOL hoveringOuter = (self->_hoveredOuterIndex >= 0);
+
         for (NSInteger i = 0; i < (NSInteger)self->_slotViews.count; i++) {
             SLRadialSlotItemView *item = self->_slotViews[i];
             SLStreamRadialSlot slot = (SLStreamRadialSlot)i;
-            BOOL isHovered = (self->_hoveredSlot == i);
+            BOOL isHoveredInner = (self->_hoveredInnerSlot == i && !hoveringOuter);
+            BOOL isExpandedParent = (self->_expandedInnerSlot == i);
 
             NSString *symbolName = @"circle";
             UIColor *baseTint = [UIColor colorWithWhite:1.0 alpha:0.92];
@@ -461,8 +1167,8 @@ static UIColor *RadialCoral(void) {
                         labelColor = RadialEmerald();
                     }
                     break;
-                case SLStreamRadialSlotSettings:
-                    symbolName = @"slider.horizontal.3";
+                case SLStreamRadialSlotDisplay:
+                    symbolName = @"display";
                     break;
                 case SLStreamRadialSlotDisconnect:
                     symbolName = @"power";
@@ -471,7 +1177,7 @@ static UIColor *RadialCoral(void) {
                     baseBorder = [RadialCoral() colorWithAlphaComponent:0.38];
                     labelColor = [RadialCoral() colorWithAlphaComponent:0.95];
                     break;
-                case SLStreamRadialSlotShortcuts:
+                case SLStreamRadialSlotControls:
                     symbolName = @"command";
                     break;
                 case SLStreamRadialSlotMic: {
@@ -510,27 +1216,38 @@ static UIColor *RadialCoral(void) {
                     break;
             }
 
-            item.accessibilityTraits = UIAccessibilityTraitButton | (slotActive ? UIAccessibilityTraitSelected : 0);
+            item.accessibilityTraits = UIAccessibilityTraitButton | ((slotActive || isExpandedParent) ? UIAccessibilityTraitSelected : 0);
             item.accessibilityValue = a11yValue;
             item.iconView.image = [UIImage systemImageNamed:symbolName withConfiguration:iconConfig];
 
-            if (isHovered) {
-                UIColor *accent = [self accentColorForSlot:slot];
+            UIColor *accent = [self accentColorForSlot:slot];
+            if (isHoveredInner) {
                 item.iconView.tintColor = (slot == SLStreamRadialSlotDisconnect) ? RadialCoral() : UIColor.whiteColor;
-                item.iconCircle.backgroundColor = [accent colorWithAlphaComponent:0.32];
+                item.iconCircle.backgroundColor = [accent colorWithAlphaComponent:0.34];
                 item.iconCircle.layer.borderColor = accent.CGColor;
                 item.iconCircle.layer.borderWidth = 1.5;
                 item.titleLabel.textColor = UIColor.whiteColor;
+                item.outerArcDot.backgroundColor = accent;
                 item.transform = CGAffineTransformMakeScale(1.15, 1.15);
                 item.alpha = 1.0;
+            } else if (isExpandedParent) {
+                item.iconView.tintColor = accent;
+                item.iconCircle.backgroundColor = [accent colorWithAlphaComponent:0.24];
+                item.iconCircle.layer.borderColor = accent.CGColor;
+                item.iconCircle.layer.borderWidth = 1.25;
+                item.titleLabel.textColor = accent;
+                item.outerArcDot.backgroundColor = accent;
+                item.transform = CGAffineTransformMakeScale(1.06, 1.06);
+                item.alpha = hoveringOuter ? 0.88 : 1.0;
             } else {
                 item.iconView.tintColor = baseTint;
                 item.iconCircle.backgroundColor = baseFill;
                 item.iconCircle.layer.borderColor = baseBorder.CGColor;
                 item.iconCircle.layer.borderWidth = 0.75;
                 item.titleLabel.textColor = labelColor;
+                item.outerArcDot.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.50];
                 item.transform = CGAffineTransformIdentity;
-                item.alpha = hasHover ? 0.58 : 1.0;
+                item.alpha = hasFocus ? 0.52 : 1.0;
             }
         }
 
@@ -543,7 +1260,7 @@ static UIColor *RadialCoral(void) {
         } else {
             self->_centerHub.transform = CGAffineTransformIdentity;
             self->_centerHub.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.20].CGColor;
-            self->_centerHub.backgroundColor = [UIColor colorWithRed:20.0 / 255.0 green:28.0 / 255.0 blue:25.0 / 255.0 alpha:0.84];
+            self->_centerHub.backgroundColor = [UIColor colorWithRed:20.0 / 255.0 green:28.0 / 255.0 blue:25.0 / 255.0 alpha:0.86];
             self->_centerCloseGlyph.tintColor = [UIColor colorWithWhite:1.0 alpha:0.88];
         }
     };
@@ -560,7 +1277,8 @@ static UIColor *RadialCoral(void) {
         apply();
     }
 
-    [self updateActiveArcForSlot:_hoveredSlot animated:animated];
+    [self refreshOuterSatelliteAppearancesAnimated:animated];
+    [self updateActiveArcForSlot:activeArcSlot animated:animated];
 }
 
 - (void)updateActiveArcForSlot:(NSInteger)slot animated:(BOOL)animated {
@@ -575,12 +1293,9 @@ static UIColor *RadialCoral(void) {
     UIColor *arcColor = (slot == SLStreamRadialSlotDisconnect) ? RadialCoral() : RadialEmerald();
     CGFloat targetAngle = (CGFloat)slot * (CGFloat)((2.0 * M_PI) / (double)SLStreamRadialSlotCount);
 
-    // Choose shortest angular path so sweeping between slot 5 and slot 0 never spins 300 degrees
     CGFloat resolvedAngle = targetAngle;
     if (_hasArcAngle) {
-        double diff = fmod((double)(targetAngle - _currentArcAngle), 2.0 * M_PI);
-        if (diff > M_PI) diff -= 2.0 * M_PI;
-        if (diff < -M_PI) diff += 2.0 * M_PI;
+        double diff = SLWrapAngleToPi((double)(targetAngle - _currentArcAngle));
         resolvedAngle = _currentArcAngle + (CGFloat)diff;
     }
     _currentArcAngle = resolvedAngle;
@@ -596,18 +1311,12 @@ static UIColor *RadialCoral(void) {
     [CATransaction commit];
 }
 
-- (void)setHoveredSlot:(NSInteger)slot hoveringCenter:(BOOL)hoveringCenter animated:(BOOL)animated {
-    BOOL slotChanged = (_hoveredSlot != slot);
-    BOOL centerChanged = (_hoveringCenter != hoveringCenter);
-    if (!slotChanged && !centerChanged) return;
-
-    _hoveredSlot = slot;
-    _hoveringCenter = hoveringCenter;
-    if (slotChanged && slot >= 0) {
-        [_selectionFeedback selectionChanged];
-        [_selectionFeedback prepare];
+- (void)triggerActionAndDismiss:(SLStreamRadialAction)action {
+    void (^onSelectCopy)(SLStreamRadialAction) = self.onSelectAction;
+    [self dismissAnimated:YES];
+    if (onSelectCopy) {
+        onSelectCopy(action);
     }
-    [self refreshSlotAppearancesAnimated:animated];
 }
 
 #pragma mark - Presentation & Layout
@@ -623,34 +1332,43 @@ static UIColor *RadialCoral(void) {
         initialTouchPoint:(CGPoint)initialTouchPoint
              inSafeBounds:(CGRect)safeBounds
                 slideMode:(BOOL)slideMode {
+    [self collapseOuterArcAnimated:NO];
+
     _anchorCenter = anchorCenter;
     _safeBounds = safeBounds;
     _slideMode = slideMode;
     _slideEngaged = NO;
     _slideStartPoint = (isfinite(initialTouchPoint.x) && isfinite(initialTouchPoint.y)) ? initialTouchPoint : anchorCenter;
     _presented = YES;
-    _hoveredSlot = -1;
+    _pendingDismissCompletion = NO;
+    _hoveredInnerSlot = -1;
+    _expandedInnerSlot = -1;
+    _hoveredOuterIndex = -1;
     _hoveringCenter = NO;
     _hasArcAngle = NO;
     _currentArcAngle = 0.0;
     _tapTouch = nil;
-    _tapStartedOnWheel = NO;
+    _tapStartedOnInteractive = NO;
+    _expandedSlotAtTouchDown = -1;
+    _initialInnerSlotAtTouchDown = -1;
+    _touchMovedToOuter = NO;
 
-    CGFloat diameter = [self resolvedDiameterForSafeBounds:safeBounds];
-    [self rebuildWheelGeometryForDiameter:diameter];
-
-    CGFloat wheelRadius = diameter * 0.5;
-    _resolvedCenter = SLRadialMenuClampCenter(anchorCenter, safeBounds, wheelRadius, kSLRadialMenuDefaultMargin);
+    [self rebuildWheelGeometryForSafeBounds:safeBounds];
+    _resolvedCenter = SLRadialMenuClampCenterForDualRing(anchorCenter,
+                                                         safeBounds,
+                                                         _outerDiameter * 0.5,
+                                                         [self dualRingOuterReach],
+                                                         kSLRadialMenuDefaultMargin);
 
     self.hidden = NO;
     self.userInteractionEnabled = YES;
     [_selectionFeedback prepare];
-    [self refreshSlotAppearancesAnimated:NO];
+    [self refreshAllAppearancesAnimated:NO];
 
     [_wheelContainer.layer removeAllAnimations];
     [_scrimView.layer removeAllAnimations];
     _wheelContainer.center = anchorCenter;
-    _wheelContainer.transform = CGAffineTransformMakeScale(0.35, 0.35);
+    _wheelContainer.transform = CGAffineTransformMakeScale(0.32, 0.32);
     _wheelContainer.alpha = 0.0;
     _scrimView.alpha = 0.0;
 
@@ -673,12 +1391,14 @@ static UIColor *RadialCoral(void) {
     if (!_presented) return;
     _safeBounds = safeBounds;
     _anchorCenter = anchorCenter;
-    CGFloat diameter = [self resolvedDiameterForSafeBounds:safeBounds];
-    if (fabs(diameter - _outerDiameter) > 0.5) {
-        [self rebuildWheelGeometryForDiameter:diameter];
-    }
-    _resolvedCenter = SLRadialMenuClampCenter(anchorCenter, safeBounds, diameter * 0.5, kSLRadialMenuDefaultMargin);
+    [self rebuildWheelGeometryForSafeBounds:safeBounds];
+    _resolvedCenter = SLRadialMenuClampCenterForDualRing(anchorCenter,
+                                                         safeBounds,
+                                                         _outerDiameter * 0.5,
+                                                         [self dualRingOuterReach],
+                                                         kSLRadialMenuDefaultMargin);
     _wheelContainer.center = _resolvedCenter;
+    [self repositionExpandedOuterSatellitesAnimated:NO];
 }
 
 - (void)dismissAnimated:(BOOL)animated {
@@ -688,14 +1408,20 @@ static UIColor *RadialCoral(void) {
     _slideMode = NO;
     _slideEngaged = NO;
     _tapTouch = nil;
-    _tapStartedOnWheel = NO;
-    _hoveredSlot = -1;
+    _tapStartedOnInteractive = NO;
+    _hoveredInnerSlot = -1;
+    _hoveredOuterIndex = -1;
     _hoveringCenter = NO;
     self.userInteractionEnabled = NO;
 
+    [self collapseOuterArcAnimated:animated];
+
     void (^onDismissCopy)(void) = self.onDismiss;
+    void (^onCompletedCopy)(void) = self.onDismissAnimationCompleted;
 
     if (!animated) {
+        BOOL shouldNotifyComplete = (wasPresented || _pendingDismissCompletion);
+        _pendingDismissCompletion = NO;
         [_wheelContainer.layer removeAllAnimations];
         [_scrimView.layer removeAllAnimations];
         _wheelContainer.transform = CGAffineTransformIdentity;
@@ -706,22 +1432,35 @@ static UIColor *RadialCoral(void) {
             if (onDismissCopy) onDismissCopy();
             UIAccessibilityPostNotification(UIAccessibilityScreenChangedNotification, nil);
         }
+        if (shouldNotifyComplete && onCompletedCopy) {
+            onCompletedCopy();
+        }
         return;
     }
 
+    if (wasPresented) {
+        _pendingDismissCompletion = YES;
+    }
+
+    __weak typeof(self) weakSelf = self;
     [UIView animateWithDuration:0.16
                           delay:0.0
                         options:UIViewAnimationOptionBeginFromCurrentState | UIViewAnimationOptionCurveEaseIn
                      animations:^{
         self->_wheelContainer.center = self->_anchorCenter;
-        self->_wheelContainer.transform = CGAffineTransformMakeScale(0.42, 0.42);
+        self->_wheelContainer.transform = CGAffineTransformMakeScale(0.38, 0.38);
         self->_wheelContainer.alpha = 0.0;
         self->_scrimView.alpha = 0.0;
     } completion:^(BOOL finished) {
         (void)finished;
-        if (!self->_presented) {
-            self.hidden = YES;
-            self->_wheelContainer.transform = CGAffineTransformIdentity;
+        SLStreamRadialMenuView *strongSelf = weakSelf;
+        if (strongSelf != nil && !strongSelf->_presented) {
+            strongSelf.hidden = YES;
+            strongSelf->_wheelContainer.transform = CGAffineTransformIdentity;
+            if (strongSelf->_pendingDismissCompletion) {
+                strongSelf->_pendingDismissCompletion = NO;
+                if (onCompletedCopy) onCompletedCopy();
+            }
         }
     }];
 
@@ -733,6 +1472,101 @@ static UIColor *RadialCoral(void) {
 
 - (void)dismissImmediately {
     [self dismissAnimated:NO];
+}
+
+#pragma mark - Unified Dual-Ring Pointer Evaluation
+
+- (void)evaluatePointerAtLocalPoint:(CGPoint)localPoint allowExpandingOuterArc:(BOOL)allowExpand {
+    CGVector delta = CGVectorMake(localPoint.x - _resolvedCenter.x, localPoint.y - _resolvedCenter.y);
+    CGFloat dist = hypot(delta.dx, delta.dy);
+
+    NSInteger prevInner = _hoveredInnerSlot;
+    NSInteger prevOuter = _hoveredOuterIndex;
+    BOOL prevCenter = _hoveringCenter;
+
+    if (dist < kSLRadialMenuDeadzoneRadius) {
+        _hoveredInnerSlot = -1;
+        _hoveredOuterIndex = -1;
+        _hoveringCenter = YES;
+        if (_slideMode && _expandedInnerSlot >= 0) {
+            [self collapseOuterArcAnimated:YES];
+        }
+    } else if (dist <= _innerOuterBoundaryRadius) {
+        _hoveringCenter = NO;
+        _hoveredOuterIndex = -1;
+        NSInteger slot = SLRadialMenuSlotIndexForVector(delta, kSLRadialMenuDeadzoneRadius, _innerOuterBoundaryRadius + 1.0, SLStreamRadialSlotCount);
+        _hoveredInnerSlot = slot;
+        if (allowExpand && slot >= 0) {
+            SLStreamRadialSlot radialSlot = (SLStreamRadialSlot)slot;
+            if (SLInnerSlotHasOuterArc(radialSlot)) {
+                [self expandOuterArcForSlot:radialSlot animated:YES];
+            } else if (_slideMode) {
+                [self collapseOuterArcAnimated:YES];
+            }
+        }
+    } else if (dist <= _outerMaxReachRadius) {
+        _hoveringCenter = NO;
+        NSInteger outerHit = -1;
+        if (_expandedInnerSlot >= 0 && _outerCount > 0) {
+            outerHit = SLRadialMenuOuterSlotIndexForPoint(localPoint,
+                                                          _resolvedCenter,
+                                                          _outerAngles,
+                                                          _outerCount,
+                                                          _outerOrbitRadius,
+                                                          _innerOuterBoundaryRadius,
+                                                          _outerMaxReachRadius,
+                                                          (CGFloat)(26.0 * M_PI / 180.0));
+        }
+        if (outerHit >= 0) {
+            _hoveredInnerSlot = _expandedInnerSlot;
+            _hoveredOuterIndex = outerHit;
+        } else {
+            // Swept outside the currently expanded arc's angular span: switch to the inner sector at this angle
+            NSInteger sectorSlot = SLRadialMenuSlotIndexForVector(delta, kSLRadialMenuDeadzoneRadius, _outerMaxReachRadius, SLStreamRadialSlotCount);
+            if (allowExpand && sectorSlot >= 0) {
+                SLStreamRadialSlot radialSlot = (SLStreamRadialSlot)sectorSlot;
+                if (SLInnerSlotHasOuterArc(radialSlot)) {
+                    [self expandOuterArcForSlot:radialSlot animated:YES];
+                    outerHit = SLRadialMenuOuterSlotIndexForPoint(localPoint,
+                                                                  _resolvedCenter,
+                                                                  _outerAngles,
+                                                                  _outerCount,
+                                                                  _outerOrbitRadius,
+                                                                  _innerOuterBoundaryRadius,
+                                                                  _outerMaxReachRadius,
+                                                                  (CGFloat)(26.0 * M_PI / 180.0));
+                    _hoveredInnerSlot = sectorSlot;
+                    _hoveredOuterIndex = outerHit;
+                } else {
+                    if (_slideMode) {
+                        [self collapseOuterArcAnimated:YES];
+                    }
+                    _hoveredInnerSlot = sectorSlot;
+                    _hoveredOuterIndex = -1;
+                }
+            } else {
+                _hoveredInnerSlot = -1;
+                _hoveredOuterIndex = -1;
+            }
+        }
+    } else {
+        _hoveringCenter = NO;
+        _hoveredInnerSlot = -1;
+        _hoveredOuterIndex = -1;
+    }
+
+    BOOL innerChanged = (_hoveredInnerSlot != prevInner);
+    BOOL outerChanged = (_hoveredOuterIndex != prevOuter);
+    BOOL centerChanged = (_hoveringCenter != prevCenter);
+
+    if ((outerChanged && _hoveredOuterIndex >= 0) || (innerChanged && _hoveredInnerSlot >= 0 && _hoveredOuterIndex < 0)) {
+        [_selectionFeedback selectionChanged];
+        [_selectionFeedback prepare];
+    }
+
+    if (innerChanged || outerChanged || centerChanged) {
+        [self refreshAllAppearancesAnimated:YES];
+    }
 }
 
 #pragma mark - Long-Press & Slide Mode (Driven by StreamSettingsButton)
@@ -749,11 +1583,7 @@ static UIColor *RadialCoral(void) {
         _slideEngaged = YES;
     }
 
-    CGVector delta = CGVectorMake(localPoint.x - _resolvedCenter.x, localPoint.y - _resolvedCenter.y);
-    CGFloat dist = hypot(delta.dx, delta.dy);
-    NSInteger slot = SLRadialMenuSlotIndexForVector(delta, kSLRadialMenuDeadzoneRadius, kSLRadialMenuMaxReachRadius, SLStreamRadialSlotCount);
-    BOOL inCenter = (slot == -1 && dist < kSLRadialMenuDeadzoneRadius);
-    [self setHoveredSlot:slot hoveringCenter:inCenter animated:YES];
+    [self evaluatePointerAtLocalPoint:localPoint allowExpandingOuterArc:YES];
 }
 
 - (void)endSlideAtPoint:(CGPoint)pointInSuperview cancelled:(BOOL)cancelled {
@@ -761,27 +1591,54 @@ static UIColor *RadialCoral(void) {
     if (!cancelled && _slideEngaged) {
         [self updateSlidePoint:pointInSuperview];
     }
-    NSInteger selectedSlot = (!cancelled && _slideEngaged) ? _hoveredSlot : -1;
-    void (^onSelectCopy)(SLStreamRadialSlot) = self.onSelectSlot;
 
-    [self dismissAnimated:YES];
+    BOOL hasAction = NO;
+    SLStreamRadialAction selectedAction = SLStreamRadialActionToggleKeyboard;
+    if (!cancelled && _slideEngaged) {
+        if (_hoveredOuterIndex >= 0 && _hoveredOuterIndex < (NSInteger)_outerSpecs.count) {
+            selectedAction = _outerSpecs[(NSUInteger)_hoveredOuterIndex].action;
+            hasAction = YES;
+        } else if (_hoveredInnerSlot >= 0 && _hoveredInnerSlot < SLStreamRadialSlotCount) {
+            selectedAction = SLPrimaryActionForInnerSlot((SLStreamRadialSlot)_hoveredInnerSlot);
+            hasAction = YES;
+        }
+    }
 
-    if (selectedSlot >= 0 && selectedSlot < SLStreamRadialSlotCount && onSelectCopy) {
-        onSelectCopy((SLStreamRadialSlot)selectedSlot);
+    if (hasAction) {
+        [self triggerActionAndDismiss:selectedAction];
+    } else {
+        [self dismissAnimated:YES];
     }
 }
 
 #pragma mark - Persistent Tap / Drag Mode Touch Handling
 
-- (NSInteger)slotForTapPoint:(CGPoint)point inCenter:(BOOL *)inCenterOut {
-    CGVector delta = CGVectorMake(point.x - _resolvedCenter.x, point.y - _resolvedCenter.y);
-    CGFloat dist = hypot(delta.dx, delta.dy);
-    if (dist < kSLRadialMenuDeadzoneRadius) {
-        if (inCenterOut) *inCenterOut = YES;
-        return -1;
+- (NSInteger)directOuterSatelliteHitAtPoint:(CGPoint)point {
+    if (_expandedInnerSlot < 0 || _outerCount <= 0) return -1;
+    // Check direct hit within any satellite circle or angular outer zone
+    CGPoint mid = CGPointMake(_outerDiameter * 0.5, _outerDiameter * 0.5);
+    NSInteger closest = -1;
+    CGFloat bestDist = 30.0;
+    for (NSInteger i = 0; i < _outerCount && i < (NSInteger)_outerSatelliteViews.count; i++) {
+        CGPoint satCenterInSelf = CGPointMake(_resolvedCenter.x + (_outerSatelliteViews[(NSUInteger)i].center.x - mid.x),
+                                              _resolvedCenter.y + (_outerSatelliteViews[(NSUInteger)i].center.y - mid.y));
+        CGFloat d = hypot(point.x - satCenterInSelf.x, point.y - satCenterInSelf.y);
+        if (d <= bestDist) {
+            bestDist = d;
+            closest = i;
+        }
     }
-    if (inCenterOut) *inCenterOut = NO;
-    return SLRadialMenuSlotIndexForVector(delta, kSLRadialMenuDeadzoneRadius, kSLRadialMenuMaxReachRadius, SLStreamRadialSlotCount);
+    if (closest >= 0) {
+        return closest;
+    }
+    return SLRadialMenuOuterSlotIndexForPoint(point,
+                                              _resolvedCenter,
+                                              _outerAngles,
+                                              _outerCount,
+                                              _outerOrbitRadius,
+                                              _innerOuterBoundaryRadius,
+                                              _outerMaxReachRadius,
+                                              (CGFloat)(24.0 * M_PI / 180.0));
 }
 
 - (void)touchesBegan:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -792,28 +1649,77 @@ static UIColor *RadialCoral(void) {
     _tapTouch = touch;
 
     CGPoint point = [touch locationInView:self];
-    CGFloat dist = hypot(point.x - _resolvedCenter.x, point.y - _resolvedCenter.y);
-    CGFloat hitOuterRadius = (_outerDiameter * 0.5) + 22.0;
+    _expandedSlotAtTouchDown = _expandedInnerSlot;
+    _initialInnerSlotAtTouchDown = -1;
+    _touchMovedToOuter = NO;
 
-    if (dist <= hitOuterRadius) {
-        _tapStartedOnWheel = YES;
-        BOOL inCenter = NO;
-        NSInteger slot = [self slotForTapPoint:point inCenter:&inCenter];
-        [self setHoveredSlot:slot hoveringCenter:inCenter animated:YES];
+    // 1. Check if touch started directly on an open outer satellite button
+    NSInteger directOuter = [self directOuterSatelliteHitAtPoint:point];
+    if (directOuter >= 0) {
+        _tapStartedOnInteractive = YES;
+        _touchMovedToOuter = YES;
+        _hoveredInnerSlot = _expandedInnerSlot;
+        _hoveredOuterIndex = directOuter;
+        _hoveringCenter = NO;
+        [_selectionFeedback selectionChanged];
+        [self refreshAllAppearancesAnimated:YES];
+        return;
+    }
+
+    // 2. Check if touch started on the inner wheel disc
+    CGFloat dist = hypot(point.x - _resolvedCenter.x, point.y - _resolvedCenter.y);
+    if (dist <= _innerOuterBoundaryRadius + 16.0) {
+        _tapStartedOnInteractive = YES;
+        if (dist < kSLRadialMenuDeadzoneRadius) {
+            _hoveredInnerSlot = -1;
+            _hoveredOuterIndex = -1;
+            _hoveringCenter = YES;
+            [self refreshAllAppearancesAnimated:YES];
+        } else {
+            CGVector delta = CGVectorMake(point.x - _resolvedCenter.x, point.y - _resolvedCenter.y);
+            NSInteger slot = SLRadialMenuSlotIndexForVector(delta, kSLRadialMenuDeadzoneRadius, _innerOuterBoundaryRadius + 16.0, SLStreamRadialSlotCount);
+            _initialInnerSlotAtTouchDown = slot;
+            _hoveredInnerSlot = slot;
+            _hoveredOuterIndex = -1;
+            _hoveringCenter = NO;
+            if (slot >= 0) {
+                [_selectionFeedback selectionChanged];
+                if (SLInnerSlotHasOuterArc((SLStreamRadialSlot)slot)) {
+                    [self expandOuterArcForSlot:(SLStreamRadialSlot)slot animated:YES];
+                } else {
+                    [self collapseOuterArcAnimated:YES];
+                }
+            }
+            [self refreshAllAppearancesAnimated:YES];
+        }
     } else {
-        _tapStartedOnWheel = NO;
+        _tapStartedOnInteractive = NO;
     }
 }
 
 - (void)touchesMoved:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     (void)event;
     if (!_presented || _slideMode || _tapTouch == nil || ![touches containsObject:_tapTouch]) return;
-    if (!_tapStartedOnWheel) return;
+    if (!_tapStartedOnInteractive) return;
 
     CGPoint point = [_tapTouch locationInView:self];
-    BOOL inCenter = NO;
-    NSInteger slot = [self slotForTapPoint:point inCenter:&inCenter];
-    [self setHoveredSlot:slot hoveringCenter:inCenter animated:YES];
+    NSInteger directOuter = [self directOuterSatelliteHitAtPoint:point];
+    if (directOuter >= 0) {
+        _touchMovedToOuter = YES;
+        if (_hoveredOuterIndex != directOuter) {
+            _hoveredInnerSlot = _expandedInnerSlot;
+            _hoveredOuterIndex = directOuter;
+            _hoveringCenter = NO;
+            [_selectionFeedback selectionChanged];
+            [self refreshAllAppearancesAnimated:YES];
+        }
+        return;
+    }
+
+    [self evaluatePointerAtLocalPoint:point allowExpandingOuterArc:YES];
+    if (_hoveredOuterIndex >= 0) {
+        _touchMovedToOuter = YES;
+    }
 }
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
@@ -821,25 +1727,73 @@ static UIColor *RadialCoral(void) {
     if (!_presented || _slideMode || _tapTouch == nil || ![touches containsObject:_tapTouch]) return;
 
     CGPoint point = [_tapTouch locationInView:self];
-    BOOL startedOnWheel = _tapStartedOnWheel;
-    _tapTouch = nil;
-    _tapStartedOnWheel = NO;
+    BOOL startedInteractive = _tapStartedOnInteractive;
+    NSInteger expandedAtDown = _expandedSlotAtTouchDown;
+    NSInteger initialSlotAtDown = _initialInnerSlotAtTouchDown;
+    NSInteger hoveredOuter = _hoveredOuterIndex;
+    NSInteger hoveredInner = _hoveredInnerSlot;
+    BOOL movedToOuter = _touchMovedToOuter;
 
-    if (!startedOnWheel) {
+    _tapTouch = nil;
+    _tapStartedOnInteractive = NO;
+    _expandedSlotAtTouchDown = -1;
+    _initialInnerSlotAtTouchDown = -1;
+    _touchMovedToOuter = NO;
+
+    if (!startedInteractive) {
         // Scrim tap dismisses cleanly
         [self dismissAnimated:YES];
         return;
     }
 
-    BOOL inCenter = NO;
-    NSInteger slot = [self slotForTapPoint:point inCenter:&inCenter];
-    void (^onSelectCopy)(SLStreamRadialSlot) = self.onSelectSlot;
+    // 1. Released on an outer satellite button -> execute immediately & close
+    NSInteger finalOuter = [self directOuterSatelliteHitAtPoint:point];
+    if (finalOuter < 0 && hoveredOuter >= 0) {
+        CGFloat dist = hypot(point.x - _resolvedCenter.x, point.y - _resolvedCenter.y);
+        if (dist >= _innerOuterBoundaryRadius && dist <= _outerMaxReachRadius) {
+            finalOuter = hoveredOuter;
+        }
+    }
+    if (finalOuter >= 0 && finalOuter < (NSInteger)_outerSpecs.count) {
+        [self triggerActionAndDismiss:_outerSpecs[(NSUInteger)finalOuter].action];
+        return;
+    }
 
-    if (slot >= 0 && slot < SLStreamRadialSlotCount) {
+    // 2. Released inside center deadzone -> close wheel
+    CGFloat dist = hypot(point.x - _resolvedCenter.x, point.y - _resolvedCenter.y);
+    if (dist < kSLRadialMenuDeadzoneRadius) {
         [self dismissAnimated:YES];
-        if (onSelectCopy) onSelectCopy((SLStreamRadialSlot)slot);
+        return;
+    }
+
+    // 3. Released on an inner slot
+    if (hoveredInner >= 0 && hoveredInner < SLStreamRadialSlotCount) {
+        SLStreamRadialSlot slot = (SLStreamRadialSlot)hoveredInner;
+        if (!SLInnerSlotHasOuterArc(slot)) {
+            // Pure action inner slot (Keyboard, Disconnect) -> execute immediately & close
+            [self triggerActionAndDismiss:SLPrimaryActionForInnerSlot(slot)];
+            return;
+        }
+        // Inner slot WITH outer arc:
+        // - If this same slot was ALREADY expanded at touch-down (2nd tap), execute its primary action & close!
+        // - Otherwise keep the wheel open with its outer satellite arc fanned out!
+        if (expandedAtDown == hoveredInner && initialSlotAtDown == hoveredInner && !movedToOuter) {
+            [self triggerActionAndDismiss:SLPrimaryActionForInnerSlot(slot)];
+        } else {
+            _hoveredInnerSlot = -1;
+            _hoveredOuterIndex = -1;
+            [self expandOuterArcForSlot:slot animated:YES];
+            [self refreshAllAppearancesAnimated:YES];
+        }
+        return;
+    }
+
+    // Released outside max reach -> clear hover (keep open if an arc is expanded, or dismiss if none)
+    if (_expandedInnerSlot >= 0) {
+        _hoveredInnerSlot = -1;
+        _hoveredOuterIndex = -1;
+        [self refreshAllAppearancesAnimated:YES];
     } else {
-        // Center xmark tap or released outside max reach dismisses cleanly
         [self dismissAnimated:YES];
     }
 }
@@ -848,8 +1802,11 @@ static UIColor *RadialCoral(void) {
     (void)event;
     if (_tapTouch != nil && [touches containsObject:_tapTouch]) {
         _tapTouch = nil;
-        _tapStartedOnWheel = NO;
-        [self setHoveredSlot:-1 hoveringCenter:NO animated:YES];
+        _tapStartedOnInteractive = NO;
+        _hoveredInnerSlot = -1;
+        _hoveredOuterIndex = -1;
+        _hoveringCenter = NO;
+        [self refreshAllAppearancesAnimated:YES];
     }
 }
 

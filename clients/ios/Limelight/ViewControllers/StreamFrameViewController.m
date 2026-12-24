@@ -15,7 +15,9 @@
 #import "SLStreamBackgroundStateMachine.h"
 #if !TARGET_OS_TV
 #import "SettingsSidebar.h"
+#import "KeyboardShortcut.h"
 #import "SLComposeInputBar.h"
+#import "SLGravityOrientationMonitor.h"
 #import "SLKeyboardFrameTracker.h"
 #import "SLStreamPopoverCardView.h"
 #import "SLStreamRadialMenuView.h"
@@ -148,6 +150,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     BOOL _userAdjustedKeyboardOffset;
     CGFloat _keyboardOverlap;
     UIInterfaceOrientationMask _lockedOrientationMask;
+    SLGravityOrientationMonitor *_gravityOrientationMonitor;
     UIInterfaceOrientation _entryOrientation;
     BOOL _entryWasPortrait;
     BOOL _hasCapturedEntryOrientation;
@@ -250,6 +253,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
         [self.navigationController setNeedsUpdateOfSupportedInterfaceOrientations];
         [self.revealViewController setNeedsUpdateOfSupportedInterfaceOrientations];
     }
+    [self syncGravityOrientationMonitorState];
 #endif
 }
 
@@ -593,10 +597,10 @@ static BOOL StreamHasTextResponder(UIView *view) {
 
     _radialMenuView = [[SLStreamRadialMenuView alloc] initWithFrame:self.view.bounds];
     _radialMenuView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-    _radialMenuView.onSelectSlot = ^(SLStreamRadialSlot slot) {
+    _radialMenuView.onSelectAction = ^(SLStreamRadialAction action) {
         StreamFrameViewController *controller = weakSelf;
         if (!controller) return;
-        [controller handleRadialSlotSelected:slot];
+        [controller handleRadialActionSelected:action];
     };
     _radialMenuView.onDismiss = ^{
         StreamFrameViewController *controller = weakSelf;
@@ -604,7 +608,21 @@ static BOOL StreamHasTextResponder(UIView *view) {
         controller->_settingsFloatButton.interactionActive = [controller hasActiveOverlayUI] || controller->_userIsInteracting;
         [controller.view setNeedsLayout];
     };
+    _radialMenuView.onDismissAnimationCompleted = ^{
+        StreamFrameViewController *controller = weakSelf;
+        if (!controller) return;
+        if (!controller->_radialMenuView.presented) {
+            [controller->_settingsFloatButton setRadialPresented:NO animated:YES];
+        }
+    };
     [self.view addSubview:_radialMenuView];
+
+    _gravityOrientationMonitor = [[SLGravityOrientationMonitor alloc] init];
+    _gravityOrientationMonitor.onDetectedOrientationChanged = ^(UIInterfaceOrientation orientation, UIInterfaceOrientationMask mask) {
+        StreamFrameViewController *controller = weakSelf;
+        if (!controller) return;
+        [controller applyGravityDetectedOrientation:orientation mask:mask];
+    };
     if (@available(iOS 27.1, *)) {
         // Hinge updates invalidate the custom layout; the geometry itself still
         // comes from the system's division reserved region.
@@ -819,12 +837,11 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (CGRect)popoverPresentationContainerFrame {
-    CGRect area = (_separateControls && _workspace != nil && !CGRectIsEmpty(_workspace.operationsFrame))
-        ? _workspace.operationsFrame
-        : self.view.bounds;
-    CGRect safe = CGRectIntersection(area, self.view.safeAreaLayoutGuide.layoutFrame);
+    // Always present domain micro-cards in the full root view safeAreaLayoutGuide
+    // so foldable iPhone Duo portrait sessions never cramp cards inside the lower operations split.
+    CGRect safe = self.view.safeAreaLayoutGuide.layoutFrame;
     if (CGRectIsNull(safe) || CGRectIsEmpty(safe)) {
-        safe = area;
+        safe = self.view.bounds;
     }
     return safe;
 }
@@ -862,11 +879,16 @@ static BOOL StreamHasTextResponder(UIView *view) {
 - (void)openRadialMenuWithSlideMode:(BOOL)slideMode initialTouchPointInView:(CGPoint)touchPointInView {
     if (_radialMenuView == nil) return;
     [_streamView cancelTouchInput];
+    TemporarySettings *currentSettings = [[[DataManager alloc] init] getSettings];
     _radialMenuView.frame = self.view.bounds;
     _radialMenuView.keyboardActive = StreamHasTextResponder(self.view);
     _radialMenuView.gamepadActive = ([_streamView getCurrentOscState] != OnScreenControlsLevelOff);
+    _radialMenuView.statsOverlayActive = currentSettings.statsOverlay;
+    _radialMenuView.gravityAutoRotateActive = SLGravityAutoRotateLoadPreference(nil);
     _radialMenuView.micStatusSnapshot = _lastMicSnapshot;
     _settingsFloatButton.interactionActive = YES;
+    // Visually hide the floating hub while keeping any active slide touch stream intact!
+    [_settingsFloatButton setRadialPresented:YES animated:YES];
     [self.view bringSubviewToFront:_radialMenuView];
     CGPoint anchorInMenu = [_radialMenuView convertPoint:_settingsFloatButton.center fromView:self.view];
     CGPoint touchInMenu = [_radialMenuView convertPoint:touchPointInView fromView:self.view];
@@ -876,29 +898,103 @@ static BOOL StreamHasTextResponder(UIView *view) {
                              slideMode:slideMode];
 }
 
-- (void)handleRadialSlotSelected:(SLStreamRadialSlot)slot {
-    switch (slot) {
-        case SLStreamRadialSlotKeyboard:
+- (void)setVirtualGamepadEnabled:(BOOL)enabled showToast:(BOOL)showToast {
+    DataManager *dataManager = [[DataManager alloc] init];
+    if (enabled) {
+        if (_streamView.touchMode != TouchModeRelative) {
+            [dataManager saveTouchMode:TouchModeRelative];
+        }
+        [dataManager saveLiveControls:@(OnScreenControlsLevelFull) statistics:nil];
+        [self applyLiveSettings];
+        [_streamView showOnScreenControls];
+    } else {
+        [dataManager saveLiveControls:@(OnScreenControlsLevelOff) statistics:nil];
+        [self applyLiveSettings];
+    }
+    if (showToast) {
+        NSString *key = enabled ? @"radial.toast.gamepad_on" : @"radial.toast.gamepad_off";
+        [self showStreamNoticeToast:NSLocalizedStringFromTable(key, @"StreamTarget", nil) duration:1.8];
+    }
+}
+
+- (void)togglePerformanceStatsOverlay {
+    DataManager *dataManager = [[DataManager alloc] init];
+    BOOL nextEnabled = ![dataManager getSettings].statsOverlay;
+    [dataManager saveLiveControls:nil statistics:@(nextEnabled)];
+    [self applyLiveSettings];
+    _radialMenuView.statsOverlayActive = nextEnabled;
+    NSString *key = nextEnabled ? @"radial.toast.stats_on" : @"radial.toast.stats_off";
+    [self showStreamNoticeToast:NSLocalizedStringFromTable(key, @"StreamTarget", nil) duration:1.8];
+}
+
+- (void)toggleGravityAutoRotation {
+    BOOL nextEnabled = !SLGravityAutoRotateLoadPreference(nil);
+    SLGravityAutoRotateSavePreference(nextEnabled, nil);
+    _radialMenuView.gravityAutoRotateActive = nextEnabled;
+    [self syncGravityOrientationMonitorState];
+    NSString *key = nextEnabled ? @"radial.toast.autorotate_on" : @"radial.toast.autorotate_off";
+    [self showStreamNoticeToast:NSLocalizedStringFromTable(key, @"StreamTarget", nil) duration:1.8];
+}
+
+- (void)handleRadialActionSelected:(SLStreamRadialAction)action {
+    switch (action) {
+        case SLStreamRadialActionToggleKeyboard:
             [self dismissActivePopoverCardAnimated:NO];
             [_settingsSidebar closeImmediately];
             [self toggleStreamKeyboard];
             break;
-        case SLStreamRadialSlotGamepad:
-            [self presentPopoverCardOfType:SLStreamPopoverCardTypeGamepad];
-            break;
-        case SLStreamRadialSlotSettings:
-            [self presentPopoverCardOfType:SLStreamPopoverCardTypeSettings];
-            break;
-        case SLStreamRadialSlotDisconnect:
+
+        case SLStreamRadialActionDisconnect:
             [self presentDisconnectConfirmationAlert];
             break;
-        case SLStreamRadialSlotShortcuts:
+
+        case SLStreamRadialActionGamepadToggle: {
+            BOOL currentlyOn = ([_streamView getCurrentOscState] != OnScreenControlsLevelOff);
+            [self setVirtualGamepadEnabled:!currentlyOn showToast:YES];
+            break;
+        }
+        case SLStreamRadialActionGamepadPresets:
+            [self presentPopoverCardOfType:SLStreamPopoverCardTypeGamepad];
+            break;
+        case SLStreamRadialActionGamepadLayout:
+            [self beginEditingGamepadLayout];
+            break;
+
+        case SLStreamRadialActionDisplayQuality:
+            [self presentPopoverCardOfType:SLStreamPopoverCardTypeDisplay];
+            break;
+        case SLStreamRadialActionDisplayStatsToggle:
+            [self togglePerformanceStatsOverlay];
+            break;
+        case SLStreamRadialActionDisplayRotateScreen:
+            [self toggleStreamOrientation];
+            break;
+        case SLStreamRadialActionDisplayAutoRotate:
+            [self toggleGravityAutoRotation];
+            break;
+
+        case SLStreamRadialActionControlsShortcuts:
             [self presentPopoverCardOfType:SLStreamPopoverCardTypeShortcuts];
             break;
-        case SLStreamRadialSlotMic:
+        case SLStreamRadialActionControlsTouch:
+            [self presentPopoverCardOfType:SLStreamPopoverCardTypeTouch];
+            break;
+        case SLStreamRadialActionControlsShowDesktop: {
+            KeyboardShortcut *shortcut = [KeyboardShortcut showDesktopShortcutForHostPlatform:self.streamConfig.settingsHost.hostPlatform];
+            if (shortcut != nil) {
+                [_streamView sendKeyboardShortcut:shortcut];
+            }
+            break;
+        }
+        case SLStreamRadialActionControlsClipboard:
+            [self presentPopoverCardOfType:SLStreamPopoverCardTypeClipboard];
+            break;
+
+        case SLStreamRadialActionMicToggle:
             [self handleRadialMicSlotTapped];
             break;
-        case SLStreamRadialSlotCount:
+        case SLStreamRadialActionMicSettings:
+            [self presentPopoverCardOfType:SLStreamPopoverCardTypeMic];
             break;
     }
 }
@@ -957,37 +1053,23 @@ static BOOL StreamHasTextResponder(UIView *view) {
 
     SLStreamPopoverCardViewController *card =
         [[SLStreamPopoverCardViewController alloc] initWithCardType:cardType
-                                                         storyboard:self.storyboard
                                                                host:self.streamConfig.settingsHost];
     card.presentationContainerFrame = [self popoverPresentationContainerFrame];
     card.gamepadEnabled = ([_streamView getCurrentOscState] != OnScreenControlsLevelOff);
-    TouchMode effectiveTouchMode = (TouchMode)SLEffectiveTouchModeValueForHostPlatform(_settings.touchMode,
-                                                                                       self.streamConfig.settingsHost.hostPlatform,
-                                                                                       NULL);
-    card.onScreenControlsAvailable = (effectiveTouchMode == TouchModeRelative);
     card.remoteRoute = self.streamConfig.remoteRoute;
     card.clipboardSyncEnabled = [SLClipboardSyncManager isClipboardSyncEnabled];
     card.micStatusSnapshot = _lastMicSnapshot;
+    card.fallbackVideoSettings = [[ManualVideoSettings alloc] initWithWidth:MAX(640, self.streamConfig.width)
+                                                                     height:MAX(360, self.streamConfig.height)
+                                                                  frameRate:MAX(30, self.streamConfig.frameRate)
+                                                                    bitrate:MAX(500, self.streamConfig.bitRate)];
 
     __weak typeof(self) weakSelf = self;
     card.onDismiss = ^{
         [weakSelf dismissActivePopoverCardAnimated:YES];
     };
     card.onGamepadEnabledChanged = ^(BOOL enabled) {
-        StreamFrameViewController *controller = weakSelf;
-        if (!controller) return;
-        DataManager *dataManager = [[DataManager alloc] init];
-        if (enabled) {
-            if (controller->_streamView.touchMode != TouchModeRelative) {
-                [dataManager saveTouchMode:TouchModeRelative];
-            }
-            [dataManager saveLiveControls:@(OnScreenControlsLevelFull) statistics:nil];
-            [controller applyLiveSettings];
-            [controller->_streamView showOnScreenControls];
-        } else {
-            [dataManager saveLiveControls:@(OnScreenControlsLevelOff) statistics:nil];
-            [controller applyLiveSettings];
-        }
+        [weakSelf setVirtualGamepadEnabled:enabled showToast:NO];
     };
     card.onGamepadPresetApplied = ^{
         StreamFrameViewController *controller = weakSelf;
@@ -999,9 +1081,6 @@ static BOOL StreamHasTextResponder(UIView *view) {
         if (!controller) return;
         [controller dismissActivePopoverCardAnimated:NO];
         [controller beginEditingGamepadLayout];
-    };
-    card.onRotateScreen = ^{
-        [weakSelf toggleStreamOrientation];
     };
     card.onSettingsChanged = ^{
         [weakSelf applyLiveSettings];
@@ -1035,9 +1114,6 @@ static BOOL StreamHasTextResponder(UIView *view) {
     card.onSendClipboard = ^(void (^completion)(NSString *statusMessage, BOOL isError)) {
         [weakSelf handleSendClipboardToHostWithCompletion:completion];
     };
-    card.onSendClipboardText = ^(NSString *text, void (^completion)(NSString *statusMessage, BOOL isError)) {
-        [weakSelf handleSendClipboardTextToHost:text completion:completion];
-    };
     card.onMicModeChanged = ^(SLMicMode mode) {
         [weakSelf handleMicModeChanged:mode];
     };
@@ -1056,13 +1132,13 @@ static BOOL StreamHasTextResponder(UIView *view) {
     [card didMoveToParentViewController:self];
 
     _settingsFloatButton.interactionActive = YES;
-    if (cardType == SLStreamPopoverCardTypeSettings) {
+    if (cardType == SLStreamPopoverCardTypeDisplay) {
         [self updateManualVideoUI];
-        [self updateClipboardUI];
-        [self updateMicUI];
         [_manualVideoController refresh];
-    } else if (cardType == SLStreamPopoverCardTypeShortcuts) {
+    } else if (cardType == SLStreamPopoverCardTypeClipboard) {
         [self updateClipboardUI];
+    } else if (cardType == SLStreamPopoverCardTypeMic) {
+        [self updateMicUI];
     }
     [self.view setNeedsLayout];
     [self.view layoutIfNeeded];
@@ -1081,7 +1157,6 @@ static BOOL StreamHasTextResponder(UIView *view) {
     if (card == nil) return;
     _activePopoverCard = nil;
     [card.view endEditing:YES];
-    [card saveSettingsIfNeeded];
     [card willMoveToParentViewController:nil];
     _settingsFloatButton.interactionActive = [self hasActiveOverlayUI] || _userIsInteracting;
     [self.view setNeedsLayout];
@@ -1154,6 +1229,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     _scrollView.userInteractionEnabled = NO;
 
     _isEditingGamepadLayout = YES;
+    [_gravityOrientationMonitor stop];
     _controlsSurface.hidden = YES;
     _settingsFloatButton.hidden = YES;
     [self updateScrollViewGestureState];
@@ -1207,6 +1283,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     if (restoreFirstResponder && _streamView.window != nil && !_streamView.isFirstResponder) {
         [_streamView becomeFirstResponder];
     }
+    [self syncGravityOrientationMonitorState];
     [self.view setNeedsLayout];
 }
 
@@ -1439,12 +1516,12 @@ static BOOL StreamHasTextResponder(UIView *view) {
     _settings.touchMode = effectiveTouchMode;
     _settings.absoluteTouchMode = (effectiveTouchMode == TouchModeAbsolute);
     _settingsSidebar.onScreenControlsAvailable = (effectiveTouchMode == TouchModeRelative);
-    _activePopoverCard.onScreenControlsAvailable = (effectiveTouchMode == TouchModeRelative);
     OnScreenControlsLevel oscLevel = (effectiveTouchMode != TouchModeRelative) ? OnScreenControlsLevelOff :
         (OnScreenControlsLevel)settings.onscreenControls.integerValue;
     [_streamView applyOnScreenControlsLevel:oscLevel];
     BOOL oscActive = ([_streamView getCurrentOscState] != OnScreenControlsLevelOff);
     _radialMenuView.gamepadActive = oscActive;
+    _radialMenuView.statsOverlayActive = settings.statsOverlay;
     _activePopoverCard.gamepadEnabled = oscActive;
     [self updateScrollViewGestureState];
     if (didFallbackToTrackpad && !_shownMacOSNativeTouchFallbackToast) {
@@ -2043,6 +2120,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
             _lockedOrientationMask = 0;
         }
         [_manualVideoController cancel];
+        [_gravityOrientationMonitor stop];
         [self stopClipboardSync];
         [self teardownRelayUpgradeObserver];
         [self cancelEditingGamepadLayout];
@@ -2066,6 +2144,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
 
 #if !TARGET_OS_TV
 - (void)dealloc {
+    [_gravityOrientationMonitor stop];
     [self cancelBackgroundGraceTimer];
     [self endBackgroundGraceTask];
     [self disarmOverlayBackgroundGraceWithStillInBackground:NO];
@@ -2166,27 +2245,66 @@ static BOOL StreamHasTextResponder(UIView *view) {
     }
 }
 
-- (void)toggleStreamOrientation {
-    [self captureEntryOrientationIfNeeded];
-    UIWindowScene *scene = [self activeWindowScene];
-    UIInterfaceOrientation current = [self currentInterfaceOrientation];
-    BOOL isLandscape = UIInterfaceOrientationIsLandscape(current) ||
-        (current == UIInterfaceOrientationUnknown && self.view.bounds.size.width > self.view.bounds.size.height);
+- (void)applyLockedOrientationMask:(UIInterfaceOrientationMask)mask
+               fallbackOrientation:(UIInterfaceOrientation)fallbackOrientation {
     _didForceOrientation = YES;
-    _lockedOrientationMask = isLandscape ? UIInterfaceOrientationMaskPortrait : UIInterfaceOrientationMaskLandscape;
+    _lockedOrientationMask = mask;
+    UIWindowScene *scene = [self activeWindowScene];
     if (@available(iOS 16.0, *)) {
         [self notifyOrientationHierarchyChanged];
         if (scene != nil) {
-            UIWindowSceneGeometryPreferencesIOS *prefs = [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:_lockedOrientationMask];
+            UIWindowSceneGeometryPreferencesIOS *prefs = [[UIWindowSceneGeometryPreferencesIOS alloc] initWithInterfaceOrientations:mask];
             [scene requestGeometryUpdateWithPreferences:prefs errorHandler:^(NSError * _Nonnull error) {
                 Log(LOG_W, @"Rotate stream screen failed: %@", error);
             }];
         }
     } else {
-        UIInterfaceOrientation target = isLandscape ? UIInterfaceOrientationPortrait : UIInterfaceOrientationLandscapeRight;
-        [UIDevice.currentDevice setValue:@(target) forKey:@"orientation"];
+        [UIDevice.currentDevice setValue:@(fallbackOrientation) forKey:@"orientation"];
         [UIViewController attemptRotationToDeviceOrientation];
     }
+}
+
+- (void)syncGravityOrientationMonitorState {
+    if (_gravityOrientationMonitor == nil) return;
+    BOOL layoutPreview = NO;
+#if DEBUG && TARGET_OS_SIMULATOR
+    layoutPreview = (_previewCanvas != nil);
+#endif
+    BOOL resumeOverlayVisible = (_resumeOverlayView != nil && !_resumeOverlayView.hidden);
+    BOOL shouldMonitor = SLGravityAutoRotateLoadPreference(nil) &&
+                         !_isReturningToMainFrame &&
+                         !_isEditingGamepadLayout &&
+                         !resumeOverlayVisible &&
+                         self.view.window != nil &&
+                         UIApplication.sharedApplication.applicationState == UIApplicationStateActive &&
+                         (_connectionStarted || layoutPreview);
+    if (shouldMonitor) {
+        [_gravityOrientationMonitor startWithCurrentOrientation:[self currentInterfaceOrientation]];
+    } else {
+        [_gravityOrientationMonitor stop];
+    }
+}
+
+- (void)applyGravityDetectedOrientation:(UIInterfaceOrientation)orientation mask:(UIInterfaceOrientationMask)mask {
+    if (_isReturningToMainFrame || _isEditingGamepadLayout || !SLGravityAutoRotateLoadPreference(nil)) {
+        return;
+    }
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) {
+        return;
+    }
+    [self captureEntryOrientationIfNeeded];
+    [self applyLockedOrientationMask:mask fallbackOrientation:orientation];
+}
+
+- (void)toggleStreamOrientation {
+    [self captureEntryOrientationIfNeeded];
+    UIInterfaceOrientation current = [self currentInterfaceOrientation];
+    BOOL isLandscape = UIInterfaceOrientationIsLandscape(current) ||
+        (current == UIInterfaceOrientationUnknown && self.view.bounds.size.width > self.view.bounds.size.height);
+    UIInterfaceOrientation target = isLandscape ? UIInterfaceOrientationPortrait : UIInterfaceOrientationLandscapeRight;
+    UIInterfaceOrientationMask mask = isLandscape ? UIInterfaceOrientationMaskPortrait : UIInterfaceOrientationMaskLandscape;
+    [self applyLockedOrientationMask:mask fallbackOrientation:target];
+    [_gravityOrientationMonitor notifyManualOrientationApplied:target];
 }
 
 - (void)restoreOrientationOnExit {
@@ -2350,6 +2468,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
 - (void)teardownLiveStreamHelpers {
     _connectionStarted = NO;
 #if !TARGET_OS_TV
+    [_gravityOrientationMonitor stop];
     [_settingsFloatButton cancelActiveGesture];
     [_radialMenuView dismissAnimated:NO];
     [_streamView cancelTouchInput];
@@ -2682,6 +2801,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
 
 - (void)showResumeOverlayLoading {
     [self ensureResumeOverlayView];
+    [_gravityOrientationMonitor stop];
     [_settingsFloatButton cancelActiveGesture];
     [_radialMenuView dismissAnimated:NO];
     [self dismissActivePopoverCardAnimated:NO];
@@ -2699,6 +2819,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
 
 - (void)showResumeOverlayErrorWithMessage:(NSString *)message {
     [self ensureResumeOverlayView];
+    [_gravityOrientationMonitor stop];
     [_settingsFloatButton cancelActiveGesture];
     [_radialMenuView dismissAnimated:NO];
     [self dismissActivePopoverCardAnimated:NO];
@@ -2723,6 +2844,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     }
     [_resumeOverlaySpinner stopAnimating];
     _resumeOverlayView.hidden = YES;
+    [self syncGravityOrientationMonitorState];
     [self.view setNeedsLayout];
 }
 
@@ -2782,6 +2904,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     BOOL inBackground = (UIApplication.sharedApplication.applicationState == UIApplicationStateBackground);
     [self disarmOverlayBackgroundGraceWithStillInBackground:inBackground];
     [self restoreOrientationOnExit];
+    [_gravityOrientationMonitor stop];
     [self cancelEditingGamepadLayout];
     [_streamView cancelTouchInput];
     [_streamView cancelPendingTextInput];
@@ -2812,6 +2935,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
 // This will fire if the user opens control center or gets a low battery message
 - (void)applicationWillResignActive:(NSNotification *)notification {
 #if !TARGET_OS_TV
+    [_gravityOrientationMonitor stop];
     [_settingsFloatButton cancelActiveGesture];
     [_radialMenuView dismissAnimated:NO];
     [_streamView cancelTouchInput];
@@ -2876,6 +3000,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     if (_backgroundStateMachine.state == SLStreamBackgroundStateActive && _connectionStarted) {
         [_micForwarder resumeFromBackground];
     }
+    [self syncGravityOrientationMonitorState];
 #endif
 }
 
@@ -2891,6 +3016,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     [self returnToMainFrame];
 #else
     Log(LOG_I, @"Entering two-tier background handling (state=%ld)", (long)_backgroundStateMachine.state);
+    [_gravityOrientationMonitor stop];
     [_settingsFloatButton cancelActiveGesture];
     [_radialMenuView dismissAnimated:NO];
     [_streamView cancelTouchInput];
@@ -2937,6 +3063,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
         [self startClipboardSync];
         [self startMicForwarding];
         [self setupRelayUpgradeObserverIfNeeded];
+        [self syncGravityOrientationMonitorState];
 #endif
         // Leave the spinner spinning until it's obscured by
         // the first frame of video.

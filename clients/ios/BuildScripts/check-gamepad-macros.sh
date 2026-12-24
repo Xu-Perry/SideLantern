@@ -14,6 +14,7 @@ xcrun --sdk macosx clang -fobjc-arc -Wall -Wextra -Werror \
     "$ios_root/Limelight/Input/SLVirtualGamepadMacroEngine.m" \
     "$ios_root/Limelight/Input/SLVirtualGamepadArt.m" \
     "$ios_root/Limelight/ViewControllers/SLStreamRadialMenuView.m" \
+    "$ios_root/Limelight/ViewControllers/SLGravityOrientationMonitor.m" \
     -o "$tmp_dir/check-gamepad-macros"
 
 "$tmp_dir/check-gamepad-macros"

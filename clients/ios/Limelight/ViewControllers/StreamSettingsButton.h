@@ -11,7 +11,20 @@ NS_ASSUME_NONNULL_BEGIN
 
 @property (nonatomic) CGRect movementBounds;
 @property (nonatomic) BOOL interactionActive;
+/**
+ * @brief Visually hides the floating hub while the radial wheel is open without interrupting
+ *        an in-flight long-press & slide touch stream.
+ */
+@property (nonatomic) BOOL radialPresented;
 @property (nonatomic, readonly, getter=isRadialSlideActive) BOOL radialSlideActive;
+
+/**
+ * @brief Update `radialPresented` with optional smooth morph-fade animation.
+ *
+ * @param radialPresented YES while the radial wheel is presenting/visible; NO once dismissed.
+ * @param animated Whether to animate the visual hide/restore transition.
+ */
+- (void)setRadialPresented:(BOOL)radialPresented animated:(BOOL)animated;
 
 @property (nonatomic, copy, nullable) void (^onTapRadialMenu)(void);
 @property (nonatomic, copy, nullable) void (^onBeginRadialSlide)(CGPoint pointInSuperview);

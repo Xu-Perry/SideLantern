@@ -9,26 +9,30 @@
 
 During active remote desktop or game streaming on touch devices (iPhone, iPad, foldable `iPhone Duo`, and Android phones/tablets), two legacy UI elements create visual clutter and friction:
 
-1. **Heavy In-Stream Settings Sidebar**: Tapping the floating gear button opens a full-height or 68%-height opaque panel with a vertical tab rail, blocking half the stream even for single-action tasks like toggling the soft keyboard, switching a gamepad preset, or muting the microphone.
+1. **Heavy In-Stream Settings Sidebar**: Tapping the floating gear button opens a full-height or 68%-height opaque catch-all panel with a vertical tab rail, blocking half the stream even for single-action tasks like toggling the soft keyboard, toggling stats, rotating the screen, switching a gamepad preset, or muting the microphone.
 2. **Permanent Top Floating Mic HUD Pill**: A persistently visible pill (`Standby` / `Live` / `Muted`) sits near the top of the video area throughout the entire session, competing with game HUDs and stats overlays.
 
-The **Mobile Stream Radial Control Hub** replaces both with:
-- A sleek `44×44pt` dark-glass circular floating hub snapped to the left or right edge, carrying an integrated `9pt` corner microphone status badge (hidden when Off/Idle).
-- A **6-slot 360° radial wheel** that auto-glides inward from the edge-snapped hub, operated by a **3-way zero-conflict gesture model** (Tap / Long-Press & Slide / Immediate Edge Drag).
-- **1.8s ephemeral micro-toasts** on meaningful microphone state transitions.
-- **Compact centered dark-glass floating cards** for focused multi-control surfaces (Virtual Gamepad, Shortcuts & Clipboard, Stream Settings).
+The **Mobile Stream Radial Control Hub (Dual-Ring Form A)** replaces both with:
+- A sleek `44×44pt` dark-glass circular floating hub snapped to the left or right edge, carrying an integrated `9pt` corner microphone status badge (hidden when Off/Idle), which **morph-hides while the radial wheel is open** so two floating spheres never appear simultaneously.
+- A **Dual-Ring Form A radial wheel** (6 clean inner slots + dynamic outer satellite arcs on `Gamepad`, `Display`, `Controls`, `Mic` — **no catch-all Settings page**), operated by a **3-way zero-conflict gesture model** (Tap / Long-Press & Slide / Immediate Edge Drag).
+- **1.8s ephemeral micro-toasts** on meaningful microphone, gamepad, stats, and auto-rotate state transitions.
+- **6 dedicated domain micro-cards** presented in **full root viewport bounds** (including on foldable `iPhone Duo` portrait sessions), each focused strictly on one concern.
+- **App-internal CoreMotion gravity auto-rotation** bypassing iOS Control Center orientation lock, with flat-surface deadzone, hysteresis, debounce, and manual-override friendliness.
 
 ---
 
-## 2. Floating Hub & Integrated Mic Status Badge
+## 2. Floating Hub, Morph-Hide Rule & Integrated Mic Status Badge
 
 ### 2.1 Visual Language (Dark-Glass Palette)
 Aligned with SideLantern's translucent dark-glass virtual gamepad aesthetic (`SLVirtualGamepadArt`):
-- **Size & Shape**: `44×44pt` circle (`cornerRadius = 22pt`), subtle drop shadow (`alpha 0.35`, `radius 8pt`, `offset (0, 3)`).
+- **Size & Shape**: `44×44pt` circle (`cornerRadius = 22pt`), subtle drop shadow (`alpha 0.36`, `radius 8pt`, `offset (0, 3)`).
 - **Material**: `UIVisualEffectView` (`UIBlurEffectStyleSystemUltraThinMaterialDark` on iOS; translucent dark surface on Android) layered with `rgba(16, 22, 20, 0.62)` tint and a crisp `0.75pt` white-22% hairline border.
 - **Opacity States**:
   - **Idle**: `alpha = 0.42` (fades smoothly 1.6s after interaction ends)
-  - **Active** (touching, dragging, radial menu open, or floating card open): `alpha = 1.0`
+  - **Active** (touching, dragging, or card open): `alpha = 1.0`
+- **Morph-Hide While Radial Wheel Is Open (`radialPresented`)**:
+  - The moment the radial wheel starts presenting (via tap OR long-press slide), `StreamSettingsButton` enters `radialPresented = YES`: its visual body, mic badge, and shadow smoothly fade/scale out (`0.12s`) and `pointInside:withEvent:` returns `NO` for new touches — **without calling `cancelActiveGesture` or setting `hidden = YES`**, keeping any in-flight long-press & slide touch stream 100% intact until finger-up.
+  - Once the radial wheel completes morphing back toward the anchor point (`onDismissAnimationCompleted`), `radialPresented = NO` smoothly restores the hub (`0.18s`). Two floating spheres are never visible simultaneously.
 - **Edge Snapping & Persistence**: Always snaps smoothly to the left or right edge of `movementBounds` (inset `32pt` for the `44pt` circle + `10pt` edge clearance) and persists `{edge, verticalPosition}` across sessions.
 
 ### 2.2 Integrated `9pt` Mic Status Corner Badge
@@ -36,17 +40,14 @@ Replaces the permanent top floating mic HUD pill completely:
 - **Geometry**: `9pt` colored status dot framed by a `1.5pt` dark cutout ring (`12pt` outer diameter), anchored cleanly on the hub's upper-inner rim (top-left corner when snapped to the right edge; top-right corner when snapped to the left edge) so it never clips off screen edges.
 - **State Mapping**:
   - **Hidden**: Mic snapshot is `nil`, unsupported, host-disabled, local mode `Off`, or `Idle` (Standby).
-  - **Live Capturing (`snap.capturing`)**: Emerald `#34D399` with a subtle breathing pulse animation (`opacity 1.0 ↔ 0.55`, `scale 1.0 ↔ 1.18`, `1.4s` ease-in-out).
-  - **Muted (`snap.muted` / `SLMicUiStateMuted`)**: Warm amber/orange (`#F59E0B` / `systemOrange`).
-  - **Error / Driver Missing (`SLMicUiStateError` / `SLMicUiStateDriverMissing`)**: Coral red (`#F87171` / `systemRed`).
+  - **Live Capturing (`snap.capturing`)**: Emerald `#34D399` with a subtle breathing pulse animation (`1.45s` ease-out).
+  - **Muted (`snap.muted` / `SLMicUiStateMuted`)**: Warm amber (`#F59E0B`).
+  - **Error / Driver Missing (`SLMicUiStateError` / `SLMicUiStateDriverMissing`)**: Coral red (`#F87171`).
 
 ### 2.3 Ephemeral `1.8s` Micro-Toast
-No permanent mic pill is ever rendered over the video stream. Instead, meaningful state transitions emit a compact dark-glass micro-toast near the top safe area for **`1.8s`** before fading out:
-- Enters Live Capturing → `"Mic Live"` / `"麦克风已开启"` (preserving the existing first-auto-demand banner when `firstAutoBanner == YES`)
-- Enters Muted → `"Mic Muted"` / `"麦克风已静音"`
-- Enters Driver Missing → `"Host Mic Unavailable"` / `"主机麦克风未就绪"`
-- Enters Error → `"Mic Unavailable"` / `"麦克风不可用"`
-- Manual tap on Mic slot when Off/Unavailable → concise `1.8s` status toast so the tap always gives immediate feedback.
+No permanent mic pill is ever rendered over the video stream. Meaningful transitions emit a compact dark-glass micro-toast near the top safe area for **`1.8s`** before fading out:
+- Mic transitions: `"Mic Live"` / `"麦克风已开启"`, `"Mic Muted"` / `"麦克风已静音"`, `"Host Mic Unavailable"` / `"主机麦克风未就绪"`, `"Mic Unavailable"` / `"麦克风不可用"`, `"Mic Standby"` / `"麦克风待机中"` (preserving `"mic.toast.first_auto"` on first auto-demand).
+- Instant toggles: Virtual Gamepad On/Off, Performance Stats On/Off, Gravity Auto-Rotate On/Off (`"重力自动旋屏：已开启/已关闭"`).
 
 ---
 
@@ -56,93 +57,97 @@ All touch discrimination on the `44×44pt` floating hub is handled by a single d
 
 | Gesture | Trigger Condition | Behavior |
 |---|---|---|
-| **1. Tap** | Release within `< 220ms` AND displacement `< 10pt` | Opens the 6-slot radial wheel in **persistent tap/drag mode**. User can tap any slot, drag across slots, or tap center `×` / scrim to dismiss. |
-| **2. Immediate Edge Drag** | Finger displacement reaches `>= 10pt` **before** `220ms` | Cancels the long-press timer immediately. Smoothly drags the floating hub inside `movementBounds` and snaps to the nearest left/right edge on release, saving edge & vertical position. **Zero accidental radial pop-up.** |
-| **3. Long-Press & Slide** | Finger stays within `< 10pt` for `>= 220ms` | Fires medium impact haptic, opens the radial wheel immediately, and continuously forwards pointer movement (`onUpdateRadialSlide`) while held. Releasing over a slot triggers it and dismisses the wheel in **one fluid ~0.3s hold-slide-release motion**; releasing inside the center deadzone or outside max reach cancels cleanly. |
+| **1. Tap** | Release within `< 220ms` AND displacement `< 10pt` | Morph-hides floating hub and opens the Dual-Ring wheel in **persistent tap/drag mode**. |
+| **2. Immediate Edge Drag** | Finger displacement reaches `>= 10pt` **before** `220ms` | Cancels long-press timer immediately. Smoothly drags hub inside `movementBounds` and snaps to nearest left/right edge on release. **Zero accidental radial pop-up.** |
+| **3. Long-Press & Slide** | Finger stays within `< 10pt` for `>= 220ms` | Fires medium impact haptic, morph-hides hub while preserving the active touch stream, opens wheel, and forwards continuous pointer updates (`onUpdateRadialSlide`). Sliding into an inner slot fans out its outer satellite arc immediately; releasing on inner slot runs its primary action, or pushing outward into the outer arc locks onto and triggers any satellite in one fluid gesture. |
 
 ---
 
-## 4. 6-Slot 360° Radial Wheel Geometry & Hit-Testing
+## 4. Dual-Ring Form A Architecture, Geometry & Interaction
 
-### 4.1 Auto-Inward Glide & Clamping
-Because the floating hub rests near the left or right edge, expanding a `~236pt` wheel directly around `anchorCenter` would clip half the slots off-screen.
+### 4.1 Inner Ring (6 Clean Slots Clockwise from Top `-90°`) + Dynamic Outer Satellite Arcs
+Center hub remains a pure minimalist `44×44pt` dark-glass circle displaying **ONLY a crisp `×` (`xmark`) glyph — NO center text label**. Inner slots with outer arcs show a subtle `4.5pt` rim dot indicator.
 
-- **Nominal Wheel Dimensions**:
-  - Outer glass disc diameter: `236pt` (`wheelRadius = 118pt`)
-  - Slot center orbit radius: `80pt` (each slot has a `44×44pt` icon disc + `10.5pt` short label directly underneath)
-  - Center hub: `44×44pt` circle
-- **Compact Split-Screen Adaptation (`iPhone Duo` hinged workspace / small viewports)**:
-  - `maxFitDiameter = MIN(safeBounds.width, safeBounds.height) - 32pt`
-  - `outerDiameter = clamp(maxFitDiameter, 188pt, 236pt)`
-  - Orbit radius scales proportionally (`round(80pt * outerDiameter / 236pt)`).
-- **Center Clamping Function**:
+| Index | Angle | Inner Slot | Primary Action (Inner Slide-Release / 2nd Tap) | Outer Satellite Arc |
+|---|---|---|---|---|
+| `0` | `-90°` (Top) | **Keyboard** (`键盘`, `keyboard`) | Pure instant toggle: soft keyboard + compose bar + shortcut bar | *(None — pure action)* |
+| `1` | `-30°` (Top-Right) | **Gamepad** (`手柄`, `gamecontroller.fill`) | Toggle virtual gamepad On/Off | 3 satellites: **`显/隐`** (Toggle On/Off, emerald active), **`预设`** (Gamepad Presets Micro-Card), **`布局`** (`OnScreenControlsEditorView`) |
+| `2` | `+30°` (Bottom-Right) | **Display** (`画面`, `display`) | Open Display / Video Micro-Card | 4 satellites: **`画质`** (Display / Video Micro-Card), **`性能`** (Toggle Stats HUD, emerald active), **`旋屏`** (Manual Rotate Screen), **`自动`** (Toggle Gravity Auto-Rotate, emerald active) |
+| `3` | `+90°` (Bottom) | **Disconnect** (`断开`, `power`, coral `#F87171`) | Disconnect confirmation alert (`exitStream`) | *(None — pure action)* |
+| `4` | `+150°` (Bottom-Left) | **Controls** (`操控`, `command`) | Open Shortcuts Micro-Card | 4 satellites: **`快捷键`** (Shortcuts Micro-Card), **`触控`** (Touch & Trackpad Micro-Card), **`桌面`** (Instant Show Desktop `Win+D`/`Cmd+F3`), **`剪贴板`** (Clipboard Micro-Card) |
+| `5` | `-150°` (Top-Left) | **Mic** (`麦克风`, live color-coded icon) | Instant Mute / Unmute / Start toggle + `1.8s` micro-toast | 2 satellites: **`静音`/`开麦`** (Live state-aware Mute/Unmute/Start toggle), **`麦设置`** (Microphone Micro-Card) |
+
+### 4.2 Dual-Ring Clamping, Angular Edge-Avoidance & Hit-Testing
+- **Nominal Dimensions**:
+  - Inner glass disc: `224pt` diameter (`innerRadius = 112pt`), inner slot orbit `78pt`, center hub `44×44pt`.
+  - Outer satellite arc: orbit `144pt`, `40×40pt` dark-glass pill circles + label (`satelliteHalfExtent = 26pt`, total reach `170pt`), spacing `28.5°–32°`.
+  - Scales proportionally (`0.76x–1.0x`) on compact viewports (iPhone landscape, `iPhone Duo` hinged split).
+- **Dual-Ring Center Clamping**:
   ```c
-  CGPoint SLRadialMenuClampCenter(CGPoint anchor, CGRect bounds, CGFloat wheelRadius, CGFloat margin);
+  CGPoint SLRadialMenuClampCenterForDualRing(CGPoint anchor,
+                                             CGRect bounds,
+                                             CGFloat innerWheelRadius,
+                                             CGFloat outerArcReach,
+                                             CGFloat margin);
   ```
-  - Computes `extent = wheelRadius + margin` (`margin = 16pt`).
-  - Clamps `x` into `[minX + extent, maxX - extent]` (or `midX` if `bounds.width <= 2 * extent`).
-  - Clamps `y` into `[minY + extent, maxY - extent]` (or `midY` if `bounds.height <= 2 * extent`).
-- **Spring Glide Animation**:
-  - On open: wheel starts at `anchorCenter`, `scale = 0.35`, `alpha = 0`, and spring-glides (`duration = 0.26s`, `damping = 0.82`) to `resolvedCenter` while the dark scrim (`black 24%`) fades in.
-  - On dismiss: glides back toward `anchorCenter` (`scale = 0.45`, `alpha = 0`, `duration = 0.16s`).
-
-### 4.2 Pure Minimalist Center Hub & Active Selection Feedback
-- **Center Hub (`44×44pt`)**: Dark-glass circle displaying **ONLY a crisp `×` (`xmark`) glyph — NO center text label**. Brightens slightly when the pointer returns to the center cancel deadzone.
-- **Dynamic 60° Emerald Active Arc**: A `3.0pt` glowing `#34D399` arc along the outer rim rotates smoothly via shortest angular path to track the hovered slot, and hides when no slot is hovered (`hoveredSlot == -1`).
-- **Motion & Contrast Feedback**:
-  - Hovered slot springs to `scale = 1.15` with accent border glow + `UISelectionFeedbackGenerator` tick.
-  - Non-hovered slots dim smoothly to `alpha = 0.58`.
-  - When finger returns to center deadzone, all slots restore to `scale = 1.0`, `alpha = 1.0`, and the active arc disappears.
-
-### 4.3 Slot Arrangement (Clockwise from Top `-90°`)
-
-| Index | Angle | Slot | SF Symbol / Icon | Accent & Live State | Action |
-|---|---|---|---|---|---|
-| `0` | `-90°` (Top) | **Keyboard** (`键盘`) | `keyboard` | Emerald `#34D399` when soft keyboard visible | Closes wheel & immediately toggles soft keyboard + compose bar + shortcut bar |
-| `1` | `-30°` (Top-Right) | **Gamepad** (`手柄`) | `gamecontroller.fill` | Emerald `#34D399` when virtual gamepad active | Opens **Gamepad Mini Card** |
-| `2` | `+30°` (Bottom-Right) | **Settings** (`设置`) | `slider.horizontal.3` | Neutral crisp white | Opens **Stream Settings Card** |
-| `3` | `+90°` (Bottom) | **Disconnect** (`断开`) | `power` | Warm coral `#F87171` | Presents confirmation alert (`"Disconnect current stream?"` / `"断开当前串流？"`) before calling `exitStream` |
-| `4` | `+150°` (Bottom-Left) | **Shortcuts** (`快捷`) | `command` | Neutral crisp white | Opens **Shortcuts & Clipboard Card** |
-| `5` | `-150°` (Top-Left) | **Mic** (`麦克风`) | Dynamic (`mic.fill` / `mic.slash.fill` / `exclamationmark.triangle.fill` / `mic`) | Emerald (Live), Amber (Muted), Coral (Error/DriverMissing), Dim White (Standby/Off) | Immediately toggles mute/manual capture, updates floating hub badge, and emits `1.8s` micro-toast |
-
-### 4.4 Deterministic Angular Hit-Testing
-```c
-NSInteger SLRadialMenuSlotIndexForVector(CGVector delta,
-                                         CGFloat deadzoneRadius,
-                                         CGFloat maxReachRadius,
-                                         NSInteger slotCount);
-```
-- Returns `-1` if `slotCount <= 0`, non-finite input, `hypot(dx, dy) < deadzoneRadius` (`30pt`), or (`maxReachRadius > 0 && hypot(dx, dy) > maxReachRadius` (`210pt`)).
-- Computes `angle = atan2(dy, dx)` in screen coordinates (`-π/2` = top), shifts by `+π/2 + sector/2` where `sector = 2π / slotCount`, wraps cleanly into `[0, 2π)` via `fmod`, and returns `floor(shifted / sector) % slotCount`.
+  Ensures BOTH the inner wheel and expanded outer satellite reach stay inside `safeBounds` (`margin = 14pt`).
+- **Bounds-Aware Outer Arc Fanning**:
+  ```c
+  NSInteger SLRadialMenuOuterSlotAngles(CGFloat centerAngleRad,
+                                        NSInteger count,
+                                        CGFloat spacingRad,
+                                        CGPoint wheelCenter,
+                                        CGFloat outerRadius,
+                                        CGFloat satelliteHalfExtent,
+                                        CGRect safeBounds,
+                                        CGFloat margin,
+                                        CGFloat *outAngles);
+  ```
+  Computes a symmetric fan around `centerAngleRad`; if any satellite would clip outside `safeBounds` (e.g. tight split viewport), automatically searches the smallest angular shift that keeps all satellites strictly inside `safeBounds`.
+- **Radial Zone Hit-Testing**:
+  - `< 30pt`: Center cancel (`×`).
+  - `30pt .. innerBoundary (~112pt)`: Inner ring (`SLRadialMenuSlotIndexForVector`).
+  - `innerBoundary .. outerMaxReach (~220pt)`: Outer satellite arc (`SLRadialMenuOuterSlotIndexForPoint`), glowing hovered satellite emerald + `1.15x` scale + selection haptic.
+- **Unified Tap + Slide Behavior**:
+  - **Tap Mode**: Tapping a pure inner slot executes and closes immediately. Tapping an expandable inner slot fans out its outer arc (`15ms` spring stagger) and highlights it in emerald; tapping any outer satellite executes and closes; tapping the same highlighted inner slot a second time executes its primary action and closes.
+  - **Slide Mode**: Moving into an expandable inner slot fans out its outer arc right away; releasing on the inner slot executes its primary action; pushing outward into the outer arc locks onto and triggers the hovered satellite on release.
 
 ---
 
-## 5. Compact Centered Dark-Glass Floating Cards
+## 5. Dedicated Domain Micro-Cards & Full-Root Presentation
 
-Replaces the heavy edge-anchored sidebar during streaming on touch devices. (Android TV continues to use a D-pad-friendly TV sidebar in the future Android follow-up.)
+No catch-all Settings card is shown during streaming (`SettingsViewController` remains intact solely for pre-stream device settings).
 
-### 5.1 Shared Card Shell
-- Centered over the active interaction area (full viewport in normal streaming, or the lower `operationsFrame` on foldable `iPhone Duo` hinged workspace).
-- Dark-glass rounded container: `cornerRadius = 22pt`, `SystemUltraThinMaterialDark` blur + `rgba(14, 20, 18, 0.68)` tint + `0.75pt` white-20% hairline border + soft ambient shadow.
-- Dimensions: `maxWidth = 370pt` (`>= 16pt` horizontal inset), `maxHeight = 76%` of container bounds (adapting cleanly to compact hinged heights and active software keyboards via `SLKeyboardFrameTracker`).
-- Dismissible by tapping outside scrim or tapping the top-right `×` button.
+### 5.1 Full-Root Sizing (Fixing `iPhone Duo` Portrait Cramping)
+- Presented inside the **full root `StreamFrameViewController.view` `safeAreaLayoutGuide` bounds** — never trapped inside the compact lower `_workspace.operationsFrame` on foldable `iPhone Duo` devices.
+- Width: `MIN(420pt, safeW - 24pt)` (`~92%` width on iPhone / `iPhone Duo` portrait).
+- Max height: `MIN(560pt, safeH - 32pt)` (`~80%` height), centered in `safeAreaLayoutGuide` with smooth keyboard avoidance via `SLKeyboardFrameTracker`.
+- Dark-glass shell: `cornerRadius = 22pt`, `SystemUltraThinMaterialDark` blur + `rgba(14, 20, 18, 0.72)` tint + `0.75pt` white-20% border + ambient shadow.
 
-### 5.2 Card Contents
-1. **Gamepad Mini Card** (`~240–280pt` compact height):
-   - Title `"Virtual Gamepad"` / `"虚拟手柄"` + close `×`
-   - Prominent **Show / Hide Virtual Gamepad** switch synced with `OnScreenControls` & saved preference (automatically ensures Touchpad/Relative touch mode when switched ON so controls appear immediately).
-   - **Horizontal scrollable preset pills**: built-in presets (`Default`, `Compact`, `FPS / Action`, `Minimal`) plus user custom named presets from `VirtualGamepadLayoutStore`, active preset highlighted in `#34D399` emerald; one tap switches immediately.
-   - Primary emerald button **"Edit Gamepad Layout & Macros"** / **"编辑手柄布局与宏"** launching `OnScreenControlsEditorView` directly.
-2. **Shortcuts & Clipboard Card**:
-   - Title `"Shortcuts & Clipboard"` / `"快捷与剪贴板"` + close `×`
-   - Top quick-action bar: **"Show Desktop"** (`macwindow`) + **"Send Clipboard"** (`doc.on.clipboard`) + **Clipboard Auto-Sync** toggle + inline status feedback.
-   - Embedded `KeyboardShortcutsViewController` preserving all built-in shortcuts, custom shortcuts, and add/edit/delete workflows.
-3. **Stream Settings Card**:
-   - Title `"Stream Settings"` / `"串流设置"` + top-right **Rotate Screen** (`rotate.right`) button + close `×`.
-   - Embedded in-stream `SettingsViewController` preserving 100% of live manual video (resolution/FPS/bitrate), touch mode & trackpad controls, stats HUD toggle, microphone forwarding settings, and clipboard sync bindings.
+### 5.2 The 6 Domain Micro-Cards
+1. **Display / Video (`画面设置`)**: Live status banner, Resolution pull-down picker (`360p`–`4K` + Safe Area + Full Screen), Frame Rate segmented picker (`30`/`60`/`90`/`120` FPS), Bitrate slider (`0.5–150 Mbps`) wired to `ManualVideoController` (gracefully read-only with stream summary when live hot-switch is unavailable).
+2. **Touch & Trackpad (`触控手感`)**: Touch Mode (`Touchpad` / `Touchscreen` / `Native Multi-Touch` — **Native Multi-Touch hidden on macOS hosts**), Pointer Speed (`0.5x–2.5x` slider), Scroll Direction (`Follow Host` / `Natural` / `Traditional`), Three-Finger Gesture (`Follow Host` / `Three-Finger Drag` / `System Gestures`) — persists immediately and calls `applyLiveSettings`.
+3. **Gamepad Presets (`手柄预设`)**: Virtual Gamepad On/Off toggle, crisp selectable vertical preset rows (custom named presets + built-in templates, active highlighted in emerald with checkmark), and primary emerald `"Edit Layout & Macros"` button.
+4. **Microphone (`麦克风`)**: Header status badge, Mode selector (`Off` / `Auto on Demand` / `Manual On`), Quick Mute/Unmute/Start action button, Keep Bluetooth A2DP switch, and live status caption.
+5. **Clipboard (`剪贴板`)**: Bidirectional Auto-Sync switch + prominent `"Send Clipboard to Host"` button + inline live status feedback.
+6. **Shortcuts (`快捷键`)**: Cleanly embeds `KeyboardShortcutsViewController` full-bleed with generous full-root height and keyboard avoidance.
 
 ---
 
-## 6. Cross-Platform Parity Notes (Future Android Follow-Up)
-- Android touch devices (`Game.java` / Compose or View overlay) will adopt the exact same 6-slot clock ordering (`-90°` Keyboard, `-30°` Gamepad, `+30°` Settings, `+90°` Disconnect, `+150°` Shortcuts, `-150°` Mic), `220ms` / `10dp` 3-way gesture thresholds, `30dp` deadzone / `210dp` max reach, `#34D399` active arc, `×`-only center hub, `9dp` mic corner badge, `1.8s` micro-toast, and 3 dark-glass floating cards.
+## 6. App-Internal Gravity Auto-Rotation Bypassing OS Orientation Lock (`CoreMotion`)
+
+- Implemented in self-contained `SLGravityOrientationMonitor.h/.m` (`#if !TARGET_OS_TV`, linked against `CoreMotion.framework`).
+- Polls `CMMotionManager` accelerometer at `10Hz` (`accelerometerUpdateInterval = 0.1`, graceful no-op on Simulator).
+- **Pure Math (`SLGravityTargetOrientationForAcceleration`)**:
+  - Flat-on-table / lying-face-up deadzone: `fabs(z) > 0.75` preserves `current` orientation.
+  - Hysteresis: `fabs(x) > 0.65 && fabs(y) < 0.45` selects `LandscapeRight` (`x < 0`) or `LandscapeLeft` (`x > 0`); `y < -0.65 && fabs(x) < 0.45` selects `Portrait`; upside-down portrait is ignored on notched iPhones.
+- **Debounce**: New candidate orientation must hold steady for `0.45s` before updating `_lockedOrientationMask` via `requestGeometryUpdateWithPreferences:` + `setNeedsUpdateOfSupportedInterfaceOrientations`.
+- **Persistence**: `NSUserDefaults` key `"SideLantern.Stream.GravityAutoRotate"` (defaults to **`YES`**), toggled directly via the `自动` satellite under `🖥️ 画面`.
+- **Manual Override Friendliness**: Tapping manual `旋屏` locks the toggled orientation and suppresses gravity snap-back until the device physically rotates to a different steady orientation first.
+- **Lifecycle Safety**: Active only during foreground streaming; pauses on `applicationWillResignActive:`, backgrounding, resume overlay, layout editor, stream exit, and stops cleanly in `dealloc`.
+
+---
+
+## 7. Cross-Platform Parity Notes (Future Android Follow-Up)
+- Android touch devices (`Game.java` / Compose or View overlay) will mirror the exact Dual-Ring Form A layout (`-90°` Keyboard, `-30°` Gamepad, `+30°` Display, `+90°` Disconnect, `+150°` Controls, `-150°` Mic), floating-hub morph-hide rule, 6 dedicated domain micro-cards in full root bounds, and sensor-driven auto-rotation bypassing system orientation lock.
 - Android TV (`isTelevision`) bypasses the touch radial wheel and retains a simple remote/D-pad-navigable sidebar.
