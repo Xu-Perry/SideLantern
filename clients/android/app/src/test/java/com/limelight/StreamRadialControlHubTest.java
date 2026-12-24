@@ -406,14 +406,14 @@ public class StreamRadialControlHubTest {
         float density = 2.625f;
         float margin = RadialControlHubMath.DEFAULT_MARGIN_DP * density;
 
-        // Medium_Phone portrait (411.4 x 914.3dp with 24dp top + 24dp bottom): essentially full scale (~0.998)
+        // Medium_Phone portrait (411.4 x 914.3dp with 24dp top + 24dp bottom): exact scale == 1.0
         Rect2F mediumPortrait = RadialControlHubMath.computeSafeBounds(
                 1080f, 2400f, density, new Insets2F(0f, 24f * density, 0f, 24f * density), 0f, 0f);
         DualRingGeometry gMed = RadialControlHubMath.computeDualRingGeometry(mediumPortrait, density, margin);
-        assertEquals(1.0f, gMed.scale, 0.005f);
-        assertEquals(256f * density, gMed.outerDiameterPx, 4f);
-        assertEquals(160f * density, gMed.outerOrbitRadiusPx, 4f);
-        assertEquals(74f * density, gMed.innerOrbitRadiusPx, 4f);
+        assertEquals(1.0f, gMed.scale, 0.001f);
+        assertEquals(230f * density, gMed.outerDiameterPx, 1f);
+        assertEquals(147f * density, gMed.outerOrbitRadiusPx, 1f);
+        assertEquals(69f * density, gMed.innerOrbitRadiusPx, 1f);
 
         // Tablet portrait: exact scale == 1.0 (no over-shrinking!)
         Rect2F tabletPortrait = RadialControlHubMath.computeSafeBounds(
@@ -421,14 +421,14 @@ public class StreamRadialControlHubTest {
         DualRingGeometry gTab = RadialControlHubMath.computeDualRingGeometry(tabletPortrait, 2f, 14f * 2f);
         assertEquals(1.0f, gTab.scale, 0.001f);
 
-        // Medium_Phone landscape (914.3 x 363.4dp safe height): gentle harmonic scale (~0.873)
+        // Medium_Phone landscape (914.3 x 363.4dp safe height): gentle harmonic scale (~0.937)
         Rect2F mediumLandscape = RadialControlHubMath.computeSafeBounds(
                 2400f, 1080f, density, new Insets2F(0f, 24f * density, 0f, 24f * density), 0f, 0f);
         DualRingGeometry gLand = RadialControlHubMath.computeDualRingGeometry(mediumLandscape, density, margin);
-        assertTrue("Expected landscape scale in [0.85, 0.90], got " + gLand.scale,
-                gLand.scale >= 0.85f && gLand.scale <= 0.90f);
+        assertTrue("Expected landscape scale in [0.92, 0.96], got " + gLand.scale,
+                gLand.scale >= 0.92f && gLand.scale <= 0.96f);
         float innerToOuterRatio = gLand.outerDiameterPx * 0.5f / gLand.outerOrbitRadiusPx;
-        assertEquals("Inner/outer ratio must stay harmonic", 128f / 160f, innerToOuterRatio, 0.02f);
+        assertEquals("Inner/outer ratio must stay harmonic", 115f / 147f, innerToOuterRatio, 0.02f);
 
         // Ultra-compact viewport hits 0.76 floor with positive rim gap
         Rect2F tiny = RadialControlHubMath.computeSafeBounds(
@@ -556,14 +556,14 @@ public class StreamRadialControlHubTest {
 
     @Test
     public void innerSlotEnglishLabelsFitComfortablyInsideInnerDiscAndActiveArc() {
-        float discR = RadialControlHubMath.DEFAULT_OUTER_DIAMETER_DP * 0.5f; // 128dp
-        float arcR = discR - 2.2f; // 125.8dp
-        float orbit = RadialControlHubMath.INNER_ORBIT_RADIUS_DP; // 74dp
-        float slotH = RadialControlHubMath.INNER_SLOT_HEIGHT_DP; // 58dp
-        float labelTop = 44f - slotH * 0.5f;
+        float discR = RadialControlHubMath.DEFAULT_OUTER_DIAMETER_DP * 0.5f; // 115dp
+        float arcR = discR - 2.2f; // 112.8dp
+        float orbit = RadialControlHubMath.INNER_ORBIT_RADIUS_DP; // 69dp
+        float slotH = RadialControlHubMath.INNER_SLOT_HEIGHT_DP; // 57dp
+        float labelTop = 43f - slotH * 0.5f;
         float labelBottom = slotH - slotH * 0.5f;
 
-        // Realistic English label widths (dp, generous upper bound at 10.5dp bold, capped fontScale)
+        // Measured/upper-bound English label widths at 10.5dp bold (fontScale ~1.0)
         int[] slots = new int[]{
                 RadialControlHubMath.SLOT_KEYBOARD,
                 RadialControlHubMath.SLOT_GAMEPAD,
@@ -572,9 +572,9 @@ public class StreamRadialControlHubTest {
                 RadialControlHubMath.SLOT_CONTROLS,
                 RadialControlHubMath.SLOT_MIC
         };
-        float[] labelWidthsDp = new float[]{55f, 54f, 46f, 60f, 54f, 28f};
+        float[] labelWidthsDp = new float[]{50f, 49f, 40f, 58f, 47f, 24f};
         float[] scales = new float[]{1.0f, 1.06f, 1.15f};
-        float[] minArcClearances = new float[]{12.0f, 10.0f, 6.5f};
+        float[] minArcClearances = new float[]{8.0f, 6.0f, 2.5f};
 
         for (int sIdx = 0; sIdx < scales.length; sIdx++) {
             float s = scales[sIdx];

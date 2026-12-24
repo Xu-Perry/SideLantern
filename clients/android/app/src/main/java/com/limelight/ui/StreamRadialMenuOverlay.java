@@ -1818,7 +1818,7 @@ public class StreamRadialMenuOverlay extends FrameLayout {
 
             canvas.drawCircle(cx, cy, radius - dpF(0.5f) * visualScale, discFillPaint);
             canvas.drawCircle(cx, cy, radius - dpF(0.75f) * visualScale, discBorderPaint);
-            canvas.drawCircle(cx, cy, radius * 0.30f, innerRingPaint);
+            canvas.drawCircle(cx, cy, radius * 0.31f, innerRingPaint);
 
             if (arcAlpha > 0.005f) {
                 float arcR = radius - dpF(2.2f) * visualScale;
@@ -1881,7 +1881,7 @@ public class StreamRadialMenuOverlay extends FrameLayout {
             titleLabel.setEllipsize(TextUtils.TruncateAt.END);
             titleLabel.setIncludeFontPadding(false);
             FrameLayout.LayoutParams titleLp = new FrameLayout.LayoutParams(itemWidthPx, dp(14));
-            titleLp.topMargin = dp(44);
+            titleLp.topMargin = dp(43);
             addView(titleLabel, titleLp);
         }
 
@@ -1915,7 +1915,7 @@ public class StreamRadialMenuOverlay extends FrameLayout {
             FrameLayout.LayoutParams titleLp = (FrameLayout.LayoutParams) titleLabel.getLayoutParams();
             titleLp.width = itemWidthPx;
             titleLp.height = Math.max(1, Math.round(dpF(14f) * scale));
-            titleLp.topMargin = Math.round(dpF(44f) * scale);
+            titleLp.topMargin = Math.round(dpF(43f) * scale);
             titleLabel.setLayoutParams(titleLp);
         }
 

@@ -14,19 +14,20 @@ public final class RadialControlHubMath {
     public static final int SLOT_MIC = 5;        // -150 deg (Top-Left)
     public static final int SLOT_COUNT = 6;
 
-    // Nominal Dual-Ring dimensions (dp). Inner disc enlarged from 224dp to 256dp (with inner
-    // orbit 74dp and outer orbit 160dp preserving the 32dp rim gap) so bottom-half English labels
-    // like "Controls" and "Disconnect" sit comfortably inside the disc border and active arc.
-    public static final float DEFAULT_OUTER_DIAMETER_DP = 256f;
-    public static final float MIN_OUTER_DIAMETER_DP = 194f;
+    // Nominal Dual-Ring dimensions (dp). Compact inner disc (230dp, R=115dp, just +3dp over
+    // 1297671b2's 112dp after removing the 4 rim dots) paired with a 69dp inner orbit keeps the
+    // wheel tight and refined while English "Controls" (including 1.15x hover) stays inside the
+    // glowing active arc. Outer orbit 147dp preserves the 32dp rim gap.
+    public static final float DEFAULT_OUTER_DIAMETER_DP = 230f;
+    public static final float MIN_OUTER_DIAMETER_DP = 176f;
     public static final float DEFAULT_MARGIN_DP = 14f;
     public static final float DEADZONE_RADIUS_DP = 30f;
-    public static final float MAX_REACH_RADIUS_DP = 240f;
-    public static final float INNER_ORBIT_RADIUS_DP = 74f;
+    public static final float MAX_REACH_RADIUS_DP = 225f;
+    public static final float INNER_ORBIT_RADIUS_DP = 69f;
     public static final float CENTER_HUB_SIZE_DP = 44f;
     public static final float INNER_SLOT_WIDTH_DP = 62f;
-    public static final float INNER_SLOT_HEIGHT_DP = 58f;
-    public static final float OUTER_ORBIT_RADIUS_DP = 160f;
+    public static final float INNER_SLOT_HEIGHT_DP = 57f;
+    public static final float OUTER_ORBIT_RADIUS_DP = 147f;
     public static final float OUTER_SATELLITE_WIDTH_DP = 60f;
     public static final float OUTER_SATELLITE_HEIGHT_DP = 55f;
     // Covers the 60x55dp satellite label bounds (30dp horizontal half-width, 27.5dp vertical)
@@ -35,7 +36,7 @@ public final class RadialControlHubMath {
     public static final float OUTER_DIRECT_HIT_RADIUS_DP = 30f;
     public static final float OUTER_HIT_MAX_ANGULAR_DEG = 26f;
     public static final float MIN_USABLE_RADIAL_HEIGHT_DP = 200f;
-    public static final float INNER_OUTER_BOUNDARY_RADIUS_DP = 128f;
+    public static final float INNER_OUTER_BOUNDARY_RADIUS_DP = 115f;
     public static final int MAX_OUTER_SATELLITES = 8;
 
     // Pure JVM orientation constants matching android.content.pm.ActivityInfo.SCREEN_ORIENTATION_*
