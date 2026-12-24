@@ -7,6 +7,7 @@ import android.content.res.Configuration;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Build;
+import android.os.IBinder;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -17,6 +18,7 @@ import android.view.WindowInsets;
 import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.view.animation.OvershootInterpolator;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -340,11 +342,30 @@ public class StreamPopoverCardOverlay extends FrameLayout {
                 .start();
     }
 
+    private void clearFocusAndHideIme() {
+        View focused = findFocus();
+        IBinder token = getWindowToken();
+        if (token == null && focused != null) {
+            token = focused.getWindowToken();
+        }
+        if (focused != null) {
+            focused.clearFocus();
+        }
+        clearFocus();
+        InputMethodManager imm = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null && token != null) {
+            imm.hideSoftInputFromWindow(token, 0);
+        }
+        this.imeBottomInset = 0;
+    }
+
     public void dismissAnimated(boolean animated) {
         boolean wasOpen = this.open || getVisibility() == VISIBLE;
         if (!wasOpen) {
+            this.imeBottomInset = 0;
             return;
         }
+        clearFocusAndHideIme();
         this.open = false;
         this.bitrateDragging = false;
         scrimView.animate().cancel();

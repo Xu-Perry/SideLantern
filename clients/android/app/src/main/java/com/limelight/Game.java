@@ -1902,10 +1902,56 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         return resumeOverlayContainer != null && resumeOverlayContainer.getVisibility() == View.VISIBLE;
     }
 
+    private boolean isRadialOrPopoverVisible() {
+        return (radialMenuOverlay != null && radialMenuOverlay.isPresented())
+                || (popoverCardOverlay != null && popoverCardOverlay.isOpen());
+    }
+
+    public enum RadialPopoverKeyAction {
+        PASSTHROUGH_TO_STREAM,
+        PASSTHROUGH_TO_UI,
+        DISMISS_OVERLAY,
+        CONSUME_NOOP
+    }
+
+    /**
+     * Pure JVM-testable key routing decision while the radial control hub or a domain popover
+     * micro-card is visible.
+     */
+    public static RadialPopoverKeyAction resolveRadialOrPopoverKeyAction(boolean radialOrPopoverVisible,
+                                                                         int keyCode,
+                                                                         int action,
+                                                                         int repeatCount) {
+        if (!radialOrPopoverVisible) {
+            return RadialPopoverKeyAction.PASSTHROUGH_TO_STREAM;
+        }
+        if (keyCode == KeyEvent.KEYCODE_BACK
+                || keyCode == KeyEvent.KEYCODE_ESCAPE
+                || keyCode == KeyEvent.KEYCODE_BUTTON_B) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                return repeatCount == 0
+                        ? RadialPopoverKeyAction.DISMISS_OVERLAY
+                        : RadialPopoverKeyAction.CONSUME_NOOP;
+            }
+            return RadialPopoverKeyAction.CONSUME_NOOP;
+        }
+        return RadialPopoverKeyAction.PASSTHROUGH_TO_UI;
+    }
+
+    private void dismissRadialOrPopoverFromKey(int keyCode, KeyEvent event) {
+        swallowedBackOrMenuKeyCode = keyCode;
+        swallowedBackOrMenuDeviceId = event != null ? event.getDeviceId() : Integer.MIN_VALUE;
+        if (radialMenuOverlay != null && radialMenuOverlay.isPresented()) {
+            radialMenuOverlay.dismissAnimated(true);
+        }
+        if (popoverCardOverlay != null && popoverCardOverlay.isOpen()) {
+            popoverCardOverlay.dismissAnimated(true);
+        }
+    }
+
     private boolean isOverlayBlockingStreamInput() {
         return (sidebarOverlay != null && sidebarOverlay.isOpen())
-                || (radialMenuOverlay != null && radialMenuOverlay.isPresented())
-                || (popoverCardOverlay != null && popoverCardOverlay.isOpen())
+                || isRadialOrPopoverVisible()
                 || isResumeOverlayVisible();
     }
 
@@ -1972,6 +2018,23 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
+        RadialPopoverKeyAction radialPopoverAction = resolveRadialOrPopoverKeyAction(
+                isRadialOrPopoverVisible(),
+                keyCode,
+                KeyEvent.ACTION_DOWN,
+                event != null ? event.getRepeatCount() : 0);
+        switch (radialPopoverAction) {
+            case DISMISS_OVERLAY:
+                dismissRadialOrPopoverFromKey(keyCode, event);
+                return true;
+            case CONSUME_NOOP:
+                return true;
+            case PASSTHROUGH_TO_UI:
+                return super.onKeyDown(keyCode, event);
+            case PASSTHROUGH_TO_STREAM:
+            default:
+                break;
+        }
         if (shouldBypassStreamForCompose(event)) {
             return super.onKeyDown(keyCode, event);
         }
@@ -1994,6 +2057,23 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public boolean handleKeyDown(KeyEvent event) {
+        RadialPopoverKeyAction radialPopoverAction = resolveRadialOrPopoverKeyAction(
+                isRadialOrPopoverVisible(),
+                event.getKeyCode(),
+                KeyEvent.ACTION_DOWN,
+                event.getRepeatCount());
+        switch (radialPopoverAction) {
+            case DISMISS_OVERLAY:
+                dismissRadialOrPopoverFromKey(event.getKeyCode(), event);
+                return true;
+            case CONSUME_NOOP:
+                return true;
+            case PASSTHROUGH_TO_UI:
+                return false;
+            case PASSTHROUGH_TO_STREAM:
+            default:
+                break;
+        }
         TvFocusHelper.TvKeyAction tvAction = resolveTvKeyAction(event.getKeyCode(), KeyEvent.ACTION_DOWN, event);
         switch (tvAction) {
             case OPEN_SIDEBAR:
@@ -2094,6 +2174,20 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (consumeSwallowedKeyUp(keyCode, event)) {
             return true;
         }
+        RadialPopoverKeyAction radialPopoverAction = resolveRadialOrPopoverKeyAction(
+                isRadialOrPopoverVisible(),
+                keyCode,
+                KeyEvent.ACTION_UP,
+                event != null ? event.getRepeatCount() : 0);
+        switch (radialPopoverAction) {
+            case CONSUME_NOOP:
+                return true;
+            case PASSTHROUGH_TO_UI:
+                return super.onKeyUp(keyCode, event);
+            case PASSTHROUGH_TO_STREAM:
+            default:
+                break;
+        }
         if (shouldBypassStreamForCompose(event)) {
             return super.onKeyUp(keyCode, event);
         }
@@ -2113,6 +2207,20 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public boolean handleKeyUp(KeyEvent event) {
         if (consumeSwallowedKeyUp(event.getKeyCode(), event)) {
             return true;
+        }
+        RadialPopoverKeyAction radialPopoverAction = resolveRadialOrPopoverKeyAction(
+                isRadialOrPopoverVisible(),
+                event.getKeyCode(),
+                KeyEvent.ACTION_UP,
+                event.getRepeatCount());
+        switch (radialPopoverAction) {
+            case CONSUME_NOOP:
+                return true;
+            case PASSTHROUGH_TO_UI:
+                return false;
+            case PASSTHROUGH_TO_STREAM:
+            default:
+                break;
         }
         TvFocusHelper.TvKeyAction tvAction = resolveTvKeyAction(event.getKeyCode(), KeyEvent.ACTION_UP, event);
         switch (tvAction) {
@@ -5088,10 +5196,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         popoverCardOverlay.setCallbacks(new StreamPopoverCardOverlay.Callbacks() {
             @Override
             public void onDismissed() {
+                if (!softKeyboardVisible) {
+                    currentImeHeight = 0;
+                }
                 syncControllerOverlayBlocking(true);
                 restoreStreamViewFocus();
                 hideSystemUi(300);
                 updateFloatingHubInteractionActive();
+                updateSettingsButtonBounds();
             }
 
             @Override
@@ -7630,6 +7742,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         resumeOverlayRetryButton.setVisibility(View.GONE);
         resumeOverlayContainer.setVisibility(View.VISIBLE);
         resumeOverlayContainer.bringToFront();
+        syncGravityOrientationMonitorState();
         resumeOverlayContainer.post(() -> TvFocusHelper.requestInitialTvFocus(resumeOverlayContainer, resumeOverlayExitButton));
     }
 
@@ -7651,6 +7764,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         resumeOverlayRetryButton.setVisibility(View.VISIBLE);
         resumeOverlayContainer.setVisibility(View.VISIBLE);
         resumeOverlayContainer.bringToFront();
+        syncGravityOrientationMonitorState();
         resumeOverlayContainer.post(() -> TvFocusHelper.requestInitialTvFocus(resumeOverlayContainer, resumeOverlayRetryButton));
     }
 
@@ -7660,6 +7774,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             syncControllerOverlayBlocking(true);
             restoreStreamViewFocus();
         }
+        syncGravityOrientationMonitorState();
     }
 
     /**

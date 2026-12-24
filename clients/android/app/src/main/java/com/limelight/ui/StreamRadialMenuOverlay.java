@@ -1228,32 +1228,29 @@ public class StreamRadialMenuOverlay extends FrameLayout {
     // ---- Persistent Tap / Drag Mode Touch Handling ----
 
     private int directOuterSatelliteHitAt(float px, float py) {
-        if (expandedInnerSlot < 0 || outerCount <= 0) {
+        if (expandedInnerSlot < 0 || outerCount <= 0 || outerSatelliteViews.isEmpty()) {
             return -1;
         }
-        float mid = outerDiameterPx * 0.5f;
-        int closest = -1;
-        float bestDist = dpF(30f);
-        for (int i = 0; i < outerCount && i < outerSatelliteViews.size(); i++) {
-            OuterSatelliteView sat = outerSatelliteViews.get(i);
-            float satCxInWheel = sat.getX() + sat.itemWidthPx * 0.5f;
-            float satCyInWheel = sat.getY() + sat.itemHeightPx * 0.5f;
-            float satCxInSelf = resolvedCenterX + (satCxInWheel - mid);
-            float satCyInSelf = resolvedCenterY + (satCyInWheel - mid);
-            float d = (float) Math.hypot(px - satCxInSelf, py - satCyInSelf);
-            if (d <= bestDist) {
-                bestDist = d;
-                closest = i;
-            }
-        }
+        int activeCount = Math.min(outerCount, outerSatelliteViews.size());
+        Point2F point = new Point2F(px, py);
+        Point2F center = new Point2F(resolvedCenterX, resolvedCenterY);
+        // Hit-test the static mathematical target positions on the outer orbit, never animated
+        // sat.getX()/getY() which sweep through the inner wheel during the spring-out animation.
+        int closest = RadialControlHubMath.directOuterSatelliteIndexForPoint(
+                point,
+                center,
+                outerAngles,
+                activeCount,
+                outerOrbitRadiusPx,
+                dpF(30f));
         if (closest >= 0) {
             return closest;
         }
         return RadialControlHubMath.outerSlotIndexForPoint(
-                new Point2F(px, py),
-                new Point2F(resolvedCenterX, resolvedCenterY),
+                point,
+                center,
                 outerAngles,
-                outerCount,
+                activeCount,
                 outerOrbitRadiusPx,
                 innerOuterBoundaryRadiusPx,
                 outerMaxReachRadiusPx,

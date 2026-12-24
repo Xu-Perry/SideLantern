@@ -356,6 +356,49 @@ public final class RadialControlHubMath {
     }
 
     /**
+     * Hit-tests a pointer location against the static mathematical target centers of outer
+     * satellites on the outer orbit ({@code wheelCenter + outerRadius * (cos(angle), sin(angle))}).
+     *
+     * <p>Always computes target centers from {@code outerAngles} rather than animated view
+     * coordinates so satellites springing out from an inner slot cannot trigger spurious
+     * mid-animation hits over the inner wheel.
+     *
+     * @return zero-based satellite index in {@code [0, count - 1]}, or {@code -1} when no
+     *         satellite target center lies within {@code directHitRadiusPx}.
+     */
+    public static int directOuterSatelliteIndexForPoint(Point2F point,
+                                                        Point2F wheelCenter,
+                                                        float[] outerAngles,
+                                                        int count,
+                                                        float outerRadius,
+                                                        float directHitRadiusPx) {
+        if (point == null || wheelCenter == null || outerAngles == null
+                || count <= 0
+                || !Float.isFinite(point.x) || !Float.isFinite(point.y)
+                || !Float.isFinite(wheelCenter.x) || !Float.isFinite(wheelCenter.y)
+                || !Float.isFinite(outerRadius) || outerRadius <= 0f
+                || !Float.isFinite(directHitRadiusPx) || directHitRadiusPx <= 0f) {
+            return -1;
+        }
+        int limit = Math.min(count, outerAngles.length);
+        int closest = -1;
+        float bestDist = directHitRadiusPx;
+        for (int i = 0; i < limit; i++) {
+            if (!Float.isFinite(outerAngles[i])) {
+                continue;
+            }
+            float satCx = wheelCenter.x + outerRadius * (float) Math.cos(outerAngles[i]);
+            float satCy = wheelCenter.y + outerRadius * (float) Math.sin(outerAngles[i]);
+            float d = (float) Math.hypot(point.x - satCx, point.y - satCy);
+            if (d <= bestDist) {
+                bestDist = d;
+                closest = i;
+            }
+        }
+        return closest;
+    }
+
+    /**
      * Hit-tests a pointer location against an active outer satellite arc.
      *
      * @return zero-based satellite index in {@code [0, count - 1]}, or {@code -1} when outside the outer arc.

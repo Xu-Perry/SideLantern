@@ -1,5 +1,7 @@
 package com.limelight;
 
+import android.view.KeyEvent;
+
 import com.limelight.ui.RadialControlHubMath;
 import com.limelight.ui.RadialControlHubMath.Point2F;
 import com.limelight.ui.RadialControlHubMath.Rect2F;
@@ -295,5 +297,68 @@ public class StreamRadialControlHubTest {
         assertEquals(RadialControlHubMath.ORIENTATION_PORTRAIT,
                 RadialControlHubMath.targetOrientationForAcceleration(
                         Double.NaN, 1.0, 0.0, RadialControlHubMath.ORIENTATION_PORTRAIT));
+    }
+
+    @Test
+    public void directOuterSatelliteHitUsesStaticTargetOrbitAndIgnoresInnerWheel() {
+        Point2F center = new Point2F(400f, 400f);
+        float innerRadius = 78f;
+        float outerRadius = 144f;
+        float directHitRadius = 30f;
+        float parentAngle = RadialControlHubMath.innerSlotAngleRad(RadialControlHubMath.SLOT_DISPLAY);
+        float[] angles = new float[RadialControlHubMath.MAX_OUTER_SATELLITES];
+        int count = RadialControlHubMath.outerSlotAngles(
+                parentAngle, 4, (float) Math.toRadians(22.0), center, outerRadius, 26f,
+                new Rect2F(0f, 0f, 900f, 900f), 14f, angles);
+        assertEquals(4, count);
+
+        // Exact static target centers on the outer orbit hit their corresponding satellite
+        for (int i = 0; i < count; i++) {
+            float sx = center.x + outerRadius * (float) Math.cos(angles[i]);
+            float sy = center.y + outerRadius * (float) Math.sin(angles[i]);
+            assertEquals(i, RadialControlHubMath.directOuterSatelliteIndexForPoint(
+                    new Point2F(sx, sy), center, angles, count, outerRadius, directHitRadius));
+        }
+
+        // Inner slot origin (where spring-out animations start) must never trigger an outer hit
+        float innerOriginX = center.x + innerRadius * (float) Math.cos(parentAngle);
+        float innerOriginY = center.y + innerRadius * (float) Math.sin(parentAngle);
+        assertEquals(-1, RadialControlHubMath.directOuterSatelliteIndexForPoint(
+                new Point2F(innerOriginX, innerOriginY), center, angles, count, outerRadius, directHitRadius));
+
+        // Center of wheel must never trigger an outer hit
+        assertEquals(-1, RadialControlHubMath.directOuterSatelliteIndexForPoint(
+                center, center, angles, count, outerRadius, directHitRadius));
+    }
+
+    @Test
+    public void radialOrPopoverKeyActionDismissesOnBackEscapeButtonBAndBlocksStreamLeakage() {
+        int[] dismissKeys = new int[]{
+                KeyEvent.KEYCODE_BACK,
+                KeyEvent.KEYCODE_ESCAPE,
+                KeyEvent.KEYCODE_BUTTON_B
+        };
+        for (int key : dismissKeys) {
+            assertEquals(Game.RadialPopoverKeyAction.DISMISS_OVERLAY,
+                    Game.resolveRadialOrPopoverKeyAction(true, key, KeyEvent.ACTION_DOWN, 0));
+            assertEquals(Game.RadialPopoverKeyAction.CONSUME_NOOP,
+                    Game.resolveRadialOrPopoverKeyAction(true, key, KeyEvent.ACTION_DOWN, 1));
+            assertEquals(Game.RadialPopoverKeyAction.CONSUME_NOOP,
+                    Game.resolveRadialOrPopoverKeyAction(true, key, KeyEvent.ACTION_UP, 0));
+            assertEquals(Game.RadialPopoverKeyAction.PASSTHROUGH_TO_STREAM,
+                    Game.resolveRadialOrPopoverKeyAction(false, key, KeyEvent.ACTION_DOWN, 0));
+        }
+
+        // Hardware keyboard & gamepad buttons route to UI (not stream) while overlay is visible
+        assertEquals(Game.RadialPopoverKeyAction.PASSTHROUGH_TO_UI,
+                Game.resolveRadialOrPopoverKeyAction(true, KeyEvent.KEYCODE_A, KeyEvent.ACTION_DOWN, 0));
+        assertEquals(Game.RadialPopoverKeyAction.PASSTHROUGH_TO_UI,
+                Game.resolveRadialOrPopoverKeyAction(true, KeyEvent.KEYCODE_SPACE, KeyEvent.ACTION_UP, 0));
+        assertEquals(Game.RadialPopoverKeyAction.PASSTHROUGH_TO_UI,
+                Game.resolveRadialOrPopoverKeyAction(true, KeyEvent.KEYCODE_BUTTON_A, KeyEvent.ACTION_DOWN, 0));
+
+        // Normal stream pass-through resumes when neither overlay is visible
+        assertEquals(Game.RadialPopoverKeyAction.PASSTHROUGH_TO_STREAM,
+                Game.resolveRadialOrPopoverKeyAction(false, KeyEvent.KEYCODE_A, KeyEvent.ACTION_DOWN, 0));
     }
 }
