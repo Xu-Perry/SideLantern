@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"hash/fnv"
 	"net"
 	"net/netip"
 	"sort"
@@ -18,12 +17,12 @@ const (
 	DiscoveryPort = 47980
 )
 
-// DefaultWGPortStart and DefaultWGPortEnd define the compact non-official WireGuard UDP
-// listen port range used by side-lantern-tsnet (avoiding official Tailscale's 41641 and
-// Sunshine's 47984-48010 so router port forwarding and firewall rules stay predictable).
+// DefaultWGPort is the unified non-official WireGuard UDP listen port used by
+// side-lantern-tsnet on desktop (avoiding official Tailscale's 41641 and mobile's 41643).
 const (
-	DefaultWGPortStart uint16 = 41642
-	DefaultWGPortEnd   uint16 = 41649
+	DefaultWGPort       uint16 = 41642
+	MinCustomListenPort uint16 = 1024
+	MaxCustomListenPort uint16 = 65535
 )
 
 // Command represents one NDJSON control message read from stdin.
@@ -33,6 +32,7 @@ type Command struct {
 	StateDir       string   `json:"stateDir,omitempty"`
 	Hostname       string   `json:"hostname,omitempty"`
 	BasePort       int      `json:"basePort,omitempty"`
+	WGPort         int      `json:"wgPort,omitempty"`
 	HostingEnabled *bool    `json:"hostingEnabled,omitempty"`
 	Enabled        *bool    `json:"enabled,omitempty"`
 	RequestID      string   `json:"requestId,omitempty"`
@@ -97,19 +97,36 @@ type Event struct {
 	BasePort       int         `json:"basePort,omitempty"`
 	LocalPorts     *LocalPorts `json:"localPorts,omitempty"`
 	WGPort         uint16      `json:"wgPort,omitempty"`
+	WGPortFallback bool        `json:"wgPortFallback,omitempty"`
 }
 
-// PickListenPort picks the first available UDP port in [start, end] (inclusive).
-// Falls back to 0 (OS ephemeral) only if every port in the range is unavailable.
-func PickListenPort(start, end uint16) uint16 {
-	return pickListenPortWithProbe(start, end, probeUDPPortAvailable)
+// ValidateListenPort validates an optional custom WireGuard UDP listen port.
+// Passing 0 resolves to DefaultWGPort (41642); custom ports must be in [1024, 65535].
+func ValidateListenPort(port int) (uint16, error) {
+	if port == 0 {
+		return DefaultWGPort, nil
+	}
+	if port < int(MinCustomListenPort) || port > int(MaxCustomListenPort) {
+		return 0, fmt.Errorf("wgPort %d out of valid range [%d, %d]", port, MinCustomListenPort, MaxCustomListenPort)
+	}
+	return uint16(port), nil
 }
 
-// PickListenPortForSeed picks an available UDP port in [start, end] (inclusive),
-// starting from a deterministic seed-derived offset and wrapping around the range.
-// Falls back to 0 (OS ephemeral) only if every port in the range is unavailable.
-func PickListenPortForSeed(start, end uint16, seed string) uint16 {
-	return pickListenPortForSeedWithProbe(start, end, seed, probeUDPPortAvailable)
+// ResolveListenPort probes UDP4 availability for the requested port (or DefaultWGPort when 0).
+// Returns (port, false) when available, or (0, true) to fall back to an OS ephemeral port.
+func ResolveListenPort(requested uint16) (uint16, bool) {
+	return resolveListenPortWithProbe(requested, probeUDPPortAvailable)
+}
+
+func resolveListenPortWithProbe(requested uint16, available func(uint16) bool) (uint16, bool) {
+	target := requested
+	if target == 0 {
+		target = DefaultWGPort
+	}
+	if available == nil || !available(target) {
+		return 0, true
+	}
+	return target, false
 }
 
 func probeUDPPortAvailable(port uint16) bool {
@@ -119,31 +136,6 @@ func probeUDPPortAvailable(port uint16) bool {
 	}
 	_ = conn.Close()
 	return true
-}
-
-func pickListenPortWithProbe(start, end uint16, available func(uint16) bool) uint16 {
-	return pickListenPortForSeedWithProbe(start, end, "", available)
-}
-
-func pickListenPortForSeedWithProbe(start, end uint16, seed string, available func(uint16) bool) uint16 {
-	if start == 0 || end < start || available == nil {
-		return 0
-	}
-	count := uint32(end-start) + 1
-	normalized := strings.ToLower(strings.TrimSpace(seed))
-	offset := uint32(0)
-	if normalized != "" {
-		h := fnv.New32a()
-		_, _ = h.Write([]byte(normalized))
-		offset = h.Sum32() % count
-	}
-	for i := uint32(0); i < count; i++ {
-		port := start + uint16((offset+i)%count)
-		if available(port) {
-			return port
-		}
-	}
-	return 0
 }
 
 // PortSpec lists the whitelisted GameStream TCP and UDP ports derived from basePort.

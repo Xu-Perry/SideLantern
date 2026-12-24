@@ -25,10 +25,11 @@ use crate::forward::{
     DiscoveryError, MobileLoopbackProxy, PeerDiscoveryResult, probe_host_tcp, query_peer_discovery,
 };
 use crate::protocol::{
-    DEFAULT_BASE_PORT, MAX_NETWORK_NAME_LEN, MAX_NETWORK_SECRET_LEN, MAX_WAIT_DIRECT_TIMEOUT_MS,
-    MobilePeer, MobileState, StartConfig, allowed_ports, direct_addr_ip_family,
-    is_sidelantern_hostname, sanitize_hostname, sort_peers, validate_credential_field,
-    validate_peer_urls,
+    DEFAULT_BASE_PORT, DEFAULT_LISTEN_PORT, MAX_NETWORK_NAME_LEN, MAX_NETWORK_SECRET_LEN,
+    MAX_WAIT_DIRECT_TIMEOUT_MS, MobilePeer, MobileState, StartConfig, allowed_ports,
+    direct_addr_ip_family, is_listener_bind_error, is_sidelantern_hostname,
+    probe_udp_and_tcp_available, resolve_listen_port_with_probe, sanitize_hostname, sort_peers,
+    validate_credential_field, validate_peer_urls,
 };
 
 const POLL_INTERVAL_STARTING: Duration = Duration::from_millis(250);
@@ -248,6 +249,9 @@ struct EngineState {
     cancel: Option<CancellationToken>,
     tasks: JoinSet<()>,
     hostname: String,
+    listen_port: u16,
+    listen_port_fallback: bool,
+    listen_port_toctou_retried: bool,
     last_start_config: Option<StartConfig>,
     was_connected: bool,
     is_running: bool,
@@ -289,6 +293,9 @@ impl EngineCore {
                 cancel: None,
                 tasks: JoinSet::new(),
                 hostname: default_hostname,
+                listen_port: 0,
+                listen_port_fallback: false,
+                listen_port_toctou_retried: false,
                 last_start_config: None,
                 was_connected: false,
                 is_running: false,
@@ -335,6 +342,15 @@ impl EngineCore {
     }
 
     async fn start_locked(&self, cfg: StartConfig) -> Result<()> {
+        self.start_locked_inner(cfg, false).await
+    }
+
+    fn start_locked_inner<'a>(
+        &'a self,
+        cfg: StartConfig,
+        force_ephemeral_fallback: bool,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
+        Box::pin(async move {
         // Validate BYO Node config BEFORE tearing down any existing running instance.
         let network_name =
             validate_credential_field(&cfg.network_name, "networkName", MAX_NETWORK_NAME_LEN)?;
@@ -346,18 +362,32 @@ impl EngineCore {
         let peer_urls = validate_peer_urls(&cfg.peers)?;
         let hostname = sanitize_hostname(&cfg.hostname);
 
-        let toml_cfg = build_mobile_easytier_config(
+        let (mut effective_listen_port, mut listen_port_fallback) = if force_ephemeral_fallback {
+            (0u16, true)
+        } else {
+            resolve_listen_port_with_probe(
+                cfg.listen_port,
+                DEFAULT_LISTEN_PORT,
+                probe_udp_and_tcp_available,
+            )?
+        };
+
+        let toml_cfg = build_mobile_easytier_config_with_port(
             &network_name,
             &network_secret,
             &hostname,
             &peer_urls,
             cfg.ipv4.as_deref(),
             &self.state_dir,
+            effective_listen_port,
         )?;
 
         self.stop_locked(false).await;
 
-        let starting_json = MobileState::starting(&hostname).to_json_string();
+        let mut starting_state = MobileState::starting(&hostname);
+        starting_state.listen_port = effective_listen_port;
+        starting_state.listen_port_fallback = listen_port_fallback;
+        let starting_json = starting_state.to_json_string();
         {
             let _refresh = self.refresh_lock.lock().await;
             {
@@ -369,28 +399,45 @@ impl EngineCore {
             self.publish_state_json(starting_json.clone());
         }
 
-        let instance = match create_native_instance(toml_cfg) {
-            Ok(inst) => inst,
-            Err(err) => {
-                let msg = format!("create easytier instance: {err:#}");
-                let err_json = MobileState::error(&hostname, &msg).to_json_string();
-                {
-                    let _refresh = self.refresh_lock.lock().await;
-                    {
-                        let mut guard = self.inner.lock().await;
-                        guard.hostname = hostname;
-                        guard.state_epoch = guard.state_epoch.wrapping_add(1);
-                        guard.last_state_json = err_json.clone();
-                    }
-                    self.publish_state_json(err_json);
-                }
-                bail!("{msg}");
-            }
-        };
+        let mut toctou_retried = force_ephemeral_fallback;
+        let mut pending_cfg = Some(toml_cfg);
+        let instance = loop {
+            let current_cfg = pending_cfg
+                .take()
+                .expect("config available on start attempt");
+            let err_msg = match create_native_instance(current_cfg) {
+                Ok(inst) => match inst.start().await {
+                    Ok(()) => break inst,
+                    Err(err) => format!("start easytier instance: {err:#}"),
+                },
+                Err(err) => format!("create easytier instance: {err:#}"),
+            };
 
-        if let Err(err) = instance.start().await {
-            let msg = format!("start easytier instance: {err:#}");
-            let err_json = MobileState::error(&hostname, &msg).to_json_string();
+            let can_retry = !listen_port_fallback
+                && !toctou_retried
+                && effective_listen_port > 0
+                && is_listener_bind_error(&err_msg);
+
+            if can_retry {
+                effective_listen_port = 0;
+                listen_port_fallback = true;
+                toctou_retried = true;
+                pending_cfg = Some(build_mobile_easytier_config_with_port(
+                    &network_name,
+                    &network_secret,
+                    &hostname,
+                    &peer_urls,
+                    cfg.ipv4.as_deref(),
+                    &self.state_dir,
+                    0,
+                )?);
+                continue;
+            }
+
+            let mut err_state = MobileState::error(&hostname, &err_msg);
+            err_state.listen_port = effective_listen_port;
+            err_state.listen_port_fallback = listen_port_fallback;
+            let err_json = err_state.to_json_string();
             {
                 let _refresh = self.refresh_lock.lock().await;
                 {
@@ -401,8 +448,8 @@ impl EngineCore {
                 }
                 self.publish_state_json(err_json);
             }
-            bail!("{msg}");
-        }
+            bail!("{err_msg}");
+        };
 
         let cancel = CancellationToken::new();
         {
@@ -410,6 +457,9 @@ impl EngineCore {
             guard.instance = Some(instance.clone());
             guard.cancel = Some(cancel.clone());
             guard.hostname = hostname;
+            guard.listen_port = effective_listen_port;
+            guard.listen_port_fallback = listen_port_fallback;
+            guard.listen_port_toctou_retried = toctou_retried;
             guard.last_start_config = Some(cfg);
             guard.was_connected = false;
             guard.is_running = false;
@@ -450,6 +500,47 @@ impl EngineCore {
                                         g.last_connect_error = Some(detail);
                                     }
                                 }
+                                Ok(GlobalCtxEvent::ListenerAdded(_)) => {
+                                    ev_core.refresh_state_and_peers(false, false).await;
+                                }
+                                Ok(GlobalCtxEvent::ListenerAddFailed(url, err_msg)) => {
+                                    let fallback_cfg = {
+                                        let mut g = ev_core.inner.lock().await;
+                                        let matches_active = g.instance.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &ev_inst));
+                                        let matches_fixed = !g.listen_port_fallback
+                                            && !g.listen_port_toctou_retried
+                                            && g.listen_port > 0
+                                            && matches!(url.scheme(), "udp" | "tcp")
+                                            && url.port() == Some(g.listen_port)
+                                            && is_listener_bind_error(&err_msg);
+                                        if matches_active && matches_fixed {
+                                            g.listen_port_toctou_retried = true;
+                                            g.last_start_config.clone()
+                                        } else {
+                                            None
+                                        }
+                                    };
+                                    if let Some(restart_cfg) = fallback_cfg {
+                                        let core_spawn = ev_core.clone();
+                                        let inst_check = ev_inst.clone();
+                                        tokio::spawn(async move {
+                                            let _lifecycle = core_spawn.lifecycle_lock.lock().await;
+                                            let still_current = core_spawn
+                                                .inner
+                                                .lock()
+                                                .await
+                                                .instance
+                                                .as_ref()
+                                                .is_some_and(|cur| Arc::ptr_eq(cur, &inst_check));
+                                            if still_current {
+                                                let _ = core_spawn
+                                                    .start_locked_inner(restart_cfg, true)
+                                                    .await;
+                                            }
+                                        });
+                                        break;
+                                    }
+                                }
                                 Ok(GlobalCtxEvent::PeerConnAdded(_))
                                 | Ok(GlobalCtxEvent::PeerConnRemoved(_)) => {
                                     ev_core.refresh_state_and_peers(false, false).await;
@@ -466,6 +557,7 @@ impl EngineCore {
 
         self.refresh_state_and_peers(false, false).await;
         Ok(())
+        })
     }
 
     async fn stop(&self) {
@@ -486,6 +578,9 @@ impl EngineCore {
             guard.is_running = false;
             guard.disconnected_since = None;
             guard.last_connect_error = None;
+            guard.listen_port = 0;
+            guard.listen_port_fallback = false;
+            guard.listen_port_toctou_retried = false;
             guard.state_epoch = guard.state_epoch.wrapping_add(1);
             guard.peer_discovery.clear();
             guard.peer_port_last_probe.clear();
@@ -889,11 +984,13 @@ impl EngineCore {
         force_emit_state: bool,
     ) -> (Option<Arc<NativeCoreInstance>>, Vec<MobilePeer>, bool) {
         let _refresh_guard = self.refresh_lock.lock().await;
-        let (instance, fallback_hostname, start_epoch) = {
+        let (instance, fallback_hostname, configured_listen_port, listen_port_fallback, start_epoch) = {
             let guard = self.inner.lock().await;
             (
                 guard.instance.clone(),
                 guard.hostname.clone(),
+                guard.listen_port,
+                guard.listen_port_fallback,
                 guard.state_epoch,
             )
         };
@@ -978,6 +1075,13 @@ impl EngineCore {
         // is never shadowed by an older pre-switch proxy snapshot.
         let active_target = self.proxy.active_target().await;
 
+        let actual_listen_port = extract_listen_port_from_urls(&node.listeners);
+        let active_listen_port = if actual_listen_port > 0 {
+            actual_listen_port
+        } else {
+            configured_listen_port
+        };
+
         let state = build_mobile_state(MobileStateInputs {
             node: &node,
             peers: peers.clone(),
@@ -986,6 +1090,8 @@ impl EngineCore {
             was_connected,
             unreachable_msg: unreachable_msg.as_deref(),
             active_target,
+            listen_port: active_listen_port,
+            listen_port_fallback,
         });
 
         let state_json = state.to_json_string();
@@ -1108,6 +1214,23 @@ impl EngineCore {
     }
 }
 
+/// Extracts the active bound listener port from EasyTier's running listener URLs.
+/// Prefers `udp://` with a nonzero port, falling back to `tcp://`, and ignoring `ring://`.
+pub fn extract_listen_port_from_urls(urls: &[Url]) -> u16 {
+    let mut tcp_port = 0u16;
+    for url in urls {
+        let Some(port) = url.port().filter(|p| *p > 0) else {
+            continue;
+        };
+        match url.scheme() {
+            "udp" => return port,
+            "tcp" if tcp_port == 0 => tcp_port = port,
+            _ => {}
+        }
+    }
+    tcp_port
+}
+
 /// Builds a streaming-safe pure-userspace EasyTier `TomlConfig` for mobile clients.
 pub fn build_mobile_easytier_config(
     network_name: &str,
@@ -1116,6 +1239,28 @@ pub fn build_mobile_easytier_config(
     peer_urls: &[Url],
     static_ipv4: Option<&str>,
     state_dir: &str,
+) -> Result<TomlConfig> {
+    build_mobile_easytier_config_with_port(
+        network_name,
+        network_secret,
+        hostname,
+        peer_urls,
+        static_ipv4,
+        state_dir,
+        0,
+    )
+}
+
+/// Builds a streaming-safe pure-userspace EasyTier `TomlConfig` for mobile clients with
+/// an explicit UDP+TCP underlay listen port (`0` binds OS ephemeral port).
+pub fn build_mobile_easytier_config_with_port(
+    network_name: &str,
+    network_secret: &str,
+    hostname: &str,
+    peer_urls: &[Url],
+    static_ipv4: Option<&str>,
+    state_dir: &str,
+    listen_port: u16,
 ) -> Result<TomlConfig> {
     if peer_urls.is_empty() {
         bail!("at least one signaling peer URL is required");
@@ -1159,10 +1304,10 @@ pub fn build_mobile_easytier_config(
             .collect(),
     );
 
-    // Ephemeral UDP + TCP listeners for P2P hole punching (IPv6 shadow added automatically).
+    // UDP + TCP listeners for P2P hole punching (0 for OS ephemeral fallback; IPv6 shadow added automatically).
     config.set_listeners(vec![
-        Url::parse("udp://0.0.0.0:0").expect("valid static udp listener URL"),
-        Url::parse("tcp://0.0.0.0:0").expect("valid static tcp listener URL"),
+        Url::parse(&format!("udp://0.0.0.0:{listen_port}")).expect("valid udp listener URL"),
+        Url::parse(&format!("tcp://0.0.0.0:{listen_port}")).expect("valid tcp listener URL"),
     ]);
 
     // Streaming-safe mobile flags: pure userspace (no_tun, bind_device=false), AES-GCM, IPv6
@@ -1399,6 +1544,8 @@ struct MobileStateInputs<'a> {
     was_connected: bool,
     unreachable_msg: Option<&'a str>,
     active_target: Option<(Ipv4Addr, u16)>,
+    listen_port: u16,
+    listen_port_fallback: bool,
 }
 
 fn build_mobile_state(inputs: MobileStateInputs<'_>) -> MobileState {
@@ -1410,6 +1557,8 @@ fn build_mobile_state(inputs: MobileStateInputs<'_>) -> MobileState {
         was_connected,
         unreachable_msg,
         active_target,
+        listen_port,
+        listen_port_fallback,
     } = inputs;
 
     let hostname = if node.hostname.trim().is_empty() {
@@ -1497,6 +1646,8 @@ fn build_mobile_state(inputs: MobileStateInputs<'_>) -> MobileState {
         target_ip,
         target_base_port,
         error,
+        listen_port,
+        listen_port_fallback,
         peers,
     }
 }
@@ -1673,6 +1824,8 @@ mod tests {
             was_connected: false,
             unreachable_msg: Some(DEFAULT_UNREACHABLE_MESSAGE),
             active_target: None,
+            listen_port: DEFAULT_LISTEN_PORT,
+            listen_port_fallback: false,
         });
         assert_eq!(starting.phase, "starting");
         assert!(!starting.signaling_connected);
@@ -1688,6 +1841,8 @@ mod tests {
             was_connected: true,
             unreachable_msg: None,
             active_target: None,
+            listen_port: DEFAULT_LISTEN_PORT,
+            listen_port_fallback: false,
         });
         assert_eq!(reconnecting.phase, "reconnecting");
         assert!(!reconnecting.signaling_connected);
@@ -1703,6 +1858,8 @@ mod tests {
             was_connected: false,
             unreachable_msg: None,
             active_target: None,
+            listen_port: DEFAULT_LISTEN_PORT,
+            listen_port_fallback: false,
         });
         assert_eq!(pre_dhcp.phase, "starting");
         assert!(pre_dhcp.signaling_connected);
@@ -1716,11 +1873,15 @@ mod tests {
             was_connected: true,
             unreachable_msg: None,
             active_target: Some((Ipv4Addr::new(10, 126, 126, 2), 47989)),
+            listen_port: 55123,
+            listen_port_fallback: true,
         });
         assert_eq!(running.phase, "running");
         assert!(running.signaling_connected);
         assert_eq!(running.target_ip, "10.126.126.2");
         assert_eq!(running.target_base_port, 47989);
+        assert_eq!(running.listen_port, 55123);
+        assert!(running.listen_port_fallback);
         assert!(running.error.is_empty());
     }
 
@@ -2022,5 +2183,36 @@ mod tests {
             .ok()
             .expect("unique MobileEngine ownership")
             .destroy();
+    }
+
+    #[test]
+    fn mobile_config_with_port_keeps_disable_upnp_and_extracts_listener_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let peers = validate_peer_urls(&["tcp://node.example.com:11010".to_string()]).unwrap();
+        let cfg = build_mobile_easytier_config_with_port(
+            "sl-net",
+            "sl-secret",
+            "iphone-sl-mobile",
+            &peers,
+            None,
+            dir.path().to_str().unwrap(),
+            11013,
+        )
+        .unwrap();
+        assert!(cfg.get_flags().disable_upnp);
+        let listeners: Vec<String> = cfg
+            .get_listeners()
+            .unwrap()
+            .into_iter()
+            .map(|u| u.to_string())
+            .collect();
+        assert_eq!(listeners, vec!["udp://0.0.0.0:11013", "tcp://0.0.0.0:11013"]);
+
+        let urls = vec![
+            Url::parse("ring://00000000-0000-0000-0000-000000000000").unwrap(),
+            Url::parse("tcp://0.0.0.0:11090").unwrap(),
+            Url::parse("udp://0.0.0.0:11013").unwrap(),
+        ];
+        assert_eq!(extract_listen_port_from_urls(&urls), 11013);
     }
 }

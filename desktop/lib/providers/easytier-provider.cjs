@@ -61,6 +61,9 @@ function createUnavailableController() {
       connectionMode: '',
       directIpFamily: '',
       relay: '',
+      listenPort: 0,
+      listenPortFallback: false,
+      customListenPort: 0,
       networkName: '',
       hasCredentials: false,
       customPeers: [],
@@ -83,6 +86,7 @@ function createUnavailableController() {
     importInviteToken: async () => { throw new Error('当前环境不支持内置 EasyTier 远程访问。'); },
     regenerateCredentials: async () => { throw new Error('当前环境不支持内置 EasyTier 远程访问。'); },
     setCustomPeers: async () => { throw new Error('当前环境不支持内置 EasyTier 远程访问。'); },
+    setListenPort: async () => { throw new Error('当前环境不支持内置 EasyTier 远程访问。'); },
     teardown: async () => {}
   };
 }
@@ -179,6 +183,7 @@ function createEasyTierProvider(options = {}) {
     importInviteToken: (token) => controller.importInviteToken(token),
     regenerateCredentials: () => controller.regenerateCredentials(),
     setCustomPeers: (peers) => controller.setCustomPeers(peers),
+    setListenPort: (port) => controller.setListenPort(port),
     teardown: () => controller.teardown()
   };
 

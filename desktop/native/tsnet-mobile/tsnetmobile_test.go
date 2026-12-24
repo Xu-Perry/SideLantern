@@ -698,6 +698,7 @@ func (w *fakeWatcher) Close() error {
 type fakeBackend struct {
 	mu        sync.Mutex
 	startErr  error
+	localPort atomic.Uint32
 	statusFn  func(ctx context.Context) (*ipnstate.Status, error)
 	dialFn    func(ctx context.Context, network, address string) (net.Conn, error)
 	pingFn    func(ctx context.Context, ip netip.Addr, pingType tailcfg.PingType) (*ipnstate.PingResult, error)
@@ -830,6 +831,10 @@ func (b *fakeBackend) KickNetwork() {
 	if fn != nil {
 		fn()
 	}
+}
+
+func (b *fakeBackend) LocalPort() uint16 {
+	return uint16(b.localPort.Load())
 }
 
 type recordingListener struct {
@@ -2166,4 +2171,128 @@ func TestNetnsDisabledForUserspaceClient(t *testing.T) {
 	if lc := netns.Listener(t.Logf, nm); lc.Control != nil {
 		t.Fatalf("expected newRealTsnetBackend to disable netns (Listener.Control == nil), got non-nil Control")
 	}
+}
+
+func TestValidateAndResolveListenPortMobile(t *testing.T) {
+	if DefaultListenPort != 41643 {
+		t.Fatalf("DefaultListenPort = %d, want 41643 (avoiding official 41641 and desktop 41642)", DefaultListenPort)
+	}
+
+	got, err := ValidateListenPort(0)
+	if err != nil || got != DefaultListenPort {
+		t.Fatalf("ValidateListenPort(0) = (%d, %v), want (%d, nil)", got, err, DefaultListenPort)
+	}
+	for _, valid := range []int{1024, 41643, 55555, 65535} {
+		got, err := ValidateListenPort(valid)
+		if err != nil || got != valid {
+			t.Fatalf("ValidateListenPort(%d) = (%d, %v), want (%d, nil)", valid, got, err, valid)
+		}
+	}
+	for _, invalid := range []int{-1, 1, 80, 1023, 65536, 99999} {
+		if _, err := ValidateListenPort(invalid); err == nil {
+			t.Fatalf("ValidateListenPort(%d) expected error, got nil", invalid)
+		}
+	}
+
+	// Pre-bound local UDP socket triggers conflict fallback to 0.
+	ln, err := net.ListenPacket("udp4", ":0")
+	if err != nil {
+		t.Fatalf("bind test udp socket: %v", err)
+	}
+	defer ln.Close()
+	busyPort := ln.LocalAddr().(*net.UDPAddr).Port
+	port, fallback := ResolveListenPort(busyPort)
+	if port != 0 || !fallback {
+		t.Fatalf("ResolveListenPort(%d) = (%d, %v), want (0, true)", busyPort, port, fallback)
+	}
+}
+
+func TestClientSetListenPortAndFallbackState(t *testing.T) {
+	c, err := NewClient(t.TempDir(), "iphone-client", nil)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	// Reject out-of-range ports.
+	for _, invalid := range []int{-10, 1, 1023, 65536} {
+		if err := c.SetListenPort(invalid); err == nil {
+			t.Fatalf("SetListenPort(%d) expected error, got nil", invalid)
+		}
+	}
+
+	// Default port when unset and port free.
+	fb := &fakeBackend{}
+	c.backendFactory = func(string, string) tsnetBackend { return fb }
+	c.portProbe = func(p int) bool { return p == DefaultListenPort }
+	if err := c.Start(); err != nil {
+		t.Fatalf("Start default: %v", err)
+	}
+	var st State
+	if err := json.Unmarshal([]byte(c.GetStateJSON()), &st); err != nil {
+		t.Fatalf("unmarshal state: %v", err)
+	}
+	if st.ListenPort != DefaultListenPort || st.ListenPortFallback {
+		t.Fatalf("default state = (port=%d, fallback=%v), want (%d, false)", st.ListenPort, st.ListenPortFallback, DefaultListenPort)
+	}
+	_ = c.Stop()
+
+	// Custom port with occupied pre-bound UDP socket falls back to 0, then reports LocalPort().
+	ln, err := net.ListenPacket("udp4", ":0")
+	if err != nil {
+		t.Fatalf("bind udp socket: %v", err)
+	}
+	defer ln.Close()
+	busyPort := ln.LocalAddr().(*net.UDPAddr).Port
+	if busyPort < MinCustomListenPort {
+		busyPort = 45678
+		c.portProbe = func(int) bool { return false }
+	} else {
+		c.portProbe = nil // Use real OS UDP4 probe against occupied socket!
+	}
+	if err := c.SetListenPort(busyPort); err != nil {
+		t.Fatalf("SetListenPort(%d): %v", busyPort, err)
+	}
+	fb2 := &fakeBackend{}
+	fb2.localPort.Store(54321)
+	c.backendFactory = func(string, string) tsnetBackend { return fb2 }
+	if err := c.Start(); err != nil {
+		t.Fatalf("Start fallback: %v", err)
+	}
+	if err := json.Unmarshal([]byte(c.GetStateJSON()), &st); err != nil {
+		t.Fatalf("unmarshal fallback state: %v", err)
+	}
+	if st.ListenPort != 54321 || !st.ListenPortFallback {
+		t.Fatalf("fallback state = (port=%d, fallback=%v), want (54321, true)", st.ListenPort, st.ListenPortFallback)
+	}
+
+	// Fallback with LocalPort() == 0 reports 0 + ListenPortFallback=true.
+	fb3 := &fakeBackend{}
+	c.backendFactory = func(string, string) tsnetBackend { return fb3 }
+	if err := c.Start(); err != nil {
+		t.Fatalf("Start fallback unknown port: %v", err)
+	}
+	if err := json.Unmarshal([]byte(c.GetStateJSON()), &st); err != nil {
+		t.Fatalf("unmarshal fallback unknown state: %v", err)
+	}
+	if st.ListenPort != 0 || !st.ListenPortFallback {
+		t.Fatalf("fallback unknown state = (port=%d, fallback=%v), want (0, true)", st.ListenPort, st.ListenPortFallback)
+	}
+
+	// SetListenPort(0) resets back to default 41643.
+	if err := c.SetListenPort(0); err != nil {
+		t.Fatalf("SetListenPort(0): %v", err)
+	}
+	fb4 := &fakeBackend{}
+	c.backendFactory = func(string, string) tsnetBackend { return fb4 }
+	c.portProbe = func(p int) bool { return p == DefaultListenPort }
+	if err := c.Start(); err != nil {
+		t.Fatalf("Start reset default: %v", err)
+	}
+	if err := json.Unmarshal([]byte(c.GetStateJSON()), &st); err != nil {
+		t.Fatalf("unmarshal reset state: %v", err)
+	}
+	if st.ListenPort != DefaultListenPort || st.ListenPortFallback {
+		t.Fatalf("reset state = (port=%d, fallback=%v), want (%d, false)", st.ListenPort, st.ListenPortFallback, DefaultListenPort)
+	}
+	_ = c.Stop()
 }

@@ -795,3 +795,86 @@ test('createEasyTierController normalizes and propagates peer uniqueId', async (
 
   await controller.teardown();
 });
+
+test('createEasyTierController validates, persists, sends listenPort, and tracks listenPortFallback', async (t) => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sl-et-listen-port-')));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const spawned = [];
+  const spawn = () => {
+    const proc = createFakeProcess();
+    spawned.push(proc);
+    return proc;
+  };
+
+  const controller = createEasyTierController({
+    binaryPath: '/fake/side-lantern-easytier',
+    stateDirectory: dir,
+    port: 47989,
+    hostname: 'DeskPC',
+    spawn
+  });
+
+  await controller.load();
+  assert.equal(controller.getState().customListenPort, 0);
+  assert.equal(controller.getState().listenPort, 0);
+  assert.equal(controller.getState().listenPortFallback, false);
+
+  for (const invalid of [-1, 1, 1023, 65536, 'xyz', 12000.5]) {
+    await assert.rejects(() => controller.setListenPort(invalid));
+  }
+
+  await controller.setCustomPeers(['tcp://relay.example.com:11010']);
+  await controller.setListenPort(15000);
+  assert.equal(controller.getState().customListenPort, 15000);
+
+  await controller.setEnabled(true);
+  await nextTurn();
+  const startCmd = spawned[0].commands.find((c) => c.type === 'start');
+  assert.equal(startCmd.listenPort, 15000);
+
+  spawned[0].emitEvent({
+    type: 'state',
+    phase: 'running',
+    signalingConnected: true,
+    ip: '10.126.126.2',
+    cidr: '10.126.126.0/24',
+    connectionMode: 'direct',
+    listenPort: 55111,
+    listenPortFallback: true
+  });
+  await nextTurn();
+  assert.equal(controller.getState().listenPort, 55111);
+  assert.equal(controller.getState().listenPortFallback, true);
+
+  await controller.setListenPort(0);
+  await nextTurn();
+  assert.equal(controller.getState().customListenPort, 0);
+  const startCmd2 = spawned[1].commands.find((c) => c.type === 'start');
+  assert.equal(startCmd2.listenPort, undefined);
+
+  await controller.teardown();
+  assert.equal(controller.getState().listenPort, 0);
+  assert.equal(controller.getState().listenPortFallback, false);
+});
+
+test('createEasyTierController does not mutate customListenPort when saveConfig fails', async (t) => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sl-et-save-fail-')));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const controller = createEasyTierController({
+    binaryPath: '/fake/side-lantern-easytier',
+    stateDirectory: dir,
+    port: 47989,
+    hostname: 'DeskPC',
+    spawn: () => createFakeProcess()
+  });
+  await controller.load();
+  await controller.setListenPort(15000);
+  assert.equal(controller.getState().customListenPort, 15000);
+
+  const cfgPath = path.join(dir, 'config.json');
+  await fs.rm(cfgPath, { force: true });
+  await fs.mkdir(cfgPath);
+
+  await assert.rejects(() => controller.setListenPort(16000));
+  assert.equal(controller.getState().customListenPort, 15000);
+});
