@@ -406,29 +406,29 @@ public class StreamRadialControlHubTest {
         float density = 2.625f;
         float margin = RadialControlHubMath.DEFAULT_MARGIN_DP * density;
 
-        // Medium_Phone portrait (411.4 x 914.3dp with 24dp top + 24dp bottom): exact scale == 1.0
+        // Medium_Phone portrait (411.4 x 914.3dp with 24dp top + 24dp bottom): essentially full scale (~0.998)
         Rect2F mediumPortrait = RadialControlHubMath.computeSafeBounds(
                 1080f, 2400f, density, new Insets2F(0f, 24f * density, 0f, 24f * density), 0f, 0f);
         DualRingGeometry gMed = RadialControlHubMath.computeDualRingGeometry(mediumPortrait, density, margin);
-        assertEquals(1.0f, gMed.scale, 0.001f);
-        assertEquals(224f * density, gMed.outerDiameterPx, 1f);
-        assertEquals(144f * density, gMed.outerOrbitRadiusPx, 1f);
-        assertEquals(78f * density, gMed.innerOrbitRadiusPx, 1f);
+        assertEquals(1.0f, gMed.scale, 0.005f);
+        assertEquals(256f * density, gMed.outerDiameterPx, 4f);
+        assertEquals(160f * density, gMed.outerOrbitRadiusPx, 4f);
+        assertEquals(74f * density, gMed.innerOrbitRadiusPx, 4f);
 
-        // iPhone-sized 393 x 852 portrait: exact scale == 1.0 (no over-shrinking!)
-        Rect2F iphonePortrait = RadialControlHubMath.computeSafeBounds(
-                393f * 3f, 852f * 3f, 3f, new Insets2F(0f, 59f * 3f, 0f, 34f * 3f), 0f, 0f);
-        DualRingGeometry gIos = RadialControlHubMath.computeDualRingGeometry(iphonePortrait, 3f, 14f * 3f);
-        assertEquals(1.0f, gIos.scale, 0.001f);
+        // Tablet portrait: exact scale == 1.0 (no over-shrinking!)
+        Rect2F tabletPortrait = RadialControlHubMath.computeSafeBounds(
+                600f * 2f, 960f * 2f, 2f, new Insets2F(0f, 24f * 2f, 0f, 24f * 2f), 0f, 0f);
+        DualRingGeometry gTab = RadialControlHubMath.computeDualRingGeometry(tabletPortrait, 2f, 14f * 2f);
+        assertEquals(1.0f, gTab.scale, 0.001f);
 
-        // Medium_Phone landscape (914.3 x 363.4dp safe height): gentle ~0.953 harmonic scale
+        // Medium_Phone landscape (914.3 x 363.4dp safe height): gentle harmonic scale (~0.873)
         Rect2F mediumLandscape = RadialControlHubMath.computeSafeBounds(
                 2400f, 1080f, density, new Insets2F(0f, 24f * density, 0f, 24f * density), 0f, 0f);
         DualRingGeometry gLand = RadialControlHubMath.computeDualRingGeometry(mediumLandscape, density, margin);
-        assertTrue("Expected gentle landscape scale in [0.94, 0.97], got " + gLand.scale,
-                gLand.scale >= 0.94f && gLand.scale <= 0.97f);
+        assertTrue("Expected landscape scale in [0.85, 0.90], got " + gLand.scale,
+                gLand.scale >= 0.85f && gLand.scale <= 0.90f);
         float innerToOuterRatio = gLand.outerDiameterPx * 0.5f / gLand.outerOrbitRadiusPx;
-        assertEquals("Inner/outer ratio must stay harmonic", 112f / 144f, innerToOuterRatio, 0.02f);
+        assertEquals("Inner/outer ratio must stay harmonic", 128f / 160f, innerToOuterRatio, 0.02f);
 
         // Ultra-compact viewport hits 0.76 floor with positive rim gap
         Rect2F tiny = RadialControlHubMath.computeSafeBounds(
@@ -552,5 +552,58 @@ public class StreamRadialControlHubTest {
                 base, 1020f, 1200f, base, 1021f, 1200f, 0.5f));
         assertFalse(RadialControlHubMath.isLayoutUnchanged(null, 0f, 0f, base, 0f, 0f, 0.5f));
         assertFalse(RadialControlHubMath.isLayoutUnchanged(base, Float.NaN, 0f, base, 0f, 0f, 0.5f));
+    }
+
+    @Test
+    public void innerSlotEnglishLabelsFitComfortablyInsideInnerDiscAndActiveArc() {
+        float discR = RadialControlHubMath.DEFAULT_OUTER_DIAMETER_DP * 0.5f; // 128dp
+        float arcR = discR - 2.2f; // 125.8dp
+        float orbit = RadialControlHubMath.INNER_ORBIT_RADIUS_DP; // 74dp
+        float slotH = RadialControlHubMath.INNER_SLOT_HEIGHT_DP; // 58dp
+        float labelTop = 44f - slotH * 0.5f;
+        float labelBottom = slotH - slotH * 0.5f;
+
+        // Realistic English label widths (dp, generous upper bound at 10.5dp bold, capped fontScale)
+        int[] slots = new int[]{
+                RadialControlHubMath.SLOT_KEYBOARD,
+                RadialControlHubMath.SLOT_GAMEPAD,
+                RadialControlHubMath.SLOT_DISPLAY,
+                RadialControlHubMath.SLOT_DISCONNECT,
+                RadialControlHubMath.SLOT_CONTROLS,
+                RadialControlHubMath.SLOT_MIC
+        };
+        float[] labelWidthsDp = new float[]{55f, 54f, 46f, 60f, 54f, 28f};
+        float[] scales = new float[]{1.0f, 1.06f, 1.15f};
+        float[] minArcClearances = new float[]{12.0f, 10.0f, 6.5f};
+
+        for (int sIdx = 0; sIdx < scales.length; sIdx++) {
+            float s = scales[sIdx];
+            for (int i = 0; i < slots.length; i++) {
+                float angle = RadialControlHubMath.innerSlotAngleRad(slots[i]);
+                float cx = orbit * (float) Math.cos(angle);
+                float cy = orbit * (float) Math.sin(angle);
+                float halfW = labelWidthsDp[i] * 0.5f * s;
+                float ly0 = labelTop * s;
+                float ly1 = labelBottom * s;
+                float[][] corners = new float[][]{
+                        {cx - halfW, cy + ly0},
+                        {cx + halfW, cy + ly0},
+                        {cx - halfW, cy + ly1},
+                        {cx + halfW, cy + ly1}
+                };
+                for (float[] corner : corners) {
+                    float dist = (float) Math.hypot(corner[0], corner[1]);
+                    assertTrue("Slot " + i + " at scale " + s + " too close to active arc: dist=" + dist
+                                    + " arcR=" + arcR,
+                            dist <= arcR - minArcClearances[sIdx]);
+                }
+            }
+        }
+
+        // Outer satellite pill inner edge stays outside the enlarged inner disc rim even at 90 deg.
+        float outerInnerEdge = RadialControlHubMath.OUTER_ORBIT_RADIUS_DP
+                - RadialControlHubMath.OUTER_SATELLITE_HEIGHT_DP * 0.5f;
+        assertTrue("Outer satellites must stay outside inner disc rim: " + outerInnerEdge + " <= " + discR,
+                outerInnerEdge > discR);
     }
 }

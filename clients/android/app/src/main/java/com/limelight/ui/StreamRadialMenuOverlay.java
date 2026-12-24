@@ -236,7 +236,8 @@ public class StreamRadialMenuOverlay extends FrameLayout {
         wheelContainer = new FrameLayout(context);
         wheelContainer.setClipChildren(false);
         wheelContainer.setClipToPadding(false);
-        addView(wheelContainer, new FrameLayout.LayoutParams(dp(224), dp(224)));
+        int initialD = dp(RadialControlHubMath.DEFAULT_OUTER_DIAMETER_DP);
+        addView(wheelContainer, new FrameLayout.LayoutParams(initialD, initialD));
 
         // Outer satellite arc host placed BEHIND wheelDiscView so blooming satellites emerge
         // smoothly from behind the dark-glass wheel rim and never cross over inner slots.
@@ -944,10 +945,14 @@ public class StreamRadialMenuOverlay extends FrameLayout {
                         .start();
             } else {
                 sat.entering = false;
+                sat.animToken++;
                 sat.animate().setListener(null);
                 sat.animate().cancel();
                 sat.setTranslationX(targetTx);
                 sat.setTranslationY(targetTy);
+                sat.setScaleX(1f);
+                sat.setScaleY(1f);
+                sat.setAlpha(1f);
             }
         }
     }
@@ -1813,7 +1818,7 @@ public class StreamRadialMenuOverlay extends FrameLayout {
 
             canvas.drawCircle(cx, cy, radius - dpF(0.5f) * visualScale, discFillPaint);
             canvas.drawCircle(cx, cy, radius - dpF(0.75f) * visualScale, discBorderPaint);
-            canvas.drawCircle(cx, cy, radius * 0.34f, innerRingPaint);
+            canvas.drawCircle(cx, cy, radius * 0.30f, innerRingPaint);
 
             if (arcAlpha > 0.005f) {
                 float arcR = radius - dpF(2.2f) * visualScale;
