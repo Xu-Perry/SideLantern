@@ -33,6 +33,7 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
     }
 
     private final KeyboardShortcutStore store;
+    private final boolean darkGlassMode;
     private Callbacks callbacks;
     private String hostPlatform;
 
@@ -42,22 +43,29 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
     private View editorView;
 
     public KeyboardShortcutsPanel(Context context, KeyboardShortcutStore store) {
+        this(context, store, false);
+    }
+
+    public KeyboardShortcutsPanel(Context context, KeyboardShortcutStore store, boolean darkGlassMode) {
         super(context);
         this.store = store;
-        setBackgroundColor(SideLanternTheme.background(context));
+        this.darkGlassMode = darkGlassMode;
+        setBackgroundColor(panelBackground());
 
         listRoot = new LinearLayout(context);
         listRoot.setOrientation(LinearLayout.VERTICAL);
         TvFocusHelper.allowChildFocusOverflow(listRoot);
 
-        int onAccent = SideLanternTheme.isDarkMode(context) ? 0xFF0E1210 : Color.WHITE;
+        int onAccent = darkGlassMode
+                ? 0xFF0A120E
+                : (SideLanternTheme.isDarkMode(context) ? 0xFF0E1210 : Color.WHITE);
         addBtn = new Button(context);
         addBtn.setAllCaps(false);
         addBtn.setText("+ " + context.getString(R.string.sl_shortcut_add));
         addBtn.setTextColor(onAccent);
         addBtn.setTextSize(14);
         addBtn.setTypeface(null, Typeface.BOLD);
-        addBtn.setBackground(SideLanternTheme.roundedRect(SideLanternTheme.accent(context), dp(10)));
+        addBtn.setBackground(SideLanternTheme.roundedRect(panelAccent(), dp(10)));
         addBtn.setOnClickListener(v -> showEditor(null));
         TvFocusHelper.applyFocusRing(addBtn, 10f, true);
         TvFocusHelper.setFocusKey(addBtn, "sc:add");
@@ -80,6 +88,34 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         reloadList();
+    }
+
+    private int panelBackground() {
+        return darkGlassMode ? Color.TRANSPARENT : SideLanternTheme.background(getContext());
+    }
+
+    private int panelEditorBackground() {
+        return darkGlassMode ? 0xFF0E1412 : SideLanternTheme.background(getContext());
+    }
+
+    private int panelSurface() {
+        return darkGlassMode ? 0x14FFFFFF : SideLanternTheme.surface(getContext());
+    }
+
+    private int panelTextPrimary() {
+        return darkGlassMode ? 0xF0FFFFFF : SideLanternTheme.textPrimary(getContext());
+    }
+
+    private int panelTextSecondary() {
+        return darkGlassMode ? 0x99FFFFFF : SideLanternTheme.textSecondary(getContext());
+    }
+
+    private int panelAccent() {
+        return darkGlassMode ? 0xFF34D399 : SideLanternTheme.accent(getContext());
+    }
+
+    private int panelDanger() {
+        return darkGlassMode ? 0xFFF87171 : SideLanternTheme.dangerRed(getContext());
     }
 
     public void setCallbacks(Callbacks callbacks) {
@@ -132,7 +168,7 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
         if (custom.isEmpty()) {
             TextView empty = new TextView(ctx);
             empty.setText(R.string.sl_shortcut_empty);
-            empty.setTextColor(SideLanternTheme.textSecondary(ctx));
+            empty.setTextColor(panelTextSecondary());
             empty.setTextSize(13);
             empty.setPadding(dp(4), dp(8), dp(4), dp(12));
             listItemsContainer.addView(empty);
@@ -157,7 +193,7 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
     private void addSectionHeader(String text) {
         TextView tv = new TextView(getContext());
         tv.setText(text);
-        tv.setTextColor(SideLanternTheme.textSecondary(getContext()));
+        tv.setTextColor(panelTextSecondary());
         tv.setTextSize(12);
         tv.setTypeface(null, Typeface.BOLD);
         tv.setPadding(dp(2), dp(12), dp(2), dp(6));
@@ -169,7 +205,7 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
         LinearLayout row = new LinearLayout(ctx);
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setBackground(SideLanternTheme.roundedRect(SideLanternTheme.surface(ctx), dp(10)));
+        row.setBackground(SideLanternTheme.roundedRect(panelSurface(), dp(10)));
         row.setPadding(dp(12), dp(10), dp(8), dp(10));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -178,7 +214,7 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
 
         TextView nameTv = new TextView(ctx);
         nameTv.setText(sc.name);
-        nameTv.setTextColor(SideLanternTheme.textPrimary(ctx));
+        nameTv.setTextColor(panelTextPrimary());
         nameTv.setTextSize(14);
         nameTv.setMaxLines(2);
         nameTv.setEllipsize(TextUtils.TruncateAt.END);
@@ -186,7 +222,7 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
 
         TextView comboTv = new TextView(ctx);
         comboTv.setText(sc.getCombination(KeyboardShortcut.isMacOsHost(hostPlatform)));
-        comboTv.setTextColor(SideLanternTheme.textSecondary(ctx));
+        comboTv.setTextColor(panelTextSecondary());
         comboTv.setTextSize(12);
         comboTv.setPadding(dp(8), 0, dp(4), 0);
         row.addView(comboTv);
@@ -194,7 +230,7 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
         if (editable) {
             TextView more = new TextView(ctx);
             more.setText("⋯");
-            more.setTextColor(SideLanternTheme.textPrimary(ctx));
+            more.setTextColor(panelTextPrimary());
             more.setTextSize(18);
             more.setGravity(Gravity.CENTER);
             more.setContentDescription(getContext().getString(R.string.sl_shortcut_manage));
@@ -236,19 +272,19 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
 
         LinearLayout editor = new LinearLayout(ctx);
         editor.setOrientation(LinearLayout.VERTICAL);
-        editor.setBackgroundColor(SideLanternTheme.background(ctx));
+        editor.setBackgroundColor(panelEditorBackground());
 
         // Header: Cancel | Title | Save
         LinearLayout header = new LinearLayout(ctx);
         header.setOrientation(LinearLayout.HORIZONTAL);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setBackgroundColor(SideLanternTheme.surface(ctx));
+        header.setBackgroundColor(panelSurface());
         header.setPadding(dp(8), dp(8), dp(8), dp(8));
         TvFocusHelper.allowChildFocusOverflow(header);
 
         TextView cancelBtn = new TextView(ctx);
         cancelBtn.setText(R.string.sl_cancel);
-        cancelBtn.setTextColor(SideLanternTheme.accent(ctx));
+        cancelBtn.setTextColor(panelAccent());
         cancelBtn.setTextSize(14);
         cancelBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
         cancelBtn.setOnClickListener(v -> closeEditor());
@@ -257,7 +293,7 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
 
         TextView titleTv = new TextView(ctx);
         titleTv.setText(existing != null ? R.string.sl_shortcut_editor_edit : R.string.sl_shortcut_editor_new);
-        titleTv.setTextColor(SideLanternTheme.textPrimary(ctx));
+        titleTv.setTextColor(panelTextPrimary());
         titleTv.setTextSize(15);
         titleTv.setTypeface(null, Typeface.BOLD);
         titleTv.setGravity(Gravity.CENTER);
@@ -265,7 +301,7 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
 
         TextView saveBtn = new TextView(ctx);
         saveBtn.setText(R.string.sl_shortcut_editor_save);
-        saveBtn.setTextColor(SideLanternTheme.accent(ctx));
+        saveBtn.setTextColor(panelAccent());
         saveBtn.setTextSize(14);
         saveBtn.setTypeface(null, Typeface.BOLD);
         saveBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
@@ -283,11 +319,11 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
 
         TextView previewLabel = new TextView(ctx);
         previewLabel.setText(KeyboardShortcut.formatCombination(chosenKeyCode[0], chosenModifiers[0], macOs));
-        previewLabel.setTextColor(SideLanternTheme.textPrimary(ctx));
+        previewLabel.setTextColor(panelTextPrimary());
         previewLabel.setTextSize(18);
         previewLabel.setTypeface(null, Typeface.BOLD);
         previewLabel.setGravity(Gravity.CENTER);
-        previewLabel.setBackground(SideLanternTheme.roundedRect(SideLanternTheme.surface(ctx), dp(10)));
+        previewLabel.setBackground(SideLanternTheme.roundedRect(panelSurface(), dp(10)));
         previewLabel.setPadding(dp(12), dp(12), dp(12), dp(12));
         LinearLayout.LayoutParams prevLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -300,11 +336,11 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
 
         final EditText nameField = new EditText(ctx);
         nameField.setHint(R.string.sl_shortcut_editor_name_placeholder);
-        nameField.setHintTextColor(SideLanternTheme.textSecondary(ctx));
-        nameField.setTextColor(SideLanternTheme.textPrimary(ctx));
+        nameField.setHintTextColor(panelTextSecondary());
+        nameField.setTextColor(panelTextPrimary());
         nameField.setTextSize(14);
         nameField.setSingleLine(true);
-        nameField.setBackground(SideLanternTheme.roundedRect(SideLanternTheme.surface(ctx), dp(8)));
+        nameField.setBackground(SideLanternTheme.roundedRect(panelSurface(), dp(8)));
         nameField.setPadding(dp(12), dp(10), dp(12), dp(10));
         if (existing != null) {
             nameField.setText(existing.name);
@@ -312,7 +348,7 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
         form.addView(nameField);
 
         final TextView errorLabel = new TextView(ctx);
-        errorLabel.setTextColor(SideLanternTheme.dangerRed(ctx));
+        errorLabel.setTextColor(panelDanger());
         errorLabel.setTextSize(12);
         errorLabel.setVisibility(View.GONE);
         errorLabel.setPadding(dp(2), dp(4), dp(2), 0);
@@ -334,7 +370,9 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
                 {"Shift", KeyboardShortcut.MOD_SHIFT},
                 {"Win", KeyboardShortcut.MOD_WIN}
         };
-        final int onAccent = SideLanternTheme.isDarkMode(ctx) ? 0xFF0E1210 : Color.WHITE;
+        final int onAccent = darkGlassMode
+                ? 0xFF0A120E
+                : (SideLanternTheme.isDarkMode(ctx) ? 0xFF0E1210 : Color.WHITE);
         for (int i = 0; i < mods.length; i++) {
             final String label = (String) mods[i][0];
             final int flag = (Integer) mods[i][1];
@@ -347,9 +385,9 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
             TvFocusHelper.applyFocusRing(btn, 8f);
             Runnable refreshMod = () -> {
                 boolean active = (chosenModifiers[0] & flag) != 0;
-                btn.setTextColor(active ? onAccent : SideLanternTheme.textPrimary(ctx));
+                btn.setTextColor(active ? onAccent : panelTextPrimary());
                 btn.setBackground(SideLanternTheme.roundedRect(
-                        active ? SideLanternTheme.accent(ctx) : SideLanternTheme.surface(ctx), dp(8)));
+                        active ? panelAccent() : panelSurface(), dp(8)));
                 TvFocusHelper.attachFocusRingDrawable(btn, 8f, active);
             };
             refreshMod.run();
@@ -369,9 +407,9 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
         final Button keyBtn = new Button(ctx);
         keyBtn.setAllCaps(false);
         keyBtn.setText(KeyboardShortcut.titleForKeyCode(chosenKeyCode[0]));
-        keyBtn.setTextColor(SideLanternTheme.textPrimary(ctx));
+        keyBtn.setTextColor(panelTextPrimary());
         keyBtn.setTextSize(14);
-        keyBtn.setBackground(SideLanternTheme.roundedRect(SideLanternTheme.surface(ctx), dp(8)));
+        keyBtn.setBackground(SideLanternTheme.roundedRect(panelSurface(), dp(8)));
         TvFocusHelper.applyFocusRing(keyBtn, 8f);
         keyBtn.setOnClickListener(v -> {
             List<KeyboardShortcut.KeyChoice> choices = KeyboardShortcut.getKeyChoices();
@@ -395,7 +433,7 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
         form.addView(keyBtn, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(44)));
 
         if (existing != null) {
-            int dangerColor = SideLanternTheme.dangerRed(ctx);
+            int dangerColor = panelDanger();
             Button deleteBtn = new Button(ctx);
             deleteBtn.setAllCaps(false);
             deleteBtn.setText(R.string.sl_shortcut_editor_delete);
@@ -451,7 +489,7 @@ public class KeyboardShortcutsPanel extends FrameLayout implements KeyboardShort
     private TextView makeFieldLabel(String text) {
         TextView tv = new TextView(getContext());
         tv.setText(text);
-        tv.setTextColor(SideLanternTheme.textSecondary(getContext()));
+        tv.setTextColor(panelTextSecondary());
         tv.setTextSize(12);
         tv.setTypeface(null, Typeface.BOLD);
         tv.setPadding(dp(2), dp(12), dp(2), dp(6));

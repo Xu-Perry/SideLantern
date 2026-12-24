@@ -444,4 +444,73 @@
     <string name="sl_mic_badge_driver_unavailable">Host Mic Unavailable</string>
     <string name="sl_mic_badge_permission">Mic Permission Needed</string>
     <string name="sl_mic_badge_error">Mic Unavailable</string>
+    <string name="sl_mic_badge_standby">Standby</string>
+    <string name="sl_mic_status_off">Microphone forwarding is off</string>
+    <string name="sl_mic_status_unavailable">Host does not support microphone forwarding</string>
+    <string name="sl_mic_action_enable_manual">Turn On Mic</string>
+    <string name="sl_mic_toast_standby">Mic Standby</string>
+
+    <!-- Mobile Stream Radial Control Hub & Domain Micro-Cards -->
+    <string name="sl_radial_hub_accessibility">Stream Control Hub</string>
+    <string name="sl_radial_close_accessibility">Close Control Wheel</string>
+    <string name="sl_radial_slot_keyboard">Keyboard</string>
+    <string name="sl_radial_slot_gamepad">Gamepad</string>
+    <string name="sl_radial_slot_display">Display</string>
+    <string name="sl_radial_slot_disconnect">Disconnect</string>
+    <string name="sl_radial_slot_controls">Controls</string>
+    <string name="sl_radial_slot_mic">Mic</string>
+
+    <string name="sl_radial_outer_gamepad_toggle">Show</string>
+    <string name="sl_radial_outer_gamepad_presets">Presets</string>
+    <string name="sl_radial_outer_gamepad_layout">Layout</string>
+    <string name="sl_radial_outer_display_quality">Quality</string>
+    <string name="sl_radial_outer_display_stats">Stats</string>
+    <string name="sl_radial_outer_display_rotate">Rotate</string>
+    <string name="sl_radial_outer_display_autorotate">Auto</string>
+    <string name="sl_radial_outer_controls_shortcuts">Keys</string>
+    <string name="sl_radial_outer_controls_touch">Touch</string>
+    <string name="sl_radial_outer_controls_desktop">Desktop</string>
+    <string name="sl_radial_outer_controls_clipboard">Clip</string>
+    <string name="sl_radial_outer_mic_mute">Mute</string>
+    <string name="sl_radial_outer_mic_unmute">Mic On</string>
+    <string name="sl_radial_outer_mic_settings">Setup</string>
+
+    <string name="sl_radial_disconnect_title">Disconnect current stream?</string>
+    <string name="sl_radial_disconnect_message">The app on the host computer will keep running.</string>
+    <string name="sl_radial_disconnect_confirm">Disconnect</string>
+
+    <string name="sl_radial_toast_gamepad_on">Virtual Gamepad: On</string>
+    <string name="sl_radial_toast_gamepad_off">Virtual Gamepad: Off</string>
+    <string name="sl_radial_toast_stats_on">Performance Stats: On</string>
+    <string name="sl_radial_toast_stats_off">Performance Stats: Off</string>
+    <string name="sl_radial_toast_autorotate_on">Gravity Auto-Rotate: On</string>
+    <string name="sl_radial_toast_autorotate_off">Gravity Auto-Rotate: Off</string>
+
+    <string name="sl_card_display_title">Display &amp; Video</string>
+    <string name="sl_card_display_bitrate">Bitrate</string>
+    <string name="sl_card_display_remote_bitrate">Remote Bitrate</string>
+    <string name="sl_card_touch_title">Touch &amp; Trackpad</string>
+    <string name="sl_card_touch_pointer_speed">Pointer Speed</string>
+    <string name="sl_card_gamepad_title">Gamepad Presets</string>
+    <string name="sl_card_gamepad_show_toggle">Show Virtual Gamepad</string>
+    <string name="sl_card_gamepad_my_presets">My Presets</string>
+    <string name="sl_card_gamepad_builtin_templates">Built-in Templates</string>
+    <string name="sl_card_gamepad_macro_count_format">%1$d macros</string>
+    <string name="sl_card_gamepad_edit_layout">Edit Layout &amp; Macros</string>
+    <string name="sl_card_mic_title">Microphone</string>
+    <string name="sl_card_clipboard_title">Clipboard</string>
+    <string name="sl_card_clipboard_auto_sync">Bidirectional Auto-Sync</string>
+    <string name="sl_card_clipboard_description">Automatically syncs copied text between this device and the host. Tap below to send this device\'s clipboard now.</string>
+    <string name="sl_card_clipboard_send_to_host">Send Clipboard to Host</string>
+    <string name="sl_card_clipboard_sending">Sending clipboard…</string>
+    <string name="sl_card_clipboard_status_sent">Clipboard sent to host.</string>
+    <string name="sl_card_clipboard_status_unchanged">Host clipboard is already up to date.</string>
+    <string name="sl_card_clipboard_status_empty">Clipboard is empty.</string>
+    <string name="sl_card_clipboard_status_too_large">Clipboard text exceeds the 1 MB limit.</string>
+    <string name="sl_card_clipboard_status_invalid">Clipboard text could not be encoded.</string>
+    <string name="sl_card_clipboard_status_host_disabled">Clipboard sync is disabled on the host.</string>
+    <string name="sl_card_clipboard_status_unsupported">This host does not support clipboard sync.</string>
+    <string name="sl_card_clipboard_status_no_active_stream">No active stream for clipboard sync.</string>
+    <string name="sl_card_clipboard_status_failed">Failed to send clipboard to host.</string>
+    <string name="sl_card_shortcuts_title">Shortcuts</string>
 </resources>
