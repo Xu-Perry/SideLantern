@@ -13,6 +13,7 @@
 #import "ControllerSupport.h"
 #import "DataManager.h"
 #import "SLStreamBackgroundStateMachine.h"
+#import "SLStreamLoadingOverlayView.h"
 #if !TARGET_OS_TV
 #import "SettingsSidebar.h"
 #import "KeyboardShortcut.h"
@@ -106,9 +107,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     UITapGestureRecognizer *_menuDoubleTapGestureRecognizer;
     UITapGestureRecognizer *_playPauseTapGestureRecognizer;
     UITextView *_overlayView;
-    UILabel *_stageLabel;
-    UILabel *_tipLabel;
-    UIActivityIndicatorView *_spinner;
+    SLStreamLoadingOverlayView *_loadingOverlayView;
     StreamView *_streamView;
     UIScrollView *_scrollView;
     BOOL _userIsInteracting;
@@ -236,9 +235,20 @@ static BOOL StreamHasTextResponder(UIView *view) {
 {
     [super viewWillAppear:animated];
     _isReturningToMainFrame = NO;
+    [_loadingOverlayView resumeAnimationsAfterAppearance];
 #if !TARGET_OS_TV
     [self captureEntryOrientationIfNeeded];
 #endif
+}
+
+- (void)viewDidDisappear:(BOOL)animated
+{
+    [super viewDidDisappear:animated];
+    if (self.isMovingFromParentViewController || self.isBeingDismissed || _isReturningToMainFrame) {
+        [_loadingOverlayView dismissImmediately];
+    } else {
+        [_loadingOverlayView pauseAnimationsIfActive];
+    }
 }
 
 - (void)viewDidAppear:(BOOL)animated
@@ -277,6 +287,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
 - (void)viewDidLoad
 {
     [super viewDidLoad];
+    self.view.backgroundColor = [SLStreamLoadingOverlayView forestBaseBackgroundColor];
 
 #if TARGET_OS_TV
     [self.navigationController setNavigationBarHidden:YES animated:YES];
@@ -288,24 +299,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
     
     _settings = [[[DataManager alloc] init] getSettings];
     
-    _stageLabel = [[UILabel alloc] init];
-    [_stageLabel setUserInteractionEnabled:NO];
-    [_stageLabel setText:[NSString stringWithFormat:@"Starting %@...", self.streamConfig.appName]];
-    [_stageLabel sizeToFit];
-    _stageLabel.textAlignment = NSTextAlignmentCenter;
-    _stageLabel.textColor = [UIColor whiteColor];
-    _stageLabel.center = CGPointMake(self.view.frame.size.width / 2, self.view.frame.size.height / 2);
-    
-    _spinner = [[UIActivityIndicatorView alloc] init];
-    [_spinner setUserInteractionEnabled:NO];
-#if TARGET_OS_TV
-    [_spinner setActivityIndicatorViewStyle:UIActivityIndicatorViewStyleWhiteLarge];
-#else
-    [_spinner setActivityIndicatorViewStyle:UIActivityIndicatorViewStyleWhite];
-#endif
-    [_spinner sizeToFit];
-    [_spinner startAnimating];
-    _spinner.center = CGPointMake(self.view.frame.size.width / 2, self.view.frame.size.height / 2 - _stageLabel.frame.size.height - _spinner.frame.size.height);
+    _loadingOverlayView = [[SLStreamLoadingOverlayView alloc] initWithFrame:self.view.bounds];
+    _loadingOverlayView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     
     _controllerSupport = [[ControllerSupport alloc] initWithConfig:self.streamConfig delegate:self];
     _inactivityTimer = nil;
@@ -341,20 +336,6 @@ static BOOL StreamHasTextResponder(UIView *view) {
     
     [self.view addGestureRecognizer:_exitSwipeRecognizer];
 #endif
-    
-    _tipLabel = [[UILabel alloc] init];
-    [_tipLabel setUserInteractionEnabled:NO];
-    
-#if TARGET_OS_TV
-    [_tipLabel setText:@"Tip: Tap the Play/Pause button on the Apple TV Remote to disconnect from your PC"];
-#else
-    [_tipLabel setText:NSLocalizedStringFromTable(@"stream.exit_tip", @"StreamTarget", nil)];
-#endif
-    
-    [_tipLabel sizeToFit];
-    _tipLabel.textColor = [UIColor whiteColor];
-    _tipLabel.textAlignment = NSTextAlignmentCenter;
-    _tipLabel.center = CGPointMake(self.view.frame.size.width / 2, self.view.frame.size.height * 0.9);
     
 #if !TARGET_OS_TV
     _backgroundStateMachine = [[SLStreamBackgroundStateMachine alloc] init];
@@ -468,9 +449,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     [_workspace didMoveToParentViewController:self];
 #endif
     
-    [self.view addSubview:_stageLabel];
-    [self.view addSubview:_spinner];
-    [self.view addSubview:_tipLabel];
+    [self.view addSubview:_loadingOverlayView];
 #if !TARGET_OS_TV
     _settingsSidebar = [[SettingsSidebar alloc] initWithParent:_workspace.operationsController overlayParent:self];
     TouchMode initialEffectiveTouchMode = (TouchMode)SLEffectiveTouchModeValueForHostPlatform(_settings.touchMode, self.streamConfig.settingsHost.hostPlatform, NULL);
@@ -648,8 +627,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
         caption.textAlignment = NSTextAlignmentCenter;
         caption.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
         [_previewCanvas addSubview:caption];
-        _stageLabel.hidden = _tipLabel.hidden = YES;
-        [_spinner stopAnimating];
+        [_loadingOverlayView dismissImmediately];
         [_streamView applyOnScreenControlsLevel:OnScreenControlsLevelFull];
         [_streamView showOnScreenControls];
     }
@@ -757,7 +735,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
         }
     }
     BOOL resumeOverlayVisible = (_resumeOverlayView != nil && !_resumeOverlayView.hidden);
-    _settingsFloatButton.hidden = resumeOverlayVisible || _isEditingGamepadLayout || (_activePopoverCard != nil) || (_settingsSidebar.visible && (separate || bottomSheet || buttonArea.size.width < 76));
+    BOOL beaconLoadingVisible = (_loadingOverlayView != nil && !_loadingOverlayView.hidden && _loadingOverlayView.superview == self.view);
+    _settingsFloatButton.hidden = resumeOverlayVisible || beaconLoadingVisible || _isEditingGamepadLayout || (_activePopoverCard != nil) || (_settingsSidebar.visible && (separate || bottomSheet || buttonArea.size.width < 76));
     if (!CGRectIsEmpty(buttonArea)) _settingsFloatButton.movementBounds = buttonArea;
     if (_composeInputBar != nil && !_composeInputBar.hidden) {
         [self.view bringSubviewToFront:_composeInputBar];
@@ -790,9 +769,14 @@ static BOOL StreamHasTextResponder(UIView *view) {
             [self.view bringSubviewToFront:_resumeOverlayView];
         }
     }
-    _stageLabel.center = CGPointMake(CGRectGetMidX(videoFrame), CGRectGetMidY(videoFrame));
-    _spinner.center = CGPointMake(CGRectGetMidX(videoFrame), CGRectGetMidY(videoFrame) - 50);
-    _tipLabel.center = CGPointMake(CGRectGetMidX(videoFrame), CGRectGetMaxY(videoFrame) - 40);
+    if (_loadingOverlayView != nil && !_loadingOverlayView.hidden && _loadingOverlayView.superview == self.view) {
+        _loadingOverlayView.frame = self.view.bounds;
+        if (_resumeOverlayView != nil && !_resumeOverlayView.hidden) {
+            [self.view insertSubview:_loadingOverlayView belowSubview:_resumeOverlayView];
+        } else {
+            [self.view bringSubviewToFront:_loadingOverlayView];
+        }
+    }
 #if DEBUG && TARGET_OS_SIMULATOR
     if (_previewCanvas) {
         CGFloat aspect = (CGFloat)self.streamConfig.width / MAX(1, self.streamConfig.height);
@@ -2147,6 +2131,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
         [_streamView cancelTouchInput];
 #endif
         [_controllerSupport cleanup];
+        [_loadingOverlayView dismissImmediately];
         [UIApplication sharedApplication].idleTimerDisabled = NO;
         [_streamMan stopStream];
         _streamMan = nil;
@@ -2160,10 +2145,15 @@ static BOOL StreamHasTextResponder(UIView *view) {
 
 #if !TARGET_OS_TV
 - (void)dealloc {
+    [_loadingOverlayView dismissImmediately];
     [_gravityOrientationMonitor stop];
     [self cancelBackgroundGraceTimer];
     [self endBackgroundGraceTask];
     [self disarmOverlayBackgroundGraceWithStillInBackground:NO];
+}
+#else
+- (void)dealloc {
+    [_loadingOverlayView dismissImmediately];
 }
 #endif
 
@@ -2240,6 +2230,17 @@ static BOOL StreamHasTextResponder(UIView *view) {
     }
     else {
         [_overlayView setHidden:YES];
+    }
+    if (_loadingOverlayView != nil && !_loadingOverlayView.hidden && _loadingOverlayView.superview == self.view) {
+#if !TARGET_OS_TV
+        if (_resumeOverlayView != nil && !_resumeOverlayView.hidden) {
+            [self.view insertSubview:_loadingOverlayView belowSubview:_resumeOverlayView];
+        } else {
+            [self.view bringSubviewToFront:_loadingOverlayView];
+        }
+#else
+        [self.view bringSubviewToFront:_loadingOverlayView];
+#endif
     }
 #if !TARGET_OS_TV
     if (_streamNoticeBanner != nil && !_streamNoticeBanner.hidden) {
@@ -2574,10 +2575,16 @@ static BOOL StreamHasTextResponder(UIView *view) {
             [_micForwarder resumeFromBackground];
         }
         [self applyLiveSettings];
+        [_loadingOverlayView dismissImmediately];
         [self hideResumeOverlay];
     }
 
     if (actions & SLStreamBackgroundActionHideResumeOverlay) {
+        if (transition.state == SLStreamBackgroundStateBackgroundStopping ||
+            transition.state == SLStreamBackgroundStateBackgroundSuspended ||
+            transition.state == SLStreamBackgroundStateExiting) {
+            [_loadingOverlayView dismissImmediately];
+        }
         [self hideResumeOverlay];
     }
 
@@ -2593,6 +2600,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     }
 
     if (actions & SLStreamBackgroundActionBeginTeardown) {
+        [_loadingOverlayView dismissImmediately];
         [self beginSerializedBackgroundTeardown];
     }
 
@@ -2603,10 +2611,12 @@ static BOOL StreamHasTextResponder(UIView *view) {
     }
 
     if (actions & SLStreamBackgroundActionShowErrorOverlay) {
+        [_loadingOverlayView dismissImmediately];
         [self showResumeOverlayErrorWithMessage:nil];
     }
 
     if (actions & SLStreamBackgroundActionExitStream) {
+        [_loadingOverlayView dismissImmediately];
         [self endBackgroundGraceTask];
         [self returnToMainFrame];
     }
@@ -2620,9 +2630,6 @@ static BOOL StreamHasTextResponder(UIView *view) {
     NSUInteger attemptGeneration = [self advanceStreamAttemptGeneration];
 
     [self showResumeOverlayLoading];
-    _stageLabel.hidden = YES;
-    _tipLabel.hidden = YES;
-    [_spinner stopAnimating];
     [UIApplication sharedApplication].idleTimerDisabled = YES;
 
     __weak typeof(self) weakSelf = self;
@@ -2816,24 +2823,25 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (void)showResumeOverlayLoading {
-    [self ensureResumeOverlayView];
     [_gravityOrientationMonitor stop];
     [_settingsFloatButton cancelActiveGesture];
     [_radialMenuView dismissAnimated:NO];
     [self dismissActivePopoverCardAnimated:NO];
     [_settingsSidebar closeImmediately];
-    _resumeOverlayTitleLabel.text = NSLocalizedStringFromTable(@"stream.resume.reconnecting", @"StreamTarget", nil);
-    _resumeOverlayDetailLabel.text = nil;
-    _resumeOverlayDetailLabel.hidden = YES;
-    _resumeRetryButton.hidden = YES;
-    [_resumeOverlaySpinner startAnimating];
-    _resumeOverlayView.frame = self.view.bounds;
-    _resumeOverlayView.hidden = NO;
-    [self.view bringSubviewToFront:_resumeOverlayView];
+    if (_resumeOverlayView != nil) {
+        [_resumeOverlaySpinner stopAnimating];
+        _resumeOverlayView.hidden = YES;
+    }
+    if (_loadingOverlayView == nil) {
+        _loadingOverlayView = [[SLStreamLoadingOverlayView alloc] initWithFrame:self.view.bounds];
+    }
+    [_loadingOverlayView showInView:self.view translucentScrim:YES];
+    [self.view bringSubviewToFront:_loadingOverlayView];
     [self.view setNeedsLayout];
 }
 
 - (void)showResumeOverlayErrorWithMessage:(NSString *)message {
+    [_loadingOverlayView dismissImmediately];
     [self ensureResumeOverlayView];
     [_gravityOrientationMonitor stop];
     [_settingsFloatButton cancelActiveGesture];
@@ -2855,11 +2863,10 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (void)hideResumeOverlay {
-    if (_resumeOverlayView == nil) {
-        return;
+    if (_resumeOverlayView != nil) {
+        [_resumeOverlaySpinner stopAnimating];
+        _resumeOverlayView.hidden = YES;
     }
-    [_resumeOverlaySpinner stopAnimating];
-    _resumeOverlayView.hidden = YES;
     [self syncGravityOrientationMonitorState];
     [self.view setNeedsLayout];
 }
@@ -2912,6 +2919,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     }
     _isReturningToMainFrame = YES;
     [self advanceStreamAttemptGeneration];
+    [_loadingOverlayView dismissImmediately];
 #if !TARGET_OS_TV
     [_backgroundStateMachine onUserExit];
     [self cancelBackgroundGraceTimer];
@@ -2995,6 +3003,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
         [_inactivityTimer invalidate];
         _inactivityTimer = nil;
     }
+    [_loadingOverlayView resumeAnimationsIfActive];
     [self handleForegroundReturn];
 }
 #endif
@@ -3006,6 +3015,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
         [_inactivityTimer invalidate];
         _inactivityTimer = nil;
     }
+    [_loadingOverlayView resumeAnimationsIfActive];
 #if !TARGET_OS_TV
     [self handleForegroundReturn];
     if (_backgroundStateMachine.state == SLStreamBackgroundStateActive &&
@@ -3081,11 +3091,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
         [self setupRelayUpgradeObserverIfNeeded];
         [self syncGravityOrientationMonitorState];
 #endif
-        // Leave the spinner spinning until it's obscured by
-        // the first frame of video.
-        self->_stageLabel.hidden = YES;
-        self->_tipLabel.hidden = YES;
-
+        // Keep the beacon lantern animating smoothly until the first frame arrives.
         [self->_streamView showOnScreenControls];
 
         [self->_controllerSupport connectionEstablished];
@@ -3153,6 +3159,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
                 case ML_ERROR_GRACEFUL_TERMINATION:
 #if !TARGET_OS_TV
                     if (bgTransition.actions & SLStreamBackgroundActionShowErrorOverlay) {
+                        [self->_loadingOverlayView dismissImmediately];
                         [self advanceStreamAttemptGeneration];
                         [self stopCurrentStreamSerializedWithCompletion:nil];
                         [self showResumeOverlayErrorWithMessage:nil];
@@ -3209,15 +3216,18 @@ static BOOL StreamHasTextResponder(UIView *view) {
 
 #if !TARGET_OS_TV
         if (bgTransition.actions & SLStreamBackgroundActionShowErrorOverlay) {
+            [self->_loadingOverlayView dismissImmediately];
             [self advanceStreamAttemptGeneration];
             [self stopCurrentStreamSerializedWithCompletion:nil];
             [self showResumeOverlayErrorWithMessage:message];
             return;
         }
+        [self->_loadingOverlayView dismissImmediately];
         [self advanceStreamAttemptGeneration];
         [self disarmOverlayBackgroundGraceWithStillInBackground:NO];
         [self stopCurrentStreamSerializedWithCompletion:nil];
 #else
+        [self->_loadingOverlayView dismissImmediately];
         [self advanceStreamAttemptGeneration];
         [self->_streamMan stopStream];
 #endif
@@ -3238,23 +3248,8 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (void)stageStarting:(const char*)stageName forGeneration:(NSUInteger)generation {
+    (void)generation;
     Log(LOG_I, @"Starting %s", stageName);
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (![self isStreamAttemptGenerationCurrent:generation]) {
-            return;
-        }
-#if !TARGET_OS_TV
-        if (self->_resumeOverlayView != nil && !self->_resumeOverlayView.hidden) {
-            self->_stageLabel.hidden = YES;
-            return;
-        }
-#endif
-        NSString* lowerCase = [NSString stringWithFormat:@"%s in progress...", stageName];
-        NSString* titleCase = [[[lowerCase substringToIndex:1] uppercaseString] stringByAppendingString:[lowerCase substringFromIndex:1]];
-        [self->_stageLabel setText:titleCase];
-        [self->_stageLabel sizeToFit];
-        self->_stageLabel.center = CGPointMake(self.view.frame.size.width / 2, self->_stageLabel.center.y);
-    });
 }
 
 - (void)stageComplete:(const char*)stageName {
@@ -3314,18 +3309,21 @@ static BOOL StreamHasTextResponder(UIView *view) {
         // Allow the display to go to sleep now
         [UIApplication sharedApplication].idleTimerDisabled = NO;
         if (bgTransition.actions & SLStreamBackgroundActionShowErrorOverlay) {
+            [self->_loadingOverlayView dismissImmediately];
             [self advanceStreamAttemptGeneration];
             [self teardownLiveStreamHelpers];
             [self stopCurrentStreamSerializedWithCompletion:nil];
             [self showResumeOverlayErrorWithMessage:message];
             return;
         }
+        [self->_loadingOverlayView dismissImmediately];
         [self advanceStreamAttemptGeneration];
         [self disarmOverlayBackgroundGraceWithStillInBackground:NO];
         [self stopCurrentStreamSerializedWithCompletion:nil];
 #else
         // Allow the display to go to sleep now
         [UIApplication sharedApplication].idleTimerDisabled = NO;
+        [self->_loadingOverlayView dismissImmediately];
         [self advanceStreamAttemptGeneration];
         [self->_streamMan stopStream];
 #endif
@@ -3361,17 +3359,20 @@ static BOOL StreamHasTextResponder(UIView *view) {
         // Allow the display to go to sleep now
         [UIApplication sharedApplication].idleTimerDisabled = NO;
         if (bgTransition.actions & SLStreamBackgroundActionShowErrorOverlay) {
+            [self->_loadingOverlayView dismissImmediately];
             [self advanceStreamAttemptGeneration];
             [self teardownLiveStreamHelpers];
             [self stopCurrentStreamSerializedWithCompletion:nil];
             [self showResumeOverlayErrorWithMessage:message];
             return;
         }
+        [self->_loadingOverlayView dismissImmediately];
         [self advanceStreamAttemptGeneration];
         [self disarmOverlayBackgroundGraceWithStillInBackground:NO];
 #else
         // Allow the display to go to sleep now
         [UIApplication sharedApplication].idleTimerDisabled = NO;
+        [self->_loadingOverlayView dismissImmediately];
         [self advanceStreamAttemptGeneration];
 #endif
 
@@ -3537,19 +3538,36 @@ static BOOL StreamHasTextResponder(UIView *view) {
 }
 
 - (void)videoContentShownForGeneration:(NSUInteger)generation {
-    if (![self isStreamAttemptGenerationCurrent:generation]) {
-        return;
-    }
-    [_spinner stopAnimating];
-    [self.view setBackgroundColor:[UIColor blackColor]];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (![self isStreamAttemptGenerationCurrent:generation] || self->_isReturningToMainFrame) {
+            return;
+        }
+        [self.view setBackgroundColor:[UIColor blackColor]];
+        __weak typeof(self) weakSelf = self;
+        dispatch_block_t revealCompletion = ^{
+            StreamFrameViewController *strongSelf = weakSelf;
+            if (strongSelf == nil) {
+                return;
+            }
+            [strongSelf.view setNeedsLayout];
 #if !TARGET_OS_TV
-    SLStreamBackgroundState state = _backgroundStateMachine.state;
-    if (state == SLStreamBackgroundStateActive ||
-        state == SLStreamBackgroundStateConnecting ||
-        state == SLStreamBackgroundStateResuming) {
-        [self hideResumeOverlay];
-    }
+            [strongSelf syncGravityOrientationMonitorState];
 #endif
+        };
+        if (self->_loadingOverlayView != nil) {
+            [self->_loadingOverlayView dismissWithFirstFrameRevealCompletion:revealCompletion];
+        } else {
+            revealCompletion();
+        }
+#if !TARGET_OS_TV
+        SLStreamBackgroundState state = self->_backgroundStateMachine.state;
+        if (state == SLStreamBackgroundStateActive ||
+            state == SLStreamBackgroundStateConnecting ||
+            state == SLStreamBackgroundStateResuming) {
+            [self hideResumeOverlay];
+        }
+#endif
+    });
 }
 
 - (void)videoSizeChangedWithWidth:(int)width height:(int)height {
