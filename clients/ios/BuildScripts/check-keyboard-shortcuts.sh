@@ -5,7 +5,9 @@ shortcut_check_dir="$(mktemp -d "${TMPDIR:-/tmp}/keyboard-shortcut-check.XXXXXX"
 trap 'rm -rf "$shortcut_check_dir"' EXIT
 xcrun --sdk macosx clang -fobjc-arc -framework Foundation \
     -I "$shortcut_root/Limelight/Input" \
+    -I "$shortcut_root/Limelight/Utility" \
     "$shortcut_root/Tests/KeyboardShortcutCheck.m" \
     "$shortcut_root/Limelight/Input/KeyboardShortcut.m" \
+    "$shortcut_root/Limelight/Utility/SLLanguageManager.m" \
     -o "$shortcut_check_dir/check"
-"$shortcut_check_dir/check"
+"$shortcut_check_dir/check" "$shortcut_root"

@@ -59,6 +59,10 @@ public final class KeyboardShortcut {
         }
     }
 
+    interface ShortcutLabelProvider {
+        String getString(int resId);
+    }
+
     private static final List<KeyChoice> KEY_CHOICES = buildKeyChoices();
 
     private static List<KeyChoice> buildKeyChoices() {
@@ -241,6 +245,10 @@ public final class KeyboardShortcut {
     }
 
     public static List<KeyboardShortcut> builtInShortcuts(Context context, String hostPlatform) {
+        return builtInShortcuts(context != null ? context::getString : null, hostPlatform);
+    }
+
+    static List<KeyboardShortcut> builtInShortcuts(ShortcutLabelProvider labelProvider, String hostPlatform) {
         boolean macOs = isMacOsHost(hostPlatform);
         Object[][] defs = macOs ? new Object[][]{
                 {"copy", R.string.sl_shortcut_copy, 0x43, MOD_WIN},
@@ -264,7 +272,7 @@ public final class KeyboardShortcut {
         List<KeyboardShortcut> list = new ArrayList<>(defs.length);
         for (Object[] item : defs) {
             String key = (String) item[0];
-            String label = context != null ? context.getString((Integer) item[1]) : key;
+            String label = labelProvider != null ? labelProvider.getString((Integer) item[1]) : key;
             KeyboardShortcut sc = create("builtin." + key, label, (Integer) item[2], (Integer) item[3]);
             if (sc != null) {
                 list.add(sc);

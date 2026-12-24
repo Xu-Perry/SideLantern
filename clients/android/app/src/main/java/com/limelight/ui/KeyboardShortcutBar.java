@@ -235,7 +235,7 @@ public class KeyboardShortcutBar extends LinearLayout implements KeyboardShortcu
             keysRow.addView(btn);
         }
 
-        for (final KeyboardShortcut shortcut : store.getAllShortcuts()) {
+        for (final KeyboardShortcut shortcut : store.getAllShortcuts(getContext())) {
             TextView btn = makeKeyButton(shortcut.name);
             btn.setContentDescription(shortcut.name + ", " + shortcut.getCombination());
             btn.setOnClickListener(v -> {

@@ -34,8 +34,11 @@ public class KeyboardShortcutStore {
     private static final CopyOnWriteArrayList<Listener> LISTENERS = new CopyOnWriteArrayList<>();
 
     public KeyboardShortcutStore(Context context) {
-        this.context = context.getApplicationContext();
-        final SharedPreferences prefs = this.context.getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
+        // Keep the caller's locale-wrapped context so built-in shortcut labels follow the
+        // in-app language override; getApplicationContext() loses Activity locale overrides.
+        this.context = context;
+        final SharedPreferences prefs = context.getApplicationContext()
+                .getSharedPreferences(PREF_NAME, Context.MODE_PRIVATE);
         this.storage = new Storage() {
             @Override
             public String getString(String key) {
@@ -86,7 +89,15 @@ public class KeyboardShortcutStore {
     }
 
     public List<KeyboardShortcut> getAllShortcuts() {
-        List<KeyboardShortcut> all = new ArrayList<>(KeyboardShortcut.builtInShortcuts(context));
+        return getAllShortcuts(context);
+    }
+
+    public List<KeyboardShortcut> getAllShortcuts(Context labelContext) {
+        return getAllShortcuts(labelContext != null ? labelContext::getString : null);
+    }
+
+    List<KeyboardShortcut> getAllShortcuts(KeyboardShortcut.ShortcutLabelProvider labelProvider) {
+        List<KeyboardShortcut> all = new ArrayList<>(KeyboardShortcut.builtInShortcuts(labelProvider, null));
         all.addAll(getCustomShortcuts());
         return Collections.unmodifiableList(all);
     }
