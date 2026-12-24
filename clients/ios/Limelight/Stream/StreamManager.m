@@ -443,22 +443,16 @@
 
     NSString* latencyString;
     if (hasRtt) {
-        latencyString = [NSString stringWithFormat:@"%u ms (variance: %u ms)", rttMs, varianceMs];
+        latencyString = [NSString stringWithFormat:NSLocalizedStringFromTable(@"stream.hud.network_latency_value", @"StreamTarget", nil), rttMs, varianceMs];
     }
     else {
-        latencyString = @"N/A";
+        latencyString = NSLocalizedStringFromTable(@"stream.hud.network_latency_na", @"StreamTarget", nil);
     }
 
-    NSString* hostProcessingString;
-    if (stats->framesWithHostProcessingLatency != 0) {
-        hostProcessingString = [NSString stringWithFormat:@"\nHost processing latency min/max/avg: %.1f/%.1f/%.1f ms",
-                                stats->minHostProcessingLatency / 10.f,
-                                stats->maxHostProcessingLatency / 10.f,
-                                (float)stats->totalHostProcessingLatency / stats->framesWithHostProcessingLatency / 10.f];
-    }
-    else {
-        hostProcessingString = @"";
-    }
+    NSString* trimmedCodec = [codecName stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    NSString* displayCodec = (trimmedCodec.length == 0 || [trimmedCodec caseInsensitiveCompare:@"UNKNOWN"] == NSOrderedSame)
+        ? NSLocalizedStringFromTable(@"stream.hud.codec_unknown", @"StreamTarget", nil)
+        : trimmedCodec;
 
     double interval = stats->endTime - stats->startTime;
     BOOL validInterval = interval > 0.0 && isfinite(interval);
@@ -466,15 +460,25 @@
     double droppedRate = validInterval ? ((double)stats->networkDroppedFrames / interval) : 0.0;
     double bitrateMbps = [Connection bitrateMbpsForVideoStats:stats];
 
-    return [NSString stringWithFormat:@"Video stream: %dx%d %.2f FPS (Codec: %@)\nBitrate: %.1f Mbps\nFrames dropped by your network connection: %.2f%%\nAverage network latency: %@%@",
-            width,
-            height,
-            fps,
-            codecName ?: @"UNKNOWN",
-            bitrateMbps,
-            droppedRate,
-            latencyString,
-            hostProcessingString];
+    NSMutableArray<NSString*>* lines = [NSMutableArray arrayWithObjects:
+                                        [NSString stringWithFormat:NSLocalizedStringFromTable(@"stream.hud.video_stream", @"StreamTarget", nil),
+                                         width, height, fps, displayCodec],
+                                        [NSString stringWithFormat:NSLocalizedStringFromTable(@"stream.hud.bitrate", @"StreamTarget", nil),
+                                         bitrateMbps],
+                                        [NSString stringWithFormat:NSLocalizedStringFromTable(@"stream.hud.network_drops", @"StreamTarget", nil),
+                                         droppedRate],
+                                        [NSString stringWithFormat:NSLocalizedStringFromTable(@"stream.hud.network_latency", @"StreamTarget", nil),
+                                         latencyString],
+                                        nil];
+
+    if (stats->framesWithHostProcessingLatency != 0) {
+        [lines addObject:[NSString stringWithFormat:NSLocalizedStringFromTable(@"stream.hud.host_latency", @"StreamTarget", nil),
+                          stats->minHostProcessingLatency / 10.f,
+                          stats->maxHostProcessingLatency / 10.f,
+                          (float)stats->totalHostProcessingLatency / stats->framesWithHostProcessingLatency / 10.f]];
+    }
+
+    return [lines componentsJoinedByString:@"\n"];
 }
 
 - (NSString*) getStatsOverlayText {
