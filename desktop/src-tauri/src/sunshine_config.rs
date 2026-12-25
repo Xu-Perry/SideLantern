@@ -272,6 +272,11 @@ pub trait RemoteOnlyHooks {
         enabled: bool,
         restore_bind_address: &str,
     ) -> impl Future<Output = Result<SyncRemoteOnlyResult, String>> + Send;
+    /// Records the effective target `(enabled, restore_bind_address)` during an in-flight
+    /// restart or rollback so launch-time config sync does not revert to stale preferences.
+    fn set_pending_mode(&self, _enabled: bool, _restore_bind_address: &str) {}
+    /// Clears any in-flight pending mode override recorded by [`Self::set_pending_mode`].
+    fn clear_pending_mode(&self) {}
     fn stop_host(&self) -> impl Future<Output = Result<(), String>> + Send;
     fn start_host(&self) -> impl Future<Output = Result<(), String>> + Send;
     fn update_easytier_disable_upnp(
@@ -347,6 +352,7 @@ pub async fn apply_remote_only_mode_change<H: RemoteOnlyHooks>(
         let restore = if enabled { "" } else { normalized_saved };
         let res = hooks.sync_config_mode(enabled, restore).await?;
         config_synced = true;
+        hooks.set_pending_mode(enabled, restore);
         let prev_to_persist = if enabled {
             if !res.previous_bind_address.is_empty() {
                 res.previous_bind_address.clone()
@@ -391,6 +397,7 @@ pub async fn apply_remote_only_mode_change<H: RemoteOnlyHooks>(
             ""
         };
         if config_synced {
+            hooks.set_pending_mode(current_enabled, rollback_restore);
             let _ = hooks.sync_config_mode(current_enabled, rollback_restore).await;
         }
         if easytier_updated {
@@ -405,9 +412,11 @@ pub async fn apply_remote_only_mode_change<H: RemoteOnlyHooks>(
                 let _ = hooks.refresh_display(true).await;
             }
         }
+        hooks.clear_pending_mode();
         return Err(err);
     }
 
+    hooks.clear_pending_mode();
     attempt
 }
 

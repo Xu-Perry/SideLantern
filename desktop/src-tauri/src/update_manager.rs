@@ -1592,7 +1592,9 @@ impl UpdateManager {
         }
         #[cfg(target_os = "windows")]
         {
-            return std::process::Command::new("cmd")
+            let mut cmd = std::process::Command::new("cmd");
+            crate::platform_windows::hide_std_window(&mut cmd);
+            return cmd
                 .args(["/C", "start", "", OFFICIAL_DOWNLOAD_PAGE])
                 .status()
                 .map(|st| st.success())

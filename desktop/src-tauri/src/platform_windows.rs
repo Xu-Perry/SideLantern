@@ -5,6 +5,32 @@ use std::path::Path;
 #[cfg(any(not(target_os = "macos"), test))]
 use std::path::PathBuf;
 
+/// Windows process creation flag (`CREATE_NO_WINDOW`) suppressing transient console windows.
+pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// Applies `CREATE_NO_WINDOW` to a `std::process::Command` on Windows (no-op elsewhere).
+pub fn hide_std_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = cmd;
+    cmd
+}
+
+/// Applies `CREATE_NO_WINDOW` to a `tokio::process::Command` on Windows (no-op elsewhere).
+pub fn hide_tokio_window(cmd: &mut tokio::process::Command) -> &mut tokio::process::Command {
+    #[cfg(target_os = "windows")]
+    {
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = cmd;
+    cmd
+}
+
 /// Reveals `target` selected in Windows Explorer.
 #[cfg(target_os = "windows")]
 pub fn reveal_in_explorer(target: &Path) -> Result<bool, String> {
@@ -80,5 +106,62 @@ mod tests {
             resolve_windows_user_data_dir(None, None),
             PathBuf::from(".").join("SideLantern")
         );
+    }
+
+    #[test]
+    fn hide_window_helpers_use_create_no_window_flag() {
+        assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+        let mut std_cmd = std::process::Command::new("stub");
+        hide_std_window(&mut std_cmd);
+        let mut tokio_cmd = tokio::process::Command::new("stub");
+        hide_tokio_window(&mut tokio_cmd);
+    }
+
+    #[test]
+    fn background_windows_command_sites_suppress_console_windows() {
+        let checks = [
+            (
+                "windows_service.rs",
+                include_str!("windows_service.rs"),
+                "hide_tokio_window",
+            ),
+            (
+                "virtual_display.rs",
+                include_str!("virtual_display.rs"),
+                "hide_std_window",
+            ),
+            (
+                "virtual_mic.rs",
+                include_str!("virtual_mic.rs"),
+                "hide_std_window",
+            ),
+            ("engine.rs", include_str!("engine.rs"), "hide_tokio_window"),
+            (
+                "easytier.rs",
+                include_str!("easytier.rs"),
+                "hide_tokio_window",
+            ),
+            (
+                "tailscale.rs",
+                include_str!("tailscale.rs"),
+                "hide_tokio_window",
+            ),
+            (
+                "update_manager.rs",
+                include_str!("update_manager.rs"),
+                "hide_std_window",
+            ),
+            (
+                "commands.rs",
+                include_str!("commands.rs"),
+                "hide_std_window",
+            ),
+        ];
+        for (name, source, expected) in checks {
+            assert!(
+                source.contains(expected),
+                "expected {name} to suppress Windows console windows via {expected}"
+            );
+        }
     }
 }

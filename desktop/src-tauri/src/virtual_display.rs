@@ -324,7 +324,9 @@ pub fn format_windows_managed_status(managed: &Value) -> Value {
 /// Executes `ProbeVirtualDisplay.exe` on Windows when present.
 #[cfg(target_os = "windows")]
 pub fn run_windows_probe(probe_exe: &std::path::Path) -> Result<ProbeResult, String> {
-    let output = std::process::Command::new(probe_exe)
+    let mut cmd = std::process::Command::new(probe_exe);
+    crate::platform_windows::hide_std_window(&mut cmd);
+    let output = cmd
         .output()
         .map_err(|e| format!("Failed to run ProbeVirtualDisplay: {e}"))?;
     if !output.status.success() {

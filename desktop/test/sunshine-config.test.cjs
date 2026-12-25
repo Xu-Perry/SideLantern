@@ -6,6 +6,7 @@ const test = require('node:test');
 const {
   LOOPBACK_BIND_ADDRESS,
   applyRemoteOnlyModeChange,
+  resolveEffectiveRemoteOnlyConfig,
   syncRemoteOnlyConfig
 } = require('../lib/sunshine-config.cjs');
 
@@ -281,4 +282,117 @@ test('applyRemoteOnlyModeChange guards active host and client streams, preserves
     'syncRemoteAccess',
     'refreshDisplay'
   ]);
+});
+
+test('applyRemoteOnlyModeChange and resolveEffectiveRemoteOnlyConfig prevent stale preference reversion during live Electron restarts', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sl-sunshine-live-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const cfgPath = path.join(dir, 'sunshine.conf');
+  await fs.writeFile(
+    cfgPath,
+    'port = 47989\nbind_address = 127.0.0.1\nlan_discovery = disabled\n',
+    'utf8'
+  );
+
+  let preferences = { remoteOnlyMode: true, remoteOnlyPreviousBindAddress: '' };
+  let pendingRemoteOnly = null;
+  let phase = 'running';
+  const launchedConfigs = [];
+  let failNextStart = false;
+  let failPersist = false;
+
+  const openPrivateHost = async () => {
+    const effective = resolveEffectiveRemoteOnlyConfig(preferences, pendingRemoteOnly);
+    await syncRemoteOnlyConfig(cfgPath, effective.enabled, {
+      restoreBindAddress: effective.restoreBindAddress
+    });
+    launchedConfigs.push(await fs.readFile(cfgPath, 'utf8'));
+    if (failNextStart) {
+      failNextStart = false;
+      throw new Error('launch-failed');
+    }
+  };
+
+  const host = {
+    getState: () => ({ phase }),
+    refresh: async () => ({ sessions: [] }),
+    stop: async () => { phase = 'stopped'; },
+    start: async () => {
+      await openPrivateHost();
+      phase = 'running';
+    }
+  };
+
+  const toggle = enabled => applyRemoteOnlyModeChange({
+    enabled,
+    currentEnabled: preferences.remoteOnlyMode,
+    savedBindAddress: preferences.remoteOnlyPreviousBindAddress,
+    host,
+    syncConfigMode: (next, options) => syncRemoteOnlyConfig(cfgPath, next, options),
+    onPendingModeChange: pending => { pendingRemoteOnly = pending; },
+    persistMode: async (next, { previousBindAddress = '' } = {}) => {
+      if (failPersist) {
+        failPersist = false;
+        throw new Error('persist-failed');
+      }
+      preferences = {
+        remoteOnlyMode: next,
+        remoteOnlyPreviousBindAddress: next ? previousBindAddress : ''
+      };
+    }
+  });
+
+  // Live toggle true -> false must NOT revert sunshine.conf back to 127.0.0.1 / disabled.
+  await toggle(false);
+  assert.equal(pendingRemoteOnly, null);
+  assert.equal(preferences.remoteOnlyMode, false);
+  assert.equal(launchedConfigs.at(-1), 'port = 47989\nlan_discovery = enabled\n');
+  assert.equal(await fs.readFile(cfgPath, 'utf8'), 'port = 47989\nlan_discovery = enabled\n');
+
+  // Live toggle false -> true must stay locked to loopback before launch.
+  await toggle(true);
+  assert.equal(pendingRemoteOnly, null);
+  assert.equal(preferences.remoteOnlyMode, true);
+  assert.equal(
+    launchedConfigs.at(-1),
+    `port = 47989\nlan_discovery = disabled\nbind_address = ${LOOPBACK_BIND_ADDRESS}\n`
+  );
+
+  // Start failure during true -> false rolls back both sunshine.conf and pending override.
+  launchedConfigs.length = 0;
+  failNextStart = true;
+  await assert.rejects(() => toggle(false), /launch-failed/);
+  assert.equal(pendingRemoteOnly, null);
+  assert.equal(preferences.remoteOnlyMode, true);
+  assert.equal(launchedConfigs.length, 2);
+  assert.equal(launchedConfigs[0], 'port = 47989\nlan_discovery = enabled\n');
+  assert.equal(
+    launchedConfigs[1],
+    `port = 47989\nlan_discovery = disabled\nbind_address = ${LOOPBACK_BIND_ADDRESS}\n`
+  );
+  assert.equal(
+    await fs.readFile(cfgPath, 'utf8'),
+    `port = 47989\nlan_discovery = disabled\nbind_address = ${LOOPBACK_BIND_ADDRESS}\n`
+  );
+
+  // Persist failure during true -> false rolls back sunshine.conf and restarts in previous mode.
+  launchedConfigs.length = 0;
+  failPersist = true;
+  await assert.rejects(() => toggle(false), /persist-failed/);
+  assert.equal(pendingRemoteOnly, null);
+  assert.equal(preferences.remoteOnlyMode, true);
+  assert.equal(launchedConfigs.length, 2);
+  assert.equal(launchedConfigs[0], 'port = 47989\nlan_discovery = enabled\n');
+  assert.equal(
+    launchedConfigs[1],
+    `port = 47989\nlan_discovery = disabled\nbind_address = ${LOOPBACK_BIND_ADDRESS}\n`
+  );
+
+  // Normal startup self-heals a stale loopback sunshine.conf when remoteOnlyMode is false.
+  preferences = { remoteOnlyMode: false, remoteOnlyPreviousBindAddress: '192.168.1.9' };
+  await openPrivateHost();
+  assert.equal(
+    await fs.readFile(cfgPath, 'utf8'),
+    'port = 47989\nlan_discovery = enabled\nbind_address = 192.168.1.9\n'
+  );
 });
