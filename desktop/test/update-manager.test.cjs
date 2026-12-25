@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -13,6 +14,7 @@ const {
   cleanupUpdatesDirectory,
   compareOsVersions,
   compareSemver,
+  createElectronNetFetch,
   createUpdateManager,
   fetchWithValidatedRedirects,
   getChannelForVersion,
@@ -751,4 +753,319 @@ test('updateManager reports unsupported platform and blocks install in dev mode'
     assert.equal(res.ok, false);
     assert.equal(res.reason, 'dev_mode');
   });
+});
+
+test('primary download stall aborts only that attempt and falls back to fallbackUrl', async () => {
+  await withTempDir(async (dataDir) => {
+    const payload = Buffer.from('fallback-after-stall-payload');
+    const seenUrls = [];
+    const manager = createUpdateManager({
+      dataDir,
+      currentVersion: '0.0.5-rc.7',
+      platform: 'darwin',
+      arch: 'arm64',
+      packaged: true,
+      stallTimeoutMs: 40,
+      getOsVersion: () => '15.2',
+      fetchFn: async (url, init) => {
+        seenUrls.push(url);
+        if (url.endsWith('/releases.json')) {
+          return makeResponse({
+            body: JSON.stringify(makeMetadata({
+              platformKey: 'macos-arm64',
+              sha256: sha256Hex(payload),
+              sizeBytes: payload.byteLength
+            }))
+          });
+        }
+        if (url.startsWith('https://dl.sidelantern.com/')) {
+          // Stall until this attempt's signal aborts.
+          await new Promise((_resolve, reject) => {
+            init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+          });
+        }
+        return makeResponse({ body: payload });
+      }
+    });
+
+    await manager.init();
+    await manager.checkForUpdates({ manual: true });
+    manager.downloadUpdate();
+    await manager.waitForDownload();
+    const finalState = manager.getState();
+    assert.equal(finalState.phase, 'ready');
+    assert.equal(finalState.error, null);
+    assert.ok(seenUrls.some((u) => u.startsWith('https://dl.sidelantern.com/v')));
+    assert.ok(seenUrls.some((u) => u.startsWith('https://github.com/Xu-Perry/SideLantern/releases/download/')));
+    assert.deepEqual(await fs.readFile(finalState.downloadedPath), payload);
+  });
+});
+
+test('downloadUpdate is blocked when os_unsupported or already ready/installing', async () => {
+  await withTempDir(async (dataDir) => {
+    const payload = Buffer.from('too-new-os-payload');
+    let downloadRequests = 0;
+    const manager = createUpdateManager({
+      dataDir,
+      currentVersion: '0.0.5-rc.7',
+      platform: 'darwin',
+      arch: 'arm64',
+      packaged: true,
+      getOsVersion: () => '14.7',
+      fetchFn: async (url) => {
+        if (url.endsWith('/releases.json')) {
+          return makeResponse({
+            body: JSON.stringify(makeMetadata({
+              platformKey: 'macos-arm64',
+              minOs: '15.0',
+              sha256: sha256Hex(payload),
+              sizeBytes: payload.byteLength
+            }))
+          });
+        }
+        downloadRequests += 1;
+        return makeResponse({ body: payload });
+      }
+    });
+
+    await manager.init();
+    const checkState = await manager.checkForUpdates({ manual: true });
+    assert.equal(checkState.phase, 'error');
+    assert.equal(checkState.error.code, 'os_unsupported');
+    assert.equal(checkState.osUnsupportedMinOs, '15.0');
+
+    const blocked = manager.downloadUpdate();
+    await manager.waitForDownload();
+    assert.equal(blocked.phase, 'error');
+    assert.equal(blocked.error.code, 'os_unsupported');
+    assert.equal(downloadRequests, 0);
+
+    // Already-ready manager ignores duplicate downloadUpdate() calls.
+    let readyDownloadCalls = 0;
+    const readyManager = createUpdateManager({
+      dataDir: path.join(dataDir, 'ready'),
+      currentVersion: '0.0.5-rc.7',
+      platform: 'darwin',
+      arch: 'arm64',
+      packaged: true,
+      getOsVersion: () => '15.2',
+      fetchFn: async (url) => {
+        if (url.endsWith('/releases.json')) {
+          return makeResponse({
+            body: JSON.stringify(makeMetadata({
+              platformKey: 'macos-arm64',
+              sha256: sha256Hex(payload),
+              sizeBytes: payload.byteLength
+            }))
+          });
+        }
+        readyDownloadCalls += 1;
+        return makeResponse({ body: payload });
+      }
+    });
+    await readyManager.init();
+    await readyManager.checkForUpdates({ manual: true });
+    readyManager.downloadUpdate();
+    await readyManager.waitForDownload();
+    assert.equal(readyManager.getState().phase, 'ready');
+    assert.equal(readyDownloadCalls, 1);
+    readyManager.downloadUpdate();
+    await readyManager.waitForDownload();
+    assert.equal(readyDownloadCalls, 1);
+  });
+});
+
+test('createElectronNetFetch exposes manual redirect hops cleanly and streams responses', async () => {
+  const events = [];
+  const netRequest = ({ url, method, redirect }) => {
+    events.push({ url, method, redirect });
+    const req = new EventEmitter();
+    req.setHeader = () => {};
+    req.abort = () => {
+      req.aborted = true;
+      // Simulate Electron emitting ERR_ABORTED after aborting on redirect.
+      process.nextTick(() => req.emit('error', new Error('ERR_ABORTED')));
+    };
+    req.end = () => {
+      process.nextTick(() => {
+        if (url.startsWith('https://dl.sidelantern.com/')) {
+          req.emit('redirect', 302, 'GET', 'https://objects.githubusercontent.com/asset/99?sig=ok', {
+            location: ['https://objects.githubusercontent.com/asset/99?sig=ok']
+          });
+          return;
+        }
+        if (url.startsWith('https://github.com/')) {
+          req.emit('redirect', 302, 'GET', 'https://evil.example.com/bad.dmg', {});
+          return;
+        }
+        const res = new EventEmitter();
+        res.statusCode = 200;
+        res.headers = { 'content-length': ['5'] };
+        req.emit('response', res);
+        process.nextTick(() => {
+          res.emit('data', Buffer.from('he'));
+          res.emit('data', Buffer.from('llo'));
+          res.emit('end');
+        });
+      });
+    };
+    return req;
+  };
+
+  const fetchFn = createElectronNetFetch({ netRequest });
+  const { response, finalUrl } = await fetchWithValidatedRedirects(
+    'https://dl.sidelantern.com/v0.0.5-rc.8/SideLantern-0.0.5-rc.8-arm64.dmg',
+    { fetchFn, purpose: 'download' }
+  );
+  assert.equal(events[0].redirect, 'manual');
+  assert.equal(finalUrl, 'https://objects.githubusercontent.com/asset/99?sig=ok');
+  assert.equal(await readBoundedText(response, 100), 'hello');
+
+  await assert.rejects(
+    () => fetchWithValidatedRedirects(
+      'https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.5-rc.8/app.dmg',
+      { fetchFn, purpose: 'download' }
+    ),
+    (err) => err.code === 'url_blocked'
+  );
+});
+
+test('closeWriteStream waits for close before unlink on failure (avoids Windows EBUSY)', async () => {
+  await withTempDir(async (dataDir) => {
+    const order = [];
+    const payload = Buffer.from('stream-close-order-payload-12345');
+    const manager = createUpdateManager({
+      dataDir,
+      currentVersion: '0.0.5-rc.7',
+      platform: 'win32',
+      arch: 'x64',
+      packaged: true,
+      getOsVersion: () => '10.0.22621',
+      createWriteStream: () => {
+        const ws = new EventEmitter();
+        ws.closed = false;
+        ws.destroyed = false;
+        ws.write = () => true;
+        ws.end = (cb) => {
+          setTimeout(() => {
+            ws.closed = true;
+            order.push('close');
+            ws.emit('close');
+            cb?.();
+          }, 15);
+        };
+        ws.destroy = () => {
+          ws.destroyed = true;
+          setTimeout(() => {
+            ws.closed = true;
+            order.push('close');
+            ws.emit('close');
+          }, 15);
+        };
+        return ws;
+      },
+      fsImpl: {
+        ...fs,
+        unlink: async (target) => {
+          if (target.endsWith('.part')) order.push('unlink');
+          return fs.unlink(target);
+        }
+      },
+      fetchFn: async (url) => {
+        if (url.endsWith('/releases.json')) {
+          return makeResponse({
+            body: JSON.stringify(makeMetadata({
+              platformKey: 'windows-x64',
+              sha256: 'b'.repeat(64),
+              sizeBytes: payload.byteLength
+            }))
+          });
+        }
+        return makeResponse({ body: payload });
+      }
+    });
+
+    await manager.init();
+    await manager.checkForUpdates({ manual: true });
+    manager.downloadUpdate();
+    await manager.waitForDownload();
+    assert.equal(manager.getState().error.code, 'sha256_mismatch');
+    assert.equal(order[0], 'close');
+    assert.ok(order.includes('unlink'));
+    assert.ok(order.indexOf('close') < order.indexOf('unlink'));
+  });
+});
+
+test('Windows installUpdate restores ready phase when requestQuit is canceled or throws', async () => {
+  await withTempDir(async (dataDir) => {
+    const payload = Buffer.from('win-quit-restore-payload');
+    let quitMode = 'cancel';
+    const manager = createUpdateManager({
+      dataDir,
+      currentVersion: '0.0.5-rc.7',
+      platform: 'win32',
+      arch: 'x64',
+      packaged: true,
+      getOsVersion: () => '10.0.22621',
+      openPath: async () => '',
+      requestQuit: async () => {
+        if (quitMode === 'cancel') return { canceled: true, sessionCount: 1 };
+        if (quitMode === 'false') return false;
+        throw new Error('quit failed');
+      },
+      fetchFn: async (url) => {
+        if (url.endsWith('/releases.json')) {
+          return makeResponse({
+            body: JSON.stringify(makeMetadata({
+              platformKey: 'windows-x64',
+              sha256: sha256Hex(payload),
+              sizeBytes: payload.byteLength
+            }))
+          });
+        }
+        return makeResponse({ body: payload });
+      }
+    });
+
+    await manager.init();
+    await manager.checkForUpdates({ manual: true });
+    manager.downloadUpdate();
+    await manager.waitForDownload();
+
+    const canceled = await manager.installUpdate();
+    assert.equal(canceled.ok, false);
+    assert.equal(canceled.reason, 'stream_active');
+    assert.equal(manager.getState().phase, 'ready');
+    assert.equal(manager.getState().streamActive, true);
+
+    quitMode = 'false';
+    const falsy = await manager.installUpdate();
+    assert.equal(falsy.ok, false);
+    assert.equal(falsy.reason, 'quit_canceled');
+    assert.equal(manager.getState().phase, 'ready');
+
+    quitMode = 'throw';
+    const thrown = await manager.installUpdate();
+    assert.equal(thrown.ok, false);
+    assert.equal(thrown.reason, 'quit_failed');
+    assert.equal(manager.getState().phase, 'ready');
+    assert.equal(manager.getState().error.code, 'install_failed');
+  });
+});
+
+test('validateAllowedUrl rejects encoded slashes/double-encoding and metadata enforces numeric minOs', () => {
+  assert.throws(() => validateAllowedUrl('https://dl.sidelantern.com/v0.0.5-rc.8/foo%2fbar.dmg'), /encoded|traversal/);
+  assert.throws(() => validateAllowedUrl('https://dl.sidelantern.com/v0.0.5-rc.8/foo%252fbar.dmg'), /encoded|double/);
+  assert.throws(() => validateAllowedUrl('https://dl.sidelantern.com/v0.0.5-rc.8/%252e%252e/secret.dmg'), /encoded|double/);
+  assert.throws(() => validateAllowedUrl('https://dl.sidelantern.com/v0.0.5-rc.8/app%5cbad.dmg'), /encoded/);
+  assert.throws(() => validateAllowedUrl('https://dl.sidelantern.com/v0.0.5-rc.8/app%20name.dmg'), /percent/);
+  assert.throws(() => validateAllowedUrl('https://objects.githubusercontent.com/asset/123%20file.dmg'), /percent/);
+  assert.throws(() => validateAllowedUrl('https://objects.githubusercontent.com/asset/123%252ffile'), /encoded|double/);
+  assert.ok(validateAllowedUrl('https://objects.githubusercontent.com/asset/123?sig=a%2Bb%3D'));
+
+  assert.throws(() => validatePlatformMetadata(makeMetadata({ minOs: '15.x' }), 'macos-arm64'), /minOs/);
+  assert.throws(() => validatePlatformMetadata(makeMetadata({ platformKey: 'windows-x64', minOs: 'Windows 10' }), 'windows-x64'), /minOs/);
+  assert.throws(() => validatePlatformMetadata(makeMetadata({ minOs: '15..0' }), 'macos-arm64'), /minOs/);
+  assert.throws(() => validatePlatformMetadata(makeMetadata({ minOs: '15.0-beta' }), 'macos-arm64'), /minOs/);
+  assert.equal(validatePlatformMetadata(makeMetadata({ platformKey: 'windows-x64', minOs: '10.0.19041' }), 'windows-x64').minOs, '10.0.19041');
 });

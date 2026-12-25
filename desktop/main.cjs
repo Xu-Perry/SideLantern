@@ -40,7 +40,7 @@ const { createClipboardSyncController, createClipboardSyncLifecycle } = require(
 const { buildDiagnosticsSummary, createDiagnosticsLog } = require('./lib/diagnostics-log.cjs');
 const { mergeRemoteDevices } = require('./lib/remote-devices.cjs');
 const { createQuitGuard, executeQuitTeardown, getActiveHostSessionCount } = require('./lib/quit-guard.cjs');
-const { createUpdateManager } = require('./lib/update-manager.cjs');
+const { createElectronNetFetch, createUpdateManager } = require('./lib/update-manager.cjs');
 const { formatRemoteError, toFriendlyRemoteError } = require('./lib/remote-error.cjs');
 const gamestream = require('./lib/gamestream-client.cjs');
 const { translate, formatPairingSource: resolvePairingSource } = require('./renderer/i18n.js');
@@ -160,7 +160,7 @@ const updateManager = createUpdateManager({
   arch: process.arch,
   packaged: installed,
   getOsVersion: () => (typeof process.getSystemVersion === 'function' ? process.getSystemVersion() : os.release()),
-  fetchFn: (url, opts) => net.fetch(url, opts),
+  fetchFn: createElectronNetFetch({ netRequest: opts => net.request(opts) }),
   openPath: filePath => shell.openPath(filePath),
   openExternal: url => shell.openExternal(url),
   isPlayerActive,

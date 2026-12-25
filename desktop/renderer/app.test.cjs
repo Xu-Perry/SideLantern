@@ -2672,4 +2672,11 @@ test('renders updater banner, sidebar dot, settings card, and platform install f
   await renderer.element('update-check-btn').handlers.get('click')();
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(calls.at(-1), 'check');
+
+  // os_unsupported Retry button triggers checkForUpdates, never downloadUpdate.
+  calls.length = 0;
+  onUpdateCb(makeUpdate({ phase: 'error', osUnsupportedMinOs: '15.0', error: { code: 'os_unsupported', message: 'too old' } }));
+  await renderer.element('update-retry-btn').handlers.get('click')();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, ['check']);
 });

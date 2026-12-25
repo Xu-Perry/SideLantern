@@ -4,7 +4,7 @@ const crypto = require('node:crypto');
 const fsSync = require('node:fs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { Readable } = require('node:stream');
+const { PassThrough, Readable } = require('node:stream');
 
 const METADATA_URLS = Object.freeze([
   'https://sidelantern.com/releases.json',
@@ -23,6 +23,7 @@ const PROGRESS_EMIT_INTERVAL_MS = 150;
 
 const SEMVER_RE = /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/;
 const NUMERIC_ID_RE = /^\d+$/;
+const OS_VERSION_RE = /^\d+(?:\.\d+)*$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const FILENAME_VERSION_RE = /^SideLantern-(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)-/i;
 
@@ -221,19 +222,46 @@ function validateAllowedUrl(rawUrl, { purpose = 'download' } = {}) {
   const slashIdx = rawAuthorityAndPath.indexOf('/');
   const rawPath = slashIdx >= 0 ? rawAuthorityAndPath.slice(slashIdx) : '';
 
-  let decodedRawPath;
-  let decodedPath;
-  try {
-    decodedRawPath = decodeURIComponent(rawPath);
-    decodedPath = decodeURIComponent(parsed.pathname);
-  } catch (error) {
-    throw createUpdaterError('url_blocked', 'Blocked update URL with malformed percent-encoding.', error);
+  if (/%2f|%5c|%00|%25/i.test(rawPath)) {
+    throw createUpdaterError('url_blocked', 'Blocked update URL containing encoded path delimiter or double-encoding.');
   }
+
+  const lastSlashIdx = rawPath.lastIndexOf('/');
+  const rawBasename = lastSlashIdx >= 0 ? rawPath.slice(lastSlashIdx + 1) : rawPath;
+  if (rawBasename.includes('%')) {
+    throw createUpdaterError('url_blocked', 'Blocked update URL containing percent-encoding in filename segment.');
+  }
+
   const hasTraversal = (value) =>
     value.includes('\\') ||
     value.includes('\0') ||
     value.split('/').some((seg) => seg === '..' || seg === '.');
-  if (hasTraversal(decodedRawPath) || hasTraversal(decodedPath)) {
+
+  let currentDecoded = rawPath;
+  for (let pass = 0; pass < 4; pass += 1) {
+    if (hasTraversal(currentDecoded)) {
+      throw createUpdaterError('url_blocked', 'Blocked update URL containing path traversal segments.');
+    }
+    let nextDecoded;
+    try {
+      nextDecoded = decodeURIComponent(currentDecoded);
+    } catch (error) {
+      throw createUpdaterError('url_blocked', 'Blocked update URL with malformed percent-encoding.', error);
+    }
+    if (nextDecoded === currentDecoded) break;
+    currentDecoded = nextDecoded;
+    if (hasTraversal(currentDecoded)) {
+      throw createUpdaterError('url_blocked', 'Blocked update URL containing path traversal segments.');
+    }
+  }
+
+  let decodedPath;
+  try {
+    decodedPath = decodeURIComponent(parsed.pathname);
+  } catch (error) {
+    throw createUpdaterError('url_blocked', 'Blocked update URL with malformed percent-encoding.', error);
+  }
+  if (hasTraversal(decodedPath)) {
     throw createUpdaterError('url_blocked', 'Blocked update URL containing path traversal segments.');
   }
 
@@ -241,6 +269,9 @@ function validateAllowedUrl(rawUrl, { purpose = 'download' } = {}) {
   if (purpose === 'metadata') {
     if (parsed.search) {
       throw createUpdaterError('url_blocked', 'Blocked metadata URL with query parameters.');
+    }
+    if (rawPath.includes('%')) {
+      throw createUpdaterError('url_blocked', 'Blocked metadata URL with percent-encoded path.');
     }
     if (!METADATA_ALLOWED_HOSTS.has(host) || parsed.pathname !== '/releases.json') {
       throw createUpdaterError('url_blocked', `Blocked disallowed metadata URL: ${host}${parsed.pathname}`);
@@ -251,6 +282,9 @@ function validateAllowedUrl(rawUrl, { purpose = 'download' } = {}) {
   const isR2 = host === R2_DOWNLOAD_HOST && parsed.pathname.startsWith('/v');
   const isGitHubRelease = host === GITHUB_DOWNLOAD_HOST && parsed.pathname.startsWith(GITHUB_DOWNLOAD_PREFIX);
   const isGitHubAsset = GITHUB_ASSET_HOSTS.has(host);
+  if ((isR2 || isGitHubRelease) && rawPath.includes('%')) {
+    throw createUpdaterError('url_blocked', 'Blocked download URL with percent-encoded path.');
+  }
   if (!isR2 && !isGitHubRelease && !isGitHubAsset) {
     throw createUpdaterError('url_blocked', `Blocked disallowed download URL: ${host}${parsed.pathname}`);
   }
@@ -319,8 +353,9 @@ function validatePlatformMetadata(data, platformKey) {
   if (!Number.isSafeInteger(entry.sizeBytes) || entry.sizeBytes <= 0) {
     throw createUpdaterError('invalid_metadata', `Invalid sizeBytes for "${platformKey}".`);
   }
-  if (typeof entry.minOs !== 'string' || !entry.minOs.trim()) {
-    throw createUpdaterError('invalid_metadata', `Missing minOs for "${platformKey}".`);
+  const minOs = typeof entry.minOs === 'string' ? entry.minOs.trim() : '';
+  if (!OS_VERSION_RE.test(minOs)) {
+    throw createUpdaterError('invalid_metadata', `Invalid minOs for "${platformKey}": ${entry.minOs}`);
   }
 
   return {
@@ -333,7 +368,7 @@ function validatePlatformMetadata(data, platformKey) {
     fallbackUrl: validatedFallback ? validatedFallback.toString() : '',
     sha256: entry.sha256,
     sizeBytes: entry.sizeBytes,
-    minOs: entry.minOs.trim(),
+    minOs,
     notes: {
       zh: normalizeNotesList(entry.notes?.zh),
       en: normalizeNotesList(entry.notes?.en)
@@ -387,6 +422,193 @@ function createAbortError(message = 'Operation canceled.') {
   error.name = 'AbortError';
   error.code = 'canceled';
   return error;
+}
+
+function makeHeadersAdapter(rawHeaders = {}, overrides = {}) {
+  const map = new Map();
+  if (rawHeaders && typeof rawHeaders === 'object') {
+    for (const [key, value] of Object.entries(rawHeaders)) {
+      if (value === undefined || value === null) continue;
+      const lower = key.toLowerCase();
+      map.set(lower, Array.isArray(value) ? value.join(', ') : String(value));
+    }
+  }
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value !== undefined && value !== null && value !== '') {
+      map.set(key.toLowerCase(), String(value));
+    }
+  }
+  return {
+    get(name) {
+      return map.get(String(name).toLowerCase()) ?? null;
+    }
+  };
+}
+
+/**
+ * Create a fetch-compatible transport backed by Electron's `net.request` with `redirect: 'manual'`.
+ * Avoids `net.fetch`'s `opaqueredirect` limitation (electron/electron#43715) so every redirect hop
+ * exposes its exact `Location` URL and status code while inheriting OS proxy settings.
+ *
+ * @param {object} options Adapter options.
+ * @param {Function} options.netRequest Factory matching Electron's `net.request`.
+ * @returns {Function} Fetch-compatible function returning `{ ok, status, type, headers, body, arrayBuffer }`.
+ */
+function createElectronNetFetch({ netRequest }) {
+  if (typeof netRequest !== 'function') {
+    throw new Error('createElectronNetFetch requires a netRequest function.');
+  }
+  return function electronNetFetch(url, { method = 'GET', redirect = 'manual', signal, headers } = {}) {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(signal.reason instanceof Error ? signal.reason : createAbortError());
+        return;
+      }
+
+      let req;
+      let settled = false;
+      let abortedByCaller = false;
+      let responseBody = null;
+
+      const onAbort = () => {
+        abortedByCaller = true;
+        const reason = signal?.reason instanceof Error ? signal.reason : createAbortError();
+        try {
+          req?.abort?.();
+        } catch {}
+        if (responseBody && !responseBody.destroyed) {
+          responseBody.destroy(reason);
+        }
+        if (!settled) {
+          settled = true;
+          cleanup();
+          reject(reason);
+        }
+      };
+
+      const cleanup = () => {
+        signal?.removeEventListener?.('abort', onAbort);
+      };
+
+      try {
+        req = netRequest({ url, method, redirect });
+      } catch (error) {
+        cleanup();
+        reject(error);
+        return;
+      }
+
+      if (headers && typeof headers === 'object') {
+        for (const [key, value] of Object.entries(headers)) {
+          if (value !== undefined && value !== null) {
+            req.setHeader?.(key, String(value));
+          }
+        }
+      }
+
+      signal?.addEventListener?.('abort', onAbort, { once: true });
+
+      req.on('redirect', (statusCode, _redirectMethod, redirectUrl, responseHeaders) => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        const rawLoc = typeof redirectUrl === 'string' && redirectUrl.trim()
+          ? redirectUrl.trim()
+          : (Array.isArray(responseHeaders?.location) ? responseHeaders.location[0] : responseHeaders?.location);
+        const adaptedHeaders = makeHeadersAdapter(responseHeaders, rawLoc ? { location: rawLoc } : {});
+        try {
+          req.abort?.();
+        } catch {}
+        resolve({
+          ok: false,
+          status: statusCode,
+          type: 'basic',
+          headers: adaptedHeaders,
+          body: null,
+          async arrayBuffer() {
+            return new ArrayBuffer(0);
+          }
+        });
+      });
+
+      req.on('response', (res) => {
+        if (settled) return;
+        settled = true;
+        const body = new PassThrough();
+        responseBody = body;
+
+        const finishBodyCleanup = () => {
+          cleanup();
+        };
+
+        res.on('data', (chunk) => {
+          if (body.destroyed) return;
+          const canContinue = body.write(chunk);
+          if (!canContinue && typeof res.pause === 'function') {
+            res.pause();
+            body.once('drain', () => {
+              if (!body.destroyed) res.resume?.();
+            });
+          }
+        });
+        res.on('end', () => {
+          finishBodyCleanup();
+          if (!body.destroyed && !body.writableEnded) body.end();
+        });
+        res.on('aborted', () => {
+          finishBodyCleanup();
+          if (!body.destroyed && !body.writableEnded) {
+            body.destroy(abortedByCaller
+              ? (signal?.reason instanceof Error ? signal.reason : createAbortError())
+              : createUpdaterError('network', 'Download response was aborted.'));
+          }
+        });
+        res.on('error', (error) => {
+          finishBodyCleanup();
+          if (!body.destroyed) body.destroy(error);
+        });
+
+        const status = Number(res.statusCode) || 0;
+        resolve({
+          ok: status >= 200 && status < 300,
+          status,
+          type: 'basic',
+          headers: makeHeadersAdapter(res.headers),
+          body,
+          async arrayBuffer() {
+            const chunks = [];
+            for await (const chunk of body) {
+              chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+            }
+            const combined = Buffer.concat(chunks);
+            return combined.buffer.slice(combined.byteOffset, combined.byteOffset + combined.byteLength);
+          }
+        });
+      });
+
+      req.on('error', (error) => {
+        if (abortedByCaller) return;
+        if (!settled) {
+          settled = true;
+          cleanup();
+          reject(error);
+        } else if (responseBody && !responseBody.destroyed && !responseBody.writableEnded) {
+          cleanup();
+          responseBody.destroy(error);
+        }
+      });
+
+      try {
+        req.end();
+      } catch (error) {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          reject(error);
+        }
+      }
+    });
+  };
 }
 
 /**
@@ -524,6 +746,23 @@ function toNodeAsyncIterable(body) {
     return Readable.fromWeb(body);
   }
   throw createUpdaterError('network', 'Download response body is not readable.');
+}
+
+async function closeWriteStream(stream) {
+  if (!stream) return;
+  if (stream.closed) return;
+  await new Promise((resolve) => {
+    const done = () => resolve();
+    stream.once('close', done);
+    stream.once('error', done);
+    if (!stream.destroyed) {
+      try {
+        stream.destroy();
+      } catch {
+        resolve();
+      }
+    }
+  });
 }
 
 async function unlinkQuietly(fsImpl, filePath) {
@@ -974,7 +1213,9 @@ function createUpdateManager({
     return job;
   }
 
-  async function downloadFromSingleUrl(url, candidate, partPath, signal) {
+  async function downloadFromSingleUrl(url, candidate, partPath, userSignal) {
+    const attemptController = new AbortController();
+    const signal = attemptController.signal;
     let stallTimer = null;
     let stalled = false;
     let fileStream = null;
@@ -984,11 +1225,22 @@ function createUpdateManager({
     let lastEmitAt = 0;
     let lastPercent = -1;
 
+    const onUserAbort = () => {
+      const reason = userSignal?.reason instanceof Error ? userSignal.reason : createAbortError();
+      attemptController.abort(reason);
+    };
+    if (userSignal?.aborted) {
+      onUserAbort();
+    } else {
+      userSignal?.addEventListener?.('abort', onUserAbort, { once: true });
+    }
+
     const resetStallTimer = () => {
       if (stallTimer !== null) clearTimeoutFn(stallTimer);
       stallTimer = setTimeoutFn(() => {
+        if (userSignal?.aborted) return;
         stalled = true;
-        activeDownloadAbort?.abort(createUpdaterError('timeout', `Download stalled for ${stallTimeoutMs}ms.`));
+        attemptController.abort(createUpdaterError('timeout', `Download stalled for ${stallTimeoutMs}ms.`));
       }, stallTimeoutMs);
       stallTimer?.unref?.();
     };
@@ -1092,9 +1344,21 @@ function createUpdateManager({
         stallTimer = null;
       }
 
+      const endingStream = fileStream;
       await Promise.race([
         new Promise((resolve, reject) => {
-          fileStream.end((err) => (err ? reject(err) : resolve()));
+          let settled = false;
+          const finish = (err) => {
+            if (settled) return;
+            settled = true;
+            if (err) reject(err);
+            else resolve();
+          };
+          endingStream.once('close', () => finish());
+          endingStream.end((err) => {
+            if (err) finish(err);
+            else if (endingStream.closed) finish();
+          });
         }),
         streamErrorPromise
       ]);
@@ -1124,16 +1388,19 @@ function createUpdateManager({
       completed = true;
       return { bytesReceived, sha256: actualDigest };
     } catch (error) {
+      if (userSignal?.aborted) {
+        throw userSignal.reason instanceof Error ? userSignal.reason : createAbortError();
+      }
       if (stalled) {
         throw createUpdaterError('timeout', `Download stalled for ${stallTimeoutMs}ms.`, error);
       }
       throw error;
     } finally {
+      userSignal?.removeEventListener?.('abort', onUserAbort);
       if (stallTimer !== null) clearTimeoutFn(stallTimer);
       if (fileStream) {
-        try {
-          fileStream.destroy();
-        } catch {}
+        await closeWriteStream(fileStream);
+        fileStream = null;
       }
       if (!completed) {
         await unlinkQuietly(fsImpl, partPath);
@@ -1145,8 +1412,37 @@ function createUpdateManager({
     if (!supported || !state.available) {
       return snapshot();
     }
-    if (downloadPromise) {
+    if (
+      downloadPromise ||
+      state.phase === 'checking' ||
+      state.phase === 'downloading' ||
+      state.phase === 'verifying' ||
+      state.phase === 'ready' ||
+      state.phase === 'installing'
+    ) {
       return snapshot();
+    }
+    if (state.osUnsupportedMinOs || state.error?.code === 'os_unsupported') {
+      return snapshot();
+    }
+    let osVersion = '';
+    try {
+      osVersion = String(getOsVersion() || '');
+    } catch {
+      osVersion = '';
+    }
+    if (osVersion && state.available.minOs) {
+      const osCmp = compareOsVersions(osVersion, state.available.minOs);
+      if (osCmp !== null && osCmp < 0) {
+        state.osUnsupportedMinOs = state.available.minOs;
+        state.error = {
+          code: 'os_unsupported',
+          message: `Version ${state.available.version} requires OS ${state.available.minOs} or newer.`
+        };
+        state.phase = 'error';
+        emit();
+        return snapshot();
+      }
     }
 
     const candidate = state.available;
@@ -1330,7 +1626,25 @@ function createUpdateManager({
       state.error = null;
       emit();
       onLog(`updater launched Windows installer ${path.basename(state.downloadedPath)}; requesting graceful quit`);
-      await requestQuit({ source: 'updater', force: false });
+      try {
+        const quitResult = await requestQuit({ source: 'updater', force: false });
+        if (quitResult === false || quitResult?.canceled) {
+          state.phase = 'ready';
+          state.error = null;
+          if (quitResult?.sessionCount > 0) {
+            state.streamActive = true;
+          }
+          emit();
+          onLog('updater quit was canceled; restored phase to ready');
+          return { ok: false, reason: quitResult?.sessionCount > 0 ? 'stream_active' : 'quit_canceled', state: snapshot() };
+        }
+      } catch (error) {
+        state.phase = 'ready';
+        state.error = { code: 'install_failed', message: error?.message || String(error) };
+        emit();
+        onLog(`updater requestQuit failed: ${error?.message || error}`);
+        return { ok: false, reason: 'quit_failed', error: error?.message || String(error), state: snapshot() };
+      }
       return { ok: true, action: 'launched_installer', state: snapshot() };
     }
 
@@ -1406,6 +1720,7 @@ module.exports = {
   cleanupUpdatesDirectory,
   compareOsVersions,
   compareSemver,
+  createElectronNetFetch,
   createUpdateManager,
   fetchWithValidatedRedirects,
   getChannelForVersion,

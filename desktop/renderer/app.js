@@ -2907,7 +2907,8 @@ byId('update-quit-btn')?.addEventListener('click', () => {
 });
 
 byId('update-retry-btn')?.addEventListener('click', () => {
-  if (updateState?.available && api?.downloadUpdate) {
+  const isOsUnsupported = Boolean(updateState?.osUnsupportedMinOs || updateState?.error?.code === 'os_unsupported');
+  if (!isOsUnsupported && updateState?.available && api?.downloadUpdate) {
     void api.downloadUpdate().then(renderUpdate).catch((error) => {
       setStatusMessage('preferences-feedback', errorText(error));
     });
