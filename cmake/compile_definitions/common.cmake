@@ -222,9 +222,13 @@ include_directories(
         "${CMAKE_SOURCE_DIR}/third-party/moonlight-common-c/nanors/deps/obl"
         ${OPENSSL_INCLUDE_DIR}
         ${Opus_INCLUDE_DIR}
-        ${FFMPEG_INCLUDE_DIRS}
-        ${Boost_INCLUDE_DIRS}  # has to be the last, or we get runtime error on macOS ffmpeg encoder
+        ${Boost_INCLUDE_DIRS}
 )
+
+# Put FFmpeg headers in a separate BEFORE call so they precede Boost's /opt/homebrew/include
+# (CMake prepends items sequentially within a single include_directories(BEFORE ...) call,
+# which otherwise lets Homebrew FFmpeg headers override the bundled static FFmpeg ABI).
+include_directories(BEFORE SYSTEM ${FFMPEG_INCLUDE_DIRS})
 
 if(NOT APPLE)
     include_directories(BEFORE SYSTEM "${NV_CODEC_HEADERS_13_1_INCLUDE_DIR}")
