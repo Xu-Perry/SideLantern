@@ -23,7 +23,7 @@ int main(int argc, const char *argv[]) {
         // Relay after grace -> Plain limited label on list, DERP detail on detail view
         assert(TailscaleResolveStatusBadgeKind(YES, NO, TailscaleHostRouteTailscaleRelay, NO, NO, NO) == TailscaleStatusBadgeOnlineRelayLimited);
         assert(TailscaleResolveStatusBadgeKind(YES, NO, TailscaleHostRouteTailscaleRelay, NO, YES, NO) == TailscaleStatusBadgeOnlineRelayDetailed);
-        // Direct P2P ignores grace window and immediately shows Online · Direct
+        // Direct P2P ignores grace window and immediately shows Online · P2P
         assert(TailscaleResolveStatusBadgeKind(YES, NO, TailscaleHostRouteTailscaleDirect, YES, NO, NO) == TailscaleStatusBadgeOnlineDirect);
         assert(TailscaleResolveStatusBadgeKind(YES, NO, TailscaleHostRouteTailscaleDirect, NO, NO, NO) == TailscaleStatusBadgeOnlineDirect);
         // LAN and WAN unaffected by grace window
@@ -319,8 +319,8 @@ int main(int argc, const char *argv[]) {
 
             assert([enDevices[@"status.online_lan"] isEqualToString:@"Online · LAN"]);
             assert([zhDevices[@"status.online_lan"] isEqualToString:@"在线 · 局域网"]);
-            assert([enDevices[@"status.online_p2p"] isEqualToString:@"Online · Direct"]);
-            assert([zhDevices[@"status.online_p2p"] isEqualToString:@"在线 · 直连"]);
+            assert([enDevices[@"status.online_p2p"] isEqualToString:@"Online · P2P"]);
+            assert([zhDevices[@"status.online_p2p"] isEqualToString:@"在线 · P2P"]);
             assert([enDevices[@"status.online_optimizing_direct"] isEqualToString:@"Optimizing direct link..."]);
             assert([zhDevices[@"status.online_optimizing_direct"] isEqualToString:@"正在优化直连…"]);
             assert([enDevices[@"status.online_relay_limited"] isEqualToString:@"Online · Relay"]);

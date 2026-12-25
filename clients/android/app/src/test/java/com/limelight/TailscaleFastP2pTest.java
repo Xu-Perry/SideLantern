@@ -105,7 +105,7 @@ public class TailscaleFastP2pTest {
         assertEquals(CardBadgeKind.ONLINE_RELAY_LIMITED, TailscaleFastP2pHelper.resolveCardBadge(
                 true, false, false, TailscaleState.HostRoute.TAILSCALE_RELAY, false));
 
-        // Direct P2P shows "Online · Direct" immediately even while inside the 2s grace window
+        // Direct P2P shows "Online · P2P" immediately even while inside the 2s grace window
         assertEquals(CardBadgeKind.ONLINE_DIRECT, TailscaleFastP2pHelper.resolveCardBadge(
                 true, false, false, TailscaleState.HostRoute.TAILSCALE_DIRECT, true));
         assertEquals(CardBadgeKind.ONLINE_LAN, TailscaleFastP2pHelper.resolveCardBadge(

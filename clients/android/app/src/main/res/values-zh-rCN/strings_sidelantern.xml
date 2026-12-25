@@ -18,7 +18,7 @@
     <string name="sl_connecting">连接中</string>
     <string name="sl_status_reconnecting">重连中…</string>
     <string name="sl_status_online_lan">在线 · 局域网</string>
-    <string name="sl_status_online_direct">在线 · 直连</string>
+    <string name="sl_status_online_direct">在线 · P2P</string>
     <string name="sl_status_optimizing_direct">正在优化直连…</string>
     <string name="sl_status_online_relay">在线 · 中继</string>
     <string name="sl_status_online_relay_region">在线 · DERP (%1$s)</string>
