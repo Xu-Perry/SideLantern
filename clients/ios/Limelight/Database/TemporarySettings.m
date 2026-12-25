@@ -117,7 +117,9 @@ NSInteger const kSideLanternDefaultRemoteBitrateKbps = 15000;
     self.optimizeGames = settings.optimizeGames;
     self.multiController = settings.multiController;
     self.swapABXYButtons = settings.swapABXYButtons;
-    self.onscreenControls = settings.onscreenControls;
+    // Preserve any saved value (Auto/Simple/Full); fall back to Off when no
+    // onscreenControls value exists yet to match the fresh-install default.
+    self.onscreenControls = settings.onscreenControls ?: @(OnScreenControlsLevelOff);
     self.btMouseSupport = settings.btMouseSupport;
     NSNumber *savedTouchMode = [[NSUserDefaults standardUserDefaults] objectForKey:kSideLanternTouchModeKey];
     if ([savedTouchMode isKindOfClass:[NSNumber class]] &&

@@ -9,6 +9,7 @@
 #import "DataManager.h"
 #import "TemporaryApp.h"
 #import "TemporarySettings.h"
+#import "OnScreenControls.h"
 
 @implementation DataManager {
     NSManagedObjectContext *_managedObjectContext;
@@ -199,6 +200,9 @@
         // create a new settings object with the default values
         NSEntityDescription* entity = [NSEntityDescription entityForName:@"Settings" inManagedObjectContext:_managedObjectContext];
         Settings* settings = [[Settings alloc] initWithEntity:entity insertIntoManagedObjectContext:_managedObjectContext];
+        // Match Android: a fresh install starts with the virtual gamepad hidden.
+        // Existing persisted Settings rows are returned below untouched.
+        settings.onscreenControls = @(OnScreenControlsLevelOff);
         
         return settings;
     } else {
