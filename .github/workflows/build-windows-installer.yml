@@ -184,7 +184,17 @@ jobs:
           FFMPEG_STAMP: trimmed-ffmpeg-v1-${{ runner.os }}-${{ runner.arch }}-ucrt64-${{ steps.ffmpeg_key.outputs.build_deps_sha }}-${{ hashFiles('scripts/build-trimmed-ffmpeg.sh') }}
         run: |
           set -euo pipefail
-          pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-meson mingw-w64-ucrt-x86_64-nasm
+          pacman -S --needed --noconfirm \
+            curl \
+            diffutils \
+            make \
+            patch \
+            tar \
+            mingw-w64-ucrt-x86_64-cmake \
+            mingw-w64-ucrt-x86_64-meson \
+            mingw-w64-ucrt-x86_64-nasm \
+            mingw-w64-ucrt-x86_64-ninja \
+            mingw-w64-ucrt-x86_64-pkgconf
           ./scripts/build-trimmed-ffmpeg.sh \
             --profile all \
             --output-dir "$(cygpath -u "${RUNNER_TEMP}/trimmed-ffmpeg")" \
