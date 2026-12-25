@@ -14,6 +14,7 @@ const PLATFORM_ORDER = [
   ['ios-testflight', 'ios'],
   ['android-apk', 'android']
 ];
+const ALLOWED_PLATFORM_IDS = new Set(PLATFORM_ORDER.map(([platformId]) => platformId));
 
 const CHANNELS = new Set(['prerelease', 'stable']);
 const SHA256_RE = /^[0-9a-f]{64}$/;
@@ -21,6 +22,7 @@ const TAG_RE = /^v\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const SEMVER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+const TESTFLIGHT_JOIN_PATH_RE = /^\/join\/[A-Za-z0-9]+$/;
 
 function isNonEmptyString(value) {
   return typeof value === 'string' && value.trim().length > 0;
@@ -234,6 +236,12 @@ export function validateReleasesMetadata(data) {
     return errors;
   }
 
+  for (const key of Object.keys(data.platforms)) {
+    if (!ALLOWED_PLATFORM_IDS.has(key)) {
+      errors.push(`platforms.${key} is not a supported platform key`);
+    }
+  }
+
   for (const [platformId, websiteKey] of PLATFORM_ORDER) {
     const entry = data.platforms[platformId];
     if (!validateCommonPlatform(entry, platformId, websiteKey, errors)) {
@@ -243,8 +251,17 @@ export function validateReleasesMetadata(data) {
     const validTag = typeof entry.tag === 'string' && TAG_RE.test(entry.tag) ? entry.tag : null;
 
     if (platformId === 'ios-testflight') {
-      if (typeof entry.displayVersion !== 'string' || !SEMVER_RE.test(entry.displayVersion)) {
+      const validDisplayVersion = typeof entry.displayVersion === 'string' && SEMVER_RE.test(entry.displayVersion);
+      if (!validDisplayVersion) {
         errors.push(`${prefix}.displayVersion must be valid SemVer without leading "v"`);
+      } else {
+        if (validTag && entry.tag !== `v${entry.displayVersion}`) {
+          errors.push(`${prefix}.tag must equal "v${entry.displayVersion}"`);
+        }
+        const expectedChannel = entry.displayVersion.includes('-') ? 'prerelease' : 'stable';
+        if (CHANNELS.has(entry.channel) && entry.channel !== expectedChannel) {
+          errors.push(`${prefix}.channel must be "${expectedChannel}" for displayVersion "${entry.displayVersion}"`);
+        }
       }
       if (!isPositiveInteger(entry.buildNumber)) {
         errors.push(`${prefix}.buildNumber must be a positive integer`);
@@ -253,23 +270,51 @@ export function validateReleasesMetadata(data) {
         errors.push(`${prefix}.minOs must be a non-empty string`);
       }
       const tfUrl = parseSafeHttpsUrl(entry.testflightUrl, errors, `${prefix}.testflightUrl`);
-      if (tfUrl && (tfUrl.hostname !== TESTFLIGHT_HOST || !tfUrl.pathname.startsWith('/join/') || tfUrl.pathname.length <= '/join/'.length)) {
-        errors.push(`${prefix}.testflightUrl must be hosted on https://${TESTFLIGHT_HOST}/join/<code...>`);
+      if (tfUrl && (tfUrl.hostname !== TESTFLIGHT_HOST || !TESTFLIGHT_JOIN_PATH_RE.test(tfUrl.pathname))) {
+        errors.push(`${prefix}.testflightUrl must be hosted on https://${TESTFLIGHT_HOST}/join/<alnum>`);
       }
+      const parsedIpa = parseSafeHttpsUrl(entry.unsignedIpaUrl, errors, `${prefix}.unsignedIpaUrl`);
       let ipaFilename = null;
-      if (typeof entry.unsignedIpaUrl === 'string') {
-        try {
-          const parsedIpa = new URL(entry.unsignedIpaUrl);
-          const parts = parsedIpa.pathname.split('/').filter(Boolean);
-          if (parts.length === 2 && isSafeFilename(parts[1])) {
-            ipaFilename = parts[1];
+      if (parsedIpa) {
+        if (parsedIpa.hostname !== DOWNLOAD_HOST || !parsedIpa.pathname.startsWith('/v')) {
+          errors.push(`${prefix}.unsignedIpaUrl must be hosted on https://${DOWNLOAD_HOST}/v...`);
+        } else if (parsedIpa.pathname.endsWith('/')) {
+          errors.push(`${prefix}.unsignedIpaUrl must not have a trailing slash`);
+        } else {
+          const parts = parsedIpa.pathname.slice(1).split('/');
+          if (parts.length !== 2) {
+            errors.push(`${prefix}.unsignedIpaUrl path must have exact format /<tag>/<filename>.ipa`);
+          } else {
+            const [urlTag, urlFilename] = parts;
+            if (validTag && urlTag !== validTag) {
+              errors.push(`${prefix}.unsignedIpaUrl tag "${urlTag}" must match ${prefix}.tag "${validTag}"`);
+            }
+            if (!isSafeFilename(urlFilename) || !urlFilename.endsWith('.ipa')) {
+              errors.push(`${prefix}.unsignedIpaUrl filename must be a safe .ipa basename`);
+            } else {
+              ipaFilename = urlFilename;
+            }
           }
-        } catch {
-          // Handled by URL validator below.
         }
       }
-      validatePrimaryDownloadUrl(entry.unsignedIpaUrl, validTag, ipaFilename, errors, `${prefix}.unsignedIpaUrl`);
-      validateFallbackDownloadUrl(entry.unsignedIpaFallbackUrl, validTag, ipaFilename, errors, `${prefix}.unsignedIpaFallbackUrl`);
+      if (ipaFilename && validTag) {
+        validateFallbackDownloadUrl(entry.unsignedIpaFallbackUrl, validTag, ipaFilename, errors, `${prefix}.unsignedIpaFallbackUrl`);
+      } else {
+        const parsedFallback = parseSafeHttpsUrl(entry.unsignedIpaFallbackUrl, errors, `${prefix}.unsignedIpaFallbackUrl`);
+        if (parsedFallback) {
+          if (parsedFallback.hostname !== GITHUB_HOST || !parsedFallback.pathname.startsWith(GITHUB_DOWNLOAD_PREFIX)) {
+            errors.push(`${prefix}.unsignedIpaFallbackUrl must be hosted on https://${GITHUB_HOST}${GITHUB_DOWNLOAD_PREFIX}...`);
+          } else {
+            const rest = parsedFallback.pathname.slice(GITHUB_DOWNLOAD_PREFIX.length);
+            const parts = rest.split('/');
+            if (parsedFallback.pathname.endsWith('/') || parts.length !== 2 || !isSafeFilename(parts[1]) || !parts[1].endsWith('.ipa')) {
+              errors.push(`${prefix}.unsignedIpaFallbackUrl path must have exact format ${GITHUB_DOWNLOAD_PREFIX}<tag>/<filename>.ipa`);
+            } else if (validTag && parts[0] !== validTag) {
+              errors.push(`${prefix}.unsignedIpaFallbackUrl tag "${parts[0]}" must match ${prefix}.tag "${validTag}"`);
+            }
+          }
+        }
+      }
       if (typeof entry.unsignedIpaSha256 !== 'string' || !SHA256_RE.test(entry.unsignedIpaSha256)) {
         errors.push(`${prefix}.unsignedIpaSha256 must be 64 lowercase hex characters`);
       }
@@ -277,6 +322,16 @@ export function validateReleasesMetadata(data) {
         errors.push(`${prefix}.unsignedIpaSizeBytes must be a positive integer`);
       }
       continue;
+    }
+
+    if (typeof entry.version === 'string' && SEMVER_RE.test(entry.version)) {
+      if (validTag && entry.tag !== `v${entry.version}`) {
+        errors.push(`${prefix}.tag must equal "v${entry.version}"`);
+      }
+      const expectedChannel = entry.version.includes('-') ? 'prerelease' : 'stable';
+      if (CHANNELS.has(entry.channel) && entry.channel !== expectedChannel) {
+        errors.push(`${prefix}.channel must be "${expectedChannel}" for version "${entry.version}"`);
+      }
     }
 
     const validFilename = isSafeFilename(entry.filename) ? entry.filename : null;
@@ -462,8 +517,16 @@ export function syncWebsiteReleases({
 }
 
 function runCli(argv) {
-  const args = new Set(argv);
-  const check = args.has('--check');
+  let check = false;
+  for (const arg of argv) {
+    if (arg === '--check') {
+      check = true;
+    } else {
+      console.error(`ERROR: Unknown argument "${arg}". Usage: node scripts/sync-website-releases.mjs [--check]`);
+      process.exitCode = 1;
+      return;
+    }
+  }
   const result = syncWebsiteReleases({ check });
   if (!result.ok) {
     for (const error of result.errors) {

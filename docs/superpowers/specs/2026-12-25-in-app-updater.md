@@ -97,13 +97,19 @@ Hosted at `https://sidelantern.com/releases.json` (primary) and optionally mirro
 ### 2.3 Website Generator (`scripts/sync-website-releases.mjs`)
 
 - Zero external npm dependencies (plain Node ESM).
-- Validates `website/releases.json` (schema version, ISO dates, SemVer, channels, allowlisted HTTPS URLs matching `<tag>/<filename>`, lowercase 64-hex SHA-256 digests, positive integers, non-empty `zh`/`en` notes, and website display metadata).
+- Validates `website/releases.json`:
+  - Schema version (`1`), ISO-8601 UTC timestamps, valid calendar `releaseDate`, exact `repoUrl`, and `checksumsUrl` matching `/<latestTag>/SHA256SUMS.txt`.
+  - Exact supported `platforms` keys only (`macos-arm64`, `windows-x64`, `ios-testflight`, `android-apk`); unknown keys are rejected.
+  - `tag === "v" + version` for binary platforms and `tag === "v" + displayVersion` for `ios-testflight`, with `channel` matching whether that version carries a prerelease suffix (`-` -> `"prerelease"`, otherwise `"stable"`).
+  - Allowlisted HTTPS URLs with exact `/<tag>/<filename>` paths (no trailing slash, no extra segments, no `..`), including strict `.ipa` filename matching across `unsignedIpaUrl` and `unsignedIpaFallbackUrl`.
+  - Single-segment alphanumeric TestFlight invite links (`https://testflight.apple.com/join/<alnum>`).
+  - Lowercase 64-hex SHA-256 digests, positive integers, non-empty `zh`/`en` notes, and website display metadata.
 - Deterministically generates `website/releases.js` preserving 100% compatibility with `window.SIDELANTERN_RELEASE` consumed by `website/app.js` and `website/index.html`:
   - `platforms["macos-arm64"]` -> `platforms.macos`
   - `platforms["windows-x64"]` -> `platforms.windows`
   - `platforms["ios-testflight"]` -> `platforms.ios`
   - `platforms["android-apk"]` -> `platforms.android`
-- Supports `--check` mode, which exits non-zero if `website/releases.json` fails validation or `website/releases.js` differs from the generated output.
+- Supports `--check` mode, which exits non-zero if `website/releases.json` fails validation or `website/releases.js` differs from the generated output. Unknown CLI flags exit non-zero with usage instructions instead of writing files.
 
 ### 2.4 HTTP Caching & CORS (`website/_headers`)
 
@@ -133,9 +139,10 @@ A 5-minute CDN cache balances freshness after releases with minimal origin load.
 
 ### 3.2 Channel Policy
 
-- Current channel is derived from the running app's version string (contains `-` prerelease tag -> `"prerelease"`, otherwise `"stable"`).
-- **Prerelease builds (`-rc`)**: track both `"prerelease"` and `"stable"` candidates (whichever is strictly newer).
-- **Stable builds**: track `"stable"` candidates only (unless a future user opt-in preference is added).
+- For desktop and Android builds, the current channel is derived from the running app's version string (contains `-` prerelease tag -> `"prerelease"`, otherwise `"stable"`):
+  - **Prerelease builds (`-rc`)**: track both `"prerelease"` and `"stable"` candidates (whichever is strictly newer).
+  - **Stable builds**: track `"stable"` candidates only (unless a future user opt-in preference is added).
+- This `-rc` channel filter does **not** apply to iOS TestFlight checks (see Section 3.4), because App Store Connect / Xcode `CFBundleShortVersionString` omits the `-rc.N` suffix.
 
 ### 3.3 Android Version & Build Guards
 
@@ -147,8 +154,10 @@ A 5-minute CDN cache balances freshness after releases with minimal origin load.
 
 ### 3.4 iOS Lightweight Check (Optional)
 
-- Compare `remote.buildNumber > Int(CFBundleVersion)` (with `displayVersion` SemVer used when displaying the version label).
+- iOS `CFBundleShortVersionString` is `"0.0.5"` (no `-rc.N` suffix). Accordingly, iOS TestFlight update checks **must not** filter out `prerelease` entries based on `-rc.` in `CFBundleShortVersionString`.
+- Instead, compare `remote.buildNumber > Int(CFBundleVersion)` and accept both `"prerelease"` and `"stable"` TestFlight entries (using `displayVersion` when presenting the version label).
 - Prompt the user to open `remote.testflightUrl` in TestFlight; never attempt in-app binary installation.
+- **tvOS** skips the TestFlight URL prompt.
 
 ## 4. Security & Download Verification
 
@@ -226,7 +235,7 @@ Never show a modal update dialog while either side is active; keep the update pa
 
 ### 5.5 Packaging & Startup Cleanup
 
-- `desktop/installer/build.ps1` copies `main.cjs`, `preload.cjs`, `lib/`, and `assets/` recursively, but lists `renderer/` files explicitly (`index.html`, `styles.css`, `i18n.js`, `app.js`, `pairing-popup.html`, `pairing-popup.css`, `pairing-popup.js`, `chevron-light.svg`, `chevron-dark.svg`). Any new renderer JS/CSS file added in Phase 2 **must** be added to that array in `desktop/installer/build.ps1`.
+- `desktop/installer/build.ps1` line 154 copies `main.cjs`, `preload.cjs`, `pairing-popup-preload.cjs`, `package.json`, `lib/`, and `assets/` recursively, and line 159 lists `renderer/` files explicitly (`index.html`, `styles.css`, `i18n.js`, `app.js`, `pairing-popup.html`, `pairing-popup.css`, `pairing-popup.js`, `chevron-light.svg`, `chevron-dark.svg`). Any new renderer JS/CSS file added in Phase 2 **must** be added to that array in `desktop/installer/build.ps1`.
 - On app startup, prune stale `.part` files and previously downloaded installers under `<userData>/updates/` (e.g. versions `<= app.getVersion()` or files older than 7 days).
 
 ## 6. Android & Android TV Implementation Design (`clients/android/`)
@@ -266,7 +275,15 @@ Verified against current `master` (`minSdk 21`, `targetSdk 36`, `versionCode 329
 - Present update prompts and progress dialogs with `AlertDialog` styled and focus-managed via `TvFocusHelper` (matching `PcView.java`) so D-pad navigation works cleanly on Android TV.
 - Add a manual **Check for Updates** entry in `AppSettingsActivity` that bypasses both the 24h throttle and `ignoredVersion`.
 
-## 7. UX & Anti-Nagging Rules
+## 7. UX, Platform Placements & Anti-Nagging Rules
+
+### 7.1 Owner-Confirmed UI Placements
+
+- **Desktop (macOS / Windows)**: Settings **About & Updates** card, plus a dismissible lightweight top banner and Settings sidebar badge on silent discovery.
+- **Android / Android TV**: Top-right `[⋯]` overflow menu and About dialog **Check for Updates** entry, plus a silent startup prompt on `PcView` (never in `Game`; dialogs use `AlertDialog` + `TvFocusHelper`).
+- **iOS / iPadOS**: Top-right `[⋯]` menu and About dialog **Check for Updates** entry, plus a silent startup prompt on the host list opening `testflightUrl` (tvOS skips the TestFlight URL prompt).
+
+### 7.2 Anti-Nagging & Feedback Rules
 
 - **Cold-start delay**: run automatic check `4s` after startup so launch remains fast.
 - **24-hour throttle**: skip automatic checks when `now - lastCheckedAt < 24 * 60 * 60 * 1000`.

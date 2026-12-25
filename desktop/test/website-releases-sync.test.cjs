@@ -75,6 +75,17 @@ test('validator rejects insecure or non-allowlisted URLs and path traversal', as
     (d) => { d.platforms['windows-x64'].url = 'https://dl.sidelantern.com:8443/v0.0.5-rc.7/SideLantern-0.0.5-rc.7-win-x64-setup.exe'; },
     (d) => { d.platforms['android-apk'].filename = '../SideLantern-0.0.5-rc.8-android.apk'; },
     (d) => { d.platforms['ios-testflight'].testflightUrl = 'https://example.com/join/xTmRE2n1'; },
+    (d) => { d.platforms['ios-testflight'].testflightUrl = 'https://testflight.apple.com/join/xTmRE2n1/extra'; },
+    (d) => { d.platforms['ios-testflight'].testflightUrl = 'https://testflight.apple.com/join/xTmRE2n1/'; },
+    (d) => { d.platforms['ios-testflight'].testflightUrl = 'https://testflight.apple.com/join/abc-def'; },
+    (d) => { d.platforms['ios-testflight'].unsignedIpaUrl = 'https://dl.sidelantern.com/v0.0.5-rc.7/SideLantern-0.0.5-rc.8-ios-unsigned.ipa'; },
+    (d) => { d.platforms['ios-testflight'].unsignedIpaUrl = 'https://dl.sidelantern.com/v0.0.5-rc.8/sub/SideLantern-0.0.5-rc.8-ios-unsigned.ipa'; },
+    (d) => { d.platforms['ios-testflight'].unsignedIpaUrl = 'https://dl.sidelantern.com/v0.0.5-rc.8/SideLantern-0.0.5-rc.8-ios-unsigned.ipa/'; },
+    (d) => { d.platforms['ios-testflight'].unsignedIpaUrl = 'https://dl.sidelantern.com/v0.0.5-rc.8/../SideLantern-0.0.5-rc.8-ios-unsigned.ipa'; },
+    (d) => { d.platforms['ios-testflight'].unsignedIpaUrl = 'https://dl.sidelantern.com/v0.0.5-rc.8/%2e%2e/SideLantern-0.0.5-rc.8-ios-unsigned.ipa'; },
+    (d) => { d.platforms['ios-testflight'].unsignedIpaUrl = 'https://dl.sidelantern.com/v0.0.5-rc.8/SideLantern-0.0.5-rc.8-ios-unsigned.zip'; },
+    (d) => { d.platforms['ios-testflight'].unsignedIpaFallbackUrl = 'https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.5-rc.8/other.ipa'; },
+    (d) => { d.platforms['ios-testflight'].unsignedIpaFallbackUrl = 'https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.5-rc.7/SideLantern-0.0.5-rc.8-ios-unsigned.ipa'; },
     (d) => { d.checksumsUrl = 'https://dl.sidelantern.com/v0.0.5-rc.8/SHA256SUMS.txt?foo=bar'; }
   ];
 
@@ -99,6 +110,11 @@ test('validator rejects malformed hashes, sizes, version numbers, channels, and 
     (d) => { d.platforms['android-apk'].minSdk = -1; },
     (d) => { d.platforms['ios-testflight'].buildNumber = 0; },
     (d) => { d.platforms['macos-arm64'].channel = 'beta'; },
+    (d) => { d.platforms['macos-arm64'].channel = 'stable'; },
+    (d) => { d.platforms['macos-arm64'].tag = 'v0.0.5-rc.9'; },
+    (d) => { d.platforms['ios-testflight'].channel = 'stable'; },
+    (d) => { d.platforms['ios-testflight'].tag = 'v0.0.5-rc.9'; },
+    (d) => { d.platforms['linux-x64'] = { ...d.platforms['macos-arm64'] }; },
     (d) => { d.platforms['macos-arm64'].notes.zh = []; },
     (d) => { d.platforms['windows-x64'].notes.en = ['']; },
     (d) => { d.releaseDate = '2026-02-30'; }
@@ -135,5 +151,14 @@ test('syncWebsiteReleases detects drift in --check mode and writes updated relea
     assert.equal(verified.inSync, true);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('CLI rejects unknown flags with non-zero exit code', () => {
+  for (const flag of ['--chekc', '--dry-run', 'unexpected']) {
+    const cli = spawnSync(process.execPath, [scriptPath, flag], { encoding: 'utf8' });
+    assert.notEqual(cli.status, 0, `expected non-zero exit for ${flag}`);
+    assert.match(cli.stderr, /Unknown argument/i);
+    assert.match(cli.stderr, /Usage:/i);
   }
 });
