@@ -32,6 +32,7 @@ typedef NS_ENUM(NSInteger, SLUpdateCheckStatus) {
     SLUpdateCheckStatusIgnored = 3,
     SLUpdateCheckStatusUnsupportedOS = 4,
     SLUpdateCheckStatusFailed = 5,
+    SLUpdateCheckStatusUnsupportedPlatform = 6,
 };
 
 @interface SLUpdateInfo : NSObject

@@ -220,6 +220,11 @@ static void TestURLValidation(void) {
     assert(![SLUpdateChecker isAllowedMetadataURL:[NSURL URLWithString:@"https://sidelantern.com/releases.json?v=1"]]);
     assert(![SLUpdateChecker isAllowedMetadataURL:[NSURL URLWithString:@"https://user:pw@sidelantern.com/releases.json"]]);
     assert(![SLUpdateChecker isAllowedMetadataURL:[NSURL URLWithString:@"https://sidelantern.com:8443/releases.json"]]);
+    assert(![SLUpdateChecker isAllowedMetadataURL:[NSURL URLWithString:@"https://sidelantern.com/releases%2ejson"]]);
+    assert(![SLUpdateChecker isAllowedMetadataURL:[NSURL URLWithString:@"https://sidelantern.com/%2freleases.json"]]);
+    assert(![SLUpdateChecker isAllowedMetadataURL:[NSURL URLWithString:@"https://sidelantern.com/releases.json%2F"]]);
+    assert(![SLUpdateChecker isAllowedMetadataURL:[NSURL URLWithString:@"https://sidelantern.com/releases.json%0A"]]);
+    assert(![SLUpdateChecker isAllowedTestFlightURL:[NSURL URLWithString:@"https://testflight.apple.com/join/xTmRE2n1%0A"]]);
 }
 
 static void TestBuildNumberAndMinOS(void) {
@@ -443,6 +448,87 @@ static void TestThrottleAndNetworking(void) {
     [defaults removePersistentDomainForName:suite];
 }
 
+static void TestOverlappingChecksCoalesce(void) {
+    NSString *suite = [NSString stringWithFormat:@"com.sidelantern.updatechecker.coalesce.%@", NSUUID.UUID.UUIDString];
+    NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
+    [defaults removePersistentDomainForName:suite];
+
+    NSURLSessionConfiguration *cfg = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    cfg.protocolClasses = @[[SLUpdateStubURLProtocol class]];
+    NSURL *primary = [NSURL URLWithString:SLUpdatePrimaryMetadataURLString];
+    NSURL *fallback = [NSURL URLWithString:SLUpdateFallbackMetadataURLString];
+    SLUpdateChecker *checker = [[SLUpdateChecker alloc] initWithUserDefaults:defaults
+                                                                metadataURLs:@[primary, fallback]
+                                                        sessionConfiguration:cfg];
+
+    NSData *validJSON = MakeJSONData(ValidMetadataDict());
+    NSDate *t0 = [NSDate dateWithTimeIntervalSince1970:1766650000];
+    gRequestedURLs = [NSMutableArray array];
+
+    // Delay stub slightly so overlapping requests truly run while first is in flight.
+    gStubHandler = ^NSDictionary *(NSURLRequest *req) {
+        (void)req;
+        [NSThread sleepForTimeInterval:0.08];
+        return @{ @"status": @200, @"body": validJSON };
+    };
+
+    // 1. Overlapping manual + manual invokes BOTH completion handlers with a single network fetch.
+    __block SLUpdateCheckResult *m1 = nil;
+    __block SLUpdateCheckResult *m2 = nil;
+    __block BOOL m1Main = NO;
+    __block BOOL m2Main = NO;
+    [checker checkForUpdatesWithManual:YES localBuildNumber:11 localOSVersion:@"15.0" now:t0 completion:^(SLUpdateCheckResult *result) {
+        m1 = result;
+        m1Main = [NSThread isMainThread];
+    }];
+    [checker checkForUpdatesWithManual:YES localBuildNumber:11 localOSVersion:@"15.0" now:t0 completion:^(SLUpdateCheckResult *result) {
+        m2 = result;
+        m2Main = [NSThread isMainThread];
+    }];
+    NSDate *deadline1 = [NSDate dateWithTimeIntervalSinceNow:5.0];
+    while ((m1 == nil || m2 == nil) && [deadline1 timeIntervalSinceNow] > 0) {
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    assert(m1 != nil && m2 != nil);
+    assert(m1Main && m2Main);
+    assert(m1.status == SLUpdateCheckStatusUpdateAvailable);
+    assert(m2.status == SLUpdateCheckStatusUpdateAvailable);
+    assert(gRequestedURLs.count == 1);
+
+    // 2. Overlapping silent + manual upgrades ignored build to manual semantics and invokes BOTH callbacks.
+    NSDate *t1 = [t0 dateByAddingTimeInterval:SLUpdateCheckIntervalSeconds + 60.0];
+    [checker ignoreBuildNumber:12];
+    [gRequestedURLs removeAllObjects];
+
+    __block SLUpdateCheckResult *s1 = nil;
+    __block SLUpdateCheckResult *m3 = nil;
+    __block BOOL s1Main = NO;
+    __block BOOL m3Main = NO;
+    [checker checkForUpdatesWithManual:NO localBuildNumber:11 localOSVersion:@"15.0" now:t1 completion:^(SLUpdateCheckResult *result) {
+        s1 = result;
+        s1Main = [NSThread isMainThread];
+    }];
+    [checker checkForUpdatesWithManual:YES localBuildNumber:11 localOSVersion:@"15.0" now:t1 completion:^(SLUpdateCheckResult *result) {
+        m3 = result;
+        m3Main = [NSThread isMainThread];
+    }];
+    NSDate *deadline2 = [NSDate dateWithTimeIntervalSinceNow:5.0];
+    while ((s1 == nil || m3 == nil) && [deadline2 timeIntervalSinceNow] > 0) {
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    assert(s1 != nil && m3 != nil);
+    assert(s1Main && m3Main);
+    assert(s1.status == SLUpdateCheckStatusUpdateAvailable);
+    assert(m3.status == SLUpdateCheckStatusUpdateAvailable);
+    assert(gRequestedURLs.count == 1);
+
+    // 3. Ensure UnsupportedPlatform enum is distinct from Throttled.
+    assert(SLUpdateCheckStatusUnsupportedPlatform != SLUpdateCheckStatusThrottled);
+
+    gStubHandler = nil;
+    [defaults removePersistentDomainForName:suite];
+}
+
 static void TestLocalizationParity(NSString *iosRoot) {
     NSString *enPath = [iosRoot stringByAppendingPathComponent:@"Limelight/en.lproj/Devices.strings"];
     NSString *zhPath = [iosRoot stringByAppendingPathComponent:@"Limelight/zh-Hans.lproj/Devices.strings"];
@@ -497,6 +583,7 @@ int main(int argc, const char *argv[]) {
         TestBuildNumberAndMinOS();
         TestParserRejectsInvalidMetadata();
         TestThrottleAndNetworking();
+        TestOverlappingChecksCoalesce();
         TestLocalizationParity(iosRoot);
 
         printf("UpdateCheckerCheck: ALL PASSED\n");

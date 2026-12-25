@@ -129,7 +129,7 @@ static NSArray<NSNumber *> * _Nullable SLParseVersionComponents(NSString *versio
     }
     NSMutableArray<NSNumber *> *numbers = [NSMutableArray arrayWithCapacity:parts.count];
     for (NSString *part in parts) {
-        if (!SLMatchesRegex(part, @"^[0-9]+$")) {
+        if (!SLMatchesRegex(part, @"\\A[0-9]+\\z")) {
             return nil;
         }
         NSScanner *scanner = [NSScanner scannerWithString:part];
@@ -331,6 +331,7 @@ didCompleteWithError:(nullable NSError *)error {
     NSArray<NSURL *> *_metadataURLs;
     NSURLSessionConfiguration *_baseSessionConfiguration;
     NSURLSession *_activeSession;
+    NSMutableArray<SLUpdateCheckCompletion> *_pendingCompletions;
     NSUInteger _activeRequestID;
     BOOL _checkInFlight;
     BOOL _activeCheckIsManual;
@@ -363,6 +364,7 @@ didCompleteWithError:(nullable NSError *)error {
     if ((self = [super init])) {
         _userDefaults = userDefaults ?: [NSUserDefaults standardUserDefaults];
         _metadataURLs = [metadataURLs copy];
+        _pendingCompletions = [NSMutableArray array];
         if (sessionConfiguration != nil) {
             _baseSessionConfiguration = [sessionConfiguration copy];
         } else {
@@ -392,7 +394,8 @@ didCompleteWithError:(nullable NSError *)error {
     if (components.query != nil || components.fragment != nil) {
         return NO;
     }
-    if (![components.path isEqualToString:@"/releases.json"]) {
+    NSString *rawPath = components.percentEncodedPath ?: @"";
+    if (![rawPath isEqualToString:@"/releases.json"]) {
         return NO;
     }
     return YES;
@@ -411,7 +414,7 @@ didCompleteWithError:(nullable NSError *)error {
         return NO;
     }
     NSString *rawPath = components.percentEncodedPath ?: @"";
-    if (!SLMatchesRegex(rawPath, @"^/join/[A-Za-z0-9]+$")) {
+    if (!SLMatchesRegex(rawPath, @"\\A/join/[A-Za-z0-9]+\\z")) {
         return NO;
     }
     return YES;
@@ -423,7 +426,7 @@ didCompleteWithError:(nullable NSError *)error {
         return intValue > 0 ? intValue : 0;
     }
     NSString *str = SLTrimmedNonEmptyString(value);
-    if (str == nil || !SLMatchesRegex(str, @"^[0-9]+$")) {
+    if (str == nil || !SLMatchesRegex(str, @"\\A[0-9]+\\z")) {
         return 0;
     }
     NSScanner *scanner = [NSScanner scannerWithString:str];
@@ -649,34 +652,34 @@ didCompleteWithError:(nullable NSError *)error {
     NSTimeInterval now = [date timeIntervalSince1970];
     if (isfinite(now) && now > 0) {
         [_userDefaults setDouble:now forKey:SLUpdateLastCheckedAtDefaultsKey];
-        [_userDefaults synchronize];
     }
 }
 
 - (void)ignoreBuildNumber:(NSInteger)buildNumber {
     if (buildNumber > 0) {
         [_userDefaults setInteger:buildNumber forKey:SLUpdateIgnoredBuildNumberDefaultsKey];
-        [_userDefaults synchronize];
     }
 }
 
 - (void)clearIgnoredBuildNumber {
     [_userDefaults removeObjectForKey:SLUpdateIgnoredBuildNumberDefaultsKey];
-    [_userDefaults synchronize];
 }
 
 #pragma mark - Network Checking
 
-- (void)dispatchResult:(SLUpdateCheckResult *)result completion:(SLUpdateCheckCompletion)completion {
-    if (completion == nil) {
+- (void)dispatchResult:(SLUpdateCheckResult *)result toCompletions:(NSArray<SLUpdateCheckCompletion> *)completions {
+    if (completions.count == 0) {
         return;
     }
-    if ([NSThread isMainThread]) {
-        completion(result);
-    } else {
-        dispatch_async(dispatch_get_main_queue(), ^{
+    void (^invokeAll)(void) = ^{
+        for (SLUpdateCheckCompletion completion in completions) {
             completion(result);
-        });
+        }
+    };
+    if ([NSThread isMainThread]) {
+        invokeAll();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), invokeAll);
     }
 }
 
@@ -685,6 +688,7 @@ didCompleteWithError:(nullable NSError *)error {
         _activeRequestID++;
         _checkInFlight = NO;
         _activeCheckIsManual = NO;
+        [_pendingCompletions removeAllObjects];
         NSURLSession *session = _activeSession;
         _activeSession = nil;
         [session invalidateAndCancel];
@@ -705,12 +709,14 @@ didCompleteWithError:(nullable NSError *)error {
                               now:(NSDate *)now
                        completion:(SLUpdateCheckCompletion)completion {
     if (![SLUpdateChecker isSupportedPlatform]) {
-        SLUpdateCheckResult *result = [SLUpdateCheckResult resultWithStatus:SLUpdateCheckStatusThrottled
+        SLUpdateCheckResult *result = [SLUpdateCheckResult resultWithStatus:SLUpdateCheckStatusUnsupportedPlatform
                                                                  updateInfo:nil
                                                                       error:nil
                                                            localBuildNumber:localBuildNumber
                                                              localOSVersion:localOSVersion];
-        [self dispatchResult:result completion:completion];
+        if (completion != nil) {
+            [self dispatchResult:result toCompletions:@[completion]];
+        }
         return;
     }
 
@@ -720,66 +726,61 @@ didCompleteWithError:(nullable NSError *)error {
                                                                       error:nil
                                                            localBuildNumber:localBuildNumber
                                                              localOSVersion:localOSVersion];
-        [self dispatchResult:result completion:completion];
+        if (completion != nil) {
+            [self dispatchResult:result toCompletions:@[completion]];
+        }
         return;
     }
 
+    NSArray<NSURL *> *urls = _metadataURLs;
     NSUInteger requestID = 0;
-    NSURLSession *previousSession = nil;
     @synchronized(self) {
         if (_checkInFlight) {
-            if (!manual || _activeCheckIsManual) {
-                return;
+            if (manual) {
+                // Upgrade an in-flight silent check so callers get full non-ignored results.
+                _activeCheckIsManual = YES;
             }
-            previousSession = _activeSession;
-            _activeSession = nil;
+            if (completion != nil) {
+                [_pendingCompletions addObject:[completion copy]];
+            }
+            return;
+        }
+        if (urls.count == 0) {
+            SLUpdateCheckResult *result = [SLUpdateCheckResult resultWithStatus:SLUpdateCheckStatusFailed
+                                                                     updateInfo:nil
+                                                                          error:SLUpdateError(SLUpdateErrorCodeInvalidMetadata, @"No update metadata URLs configured.")
+                                                               localBuildNumber:localBuildNumber
+                                                                 localOSVersion:localOSVersion];
+            if (completion != nil) {
+                [self dispatchResult:result toCompletions:@[completion]];
+            }
+            return;
         }
         _activeRequestID++;
         requestID = _activeRequestID;
         _checkInFlight = YES;
         _activeCheckIsManual = manual;
-    }
-    if (previousSession != nil) {
-        [previousSession invalidateAndCancel];
-    }
-
-    NSArray<NSURL *> *urls = _metadataURLs;
-    if (urls.count == 0) {
-        @synchronized(self) {
-            if (_activeRequestID == requestID) {
-                _checkInFlight = NO;
-                _activeCheckIsManual = NO;
-            }
+        if (completion != nil) {
+            [_pendingCompletions addObject:[completion copy]];
         }
-        SLUpdateCheckResult *result = [SLUpdateCheckResult resultWithStatus:SLUpdateCheckStatusFailed
-                                                                 updateInfo:nil
-                                                                      error:SLUpdateError(SLUpdateErrorCodeInvalidMetadata, @"No update metadata URLs configured.")
-                                                           localBuildNumber:localBuildNumber
-                                                             localOSVersion:localOSVersion];
-        [self dispatchResult:result completion:completion];
-        return;
     }
 
     [self fetchFromURLs:urls
                   index:0
               requestID:requestID
-                 manual:manual
        localBuildNumber:localBuildNumber
          localOSVersion:localOSVersion
                     now:now
-              lastError:nil
-             completion:completion];
+              lastError:nil];
 }
 
 - (void)fetchFromURLs:(NSArray<NSURL *> *)urls
                 index:(NSUInteger)index
             requestID:(NSUInteger)requestID
-               manual:(BOOL)manual
      localBuildNumber:(NSInteger)localBuildNumber
        localOSVersion:(NSString *)localOSVersion
                   now:(NSDate *)now
-            lastError:(nullable NSError *)lastError
-           completion:(SLUpdateCheckCompletion)completion {
+            lastError:(nullable NSError *)lastError {
     @synchronized(self) {
         if (_activeRequestID != requestID) {
             return;
@@ -787,12 +788,16 @@ didCompleteWithError:(nullable NSError *)error {
     }
 
     if (index >= urls.count) {
+        NSArray<SLUpdateCheckCompletion> *completions = nil;
         @synchronized(self) {
-            if (_activeRequestID == requestID) {
-                _checkInFlight = NO;
-                _activeCheckIsManual = NO;
-                _activeSession = nil;
+            if (_activeRequestID != requestID) {
+                return;
             }
+            _checkInFlight = NO;
+            _activeCheckIsManual = NO;
+            _activeSession = nil;
+            completions = [_pendingCompletions copy];
+            [_pendingCompletions removeAllObjects];
         }
         NSError *err = lastError ?: SLUpdateError(SLUpdateErrorCodeNetwork, @"Unable to reach update server.");
         SLUpdateCheckResult *result = [SLUpdateCheckResult resultWithStatus:SLUpdateCheckStatusFailed
@@ -800,7 +805,7 @@ didCompleteWithError:(nullable NSError *)error {
                                                                       error:err
                                                            localBuildNumber:localBuildNumber
                                                              localOSVersion:localOSVersion];
-        [self dispatchResult:result completion:completion];
+        [self dispatchResult:result toCompletions:completions];
         return;
     }
 
@@ -810,12 +815,10 @@ didCompleteWithError:(nullable NSError *)error {
         [self fetchFromURLs:urls
                       index:index + 1
                   requestID:requestID
-                     manual:manual
            localBuildNumber:localBuildNumber
              localOSVersion:localOSVersion
                         now:now
-                  lastError:err
-                 completion:completion];
+                  lastError:err];
         return;
     }
 
@@ -825,23 +828,23 @@ didCompleteWithError:(nullable NSError *)error {
         if (strongSelf == nil) {
             return;
         }
+        BOOL effectiveManual = NO;
         @synchronized(strongSelf) {
             if (strongSelf->_activeRequestID != requestID) {
                 return;
             }
             strongSelf->_activeSession = nil;
+            effectiveManual = strongSelf->_activeCheckIsManual;
         }
 
         if (error != nil || data == nil) {
             [strongSelf fetchFromURLs:urls
                                 index:index + 1
                             requestID:requestID
-                               manual:manual
                      localBuildNumber:localBuildNumber
                        localOSVersion:localOSVersion
                                   now:now
-                            lastError:error ?: SLUpdateError(SLUpdateErrorCodeNetwork, @"Empty response.")
-                           completion:completion];
+                            lastError:error ?: SLUpdateError(SLUpdateErrorCodeNetwork, @"Empty response.")];
             return;
         }
 
@@ -849,29 +852,30 @@ didCompleteWithError:(nullable NSError *)error {
                                                               localBuildNumber:localBuildNumber
                                                                 localOSVersion:localOSVersion
                                                             ignoredBuildNumber:strongSelf.ignoredBuildNumber
-                                                                        manual:manual];
+                                                                        manual:effectiveManual];
         if (evaluated.status == SLUpdateCheckStatusFailed) {
             [strongSelf fetchFromURLs:urls
                                 index:index + 1
                             requestID:requestID
-                               manual:manual
                      localBuildNumber:localBuildNumber
                        localOSVersion:localOSVersion
                                   now:now
-                            lastError:evaluated.error
-                           completion:completion];
+                            lastError:evaluated.error];
             return;
         }
 
+        NSArray<SLUpdateCheckCompletion> *completions = nil;
         @synchronized(strongSelf) {
             if (strongSelf->_activeRequestID != requestID) {
                 return;
             }
             strongSelf->_checkInFlight = NO;
             strongSelf->_activeCheckIsManual = NO;
+            completions = [strongSelf->_pendingCompletions copy];
+            [strongSelf->_pendingCompletions removeAllObjects];
         }
         [strongSelf recordCheckAtDate:now];
-        [strongSelf dispatchResult:evaluated completion:completion];
+        [strongSelf dispatchResult:evaluated toCompletions:completions];
     }];
 
     NSURLSession *session = [NSURLSession sessionWithConfiguration:_baseSessionConfiguration
