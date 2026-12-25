@@ -102,6 +102,17 @@
 "settings.section.advanced" = "进阶选项";
 "settings.custom_res.title" = "自定义分辨率";
 "settings.custom_res.message" = "请确保主机显示器与编码器支持此自定义分辨率，否则可能导致串流异常。";
+"settings.custom_res.prompt_message" = "请输入 64–7680 之间的偶数宽高，最大总像素为 7680 × 4320。";
+"settings.custom_res.width_placeholder" = "宽度（例如 1920）";
+"settings.custom_res.height_placeholder" = "高度（例如 1080）";
+"settings.custom_res.invalid_title" = "分辨率无效";
+"settings.custom_res.invalid_format" = "宽度和高度必须为正整数。";
+"settings.custom_res.invalid_range" = "宽度和高度均须在 64 至 7680 之间。";
+"settings.custom_res.invalid_even" = "宽度和高度均须为偶数。";
+"settings.custom_res.invalid_area" = "总像素数量不能超过 7680 × 4320。";
+"settings.custom_res.retry" = "重新输入";
+"settings.custom_res.cancel" = "取消";
+"settings.custom_res.ok" = "好";
 "gamepad.layout.customize" = "自定义手柄布局";
 "gamepad.layout.profile.landscape" = "横屏";
 "gamepad.layout.profile.portrait" = "竖屏";

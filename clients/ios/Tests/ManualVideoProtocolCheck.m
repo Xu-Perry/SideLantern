@@ -208,10 +208,86 @@ static void CheckVideoDecoderHelpers(void) {
     assert(SLVideoHasParameterSets(3));
 }
 
+static void CheckCustomResolutionValidation(void) {
+    assert(kManualVideoMinDimension == 64);
+    assert(kManualVideoMaxDimension == 7680);
+    assert(kManualVideoMaxPixels == 7680LL * 4320LL);
+
+    // Valid dimensions including boundaries and custom aspect ratios.
+    assert(ManualVideoValidateResolutionDimensions(64, 64) == ManualVideoResolutionValid);
+    assert(ManualVideoValidateResolutionDimensions(1920, 1080) == ManualVideoResolutionValid);
+    assert(ManualVideoValidateResolutionDimensions(1440, 900) == ManualVideoResolutionValid);
+    assert(ManualVideoValidateResolutionDimensions(854, 480) == ManualVideoResolutionValid);
+    assert(ManualVideoValidateResolutionDimensions(2560, 1440) == ManualVideoResolutionValid);
+    assert(ManualVideoValidateResolutionDimensions(2556, 1178) == ManualVideoResolutionValid);
+    assert(ManualVideoValidateResolutionDimensions(5120, 5120) == ManualVideoResolutionValid);
+    assert(ManualVideoValidateResolutionDimensions(7680, 4320) == ManualVideoResolutionValid);
+    assert(ManualVideoValidateResolutionDimensions(4320, 7680) == ManualVideoResolutionValid);
+
+    // Out-of-range dimensions.
+    assert(ManualVideoValidateResolutionDimensions(0, 1080) == ManualVideoResolutionOutOfRange);
+    assert(ManualVideoValidateResolutionDimensions(62, 64) == ManualVideoResolutionOutOfRange);
+    assert(ManualVideoValidateResolutionDimensions(64, 63) == ManualVideoResolutionOutOfRange);
+    assert(ManualVideoValidateResolutionDimensions(-1920, 1080) == ManualVideoResolutionOutOfRange);
+    assert(ManualVideoValidateResolutionDimensions(7682, 1080) == ManualVideoResolutionOutOfRange);
+    assert(ManualVideoValidateResolutionDimensions(1920, 7681) == ManualVideoResolutionOutOfRange);
+
+    // Odd dimensions rejected.
+    assert(ManualVideoValidateResolutionDimensions(1921, 1080) == ManualVideoResolutionNotEven);
+    assert(ManualVideoValidateResolutionDimensions(1920, 1081) == ManualVideoResolutionNotEven);
+    assert(ManualVideoValidateResolutionDimensions(65, 65) == ManualVideoResolutionNotEven);
+
+    // Max pixel area boundary (7680 * 4320 = 33,177,600).
+    assert(ManualVideoValidateResolutionDimensions(7680, 4322) == ManualVideoResolutionExceedsMaxArea);
+    assert(ManualVideoValidateResolutionDimensions(4322, 7680) == ManualVideoResolutionExceedsMaxArea);
+    assert(ManualVideoValidateResolutionDimensions(7680, 7680) == ManualVideoResolutionExceedsMaxArea);
+
+    // ManualVideoSettings.valid agrees with dimension validation.
+    assert(Settings(64, 64, 60, 10000).valid);
+    assert(Settings(7680, 4320, 60, 10000).valid);
+    assert(!Settings(62, 64, 60, 10000).valid);
+    assert(!Settings(1921, 1080, 60, 10000).valid);
+    assert(!Settings(7680, 4322, 60, 10000).valid);
+
+    // String parsing and strict validation.
+    NSInteger w = -1, h = -1;
+    assert(ManualVideoValidateResolutionStrings(@" 1920 ", @"1080\n", &w, &h) == ManualVideoResolutionValid);
+    assert(w == 1920 && h == 1080);
+
+    assert(ManualVideoValidateResolutionStrings(@"001440", @"0900", &w, &h) == ManualVideoResolutionValid);
+    assert(w == 1440 && h == 900);
+
+    // Out-params must be reset to 0 on every failure path.
+    w = 99; h = 99;
+    assert(ManualVideoValidateResolutionStrings(@"", @"1080", &w, &h) == ManualVideoResolutionInvalidFormat);
+    assert(w == 0 && h == 0);
+    assert(ManualVideoValidateResolutionStrings(@"   ", @"1080", &w, &h) == ManualVideoResolutionInvalidFormat);
+    assert(ManualVideoValidateResolutionStrings(nil, @"1080", &w, &h) == ManualVideoResolutionInvalidFormat);
+    assert(ManualVideoValidateResolutionStrings(@"1920", @"1080.0", &w, &h) == ManualVideoResolutionInvalidFormat);
+    assert(ManualVideoValidateResolutionStrings(@"1920x", @"1080", &w, &h) == ManualVideoResolutionInvalidFormat);
+    assert(ManualVideoValidateResolutionStrings(@"-1920", @"1080", &w, &h) == ManualVideoResolutionInvalidFormat);
+    assert(ManualVideoValidateResolutionStrings(@"+1920", @"1080", &w, &h) == ManualVideoResolutionInvalidFormat);
+    assert(ManualVideoValidateResolutionStrings(@"١٩٢٠", @"1080", &w, &h) == ManualVideoResolutionInvalidFormat);
+    assert(ManualVideoValidateResolutionStrings(@"99999999999999999999", @"1080", &w, &h) == ManualVideoResolutionOutOfRange);
+    assert(ManualVideoValidateResolutionStrings(@"60", @"64", &w, &h) == ManualVideoResolutionOutOfRange);
+    assert(ManualVideoValidateResolutionStrings(@"1921", @"1080", &w, &h) == ManualVideoResolutionNotEven);
+    assert(ManualVideoValidateResolutionStrings(@"1920", @"1081", &w, &h) == ManualVideoResolutionNotEven);
+    assert(ManualVideoValidateResolutionStrings(@"7680", @"4322", &w, &h) == ManualVideoResolutionExceedsMaxArea);
+    assert(w == 0 && h == 0);
+
+    // Error messages are nil for valid and non-empty for every invalid code.
+    assert(ManualVideoResolutionValidationMessage(ManualVideoResolutionValid) == nil);
+    assert(ManualVideoResolutionValidationMessage(ManualVideoResolutionInvalidFormat).length > 0);
+    assert(ManualVideoResolutionValidationMessage(ManualVideoResolutionOutOfRange).length > 0);
+    assert(ManualVideoResolutionValidationMessage(ManualVideoResolutionNotEven).length > 0);
+    assert(ManualVideoResolutionValidationMessage(ManualVideoResolutionExceedsMaxArea).length > 0);
+}
+
 int main(void) {
     @autoreleasepool {
         CheckOfficialBitrateBudget();
         CheckResolutionNormalization();
+        CheckCustomResolutionValidation();
         CheckVideoDecoderHelpers();
         ManualVideoSettings *original = Settings(1920, 1080, 60, 9000);
         NSString *xml = @"<root version=\"1\" status_code=\"200\"><session_id>42</session_id><width>1920</width><height>1080</height><fps>60</fps><bitrate_kbps>9000</bitrate_kbps><status>idle</status></root>";

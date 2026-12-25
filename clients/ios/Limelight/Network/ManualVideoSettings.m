@@ -1,14 +1,98 @@
 #import "ManualVideoSettings.h"
 #include <math.h>
 
+const NSInteger kManualVideoMinDimension = 64;
+const NSInteger kManualVideoMaxDimension = 7680;
+const long long kManualVideoMaxPixels = 7680LL * 4320LL;
+
+static BOOL ManualVideoParseDigitString(NSString *raw, NSInteger *outValue) {
+    if (outValue) *outValue = 0;
+    if (raw == nil) return NO;
+    NSString *trimmed = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    if (trimmed.length == 0) return NO;
+
+    unsigned long long value = 0;
+    unsigned long long overflowSentinel = (unsigned long long)kManualVideoMaxDimension + 1ULL;
+    for (NSUInteger i = 0; i < trimmed.length; i++) {
+        unichar ch = [trimmed characterAtIndex:i];
+        if (ch < '0' || ch > '9') return NO;
+        // Saturate past kManualVideoMaxDimension to prevent overflow while still reporting OutOfRange.
+        if (value <= (unsigned long long)kManualVideoMaxDimension) {
+            value = value * 10ULL + (unsigned long long)(ch - '0');
+        }
+    }
+    if (outValue) {
+        *outValue = (NSInteger)(value > overflowSentinel ? overflowSentinel : value);
+    }
+    return YES;
+}
+
+ManualVideoResolutionValidationResult ManualVideoValidateResolutionDimensions(NSInteger width, NSInteger height) {
+    if (width < kManualVideoMinDimension || width > kManualVideoMaxDimension ||
+        height < kManualVideoMinDimension || height > kManualVideoMaxDimension) {
+        return ManualVideoResolutionOutOfRange;
+    }
+    if ((width % 2) != 0 || (height % 2) != 0) {
+        return ManualVideoResolutionNotEven;
+    }
+    if ((long long)width * (long long)height > kManualVideoMaxPixels) {
+        return ManualVideoResolutionExceedsMaxArea;
+    }
+    return ManualVideoResolutionValid;
+}
+
+ManualVideoResolutionValidationResult ManualVideoValidateResolutionStrings(NSString *widthText,
+                                                                           NSString *heightText,
+                                                                           NSInteger *outWidth,
+                                                                           NSInteger *outHeight) {
+    if (outWidth) *outWidth = 0;
+    if (outHeight) *outHeight = 0;
+
+    NSInteger width = 0;
+    NSInteger height = 0;
+    if (!ManualVideoParseDigitString(widthText, &width) ||
+        !ManualVideoParseDigitString(heightText, &height)) {
+        return ManualVideoResolutionInvalidFormat;
+    }
+
+    ManualVideoResolutionValidationResult result = ManualVideoValidateResolutionDimensions(width, height);
+    if (result != ManualVideoResolutionValid) {
+        return result;
+    }
+
+    if (outWidth) *outWidth = width;
+    if (outHeight) *outHeight = height;
+    return ManualVideoResolutionValid;
+}
+
+NSString *ManualVideoResolutionValidationMessage(ManualVideoResolutionValidationResult result) {
+    NSString *key = nil;
+    switch (result) {
+        case ManualVideoResolutionValid:
+            return nil;
+        case ManualVideoResolutionInvalidFormat:
+            key = @"settings.custom_res.invalid_format";
+            break;
+        case ManualVideoResolutionOutOfRange:
+            key = @"settings.custom_res.invalid_range";
+            break;
+        case ManualVideoResolutionNotEven:
+            key = @"settings.custom_res.invalid_even";
+            break;
+        case ManualVideoResolutionExceedsMaxArea:
+            key = @"settings.custom_res.invalid_area";
+            break;
+    }
+    return NSLocalizedStringFromTable(key, @"StreamTarget", nil);
+}
+
 @implementation ManualVideoSettings
 - (instancetype)initWithWidth:(NSInteger)width height:(NSInteger)height frameRate:(NSInteger)frameRate bitrate:(NSInteger)bitrate {
     if ((self = [super init])) { _width = width; _height = height; _frameRate = frameRate; _bitrate = bitrate; }
     return self;
 }
 - (BOOL)valid {
-    return self.width >= 64 && self.width <= 7680 && self.height >= 64 && self.height <= 7680 &&
-        self.width % 2 == 0 && self.height % 2 == 0 && self.width * self.height <= 7680 * 4320 &&
+    return ManualVideoValidateResolutionDimensions(self.width, self.height) == ManualVideoResolutionValid &&
         self.frameRate >= 1 && self.frameRate <= 240 && self.bitrate >= 500 && self.bitrate <= 250000;
 }
 - (id)copyWithZone:(NSZone *)zone { return self; }
@@ -184,8 +268,8 @@ BOOL ManualVideoNormalizeResolution(double rawWidth,
         return NO;
     }
 
-    NSInteger minDim = MAX(64, (minDimension + 1) & ~1L);
-    NSInteger maxDim = MIN(7680, maxDimension) & ~1L;
+    NSInteger minDim = MAX(kManualVideoMinDimension, (minDimension + 1) & ~1L);
+    NSInteger maxDim = MIN(kManualVideoMaxDimension, maxDimension) & ~1L;
     if (maxDim < minDim) {
         return NO;
     }
@@ -203,9 +287,8 @@ BOOL ManualVideoNormalizeResolution(double rawWidth,
     width = MAX((long long)minDim, MIN((long long)maxDim, width)) & ~1LL;
     height = MAX((long long)minDim, MIN((long long)maxDim, height)) & ~1LL;
 
-    static const long long kMaxPixels = 7680LL * 4320LL;
-    if (width * height > kMaxPixels) {
-        double scale = sqrt((double)kMaxPixels / (double)(width * height));
+    if (width * height > kManualVideoMaxPixels) {
+        double scale = sqrt((double)kManualVideoMaxPixels / (double)(width * height));
         width = ((long long)floor((double)width * scale)) & ~1LL;
         height = ((long long)floor((double)height * scale)) & ~1LL;
         width = MAX((long long)minDim, width) & ~1LL;

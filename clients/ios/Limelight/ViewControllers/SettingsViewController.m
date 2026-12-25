@@ -2066,81 +2066,115 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
 }
 
 - (void) promptCustomResolutionDialog {
+    NSString *initialWidth = _resolutionTable[RESOLUTION_TABLE_CUSTOM_INDEX].width == 0
+        ? @""
+        : [NSString stringWithFormat:@"%d", (int)_resolutionTable[RESOLUTION_TABLE_CUSTOM_INDEX].width];
+    NSString *initialHeight = _resolutionTable[RESOLUTION_TABLE_CUSTOM_INDEX].height == 0
+        ? @""
+        : [NSString stringWithFormat:@"%d", (int)_resolutionTable[RESOLUTION_TABLE_CUSTOM_INDEX].height];
+    [self promptCustomResolutionDialogWithWidthText:initialWidth heightText:initialHeight];
+}
+
+- (void) promptCustomResolutionDialogWithWidthText:(NSString *)widthText heightText:(NSString *)heightText {
     _editingCustomResolution = YES;
-    UIAlertController *alertController = [UIAlertController alertControllerWithTitle:@"Enter Custom Resolution" message:nil preferredStyle:UIAlertControllerStyleAlert];
+    UIAlertController *alertController = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"settings.custom_res.title", @"StreamTarget", nil)
+                                                                             message:NSLocalizedStringFromTable(@"settings.custom_res.prompt_message", @"StreamTarget", nil)
+                                                                      preferredStyle:UIAlertControllerStyleAlert];
 
     [alertController addTextFieldWithConfigurationHandler:^(UITextField *textField) {
-        textField.placeholder = @"Video Width";
+        textField.placeholder = NSLocalizedStringFromTable(@"settings.custom_res.width_placeholder", @"StreamTarget", nil);
         textField.clearButtonMode = UITextFieldViewModeAlways;
         textField.borderStyle = UITextBorderStyleRoundedRect;
         textField.keyboardType = UIKeyboardTypeNumberPad;
-
-        if (self->_resolutionTable[RESOLUTION_TABLE_CUSTOM_INDEX].width == 0) {
-            textField.text = @"";
-        }
-        else {
-            textField.text = [NSString stringWithFormat:@"%d", (int) self->_resolutionTable[RESOLUTION_TABLE_CUSTOM_INDEX].width];
-        }
+        textField.accessibilityIdentifier = @"custom-resolution-width-field";
+        textField.text = widthText ?: @"";
     }];
 
     [alertController addTextFieldWithConfigurationHandler:^(UITextField *textField) {
-        textField.placeholder = @"Video Height";
+        textField.placeholder = NSLocalizedStringFromTable(@"settings.custom_res.height_placeholder", @"StreamTarget", nil);
         textField.clearButtonMode = UITextFieldViewModeAlways;
         textField.borderStyle = UITextBorderStyleRoundedRect;
         textField.keyboardType = UIKeyboardTypeNumberPad;
-
-        if (self->_resolutionTable[RESOLUTION_TABLE_CUSTOM_INDEX].height == 0) {
-            textField.text = @"";
-        }
-        else {
-            textField.text = [NSString stringWithFormat:@"%d", (int) self->_resolutionTable[RESOLUTION_TABLE_CUSTOM_INDEX].height];
-        }
+        textField.accessibilityIdentifier = @"custom-resolution-height-field";
+        textField.text = heightText ?: @"";
     }];
 
-    [alertController addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        NSArray * textfields = alertController.textFields;
-        UITextField *widthField = textfields[0];
-        UITextField *heightField = textfields[1];
+    __weak typeof(self) weakSelf = self;
+    [alertController addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"settings.custom_res.ok", @"StreamTarget", nil)
+                                                        style:UIAlertActionStyleDefault
+                                                      handler:^(UIAlertAction *action) {
+        (void)action;
+        SettingsViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
 
-        NSInteger rawWidth = [widthField.text integerValue];
-        NSInteger rawHeight = [heightField.text integerValue];
-        self->_editingCustomResolution = NO;
-        self->_pendingResolutionCommit = NO;
+        NSArray<UITextField *> *textfields = alertController.textFields;
+        NSString *enteredWidth = textfields.count > 0 ? textfields[0].text : @"";
+        NSString *enteredHeight = textfields.count > 1 ? textfields[1].text : @"";
+
         NSInteger width = 0;
         NSInteger height = 0;
-        if (!ManualVideoNormalizeResolution(rawWidth,
-                                            rawHeight,
-                                            256,
-                                            [self maxSupportedResolutionDimension],
-                                            NO,
-                                            &width,
-                                            &height)) {
-            // Restore the previous selection
-            [self.resolutionSelector setSelectedSegmentIndex:self->_lastSelectedResolutionIndex];
-            [self refreshSettingsChoices];
-            [self saveSettings];
+        ManualVideoResolutionValidationResult validation = ManualVideoValidateResolutionStrings(enteredWidth, enteredHeight, &width, &height);
+        NSString *errorMessage = ManualVideoResolutionValidationMessage(validation);
+        if (validation == ManualVideoResolutionValid && MAX(width, height) > [strongSelf maxSupportedResolutionDimension]) {
+            errorMessage = NSLocalizedStringFromTable(@"settings.custom_res.invalid_range", @"StreamTarget", nil);
+        }
+
+        if (errorMessage != nil) {
+            UIAlertController *errorAlert = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"settings.custom_res.invalid_title", @"StreamTarget", nil)
+                                                                                message:errorMessage
+                                                                         preferredStyle:UIAlertControllerStyleAlert];
+            [errorAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"settings.custom_res.retry", @"StreamTarget", nil)
+                                                           style:UIAlertActionStyleDefault
+                                                         handler:^(UIAlertAction *retryAction) {
+                (void)retryAction;
+                [weakSelf promptCustomResolutionDialogWithWidthText:enteredWidth heightText:enteredHeight];
+            }]];
+            [errorAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"settings.custom_res.cancel", @"StreamTarget", nil)
+                                                           style:UIAlertActionStyleCancel
+                                                         handler:^(UIAlertAction *cancelAction) {
+                (void)cancelAction;
+                SettingsViewController *cancelSelf = weakSelf;
+                if (!cancelSelf) return;
+                cancelSelf->_editingCustomResolution = NO;
+                cancelSelf->_pendingResolutionCommit = NO;
+                [cancelSelf.resolutionSelector setSelectedSegmentIndex:cancelSelf->_lastSelectedResolutionIndex];
+                [cancelSelf refreshSettingsChoices];
+                [cancelSelf saveSettings];
+            }]];
+            [strongSelf presentViewController:errorAlert animated:YES completion:nil];
             return;
         }
 
-        self->_resolutionTable[RESOLUTION_TABLE_CUSTOM_INDEX] = CGSizeMake(width, height);
-        [self updateBitrate];
-        [self updateResolutionDisplayViewText];
-        self->_lastSelectedResolutionIndex = [self.resolutionSelector selectedSegmentIndex];
-        [self settingValueChanged:self.resolutionSelector];
-        if (self.streaming && self->_manualVideoAvailable) return;
+        strongSelf->_editingCustomResolution = NO;
+        strongSelf->_pendingResolutionCommit = NO;
+        strongSelf->_resolutionTable[RESOLUTION_TABLE_CUSTOM_INDEX] = CGSizeMake(width, height);
+        [strongSelf updateBitrate];
+        [strongSelf updateResolutionDisplayViewText];
+        strongSelf->_lastSelectedResolutionIndex = [strongSelf.resolutionSelector selectedSegmentIndex];
+        [strongSelf settingValueChanged:strongSelf.resolutionSelector];
+        if (strongSelf.streaming && strongSelf->_manualVideoAvailable) return;
 
-        UIAlertController *alertController = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"settings.custom_res.title", @"StreamTarget", nil) message:NSLocalizedStringFromTable(@"settings.custom_res.message", @"StreamTarget", nil) preferredStyle:UIAlertControllerStyleAlert];
-        [alertController addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
-        [self presentViewController:alertController animated:YES completion:nil];
+        UIAlertController *noticeAlert = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"settings.custom_res.title", @"StreamTarget", nil)
+                                                                             message:NSLocalizedStringFromTable(@"settings.custom_res.message", @"StreamTarget", nil)
+                                                                      preferredStyle:UIAlertControllerStyleAlert];
+        [noticeAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"settings.custom_res.ok", @"StreamTarget", nil)
+                                                        style:UIAlertActionStyleDefault
+                                                      handler:nil]];
+        [strongSelf presentViewController:noticeAlert animated:YES completion:nil];
     }]];
 
-    [alertController addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
-        self->_editingCustomResolution = NO;
-        self->_pendingResolutionCommit = NO;
+    [alertController addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"settings.custom_res.cancel", @"StreamTarget", nil)
+                                                        style:UIAlertActionStyleCancel
+                                                      handler:^(UIAlertAction *action) {
+        (void)action;
+        SettingsViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf->_editingCustomResolution = NO;
+        strongSelf->_pendingResolutionCommit = NO;
         // Restore the previous selection
-        [self.resolutionSelector setSelectedSegmentIndex:self->_lastSelectedResolutionIndex];
-        [self refreshSettingsChoices];
-        [self saveSettings];
+        [strongSelf.resolutionSelector setSelectedSegmentIndex:strongSelf->_lastSelectedResolutionIndex];
+        [strongSelf refreshSettingsChoices];
+        [strongSelf saveSettings];
     }]];
 
     [self presentViewController:alertController animated:YES completion:nil];

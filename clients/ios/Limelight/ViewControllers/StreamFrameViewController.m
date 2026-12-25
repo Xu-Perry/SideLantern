@@ -1132,6 +1132,11 @@ static BOOL StreamHasTextResponder(UIView *view) {
         }
         [controller->_manualVideoController requestSettings:settings fields:fields bitrateBudget:settings.bitrate];
     };
+    card.onCustomResolutionRequested = ^(NSInteger currentWidth, NSInteger currentHeight) {
+        StreamFrameViewController *controller = weakSelf;
+        if (!controller) return;
+        [controller presentCustomResolutionAlertWithWidth:currentWidth height:currentHeight];
+    };
     card.onClipboardSyncChanged = ^(BOOL enabled) {
         [weakSelf handleClipboardSyncToggled:enabled];
     };
@@ -1167,6 +1172,105 @@ static BOOL StreamHasTextResponder(UIView *view) {
     [self.view setNeedsLayout];
     [self.view layoutIfNeeded];
     [card animatePresentation];
+}
+
+- (void)presentCustomResolutionAlertWithWidth:(NSInteger)initialWidth height:(NSInteger)initialHeight {
+    NSString *widthText = initialWidth > 0 ? [NSString stringWithFormat:@"%ld", (long)initialWidth] : @"";
+    NSString *heightText = initialHeight > 0 ? [NSString stringWithFormat:@"%ld", (long)initialHeight] : @"";
+    [self presentCustomResolutionAlertWithWidthText:widthText heightText:heightText];
+}
+
+- (void)presentCustomResolutionAlertWithWidthText:(NSString *)widthText heightText:(NSString *)heightText {
+    if (self.presentedViewController != nil) return;
+    UIAlertController *alert =
+        [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"settings.custom_res.title", @"StreamTarget", nil)
+                                            message:NSLocalizedStringFromTable(@"settings.custom_res.prompt_message", @"StreamTarget", nil)
+                                     preferredStyle:UIAlertControllerStyleAlert];
+
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+        textField.placeholder = NSLocalizedStringFromTable(@"settings.custom_res.width_placeholder", @"StreamTarget", nil);
+        textField.keyboardType = UIKeyboardTypeNumberPad;
+        textField.clearButtonMode = UITextFieldViewModeAlways;
+        textField.borderStyle = UITextBorderStyleRoundedRect;
+        textField.text = widthText ?: @"";
+        textField.accessibilityIdentifier = @"custom-resolution-width-field";
+    }];
+    [alert addTextFieldWithConfigurationHandler:^(UITextField *textField) {
+        textField.placeholder = NSLocalizedStringFromTable(@"settings.custom_res.height_placeholder", @"StreamTarget", nil);
+        textField.keyboardType = UIKeyboardTypeNumberPad;
+        textField.clearButtonMode = UITextFieldViewModeAlways;
+        textField.borderStyle = UITextBorderStyleRoundedRect;
+        textField.text = heightText ?: @"";
+        textField.accessibilityIdentifier = @"custom-resolution-height-field";
+    }];
+
+    __weak typeof(self) weakSelf = self;
+    [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"settings.custom_res.cancel", @"StreamTarget", nil)
+                                              style:UIAlertActionStyleCancel
+                                            handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"settings.custom_res.ok", @"StreamTarget", nil)
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        (void)action;
+        StreamFrameViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
+
+        NSArray<UITextField *> *fields = alert.textFields;
+        NSString *enteredWidth = fields.count > 0 ? fields[0].text : @"";
+        NSString *enteredHeight = fields.count > 1 ? fields[1].text : @"";
+        NSInteger width = 0;
+        NSInteger height = 0;
+        ManualVideoResolutionValidationResult result =
+            ManualVideoValidateResolutionStrings(enteredWidth, enteredHeight, &width, &height);
+        if (result != ManualVideoResolutionValid) {
+            UIAlertController *errorAlert =
+                [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"settings.custom_res.invalid_title", @"StreamTarget", nil)
+                                                    message:ManualVideoResolutionValidationMessage(result)
+                                             preferredStyle:UIAlertControllerStyleAlert];
+            [errorAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"settings.custom_res.cancel", @"StreamTarget", nil)
+                                                           style:UIAlertActionStyleCancel
+                                                         handler:nil]];
+            [errorAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"settings.custom_res.retry", @"StreamTarget", nil)
+                                                           style:UIAlertActionStyleDefault
+                                                         handler:^(UIAlertAction *retryAction) {
+                (void)retryAction;
+                [weakSelf presentCustomResolutionAlertWithWidthText:enteredWidth heightText:enteredHeight];
+            }]];
+            [strongSelf presentViewController:errorAlert animated:YES completion:nil];
+            return;
+        }
+
+        [strongSelf applyCustomResolutionWidth:width height:height];
+    }]];
+
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)applyCustomResolutionWidth:(NSInteger)width height:(NSInteger)height {
+    if (_manualVideoController != nil && _manualVideoController.available) {
+        ManualVideoSettings *current = _manualVideoController.response.settings;
+        NSInteger currentW = current != nil ? current.width : self.streamConfig.width;
+        NSInteger currentH = current != nil ? current.height : self.streamConfig.height;
+        if (currentW == width && currentH == height) {
+            return;
+        }
+        NSInteger currentFps = current != nil ? current.frameRate : MAX(30, self.streamConfig.frameRate);
+        NSInteger bitrateBudget = MAX(500, self.streamConfig.bitRate);
+        ManualVideoSettings *requested = [[ManualVideoSettings alloc] initWithWidth:width
+                                                                             height:height
+                                                                          frameRate:currentFps
+                                                                            bitrate:bitrateBudget];
+        if (requested.valid) {
+            [_manualVideoController requestSettings:requested fields:ManualVideoResolution bitrateBudget:bitrateBudget];
+        }
+        return;
+    }
+
+    [[[DataManager alloc] init] saveVideoWidth:@(width)
+                                        height:@(height)
+                                     framerate:nil
+                                       bitrate:nil];
+    [self updateManualVideoUI];
 }
 
 - (void)dismissActivePopoverCardAnimated:(BOOL)animated {

@@ -48,6 +48,7 @@ typedef NS_ENUM(NSInteger, SLStreamPopoverCardType) {
 @property (nonatomic, copy, nullable) void (^onShortcutEditing)(void);
 @property (nonatomic, copy, nullable) void (^onBitrateInteractionStarted)(void);
 @property (nonatomic, copy, nullable) void (^onVideoSettingsChanged)(ManualVideoSettings *settings, ManualVideoFields fields);
+@property (nonatomic, copy, nullable) void (^onCustomResolutionRequested)(NSInteger currentWidth, NSInteger currentHeight);
 @property (nonatomic, copy, nullable) void (^onClipboardSyncChanged)(BOOL enabled);
 @property (nonatomic, copy, nullable) void (^onSendClipboard)(void (^completion)(NSString *statusMessage, BOOL isError));
 @property (nonatomic, copy, nullable) void (^onMicModeChanged)(SLMicMode mode);
