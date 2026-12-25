@@ -329,6 +329,7 @@ static CGFloat SLPointDistance(CGPoint a, CGPoint b) {
 @end
 
 #ifndef SL_NATIVE_TOUCH_NO_UIKIT
+#import "SLStreamLayoutGeometry.h"
 @implementation NativeTouchHandler {
     __weak StreamView *_view;
     NSMapTable<UITouch *, NSNumber *> *_activeTouches;
@@ -392,25 +393,37 @@ static CGFloat SLPointDistance(CGPoint a, CGPoint b) {
     if (view == nil) {
         return;
     }
-    CGSize videoSize = [view getVideoAreaSize];
-    if (videoSize.width <= 0.0 || videoSize.height <= 0.0) {
+    CGRect videoFrame = [view getVideoAreaFrame];
+    if (CGRectIsEmpty(videoFrame) || videoFrame.size.width <= 0.0 || videoFrame.size.height <= 0.0) {
         return;
     }
 
     NSMutableArray<UITouch *> *validTouches = [NSMutableArray arrayWithCapacity:touches.count];
     for (UITouch *touch in touches) {
-        if (![self shouldIgnoreTouch:touch]) {
-            [validTouches addObject:touch];
+        if ([self shouldIgnoreTouch:touch]) {
+            continue;
         }
+        // Ignore touches landing outside the rendered video frame (top safe area
+        // or bottom dark area) so they never emit clamped or out-of-bounds events.
+        if (!SLPointIsInsideVideoFrame([touch locationInView:view], videoFrame)) {
+            continue;
+        }
+        [validTouches addObject:touch];
+    }
+    if (validTouches.count == 0) {
+        return;
     }
 
     for (UITouch *touch in validTouches) {
         CGPoint viewPoint = [touch locationInView:view];
-        CGPoint videoPoint = [view adjustCoordinatesForVideoArea:viewPoint];
+        CGPoint videoPoint = CGPointZero;
+        if (!SLMapPointToVideoFrame(viewPoint, videoFrame, NO, &videoPoint)) {
+            continue;
+        }
         uint32_t pointerId = [_stateMachine beginTouchKey:touch
                                                 viewPoint:viewPoint
                                                videoPoint:videoPoint
-                                                videoSize:videoSize
+                                                videoSize:videoFrame.size
                                                 timestamp:touch.timestamp
                                                  pressure:[self pressureForTouch:touch]
                                               majorRadius:touch.majorRadius
@@ -425,21 +438,21 @@ static CGFloat SLPointDistance(CGPoint a, CGPoint b) {
     if (view == nil) {
         return;
     }
-    CGSize videoSize = [view getVideoAreaSize];
-    if (videoSize.width <= 0.0 || videoSize.height <= 0.0) {
+    CGRect videoFrame = [view getVideoAreaFrame];
+    if (CGRectIsEmpty(videoFrame) || videoFrame.size.width <= 0.0 || videoFrame.size.height <= 0.0) {
         return;
     }
 
     for (UITouch *touch in touches) {
-        if ([self shouldIgnoreTouch:touch]) {
+        if ([self shouldIgnoreTouch:touch] || [_activeTouches objectForKey:touch] == nil) {
             continue;
         }
         CGPoint viewPoint = [touch locationInView:view];
-        CGPoint videoPoint = [view adjustCoordinatesForVideoArea:viewPoint];
+        CGPoint videoPoint = SLClampPointToVideoFrame(viewPoint, videoFrame, view.bounds.size, NO);
         [_stateMachine moveTouchKey:touch
                           viewPoint:viewPoint
                          videoPoint:videoPoint
-                          videoSize:videoSize
+                          videoSize:videoFrame.size
                            pressure:[self pressureForTouch:touch]
                         majorRadius:touch.majorRadius];
     }
@@ -447,7 +460,7 @@ static CGFloat SLPointDistance(CGPoint a, CGPoint b) {
 
 - (void)touchesEnded:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     StreamView *view = _view;
-    CGSize videoSize = view != nil ? [view getVideoAreaSize] : CGSizeZero;
+    CGRect videoFrame = view != nil ? [view getVideoAreaFrame] : CGRectZero;
 
     for (UITouch *touch in touches) {
         if ([self shouldIgnoreTouch:touch]) {
@@ -457,10 +470,12 @@ static CGFloat SLPointDistance(CGPoint a, CGPoint b) {
         if (pointerIdNumber == nil) {
             continue;
         }
-        CGPoint videoPoint = view != nil ? [view adjustCoordinatesForVideoArea:[touch locationInView:view]] : CGPointZero;
+        CGPoint videoPoint = view != nil
+            ? SLClampPointToVideoFrame([touch locationInView:view], videoFrame, view.bounds.size, NO)
+            : CGPointZero;
         [_stateMachine endTouchKey:touch
                         videoPoint:videoPoint
-                         videoSize:videoSize
+                         videoSize:videoFrame.size
                          timestamp:touch.timestamp
                           pressure:[self pressureForTouch:touch]
                        majorRadius:touch.majorRadius];
@@ -471,7 +486,7 @@ static CGFloat SLPointDistance(CGPoint a, CGPoint b) {
 
 - (void)touchesCancelled:(NSSet<UITouch *> *)touches withEvent:(UIEvent *)event {
     StreamView *view = _view;
-    CGSize videoSize = view != nil ? [view getVideoAreaSize] : CGSizeZero;
+    CGRect videoFrame = view != nil ? [view getVideoAreaFrame] : CGRectZero;
 
     for (UITouch *touch in touches) {
         if ([self shouldIgnoreTouch:touch]) {
@@ -481,8 +496,10 @@ static CGFloat SLPointDistance(CGPoint a, CGPoint b) {
         if (pointerIdNumber == nil) {
             continue;
         }
-        CGPoint videoPoint = view != nil ? [view adjustCoordinatesForVideoArea:[touch locationInView:view]] : CGPointZero;
-        [_stateMachine cancelTouchKey:touch videoPoint:videoPoint videoSize:videoSize];
+        CGPoint videoPoint = view != nil
+            ? SLClampPointToVideoFrame([touch locationInView:view], videoFrame, view.bounds.size, NO)
+            : CGPointZero;
+        [_stateMachine cancelTouchKey:touch videoPoint:videoPoint videoSize:videoFrame.size];
         [_activeTouches removeObjectForKey:touch];
         [_usedPointerIds removeIndex:pointerIdNumber.unsignedIntValue];
     }

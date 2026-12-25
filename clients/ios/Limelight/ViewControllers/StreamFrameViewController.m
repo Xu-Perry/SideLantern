@@ -13,6 +13,7 @@
 #import "ControllerSupport.h"
 #import "DataManager.h"
 #import "SLStreamBackgroundStateMachine.h"
+#import "SLStreamLayoutGeometry.h"
 #import "SLStreamLoadingOverlayView.h"
 #if !TARGET_OS_TV
 #import "SettingsSidebar.h"
@@ -50,6 +51,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
 @interface StreamScrollView : UIScrollView
 @property (nonatomic, copy) BOOL (^shouldReceiveTouchHandler)(UIGestureRecognizer *gestureRecognizer, UITouch *touch);
 @property (nonatomic, copy) BOOL (^gestureShouldBeginHandler)(UIGestureRecognizer *gestureRecognizer);
+@property (nonatomic, copy) void (^safeAreaInsetsDidChangeHandler)(void);
 @end
 
 @implementation StreamScrollView
@@ -71,6 +73,13 @@ static BOOL StreamHasTextResponder(UIView *view) {
         return NO;
     }
     return [super gestureRecognizerShouldBegin:gestureRecognizer];
+}
+
+- (void)safeAreaInsetsDidChange {
+    [super safeAreaInsetsDidChange];
+    if (self.safeAreaInsetsDidChangeHandler) {
+        self.safeAreaInsetsDidChangeHandler();
+    }
 }
 
 @end
@@ -414,6 +423,16 @@ static BOOL StreamHasTextResponder(UIView *view) {
             if (!controller) return YES;
             return !controller->_isEditingGamepadLayout && ![controller->_streamView hasActiveOnScreenControlTouches];
         };
+        streamScrollView.safeAreaInsetsDidChangeHandler = ^{
+            StreamFrameViewController *controller = weakScrollSelf;
+            if (!controller) return;
+            [controller->_streamView setNeedsLayout];
+            if (controller->_streamView.videoLayoutChanged) {
+                controller->_streamView.videoLayoutChanged();
+            }
+            [controller.view setNeedsLayout];
+        };
+        streamScrollView.backgroundColor = UIColor.blackColor;
         _scrollView = streamScrollView;
 #endif
 #if !TARGET_OS_TV
@@ -784,12 +803,12 @@ static BOOL StreamHasTextResponder(UIView *view) {
     }
 #if DEBUG && TARGET_OS_SIMULATOR
     if (_previewCanvas) {
-        CGFloat aspect = (CGFloat)self.streamConfig.width / MAX(1, self.streamConfig.height);
-        CGSize size = _streamView.bounds.size;
-        if (size.width > size.height * aspect) size.width = size.height * aspect;
-        else size.height = size.width / aspect;
-        _previewCanvas.frame = CGRectMake((_streamView.bounds.size.width - size.width) / 2,
-            (_streamView.bounds.size.height - size.height) / 2, size.width, size.height);
+        SLStreamLayoutResult layout = SLComputeStreamLayoutGeometryForVideoSize(_streamView.bounds.size,
+                                                                                [_streamView videoTopSafeAreaInset],
+                                                                                MAX(1, self.streamConfig.width),
+                                                                                MAX(1, self.streamConfig.height),
+                                                                                NO);
+        _previewCanvas.frame = layout.videoFrame;
         _previewCanvas.subviews.firstObject.frame = _previewCanvas.bounds;
     }
 #endif
@@ -1383,6 +1402,20 @@ static BOOL StreamHasTextResponder(UIView *view) {
                                                                             composeHeight:composeHeight];
     }
     BOOL active = _streamView.keyboardVisible && !separate && overlap > self.view.safeAreaInsets.bottom + 1;
+    SLStreamLayoutResult videoLayout = [_streamView currentVideoLayout];
+    CGFloat keyboardTop = CGRectGetMaxY(self.view.bounds) - overlap;
+    CGFloat safeTop = self.view.safeAreaInsets.top;
+    CGFloat videoTopInView = _scrollView.frame.origin.y + videoLayout.videoFrame.origin.y;
+    CGFloat videoBottomInView = _scrollView.frame.origin.y + CGRectGetMaxY(videoLayout.videoFrame);
+    // In Top-Anchor Portrait Mode, the video is already anchored below the top safe area
+    // with dark space below for the keyboard + shortcut bar. Keep it fixed so showing/hiding
+    // the keyboard never shifts the video under the notch/Dynamic Island and 2-finger
+    // trackpad scrolling continues working in the dark area.
+    BOOL topAnchoredAlreadyClear = videoLayout.isTopAnchored &&
+        (videoBottomInView <= keyboardTop + 1.0 || videoTopInView <= safeTop + 1.0);
+    if (active && topAnchoredAlreadyClear) {
+        active = NO;
+    }
     if (active) {
         _keyboardPanActive = YES;
         [self updateScrollViewGestureState];
@@ -1390,10 +1423,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
         BOOL shouldAutoPan = !_userAdjustedKeyboardOffset && _scrollView.zoomScale == 1;
         CGFloat targetOffsetY = _scrollView.contentOffset.y;
         if (shouldAutoPan) {
-            CGFloat keyboardTop = CGRectGetMaxY(self.view.bounds) - overlap;
-            CGFloat safeTop = self.view.safeAreaInsets.top;
-            CGSize videoSize = [_streamView getVideoAreaSize];
-            CGFloat videoTopInView = _scrollView.frame.origin.y + (_streamView.bounds.size.height - videoSize.height) * 0.5;
+            CGSize videoSize = videoLayout.videoFrame.size;
             if (videoTopInView > safeTop + 12) {
                 CGFloat availableHeight = MAX(0, keyboardTop - safeTop);
                 CGFloat desiredVideoTop = videoSize.height < availableHeight
@@ -1408,6 +1438,9 @@ static BOOL StreamHasTextResponder(UIView *view) {
             }
             else {
                 targetOffsetY = 0;
+            }
+            if (videoLayout.isTopAnchored) {
+                targetOffsetY = MIN(targetOffsetY, MAX(0, videoTopInView - safeTop));
             }
         }
         void (^applyPan)(void) = ^{
@@ -2239,7 +2272,17 @@ static BOOL StreamHasTextResponder(UIView *view) {
     if (_overlayView == nil || _overlayView.hidden) {
         return;
     }
+#if !TARGET_OS_TV
+    UIEdgeInsets insets = self.view.safeAreaInsets;
+    CGRect hudBounds = SLStreamHudContainerBounds(self.view.bounds,
+                                                  insets.top,
+                                                  insets.left,
+                                                  insets.right,
+                                                  insets.bottom);
+    _overlayView.frame = [StreamFrameViewController hudOverlayFrameForTextView:_overlayView inBounds:hudBounds];
+#else
     _overlayView.frame = [StreamFrameViewController hudOverlayFrameForTextView:_overlayView inBounds:self.view.bounds];
+#endif
 }
 
 - (void)updateOverlayText:(NSString*)text {

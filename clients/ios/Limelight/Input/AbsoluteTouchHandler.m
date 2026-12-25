@@ -86,20 +86,41 @@
     if (streamTouches.count == 0) {
         return;
     }
+    CGRect videoFrame = [view getVideoAreaFrame];
+    NSMutableSet<UITouch *> *inVideoTouches = [NSMutableSet set];
+    for (UITouch *candidate in streamTouches) {
+        if (SLPointIsInsideVideoFrame([candidate locationInView:view], videoFrame)) {
+            [inVideoTouches addObject:candidate];
+        }
+    }
+    // Ignore touches that start outside the rendered video frame (e.g. top safe area
+    // or bottom dark area) so they never clamp into phantom clicks on desktop edges.
+    if (inVideoTouches.count == 0) {
+        return;
+    }
     NSSet<UITouch *> *allTouches = [self activeStreamTouchesForEvent:event];
-    // Ignore touch down events with more than one finger
-    if ([allTouches count] > 1) {
+    NSUInteger activeInVideoCount = 0;
+    for (UITouch *candidate in allTouches) {
+        if (candidate == lastTouchDown || SLPointIsInsideVideoFrame([candidate locationInView:view], videoFrame)) {
+            activeInVideoCount++;
+        }
+    }
+    // Ignore touch down events with more than one finger inside the video area
+    if (activeInVideoCount > 1 || inVideoTouches.count > 1) {
         [self cancelTouches];
         return;
     }
 
-    UITouch* touch = [streamTouches anyObject];
+    UITouch* touch = [inVideoTouches anyObject];
     CGPoint touchLocation = [touch locationInView:view];
+    CGSize metricSize = (!CGRectIsEmpty(videoFrame) && videoFrame.size.width > 0.0 && videoFrame.size.height > 0.0)
+        ? videoFrame.size
+        : view.bounds.size;
 
     // Don't reposition for finger down events within the deadzone. This makes double-clicking easier.
     if (lastTouchUp == nil || touch.timestamp - lastTouchUp.timestamp > DOUBLE_TAP_DEAD_ZONE_DELAY ||
-        sqrt(pow((touchLocation.x / view.bounds.size.width) - (lastTouchUpLocation.x / view.bounds.size.width), 2) +
-             pow((touchLocation.y / view.bounds.size.height) - (lastTouchUpLocation.y / view.bounds.size.height), 2)) > DOUBLE_TAP_DEAD_ZONE_DELTA) {
+        sqrt(pow((touchLocation.x / metricSize.width) - (lastTouchUpLocation.x / metricSize.width), 2) +
+             pow((touchLocation.y / metricSize.height) - (lastTouchUpLocation.y / metricSize.height), 2)) > DOUBLE_TAP_DEAD_ZONE_DELTA) {
         [view updateCursorLocation:touchLocation isMouse:NO];
     }
 
@@ -123,17 +144,30 @@
     if (streamTouches.count == 0) {
         return;
     }
+    if (lastTouchDown == nil || ![streamTouches containsObject:lastTouchDown]) {
+        return;
+    }
+    CGRect videoFrame = [view getVideoAreaFrame];
     NSSet<UITouch *> *allTouches = [self activeStreamTouchesForEvent:event];
-    // Ignore touch move events with more than one finger
-    if (lastTouchDown == nil || [allTouches count] > 1) {
+    NSUInteger activeInVideoCount = 0;
+    for (UITouch *candidate in allTouches) {
+        if (candidate == lastTouchDown || SLPointIsInsideVideoFrame([candidate locationInView:view], videoFrame)) {
+            activeInVideoCount++;
+        }
+    }
+    // Ignore touch move events with more than one finger inside the video area
+    if (activeInVideoCount > 1) {
         return;
     }
 
-    UITouch* touch = [streamTouches anyObject];
+    UITouch* touch = lastTouchDown;
     CGPoint touchLocation = [touch locationInView:view];
+    CGSize metricSize = (!CGRectIsEmpty(videoFrame) && videoFrame.size.width > 0.0 && videoFrame.size.height > 0.0)
+        ? videoFrame.size
+        : view.bounds.size;
 
-    if (sqrt(pow((touchLocation.x / view.bounds.size.width) - (lastTouchDownLocation.x / view.bounds.size.width), 2) +
-             pow((touchLocation.y / view.bounds.size.height) - (lastTouchDownLocation.y / view.bounds.size.height), 2)) > LONG_PRESS_ACTIVATION_DELTA) {
+    if (sqrt(pow((touchLocation.x / metricSize.width) - (lastTouchDownLocation.x / metricSize.width), 2) +
+             pow((touchLocation.y / metricSize.height) - (lastTouchDownLocation.y / metricSize.height), 2)) > LONG_PRESS_ACTIVATION_DELTA) {
         // Moved too far since touch down. Cancel the long press timer.
         [longPressTimer invalidate];
         longPressTimer = nil;
@@ -147,21 +181,24 @@
     if (streamTouches.count == 0) {
         return;
     }
-    NSSet<UITouch *> *allTouches = [self activeStreamTouchesForEvent:event];
-    NSMutableSet *remaining = [NSMutableSet setWithSet:allTouches];
-    [remaining minusSet:streamTouches];
-    // Only fire this logic if all touches have ended
-    if (lastTouchDown != nil && [remaining count] == 0) {
-        // Cancel the long press timer
-        [longPressTimer invalidate];
-        longPressTimer = nil;
+    if (lastTouchDown == nil || ![streamTouches containsObject:lastTouchDown]) {
+        return;
+    }
+    // Cancel the long press timer
+    [longPressTimer invalidate];
+    longPressTimer = nil;
 
-        [self releaseButtons];
-        lastTouchDown = nil;
+    [self releaseButtons];
+    UITouch *endedTouch = lastTouchDown;
+    lastTouchDown = nil;
 
-        // Remember this last touch for touch-down deadzoning
-        lastTouchUp = [streamTouches anyObject];
-        lastTouchUpLocation = [lastTouchUp locationInView:view];
+    // Remember this last touch for touch-down deadzoning when lifted inside the video frame
+    CGPoint endedLocation = [endedTouch locationInView:view];
+    if (SLPointIsInsideVideoFrame(endedLocation, [view getVideoAreaFrame])) {
+        lastTouchUp = endedTouch;
+        lastTouchUpLocation = endedLocation;
+    } else {
+        lastTouchUp = nil;
     }
 }
 
