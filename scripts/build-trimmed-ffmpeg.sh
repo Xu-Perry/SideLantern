@@ -244,6 +244,128 @@ run_meson() {
   fi
 }
 
+verify_pkgconfig_relocatable() {
+  local profile="$1"
+  local prefix="$2"
+  local pc_dir="${prefix}/lib/pkgconfig"
+
+  [[ -d "${pc_dir}" ]] || {
+    echo "Error: Missing pkgconfig directory at ${pc_dir}" >&2
+    return 1
+  }
+
+  local modules=(libavcodec libavutil libswscale opus)
+  if [[ "${profile}" == "player" ]]; then
+    modules+=(dav1d)
+  else
+    modules+=(libcbs x264 x265)
+  fi
+
+  local pc
+  for pc in "${pc_dir}"/*.pc; do
+    [[ -f "$pc" ]] || continue
+    if ! grep -q '^prefix=\${pcfiledir}/\.\./\.\.$' "$pc"; then
+      echo "Error: ${pc} does not define relocatable prefix=\${pcfiledir}/../.." >&2
+      return 1
+    fi
+  done
+
+  # Fail if any absolute temp/staging/source path leaked into any .pc file.
+  local work_dir_norm=""
+  local work_dir_real=""
+  if [[ -n "${WORK_DIR:-}" ]]; then
+    work_dir_norm="$(python3 -c 'import os,sys; print(os.path.normpath(sys.argv[1]))' "${WORK_DIR}")"
+    work_dir_real="$(python3 -c 'import os,sys; print(os.path.realpath(sys.argv[1]))' "${WORK_DIR}")"
+  fi
+  if ! python3 - "${pc_dir}" "${WORK_DIR:-}" "${work_dir_norm}" "${work_dir_real}" "${REPO_ROOT}" "${BUILD_DEPS_DIR}" <<'PY'
+import glob
+import os
+import re
+import sys
+
+pc_dir, work_dir, work_norm, work_real, repo_root, build_deps = sys.argv[1:7]
+forbidden_literals = set()
+for p in (work_dir, work_norm, work_real, repo_root, build_deps):
+    if not p:
+        continue
+    forbidden_literals.add(p)
+    forbidden_literals.add(p.rstrip("/"))
+    np = os.path.normpath(p)
+    forbidden_literals.add(np)
+    rp = os.path.realpath(p)
+    forbidden_literals.add(rp)
+    if np.startswith("/private/"):
+        forbidden_literals.add(np[len("/private"):])
+    elif np.startswith(("/var/", "/tmp/")):
+        forbidden_literals.add("/private" + np)
+forbidden_literals.add("sl-trimmed-ffmpeg")
+forbidden_literals.add("/var/folders/")
+forbidden_literals.add("/private/var/folders/")
+
+bad = []
+for pc in sorted(glob.glob(os.path.join(pc_dir, "*.pc"))):
+    with open(pc, "r", encoding="utf-8", errors="replace") as f:
+        for lineno, line in enumerate(f, 1):
+            for tok in forbidden_literals:
+                if tok and tok in line:
+                    bad.append(f"{pc}:{lineno}: leaked '{tok}' in: {line.rstrip()}")
+            # Also reject any hardcoded absolute -I/-L paths outside ${prefix}/${libdir}/${includedir}.
+            for m in re.finditer(r"-[IL]((?:/|[A-Za-z]:[/\\])\S+)", line):
+                path = m.group(1).strip("\"'")
+                if not path.startswith("${"):
+                    bad.append(f"{pc}:{lineno}: non-relocatable flag path '{path}' in: {line.rstrip()}")
+if bad:
+    print("Error: Non-relocatable path(s) found in pkg-config metadata:", file=sys.stderr)
+    for item in bad:
+        print("  " + item, file=sys.stderr)
+    sys.exit(1)
+PY
+  then
+    return 1
+  fi
+
+  # Verify every -I and -L directory reported by pkg-config actually exists on disk.
+  local pkg_config_bin
+  pkg_config_bin="$(command -v pkg-config)"
+  local prefix_real
+  prefix_real="$(cd "${prefix}" && pwd -P)"
+  local mod flags tok dir
+  for mod in "${modules[@]}"; do
+    if ! flags="$(PKG_CONFIG_PATH="${pc_dir}" PKG_CONFIG_LIBDIR="${pc_dir}" "${pkg_config_bin}" --static --cflags --libs "${mod}")"; then
+      echo "Error: pkg-config failed for module '${mod}' in ${pc_dir}" >&2
+      return 1
+    fi
+    for tok in ${flags}; do
+      case "${tok}" in
+        -I*)
+          dir="${tok#-I}"
+          ;;
+        -L*)
+          dir="${tok#-L}"
+          ;;
+        *)
+          continue
+          ;;
+      esac
+      if [[ -z "${dir}" || ! -d "${dir}" ]]; then
+        echo "Error: pkg-config module '${mod}' references non-existent path '${dir}' (from ${pc_dir})" >&2
+        return 1
+      fi
+      # Ensure resolved path lives inside the installed prefix (prevents dangling staging refs).
+      local dir_real
+      dir_real="$(cd "${dir}" && pwd -P)"
+      case "${dir_real}" in
+        "${prefix_real}"|"${prefix_real}/"*) ;;
+        *)
+          echo "Error: pkg-config module '${mod}' references path outside prefix: '${dir}' -> '${dir_real}' (prefix='${prefix_real}')" >&2
+          return 1
+          ;;
+      esac
+    done
+  done
+  return 0
+}
+
 verify_profile_prefix() {
   local profile="$1"
   local prefix="$2"
@@ -251,19 +373,22 @@ verify_profile_prefix() {
   if [[ ! -f "${prefix}/lib/libavcodec.a" || ! -f "${prefix}/lib/libavutil.a" || ! -f "${prefix}/lib/libswscale.a" ]]; then
     return 1
   fi
-  if [[ ! -f "${prefix}/lib/libopus.a" || ! -f "${prefix}/lib/pkgconfig/opus.pc" ]]; then
+  if [[ ! -f "${prefix}/include/libavcodec/avcodec.h" ]]; then
+    return 1
+  fi
+  if [[ ! -f "${prefix}/lib/libopus.a" || ! -f "${prefix}/include/opus/opus.h" || ! -f "${prefix}/include/opus/opus_multistream.h" || ! -f "${prefix}/lib/pkgconfig/opus.pc" ]]; then
     return 1
   fi
   if [[ ! -f "${prefix}/lib/pkgconfig/libavcodec.pc" || ! -f "${prefix}/lib/pkgconfig/libavutil.pc" || ! -f "${prefix}/lib/pkgconfig/libswscale.pc" ]]; then
     return 1
   fi
   if [[ "${profile}" == "player" ]]; then
-    [[ -f "${prefix}/lib/libdav1d.a" && -f "${prefix}/lib/pkgconfig/dav1d.pc" ]] || return 1
+    [[ -f "${prefix}/lib/libdav1d.a" && -f "${prefix}/include/dav1d/dav1d.h" && -f "${prefix}/lib/pkgconfig/dav1d.pc" ]] || return 1
     [[ ! -e "${prefix}/lib/libSvtAv1Enc.a" && ! -e "${prefix}/lib/libx264.a" && ! -e "${prefix}/lib/libx265.a" ]] || return 1
   else
     [[ -f "${prefix}/lib/libcbs.a" && -f "${prefix}/lib/pkgconfig/libcbs.pc" ]] || return 1
-    [[ -f "${prefix}/lib/libx264.a" && -f "${prefix}/lib/pkgconfig/x264.pc" ]] || return 1
-    [[ -f "${prefix}/lib/libx265.a" && -f "${prefix}/lib/pkgconfig/x265.pc" ]] || return 1
+    [[ -f "${prefix}/lib/libx264.a" && -f "${prefix}/include/x264.h" && -f "${prefix}/lib/pkgconfig/x264.pc" ]] || return 1
+    [[ -f "${prefix}/lib/libx265.a" && -f "${prefix}/include/x265.h" && -f "${prefix}/lib/pkgconfig/x265.pc" ]] || return 1
     [[ ! -e "${prefix}/lib/libSvtAv1Enc.a" ]] || return 1
     if (( IS_WINDOWS )); then
       [[ -f "${prefix}/lib/libvpl.a" && -d "${prefix}/include/AMF" ]] || return 1
@@ -307,12 +432,14 @@ fi
 
 CLEANUP_WORK_DIR=0
 if [[ -z "${WORK_DIR}" ]]; then
-  WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/sl-trimmed-ffmpeg.XXXXXX")"
+  local_tmpdir="${TMPDIR:-/tmp}"
+  local_tmpdir="${local_tmpdir%/}"
+  WORK_DIR="$(mktemp -d "${local_tmpdir}/sl-trimmed-ffmpeg.XXXXXX")"
   CLEANUP_WORK_DIR=1
 else
   mkdir -p "${WORK_DIR}"
-  WORK_DIR="$(cd "${WORK_DIR}" && pwd)"
 fi
+WORK_DIR="$(cd "${WORK_DIR}" && pwd -P)"
 
 cleanup() {
   if (( CLEANUP_WORK_DIR )); then
@@ -399,7 +526,7 @@ relocate_pkgconfig() {
   for pc in "${pc_dir}"/*.pc; do
     [[ -f "$pc" ]] || continue
     local tmp="${pc}.tmp"
-    python3 - "$pc" "$tmp" "${prefix}" "${IS_WINDOWS}" "${staging_prefixes[@]}" <<'PY'
+    python3 - "$pc" "$tmp" "${prefix}" "${IS_WINDOWS}" "${staging_prefixes[@]}" "${WORK_DIR}" <<'PY'
 import os
 import re
 import sys
@@ -409,20 +536,31 @@ is_windows = is_windows_str == "1"
 with open(pc_path, "r", encoding="utf-8", errors="replace") as f:
     content = f.read()
 
-# Replace any staging/install absolute paths with ${prefix}.
-expanded = []
-for s in staging:
+# Replace any staging/install absolute paths (including normalized, realpath,
+# and macOS /var <-> /private/var symlink variants) with ${prefix}.
+expanded = set()
+for s in list(staging) + [prefix]:
     if not s:
         continue
-    expanded.append(s)
-    expanded.append(s.rstrip("/"))
-    if s.startswith("/"):
-        # Handle Windows mixed paths already passed in staging list
-        pass
-expanded.append(prefix)
-expanded.append(prefix.rstrip("/"))
-for s in sorted(set(expanded), key=len, reverse=True):
-    content = content.replace(s, "${prefix}")
+    candidates = {s, s.rstrip("/"), os.path.normpath(s)}
+    if os.path.isabs(s):
+        try:
+            candidates.add(os.path.realpath(s))
+        except OSError:
+            pass
+    for c in list(candidates):
+        if c.startswith("/private/"):
+            candidates.add(c[len("/private"):])
+        elif c.startswith(("/var/", "/tmp/")):
+            candidates.add("/private" + c)
+        # Also collapse accidental duplicate slashes from trailing TMPDIR slashes.
+        if "//" in c:
+            candidates.add(re.sub(r"/+", "/", c))
+    expanded.update(candidates)
+
+for s in sorted(expanded, key=len, reverse=True):
+    if s:
+        content = content.replace(s, "${prefix}")
 
 # Normalize standard pkg-config variables to relocatable form.
 replacements = {
@@ -453,16 +591,6 @@ with open(out_path, "w", encoding="utf-8", newline="\n") as f:
 PY
     mv "${tmp}" "${pc}"
   done
-
-  # Guard against leaked absolute staging paths in .pc files.
-  local leaked
-  if leaked="$(grep -n -E "(${WORK_DIR}|/tmp/sl-trimmed)" "${pc_dir}"/*.pc 2>/dev/null || true)"; then
-    if [[ -n "${leaked}" ]]; then
-      echo "Error: Non-relocatable staging path leaked into pkg-config metadata:" >&2
-      echo "${leaked}" >&2
-      exit 1
-    fi
-  fi
 }
 
 build_opus() {
@@ -923,7 +1051,7 @@ build_player_profile() {
     "${dep_dav1d}" "$(to_mixed_path "${dep_dav1d}")" \
     "${dep_opus}" "$(to_mixed_path "${dep_opus}")"
 
-  if ! verify_profile_prefix player "${out_prefix}"; then
+  if ! verify_profile_prefix player "${out_prefix}" || ! verify_pkgconfig_relocatable player "${out_prefix}"; then
     echo "Error: Verification failed for player profile at ${out_prefix}" >&2
     exit 1
   fi
@@ -1081,7 +1209,7 @@ build_sunshine_profile() {
     "${dep_x265}" "$(to_mixed_path "${dep_x265}")" \
     "${dep_opus}" "$(to_mixed_path "${dep_opus}")"
 
-  if ! verify_profile_prefix sunshine "${out_prefix}"; then
+  if ! verify_profile_prefix sunshine "${out_prefix}" || ! verify_pkgconfig_relocatable sunshine "${out_prefix}"; then
     echo "Error: Verification failed for sunshine profile at ${out_prefix}" >&2
     exit 1
   fi
@@ -1097,6 +1225,26 @@ if (( NEED_PLAYER )); then
 fi
 if (( NEED_SUNSHINE )); then
   build_sunshine_profile
+fi
+
+if (( CLEANUP_WORK_DIR )); then
+  rm -rf "${WORK_DIR}"
+  CLEANUP_WORK_DIR=0
+fi
+
+# Re-verify installed pkg-config metadata after removing WORK_DIR so no dangling
+# staging paths can slip through into the cached prefixes.
+if (( NEED_PLAYER )); then
+  if ! verify_pkgconfig_relocatable player "${OUTPUT_DIR}/ffmpeg-player"; then
+    echo "Error: Post-cleanup pkg-config verification failed for player profile." >&2
+    exit 1
+  fi
+fi
+if (( NEED_SUNSHINE )); then
+  if ! verify_pkgconfig_relocatable sunshine "${OUTPUT_DIR}/ffmpeg-sunshine"; then
+    echo "Error: Post-cleanup pkg-config verification failed for sunshine profile." >&2
+    exit 1
+  fi
 fi
 
 echo "==> Done."
