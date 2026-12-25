@@ -1084,4 +1084,87 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn loads_real_world_electron_client_state_json_without_data_loss() {
+        let dir = temp_dir("electron-compat");
+        let electron_json = r#"{
+  "allowRemoteControl": true,
+  "migratedFromLegacyHost": true,
+  "recentHostId": "host:aabbccddeeff",
+  "hosts": [
+    {
+      "id": "host:aabbccddeeff",
+      "name": "lcj4t49k97",
+      "address": "100.70.255.105",
+      "port": 47989,
+      "httpsPort": 47984,
+      "route": "tailscale",
+      "providerId": "tailscale",
+      "uniqueId": "DEADBEEF-1234",
+      "platform": "windows",
+      "paired": true,
+      "serverCertPem": "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n",
+      "manual": false,
+      "lastConnectedAt": 1766670000000,
+      "futureField": true
+    }
+  ],
+  "streamSettings": {
+    "resolution": "2560x1600",
+    "fps": 120,
+    "bitrateKbps": 45000,
+    "remoteBitrateKbps": 35000,
+    "codec": "hevc",
+    "hdr": true,
+    "displayMode": "secondary",
+    "captureSystemKeys": true,
+    "clipboardSync": false,
+    "micMode": "manual",
+    "showStatsOverlay": true,
+    "mouseMode": "absolute",
+    "windowMode": "fullscreen",
+    "hostAudio": true
+  },
+  "unknownTopLevelField": { "nested": 1 }
+}"#;
+        fs::write(dir.join("client-state.json"), electron_json).unwrap();
+
+        let mut store = ClientStore::new(&dir);
+        let state = store.load();
+        assert!(state.allow_remote_control);
+        assert!(state.migrated_from_legacy_host);
+        assert_eq!(state.recent_host_id.as_deref(), Some("host:aabbccddeeff"));
+        assert_eq!(state.hosts.len(), 1);
+        let host = &state.hosts[0];
+        assert_eq!(host.name, "lcj4t49k97");
+        assert_eq!(host.address, "100.70.255.105");
+        assert_eq!(host.port, 47989);
+        assert_eq!(host.https_port, 47984);
+        assert_eq!(host.route, "tailscale");
+        assert_eq!(host.provider_id, "tailscale");
+        assert_eq!(host.unique_id, "DEADBEEF-1234");
+        assert_eq!(host.platform, "windows");
+        assert!(host.paired);
+        assert!(host.server_cert_pem.contains("BEGIN CERTIFICATE"));
+        assert_eq!(host.last_connected_at, 1766670000000);
+
+        let s = &state.stream_settings;
+        assert_eq!(s.resolution, "2560x1600");
+        assert_eq!(s.fps, 120);
+        assert_eq!(s.bitrate_kbps, 45000);
+        assert_eq!(s.remote_bitrate_kbps, 35000);
+        assert_eq!(s.codec, "hevc");
+        assert!(s.hdr);
+        assert_eq!(s.display_mode, "secondary");
+        assert!(s.capture_system_keys);
+        assert!(!s.clipboard_sync);
+        assert_eq!(s.mic_mode, "manual");
+        assert!(s.show_stats_overlay);
+        assert_eq!(s.mouse_mode, "absolute");
+        assert_eq!(s.window_mode, "fullscreen");
+        assert!(s.host_audio);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

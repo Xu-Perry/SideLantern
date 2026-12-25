@@ -2,7 +2,7 @@
 
 #[cfg(target_os = "windows")]
 use std::path::Path;
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(not(target_os = "macos"), test))]
 use std::path::PathBuf;
 
 /// Reveals `target` selected in Windows Explorer.
@@ -25,11 +25,27 @@ pub fn open_path(target: &Path) -> Result<bool, String> {
     Ok(status.success())
 }
 
-/// Default Windows user data directory (`%APPDATA%\SideLantern`).
+/// Resolves the Windows user data directory matching Electron `desktop/main.cjs`:
+/// prefers `%LOCALAPPDATA%\SideLantern` (falling back to `%APPDATA%\SideLantern`, then `.\SideLantern`).
+#[cfg(any(target_os = "windows", test))]
+pub fn resolve_windows_user_data_dir(
+    local_appdata: Option<&str>,
+    appdata: Option<&str>,
+) -> PathBuf {
+    let base = local_appdata
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| appdata.map(str::trim).filter(|s| !s.is_empty()))
+        .unwrap_or(".");
+    PathBuf::from(base).join("SideLantern")
+}
+
+/// Default Windows user data directory (`%LOCALAPPDATA%\SideLantern`, with `%APPDATA%` fallback).
 #[cfg(target_os = "windows")]
 pub fn default_user_data_dir() -> PathBuf {
-    let appdata = std::env::var("APPDATA").unwrap_or_else(|_| ".".to_owned());
-    PathBuf::from(appdata).join("SideLantern")
+    let local_appdata = std::env::var("LOCALAPPDATA").ok();
+    let appdata = std::env::var("APPDATA").ok();
+    resolve_windows_user_data_dir(local_appdata.as_deref(), appdata.as_deref())
 }
 
 /// Non-Windows fallback helper returning the default user data directory on Linux/other Unix.
@@ -37,4 +53,32 @@ pub fn default_user_data_dir() -> PathBuf {
 pub fn default_user_data_dir() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
     PathBuf::from(home).join(".config").join("SideLantern")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_user_data_dir_prefers_localappdata_over_appdata() {
+        assert_eq!(
+            resolve_windows_user_data_dir(
+                Some(r"C:\Users\alice\AppData\Local"),
+                Some(r"C:\Users\alice\AppData\Roaming"),
+            ),
+            PathBuf::from(r"C:\Users\alice\AppData\Local").join("SideLantern")
+        );
+        assert_eq!(
+            resolve_windows_user_data_dir(Some("   "), Some(r"C:\Users\alice\AppData\Roaming")),
+            PathBuf::from(r"C:\Users\alice\AppData\Roaming").join("SideLantern")
+        );
+        assert_eq!(
+            resolve_windows_user_data_dir(None, Some(r"C:\Users\alice\AppData\Roaming")),
+            PathBuf::from(r"C:\Users\alice\AppData\Roaming").join("SideLantern")
+        );
+        assert_eq!(
+            resolve_windows_user_data_dir(None, None),
+            PathBuf::from(".").join("SideLantern")
+        );
+    }
 }
