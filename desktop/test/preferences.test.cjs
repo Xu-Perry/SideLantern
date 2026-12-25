@@ -6,6 +6,7 @@ const {
   validatePreferences,
   resolvePairingPopupEnabled,
   resolveRemoteOnlyMode,
+  resolveRemoteOnlyPreviousBindAddress,
   validateHostPort,
   resolveActiveHostPort,
   languageFromWindows
@@ -80,4 +81,16 @@ test('validates and resolves remoteOnlyMode with false default', () => {
   assert.equal(resolveRemoteOnlyMode(base), false);
   assert.equal(resolveRemoteOnlyMode({...base, remoteOnlyMode: false}), false);
   assert.equal(resolveRemoteOnlyMode({...base, remoteOnlyMode: true}), true);
+
+  assert.deepEqual(
+    validatePreferences({...base, remoteOnlyMode: true, remoteOnlyPreviousBindAddress: ' 192.168.1.50 '}, 'en'),
+    {...base, remoteOnlyMode: true, remoteOnlyPreviousBindAddress: '192.168.1.50'}
+  );
+  assert.deepEqual(
+    validatePreferences({...base, remoteOnlyMode: false, remoteOnlyPreviousBindAddress: ''}, 'en'),
+    {...base, remoteOnlyMode: false}
+  );
+  assert.throws(() => validatePreferences({...base, remoteOnlyPreviousBindAddress: 123}, 'en'), /设置/);
+  assert.equal(resolveRemoteOnlyPreviousBindAddress(null), '');
+  assert.equal(resolveRemoteOnlyPreviousBindAddress({...base, remoteOnlyPreviousBindAddress: ' 10.0.0.5 '}), '10.0.0.5');
 });

@@ -42,19 +42,42 @@ test('syncRemoteOnlyConfig toggles bind_address and lan_discovery cleanly while 
   );
 });
 
-test('syncRemoteOnlyConfig does not clobber unrelated custom bind_address when disabling and deduplicates entries', async (t) => {
+test('syncRemoteOnlyConfig preserves and restores custom non-loopback bind_address when requested', async (t) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'sl-sunshine-cfg-custom-'));
   t.after(() => fs.rm(dir, { recursive: true, force: true }));
   const cfgPath = path.join(dir, 'sunshine.conf');
 
   await fs.writeFile(
     cfgPath,
-    'port = 47989\r\nbind_address = 192.168.1.50\r\nlan_discovery = disabled\r\n',
+    'port = 47989\r\nbind_address = 192.168.1.50\r\nlan_discovery = enabled\r\n',
     'utf8'
   );
 
-  const offResult = await syncRemoteOnlyConfig(cfgPath, false);
-  assert.equal(offResult.changed, true);
+  // Turning ON captures the prior custom bind_address.
+  const onResult = await syncRemoteOnlyConfig(cfgPath, true);
+  assert.equal(onResult.changed, true);
+  assert.equal(onResult.previousBindAddress, '192.168.1.50');
+  assert.equal(
+    await fs.readFile(cfgPath, 'utf8'),
+    'port = 47989\r\nbind_address = 127.0.0.1\r\nlan_discovery = disabled\r\n'
+  );
+
+  // Turning OFF with restoreBindAddress restores the custom bind_address cleanly.
+  const offRestored = await syncRemoteOnlyConfig(cfgPath, false, { restoreBindAddress: onResult.previousBindAddress });
+  assert.equal(offRestored.changed, true);
+  assert.equal(
+    await fs.readFile(cfgPath, 'utf8'),
+    'port = 47989\r\nbind_address = 192.168.1.50\r\nlan_discovery = enabled\r\n'
+  );
+
+  // Turning OFF without restoreBindAddress leaves an unrelated custom bind_address untouched.
+  await fs.writeFile(
+    cfgPath,
+    'port = 47989\r\nbind_address = 192.168.1.50\r\nlan_discovery = disabled\r\n',
+    'utf8'
+  );
+  const offUntouched = await syncRemoteOnlyConfig(cfgPath, false);
+  assert.equal(offUntouched.changed, true);
   assert.equal(
     await fs.readFile(cfgPath, 'utf8'),
     'port = 47989\r\nbind_address = 192.168.1.50\r\nlan_discovery = enabled\r\n'
@@ -70,87 +93,192 @@ test('syncRemoteOnlyConfig does not clobber unrelated custom bind_address when d
   );
 });
 
-test('applyRemoteOnlyModeChange guards active streams, updates EasyTier UPnP, restarts host, and rolls back on failure', async () => {
+test('applyRemoteOnlyModeChange guards active host and client streams, preserves bind_address, and rolls back atomically', async () => {
   const events = [];
   let persisted = false;
+  let savedBind = '';
   let phase = 'running';
   let sessions = [{}];
+  let failSync = false;
+  let failStop = false;
   let failNextStart = false;
+  let failPersist = false;
+  let playerActive = false;
+  let easyTierRestarting = false;
 
   const host = {
     getState: () => ({ phase }),
     refresh: async () => ({ sessions }),
-    stop: async () => { events.push('host.stop'); phase = 'stopped'; },
+    stop: async () => {
+      events.push('host.stop');
+      if (failStop) {
+        failStop = false;
+        throw new Error('stop-boom');
+      }
+      phase = 'stopped';
+    },
     start: async () => {
       events.push('host.start');
       if (failNextStart) {
         failNextStart = false;
-        throw new Error('boom');
+        throw new Error('start-boom');
       }
       phase = 'running';
     }
   };
 
-  // Busy stream guard refuses toggle without mutating state.
+  const makeDeps = (overrides = {}) => ({
+    host,
+    isPlayerActive: () => playerActive,
+    willRestartEasyTier: () => easyTierRestarting,
+    persistMode: async (v, opts) => {
+      events.push(`persist:${v}:${opts?.previousBindAddress || ''}`);
+      if (failPersist) {
+        failPersist = false;
+        throw new Error('persist-boom');
+      }
+      persisted = v;
+      savedBind = opts?.previousBindAddress || '';
+    },
+    syncConfigMode: async (v, opts) => {
+      events.push(`sync:${v}:${opts?.restoreBindAddress || ''}`);
+      if (failSync) {
+        failSync = false;
+        throw new Error('sync-boom');
+      }
+      return { previousBindAddress: v ? '10.0.0.2' : '' };
+    },
+    updateEasyTierDisableUpnp: async (v) => { events.push(`et:${v}`); },
+    syncRemoteAccess: async () => { events.push('syncRemoteAccess'); },
+    refreshDisplay: async () => { events.push('refreshDisplay'); },
+    ...overrides
+  });
+
+  // Busy host stream guard refuses toggle without mutating state.
   await assert.rejects(() => applyRemoteOnlyModeChange({
     enabled: true,
     currentEnabled: false,
-    host,
-    persistMode: async (v) => { events.push(`persist:${v}`); persisted = v; },
-    syncConfigMode: async (v) => { events.push(`sync:${v}`); return { previousBindAddress: '' }; },
-    updateEasyTierDisableUpnp: async (v) => { events.push(`et:${v}`); }
+    ...makeDeps()
   }), /remoteOnlyChangeBusy/);
   assert.deepEqual(events, []);
   assert.equal(persisted, false);
 
-  // Succeeds when idle and restarts host.
+  // Busy outbound client stream guard blocks toggle when EasyTier would restart.
   sessions = [];
-  const res = await applyRemoteOnlyModeChange({
+  playerActive = true;
+  easyTierRestarting = true;
+  await assert.rejects(() => applyRemoteOnlyModeChange({
     enabled: true,
     currentEnabled: false,
-    host,
-    persistMode: async (v) => { events.push(`persist:${v}`); persisted = v; },
-    syncConfigMode: async (v) => { events.push(`sync:${v}`); return { previousBindAddress: '10.0.0.2' }; },
-    updateEasyTierDisableUpnp: async (v) => { events.push(`et:${v}`); },
-    syncRemoteAccess: async () => { events.push('syncRemoteAccess'); },
-    refreshDisplay: async () => { events.push('refreshDisplay'); }
+    ...makeDeps()
+  }), /remoteOnlyClientStreamBusy/);
+  assert.deepEqual(events, []);
+
+  // Outbound client stream does not block when EasyTier will not restart.
+  easyTierRestarting = false;
+  const enabledRes = await applyRemoteOnlyModeChange({
+    enabled: true,
+    currentEnabled: false,
+    ...makeDeps()
   });
-  assert.deepEqual(res, { enabled: true, restarted: true });
+  assert.deepEqual(enabledRes, { enabled: true, restarted: true, previousBindAddress: '10.0.0.2' });
   assert.equal(persisted, true);
+  assert.equal(savedBind, '10.0.0.2');
   assert.deepEqual(events, [
-    'persist:true',
-    'sync:true',
-    'et:true',
+    'sync:true:',
     'host.stop',
     'host.start',
     'syncRemoteAccess',
-    'refreshDisplay'
+    'refreshDisplay',
+    'et:true',
+    'persist:true:10.0.0.2'
   ]);
 
-  // Rollback on restart failure restores previous state and previous custom bind address.
+  // Disabling passes saved custom bind_address for restoration and clears savedBind.
+  events.length = 0;
+  playerActive = false;
+  const disabledRes = await applyRemoteOnlyModeChange({
+    enabled: false,
+    currentEnabled: true,
+    savedBindAddress: savedBind,
+    ...makeDeps()
+  });
+  assert.deepEqual(disabledRes, { enabled: false, restarted: true, previousBindAddress: '' });
+  assert.equal(persisted, false);
+  assert.equal(savedBind, '');
+  assert.deepEqual(events, [
+    'sync:false:10.0.0.2',
+    'host.stop',
+    'host.start',
+    'syncRemoteAccess',
+    'refreshDisplay',
+    'et:false',
+    'persist:false:'
+  ]);
+
+  // Rollback on syncConfigMode failure never stops host, updates EasyTier, or persists.
+  events.length = 0;
+  failSync = true;
+  await assert.rejects(() => applyRemoteOnlyModeChange({
+    enabled: true,
+    currentEnabled: false,
+    ...makeDeps()
+  }), /sync-boom/);
+  assert.equal(persisted, false);
+  assert.deepEqual(events, ['sync:true:']);
+
+  // Rollback on host.stop failure restores sunshine.conf and does not blindly call host.start or persist.
+  events.length = 0;
+  failStop = true;
+  await assert.rejects(() => applyRemoteOnlyModeChange({
+    enabled: true,
+    currentEnabled: false,
+    ...makeDeps()
+  }), /stop-boom/);
+  assert.equal(persisted, false);
+  assert.deepEqual(events, ['sync:true:', 'host.stop', 'sync:false:10.0.0.2']);
+
+  // Rollback on host.start failure restores sunshine.conf and restarts host without committing preference.
   events.length = 0;
   failNextStart = true;
   await assert.rejects(() => applyRemoteOnlyModeChange({
     enabled: true,
     currentEnabled: false,
-    host,
-    persistMode: async (v) => { events.push(`persist:${v}`); persisted = v; },
-    syncConfigMode: async (v, opts) => {
-      events.push(`sync:${v}:${opts?.restoreBindAddress || ''}`);
-      return { previousBindAddress: '10.0.0.2' };
-    },
-    updateEasyTierDisableUpnp: async (v) => { events.push(`et:${v}`); }
-  }), /boom/);
+    ...makeDeps()
+  }), /start-boom/);
   assert.equal(persisted, false);
   assert.deepEqual(events, [
-    'persist:true',
     'sync:true:',
-    'et:true',
     'host.stop',
     'host.start',
-    'persist:false',
+    'sync:false:10.0.0.2',
+    'host.start',
+    'syncRemoteAccess',
+    'refreshDisplay'
+  ]);
+
+  // Rollback on persistMode failure reverts sunshine.conf, EasyTier disableUpnp, and restarts host back on prior mode.
+  events.length = 0;
+  failPersist = true;
+  await assert.rejects(() => applyRemoteOnlyModeChange({
+    enabled: true,
+    currentEnabled: false,
+    ...makeDeps()
+  }), /persist-boom/);
+  assert.equal(persisted, false);
+  assert.deepEqual(events, [
+    'sync:true:',
+    'host.stop',
+    'host.start',
+    'syncRemoteAccess',
+    'refreshDisplay',
+    'et:true',
+    'persist:true:10.0.0.2',
     'sync:false:10.0.0.2',
     'et:false',
-    'host.start'
+    'host.stop',
+    'host.start',
+    'syncRemoteAccess',
+    'refreshDisplay'
   ]);
 });

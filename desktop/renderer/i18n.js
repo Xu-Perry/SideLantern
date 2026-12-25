@@ -564,6 +564,7 @@
     remoteOnlySavedOn: ['Remote-only mode enabled (hidden from LAN).', '已开启仅允许内嵌远程访问（局域网已隐藏）。'],
     remoteOnlySavedOff: ['Remote-only mode disabled (LAN access restored).', '已关闭仅允许内嵌远程访问（已恢复局域网访问）。'],
     remoteOnlyChangeBusy: ['End active streams before changing remote-only mode.', '请先结束当前串流，再切换仅内嵌远程访问模式。'],
+    remoteOnlyClientStreamBusy: ['End the active remote stream before changing remote-only mode while EasyTier is running.', 'EasyTier 正在运行中，请先结束当前发起的远程串流，再切换仅内嵌远程访问模式。'],
     remoteOnlyChangeCheck: ['Could not verify active streams. Stop the service or retry before changing remote-only mode.', '无法确认当前是否有活跃串流，请稍后再试或先停止服务。'],
     remoteOnlyChangeTransition: ['Host service is starting or stopping. Please wait a moment.', '主机服务正在启动或停止中，请稍候再试。'],
     pairingPopupTitle: ['Pairing request', '配对请求'],

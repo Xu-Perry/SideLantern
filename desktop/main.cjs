@@ -28,6 +28,7 @@ const {
   resolveActiveHostPort,
   resolvePairingPopupEnabled,
   resolveRemoteOnlyMode,
+  resolveRemoteOnlyPreviousBindAddress,
   validateHostPort,
   validatePreferences
 } = require('./lib/preferences.cjs');
@@ -727,8 +728,7 @@ async function loadPreferences() {
   nativeTheme.themeSource = preferences.theme;
   hostPort = resolveActiveHostPort({
     installed,
-    preferences: {...preferences, pairingPopupEnabled: resolvePairingPopupEnabled(preferences), remoteOnlyMode: resolveRemoteOnlyMode(preferences)},
-    remoteOnlyMode: resolveRemoteOnlyMode(preferences),
+    preferences: {...preferences, pairingPopupEnabled: resolvePairingPopupEnabled(preferences)},
     envTestPort: process.env.SIDELANTERN_TEST_PORT
   });
 }
@@ -764,14 +764,26 @@ const setHostPort = createSerializedRunner(async (rawPort) => {
 
 const setRemoteOnlyMode = createSerializedRunner(async (enabled) => {
   const previous = resolveRemoteOnlyMode(preferences);
+  const savedBindAddress = resolveRemoteOnlyPreviousBindAddress(preferences);
   const phase = host.getState().phase;
   await applyRemoteOnlyModeChange({
     enabled,
     currentEnabled: previous,
+    savedBindAddress,
     host,
-    persistMode: next => {
-      logDesktop(`remoteOnlyMode change requested: ${previous} -> ${next} (phase=${phase})`);
-      const saveJob = preferencesWrite.then(() => setPreferences({remoteOnlyMode: next}));
+    isPlayerActive,
+    willRestartEasyTier: () => {
+      const et = easytierProvider.getState();
+      return et.enabled === true && et.phase !== 'stopped' &&
+        (et.phase === 'running' || (Array.isArray(et.customPeers) && et.customPeers.length > 0));
+    },
+    persistMode: (next, { previousBindAddress = '' } = {}) => {
+      logDesktop(`remoteOnlyMode applied: ${previous} -> ${next} (phase=${phase})`);
+      const patch = {
+        remoteOnlyMode: next,
+        remoteOnlyPreviousBindAddress: next ? previousBindAddress : ''
+      };
+      const saveJob = preferencesWrite.then(() => setPreferences(patch));
       preferencesWrite = saveJob.catch(() => {});
       return saveJob;
     },

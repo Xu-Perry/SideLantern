@@ -4,6 +4,7 @@
  */
 // standard includes
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <mutex>
 #include <sstream>
@@ -126,13 +127,39 @@ namespace net {
     return BOTH;
   }
 
+  namespace {
+    /**
+     * @brief Trim leading and trailing ASCII whitespace from a string view.
+     *
+     * @param value Input string view to trim.
+     * @return View without leading or trailing space, tab, CR, or LF characters.
+     */
+    std::string_view trim_ascii_whitespace(std::string_view value) {
+      const auto is_ascii_space = [](unsigned char ch) {
+        return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+      };
+      while (!value.empty() && is_ascii_space(static_cast<unsigned char>(value.front()))) {
+        value.remove_prefix(1);
+      }
+      while (!value.empty() && is_ascii_space(static_cast<unsigned char>(value.back()))) {
+        value.remove_suffix(1);
+      }
+      return value;
+    }
+  }  // namespace
+
   af_e get_effective_address_family(const af_e af) {
-    if (af != BOTH || config::sunshine.bind_address.empty()) {
+    if (af != BOTH) {
+      return af;
+    }
+
+    const auto trimmed = trim_ascii_whitespace(config::sunshine.bind_address);
+    if (trimmed.empty()) {
       return af;
     }
 
     boost::system::error_code ec;
-    const auto bind_address = ip::make_address(config::sunshine.bind_address, ec);
+    const auto bind_address = ip::make_address(trimmed, ec);
     return !ec && bind_address.is_v4() ? IPV4 : af;
   }
 
@@ -405,15 +432,7 @@ namespace net {
   }
 
   bool is_loopback_address(std::string_view address) {
-    const auto is_ascii_space = [](unsigned char ch) {
-      return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
-    };
-    while (!address.empty() && is_ascii_space(static_cast<unsigned char>(address.front()))) {
-      address.remove_prefix(1);
-    }
-    while (!address.empty() && is_ascii_space(static_cast<unsigned char>(address.back()))) {
-      address.remove_suffix(1);
-    }
+    address = trim_ascii_whitespace(address);
     if (address.empty()) {
       return false;
     }

@@ -86,6 +86,15 @@ function validatePreferences(value, defaultLanguage) {
     }
     result.remoteOnlyMode = value.remoteOnlyMode;
   }
+  if (value.remoteOnlyPreviousBindAddress !== undefined) {
+    if (typeof value.remoteOnlyPreviousBindAddress !== 'string') {
+      throw new Error('无效的应用设置。');
+    }
+    const trimmed = value.remoteOnlyPreviousBindAddress.trim();
+    if (trimmed) {
+      result.remoteOnlyPreviousBindAddress = trimmed;
+    }
+  }
   return result;
 }
 
@@ -95,6 +104,12 @@ function resolvePairingPopupEnabled(preferences = null) {
 
 function resolveRemoteOnlyMode(preferences = null) {
   return preferences?.remoteOnlyMode === true;
+}
+
+function resolveRemoteOnlyPreviousBindAddress(preferences = null) {
+  return typeof preferences?.remoteOnlyPreviousBindAddress === 'string'
+    ? preferences.remoteOnlyPreviousBindAddress.trim()
+    : '';
 }
 
 module.exports = {
@@ -112,5 +127,6 @@ module.exports = {
   languageFromWindows,
   validatePreferences,
   resolvePairingPopupEnabled,
-  resolveRemoteOnlyMode
+  resolveRemoteOnlyMode,
+  resolveRemoteOnlyPreviousBindAddress
 };

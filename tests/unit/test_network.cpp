@@ -406,4 +406,7 @@ TEST_F(BindAddressTest, LoopbackIPv4NarrowsDualStackToIPv4) {
 
   EXPECT_EQ(net::get_effective_address_family(net::af_e::BOTH), net::af_e::IPV4);
   EXPECT_EQ(net::get_bind_address(net::get_effective_address_family(net::af_e::BOTH)), "127.0.0.1");
+
+  config::sunshine.bind_address = " 127.0.0.1\t";
+  EXPECT_EQ(net::get_effective_address_family(net::af_e::BOTH), net::af_e::IPV4);
 }

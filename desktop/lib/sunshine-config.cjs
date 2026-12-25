@@ -132,13 +132,18 @@ async function syncRemoteOnlyConfig(configPath, enabled, { restoreBindAddress = 
 }
 
 /**
- * Orchestrates validating, persisting, syncing `sunshine.conf`, updating EasyTier UPnP,
- * and restarting the host engine when toggling Host remote-only mode.
+ * Orchestrates validating, syncing `sunshine.conf`, restarting the host engine,
+ * updating EasyTier UPnP, and committing preferences atomically when toggling
+ * Host remote-only mode. On any error, restores previous config, EasyTier flag,
+ * and running host state without committing a misleading intermediate preference.
  */
 async function applyRemoteOnlyModeChange({
   enabled,
   currentEnabled = false,
+  savedBindAddress = '',
   host,
+  isPlayerActive = () => false,
+  willRestartEasyTier = () => false,
   persistMode,
   syncConfigMode,
   updateEasyTierDisableUpnp = async () => {},
@@ -147,16 +152,24 @@ async function applyRemoteOnlyModeChange({
   translateError = key => key
 }) {
   const next = Boolean(enabled);
+  const previousEnabled = Boolean(currentEnabled);
+  const normalizedSavedBind = typeof savedBindAddress === 'string' ? savedBindAddress.trim() : '';
   const phase = host.getState().phase;
   if (phase === 'starting' || phase === 'stopping') {
     throw new Error(translateError('remoteOnlyChangeTransition'));
   }
 
   const wasRunning = phase === 'running';
-  if (next === Boolean(currentEnabled)) {
+  if (next === previousEnabled) {
     if (next) await syncConfigMode(true);
-    await updateEasyTierDisableUpnp(next).catch(() => {});
-    return { enabled: next, restarted: false };
+    if (!(isPlayerActive() && willRestartEasyTier(next))) {
+      await updateEasyTierDisableUpnp(next).catch(() => {});
+    }
+    return { enabled: next, restarted: false, previousBindAddress: normalizedSavedBind };
+  }
+
+  if (isPlayerActive() && willRestartEasyTier(next)) {
+    throw new Error(translateError('remoteOnlyClientStreamBusy'));
   }
 
   if (wasRunning) {
@@ -167,36 +180,63 @@ async function applyRemoteOnlyModeChange({
     }
   }
 
-  await persistMode(next);
-  const syncResult = await syncConfigMode(next);
-  await updateEasyTierDisableUpnp(next).catch(() => {});
+  let syncResult = null;
+  let configSynced = false;
+  let hostStopped = false;
+  let hostRestarted = false;
+  let easyTierUpdated = false;
+  let previousBindToPersist = normalizedSavedBind;
 
-  let restarted = false;
-  if (wasRunning) {
-    await host.stop();
-    try {
+  try {
+    syncResult = await syncConfigMode(next, {
+      restoreBindAddress: next ? '' : normalizedSavedBind
+    });
+    configSynced = true;
+    previousBindToPersist = next
+      ? (syncResult?.previousBindAddress || normalizedSavedBind || '')
+      : '';
+
+    if (wasRunning) {
+      await host.stop();
+      hostStopped = true;
       await host.start();
+      hostStopped = false;
+      hostRestarted = true;
       await syncRemoteAccess();
       await refreshDisplay(true);
-      restarted = true;
-    } catch (startError) {
-      await persistMode(Boolean(currentEnabled)).catch(() => {});
-      await syncConfigMode(Boolean(currentEnabled), {
-        restoreBindAddress: next ? (syncResult?.previousBindAddress || '') : ''
+    }
+
+    await updateEasyTierDisableUpnp(next);
+    easyTierUpdated = true;
+
+    await persistMode(next, { previousBindAddress: previousBindToPersist });
+    return { enabled: next, restarted: hostRestarted, previousBindAddress: previousBindToPersist };
+  } catch (error) {
+    const rollbackRestoreBind = next
+      ? (syncResult?.previousBindAddress || normalizedSavedBind || '')
+      : '';
+    if (configSynced) {
+      await syncConfigMode(previousEnabled, {
+        restoreBindAddress: rollbackRestoreBind
       }).catch(() => {});
-      await updateEasyTierDisableUpnp(Boolean(currentEnabled)).catch(() => {});
+    }
+    if (easyTierUpdated) {
+      await updateEasyTierDisableUpnp(previousEnabled).catch(() => {});
+    }
+    if (wasRunning && (hostStopped || hostRestarted)) {
+      if (hostRestarted) {
+        await host.stop().catch(() => {});
+      }
       try {
         await host.start();
         await syncRemoteAccess();
         await refreshDisplay(true);
       } catch {
-        // Best-effort restore; still surface original restart failure.
+        // Best-effort restore; still surface original failure.
       }
-      throw startError;
     }
+    throw error;
   }
-
-  return { enabled: next, restarted };
 }
 
 module.exports = {
