@@ -189,19 +189,59 @@ pub struct PairingPopupState {
     pub platform: String,
 }
 
-struct DefaultHostOpener;
+struct DefaultHostOpener {
+    resource_dir: Arc<Mutex<Option<PathBuf>>>,
+}
+
+impl DefaultHostOpener {
+    fn resolved_sunshine_binary(&self) -> Option<PathBuf> {
+        let res_dir = self.resource_dir.lock().ok().and_then(|g| g.clone());
+        resolve_sunshine_binary(res_dir.as_deref())
+    }
+}
 
 impl HostOpener for DefaultHostOpener {
     fn open(
         &self,
     ) -> crate::host_controller::BoxFuture<'_, Result<Arc<dyn HostSession>, crate::host_controller::HostError>>
     {
-        Box::pin(async {
-            Err(crate::host_controller::HostError::message(
-                "Sunshine engine runtime path is not yet configured in this standalone dev build.",
-            ))
+        let resolved = self.resolved_sunshine_binary();
+        Box::pin(async move {
+            match resolved {
+                Some(path) => Err(crate::host_controller::HostError::message(format!(
+                    "Bundled Sunshine engine located at {}, full managed session launch arrives in Phase 2.3.",
+                    path.display()
+                ))),
+                None => Err(crate::host_controller::HostError::message(
+                    "Sunshine engine runtime path is not yet configured in this standalone dev build.",
+                )),
+            }
         })
     }
+}
+
+/// Resolves the bundled `Sunshine` engine executable from Tauri resources or env override.
+pub fn resolve_sunshine_binary(resource_dir: Option<&Path>) -> Option<PathBuf> {
+    let exe_name = if cfg!(target_os = "windows") {
+        "sunshine.exe"
+    } else {
+        "Sunshine"
+    };
+    let mut candidates = Vec::new();
+    if let Some(res) = resource_dir {
+        if cfg!(target_os = "macos") {
+            candidates.push(res.join("engine").join("MacOS").join(exe_name));
+            candidates.push(res.join("engine").join("MacOS").join("sunshine"));
+        }
+        candidates.push(res.join("engine").join(exe_name));
+        candidates.push(res.join(exe_name));
+    }
+    if let Ok(env_path) = std::env::var("SIDELANTERN_SUNSHINE_BIN") {
+        if !env_path.trim().is_empty() {
+            candidates.push(PathBuf::from(env_path));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 /// Metadata about the active outbound remote stream for clipboard sync & teardown.
@@ -590,8 +630,11 @@ impl SharedState {
         let inner_host = Arc::clone(&inner);
         let app_host = Arc::clone(&app_handle);
         let prompt_host = Arc::clone(&pairing_prompt);
+        let resource_dir: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
         let host = Arc::new(HostController::new(
-            Arc::new(DefaultHostOpener),
+            Arc::new(DefaultHostOpener {
+                resource_dir: Arc::clone(&resource_dir),
+            }),
             Arc::new(move |host_state| {
                 let (popup_enabled, language, popup_val) = if let Ok(mut g) = inner_host.lock() {
                     g.host_state = host_state.clone();
@@ -679,7 +722,7 @@ impl SharedState {
             pairing_prompt,
             active_pair_abort: Arc::new(Mutex::new(None)),
             pair_abort_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            resource_dir: Arc::new(Mutex::new(None)),
+            resource_dir,
             app_handle,
             quit_in_progress: AtomicBool::new(false),
         }
@@ -2984,8 +3027,14 @@ mod tests {
         } else {
             "sidelantern-player"
         };
+        let sun_name = if cfg!(target_os = "windows") {
+            "sunshine.exe"
+        } else {
+            "Sunshine"
+        };
         std::fs::write(engine_dir.join(ts_name), b"ts").unwrap();
         std::fs::write(engine_dir.join(et_name), b"et").unwrap();
+        std::fs::write(engine_dir.join(sun_name), b"sun").unwrap();
         std::fs::write(player_dir.join(pl_name), b"pl").unwrap();
 
         let shared = SharedState::new(dir.clone(), "en", true);
@@ -2993,6 +3042,10 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(30)).await;
 
         assert_eq!(shared.resource_dir.lock().unwrap().as_deref(), Some(res_dir.as_path()));
+        assert_eq!(
+            resolve_sunshine_binary(Some(&res_dir)),
+            Some(engine_dir.join(sun_name))
+        );
         assert!(shared.network_router.tailscale.get_state().available);
         assert!(shared.network_router.easytier.get_state().available);
         assert!(shared.player.get_state().await.available);

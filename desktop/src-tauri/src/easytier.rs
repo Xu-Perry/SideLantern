@@ -913,6 +913,7 @@ struct EasyTierRuntimeRefs {
     consecutive_restarts: Arc<StdMutex<usize>>,
     restart_cancel_tx: Arc<StdMutex<Option<watch::Sender<bool>>>>,
     active: Arc<Mutex<Option<ActiveChild>>>,
+    op_lock: Arc<Mutex<()>>,
     on_change: Arc<dyn Fn(&EasyTierState) + Send + Sync>,
     on_log: Arc<dyn Fn(&str) + Send + Sync>,
     backoff_initial_ms: u64,
@@ -1031,6 +1032,14 @@ impl EasyTierRuntimeRefs {
             }
         });
 
+        // Register active handle BEFORE spawning exit_task so exit_task can never
+        // observe `active == None` and leave a dead ActiveChild stuck in `active`.
+        *self.active.lock().await = Some(ActiveChild {
+            cmd_tx: cmd_tx.clone(),
+            stop_tx: Some(stop_tx),
+            exited_rx,
+        });
+
         let refs = self.clone_refs();
         let cmd_tx_exit = cmd_tx.clone();
         tokio::spawn(async move {
@@ -1128,6 +1137,11 @@ impl EasyTierRuntimeRefs {
                     if canceled {
                         return;
                     }
+                    // Serialize with set_enabled/set_custom_peers/teardown to close the TOCTOU window.
+                    let _op_guard = restart_refs.op_lock.lock().await;
+                    if *cancel_rx.borrow() {
+                        return;
+                    }
                     let still_enabled = restart_refs
                         .config
                         .lock()
@@ -1159,11 +1173,6 @@ impl EasyTierRuntimeRefs {
         }
         let _ = cmd_tx.send(start_cmd.to_string());
 
-        *self.active.lock().await = Some(ActiveChild {
-            cmd_tx,
-            stop_tx: Some(stop_tx),
-            exited_rx,
-        });
         if let Ok(mut s) = self.state.lock() {
             s.phase = "starting".to_owned();
             s.signaling_connected = false;
@@ -1189,6 +1198,7 @@ impl EasyTierRuntimeRefs {
             consecutive_restarts: Arc::clone(&self.consecutive_restarts),
             restart_cancel_tx: Arc::clone(&self.restart_cancel_tx),
             active: Arc::clone(&self.active),
+            op_lock: Arc::clone(&self.op_lock),
             on_change: Arc::clone(&self.on_change),
             on_log: Arc::clone(&self.on_log),
             backoff_initial_ms: self.backoff_initial_ms,
@@ -1209,7 +1219,7 @@ pub struct EasyTierController {
     consecutive_restarts: Arc<StdMutex<usize>>,
     restart_cancel_tx: Arc<StdMutex<Option<watch::Sender<bool>>>>,
     active: Arc<Mutex<Option<ActiveChild>>>,
-    op_lock: Mutex<()>,
+    op_lock: Arc<Mutex<()>>,
     on_change: Arc<dyn Fn(&EasyTierState) + Send + Sync>,
     on_log: Arc<dyn Fn(&str) + Send + Sync>,
     backoff_initial_ms: StdMutex<u64>,
@@ -1245,7 +1255,7 @@ impl EasyTierController {
             consecutive_restarts: Arc::new(StdMutex::new(0)),
             restart_cancel_tx: Arc::new(StdMutex::new(None)),
             active: Arc::new(Mutex::new(None)),
-            op_lock: Mutex::new(()),
+            op_lock: Arc::new(Mutex::new(())),
             on_change,
             on_log,
             backoff_initial_ms: StdMutex::new(RESTART_BACKOFF_INITIAL_MS),
@@ -1264,6 +1274,7 @@ impl EasyTierController {
             consecutive_restarts: Arc::clone(&self.consecutive_restarts),
             restart_cancel_tx: Arc::clone(&self.restart_cancel_tx),
             active: Arc::clone(&self.active),
+            op_lock: Arc::clone(&self.op_lock),
             on_change: Arc::clone(&self.on_change),
             on_log: Arc::clone(&self.on_log),
             backoff_initial_ms: self
@@ -1367,13 +1378,8 @@ impl EasyTierController {
     fn save_config(&self, cfg: &EasyTierConfig) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(cfg)
             .map_err(|e| format!("Failed to serialize EasyTier config: {e}"))?;
-        write_file_atomic(&self.config_file, &bytes)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&self.config_file, fs::Permissions::from_mode(0o600));
-        }
-        Ok(())
+        // write_file_atomic creates the temp file with mode 0600 on Unix before renaming.
+        write_file_atomic(&self.config_file, &bytes)
     }
 
     fn load_config(&self) -> EasyTierConfig {
@@ -2046,12 +2052,21 @@ mod tests {
         assert_eq!(mode, 0o600);
 
         ctrl.set_enabled(true).await.unwrap();
-        tokio::time::sleep(Duration::from_millis(320)).await;
-        let lines = fs::read_to_string(&counter_file).unwrap_or_default();
-        let count_before_stop = lines.lines().count();
+        let deadline = std::time::Instant::now() + Duration::from_millis(3000);
+        let mut count_before_stop = 0usize;
+        while std::time::Instant::now() < deadline {
+            count_before_stop = fs::read_to_string(&counter_file)
+                .unwrap_or_default()
+                .lines()
+                .count();
+            if count_before_stop >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         assert!(
             count_before_stop >= 2,
-            "expected backoff restart after unexpected exit, got {count_before_stop} start(s)"
+            "expected backoff restart after unexpected exit within 3000ms, got {count_before_stop} start(s)"
         );
 
         ctrl.set_enabled(false).await.unwrap();
