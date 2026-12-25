@@ -1637,19 +1637,14 @@ public class StreamSidebarOverlay extends FrameLayout {
                 .setView(box)
                 .setNegativeButton(R.string.sl_cancel, null)
                 .setPositiveButton(R.string.sl_ok, (d, which) -> {
-                    try {
-                        int w = Integer.parseInt(wInput.getText().toString().trim());
-                        int h = Integer.parseInt(hInput.getText().toString().trim());
-                        ManualVideoSettings check = new ManualVideoSettings(w, h, Math.max(1, currentFps), 10000);
-                        if (!check.isValid()) {
-                            Toast.makeText(ctx, R.string.sl_manual_error_invalid_video_settings, Toast.LENGTH_SHORT).show();
-                            return;
-                        }
-                        if (callbacks != null) {
-                            callbacks.onResolutionSelected(w, h);
-                        }
-                    } catch (NumberFormatException e) {
+                    int[] resolution = ManualVideoSettings.parseCustomResolution(
+                            wInput.getText(), hInput.getText());
+                    if (resolution == null) {
                         Toast.makeText(ctx, R.string.sl_manual_error_invalid_video_settings, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (callbacks != null) {
+                        callbacks.onResolutionSelected(resolution[0], resolution[1]);
                     }
                 })
                 .show();

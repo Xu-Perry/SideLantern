@@ -883,18 +883,14 @@ public class StreamPopoverCardOverlay extends FrameLayout {
                 .setTitle(R.string.sl_settings_custom_resolution_title)
                 .setView(container)
                 .setPositiveButton(R.string.sl_ok, (d, which) -> {
-                    try {
-                        int w = Integer.parseInt(wInput.getText().toString().trim());
-                        int h = Integer.parseInt(hInput.getText().toString().trim());
-                        if (w < 320 || h < 240 || w > 7680 || h > 4320) {
-                            Toast.makeText(ctx, R.string.sl_manual_error_invalid_video_settings, Toast.LENGTH_SHORT).show();
-                            return;
-                        }
-                        if (callbacks != null) {
-                            callbacks.onResolutionSelected(w, h);
-                        }
-                    } catch (NumberFormatException e) {
+                    int[] resolution = ManualVideoSettings.parseCustomResolution(
+                            wInput.getText(), hInput.getText());
+                    if (resolution == null) {
                         Toast.makeText(ctx, R.string.sl_manual_error_invalid_video_settings, Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (callbacks != null) {
+                        callbacks.onResolutionSelected(resolution[0], resolution[1]);
                     }
                 })
                 .setNegativeButton(R.string.sl_cancel, null)
