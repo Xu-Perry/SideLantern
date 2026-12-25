@@ -23,6 +23,7 @@ jobs:
       contents: read
     outputs:
       desktop: ${{ steps.filter.outputs.desktop }}
+      tauri: ${{ steps.filter.outputs.tauri }}
       go: ${{ steps.filter.outputs.go }}
       rust: ${{ steps.filter.outputs.rust }}
       android: ${{ steps.filter.outputs.android }}
@@ -45,10 +46,10 @@ jobs:
           set -euo pipefail
 
           emit_all_true() {
-            for area in desktop go rust android macos_cpp windows_cpp; do
+            for area in desktop tauri go rust android macos_cpp windows_cpp; do
               echo "${area}=true" >> "${GITHUB_OUTPUT}"
             done
-            echo "Running all CI jobs (desktop=true go=true rust=true android=true macos_cpp=true windows_cpp=true)"
+            echo "Running all CI jobs (desktop=true tauri=true go=true rust=true android=true macos_cpp=true windows_cpp=true)"
           }
 
           if [[ "${EVENT_NAME}" != "pull_request" ]]; then
@@ -77,6 +78,7 @@ jobs:
           fi
 
           desktop=false
+          tauri=false
           go=false
           rust=false
           android=false
@@ -95,6 +97,12 @@ jobs:
             case "${file}" in
               desktop/*)
                 desktop=true
+                ;;
+            esac
+
+            case "${file}" in
+              desktop/src-tauri/*|desktop/renderer/*|desktop/installer/*|desktop/assets/*|desktop/package.json)
+                tauri=true
                 ;;
             esac
 
@@ -138,6 +146,7 @@ jobs:
 
           {
             echo "desktop=${desktop}"
+            echo "tauri=${tauri}"
             echo "go=${go}"
             echo "rust=${rust}"
             echo "android=${android}"
@@ -145,7 +154,7 @@ jobs:
             echo "windows_cpp=${windows_cpp}"
           } >> "${GITHUB_OUTPUT}"
 
-          echo "Detected changed CI areas: desktop=${desktop} go=${go} rust=${rust} android=${android} macos_cpp=${macos_cpp} windows_cpp=${windows_cpp}"
+          echo "Detected changed CI areas: desktop=${desktop} tauri=${tauri} go=${go} rust=${rust} android=${android} macos_cpp=${macos_cpp} windows_cpp=${windows_cpp}"
 
   desktop-tests:
     name: Desktop (Electron) Tests
@@ -171,6 +180,66 @@ jobs:
           set -euo pipefail
           npm ci
           npm test
+
+  tauri-tests:
+    name: Rust (Tauri v2 Desktop) Tests & Build (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.tauri == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-latest]
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Setup Rust (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --target aarch64-apple-darwin
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Setup Rust (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install stable-x86_64-pc-windows-msvc
+          rustup default stable-x86_64-pc-windows-msvc
+          rustc --version
+          cargo --version
+
+      - name: Cache Tauri v2 Cargo Dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+          shared-key: tauri-${{ runner.os }}-${{ runner.arch }}
+          cache-on-failure: false
+
+      - name: Test and Build Tauri v2 Desktop (macOS)
+        if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '15.0'
+        run: |
+          set -euo pipefail
+          cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --lib --tests
+          cargo build --locked --release --manifest-path desktop/src-tauri/Cargo.toml
+
+      - name: Test and Build Tauri v2 Desktop (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --lib --tests
+          cargo build --locked --release --manifest-path desktop/src-tauri/Cargo.toml
 
   go-tests:
     name: Go (tsnet & tsnet-mobile) Tests

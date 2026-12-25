@@ -270,7 +270,45 @@ test('Windows desktop executable branding replaces Electron version metadata bef
   assert.match(buildScript, /\$branding\.OriginalFilename -ne 'SideLantern\.exe'/);
 });
 
-test('Windows installer prunes unused Electron locales to en-US, zh-CN, and zh-TW', () => {
-  assert.match(buildScript, /\$item\.Name -notin @\('electron\.exe', 'resources', 'locales'\)/);
-  assert.match(buildScript, /foreach \(\$localePack in @\('en-US\.pak', 'zh-CN\.pak', 'zh-TW\.pak'\)\)/);
+test('Windows installer packages Tauri v2 executable and checks version sync', () => {
+  assert.match(buildScript, /\[Parameter\(Mandatory\)\]\[string\] \$TauriExecutable,/);
+  assert.doesNotMatch(buildScript, /ElectronDirectory/);
+  assert.match(buildScript, /Assert-X64Executable \$TauriExecutable/);
+  assert.match(buildScript, /Copy-Item -LiteralPath \$TauriExecutable -Destination \$appExecutable/);
+  assert.match(buildScript, /\$tauriConf\.version -ne \$package\.version/);
+  assert.match(buildScript, /\$cargoVersion -ne \$package\.version/);
+  assert.doesNotMatch(buildScript, /electron-v|electron\.exe|default_app\.asar|en-US\.pak/);
+});
+
+test('NSIS installer cleans stale Electron artifacts on upgrade without touching user data', () => {
+  const macro = nsi.match(/!macro CleanLegacyElectronFiles[\s\S]*?!macroend/);
+  assert.ok(macro, 'CleanLegacyElectronFiles macro must exist');
+  for (const relic of [
+    'resources\\app',
+    'locales',
+    'icudtl.dat',
+    'v8_context_snapshot.bin',
+    'd3dcompiler_47.dll',
+    'vk_swiftshader.dll',
+    'vulkan-1.dll',
+    'chrome_100_percent.pak',
+    'chrome_200_percent.pak',
+    'ffmpeg.dll',
+  ]) {
+    assert.ok(macro[0].includes(relic), `Missing legacy Electron cleanup entry: ${relic}`);
+  }
+  assert.doesNotMatch(macro[0], /apps\.json|sunshine_state\.json|preferences\.json|APPDATA/);
+  assert.match(nsi, /\$\{If\} \$IsUpgrade == "1"[\s\S]*?!insertmacro CleanLegacyElectronFiles/);
+});
+
+test('NSIS installer checks WebView2 Evergreen Runtime safely in silent and interactive modes', () => {
+  assert.match(nsi, /!define WEBVIEW2_WOW6432_KEY "SOFTWARE\\WOW6432Node\\Microsoft\\EdgeUpdate\\Clients\\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5\}"/);
+  assert.match(nsi, /!define WEBVIEW2_USER_KEY "SOFTWARE\\Microsoft\\EdgeUpdate\\Clients\\\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5\}"/);
+  const fn = nsi.match(/Function CheckWebView2Runtime[\s\S]*?FunctionEnd/);
+  assert.ok(fn, 'CheckWebView2Runtime function must exist');
+  assert.match(fn[0], /ReadRegStr \$0 HKLM "\$\{WEBVIEW2_WOW6432_KEY\}" "pv"/);
+  assert.match(fn[0], /ReadRegStr \$0 HKCU "\$\{WEBVIEW2_USER_KEY\}" "pv"/);
+  assert.match(fn[0], /\$\{IfNot\} \$\{Silent\}/);
+  assert.match(fn[0], /\/SD IDOK/);
+  assert.match(nsi, /Call CheckWebView2Runtime/);
 });

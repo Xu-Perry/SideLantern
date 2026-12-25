@@ -307,6 +307,10 @@ test('renderer HTML CSP allows Tauri IPC while blocking external origins and reg
     'tauri-bridge.js must load before pairing-popup.js in pairing-popup.html'
   );
 
-  assert.match(buildPs1, /'tauri-bridge\.js'/);
-  assert.match(buildPs1, /'i18n-strings\.json'/);
+  assert.match(indexHtml, /src="\.\/app-icon\.png"/);
+  assert.ok(
+    fs.existsSync(path.join(desktopDir, 'renderer', 'app-icon.png')),
+    'renderer/app-icon.png must exist inside Tauri frontendDist'
+  );
+  assert.match(buildPs1, /\$TauriExecutable/);
 });

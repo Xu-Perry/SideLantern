@@ -42,10 +42,9 @@ use crate::sunshine_config::{
 use crate::tailscale::{is_allowed_auth_url, resolve_tsnet_binary, TailscaleController};
 use crate::update_manager::{UpdateManager, UpdateState};
 use crate::virtual_display::format_mac_status;
-use crate::virtual_mic::{
-    get_virtual_mic_status, install_mac_driver, uninstall_mac_driver, SystemVirtualMicOps,
-    DEFAULT_INSTALL_PATH,
-};
+use crate::virtual_mic::{get_virtual_mic_status, DEFAULT_INSTALL_PATH};
+#[cfg(not(target_os = "windows"))]
+use crate::virtual_mic::{install_mac_driver, uninstall_mac_driver, SystemVirtualMicOps};
 use crate::{i18n, platform_macos};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -220,6 +219,19 @@ impl HostOpener for DefaultHostOpener {
     }
 }
 
+/// Returns candidate resource roots for `resource_dir`.
+///
+/// On Windows, Tauri v2 reports `<InstallDir>` as `resource_dir()` while the NSIS installer
+/// places runtime payloads under `<InstallDir>\resources\`.
+pub fn resource_roots_for_platform(resource_dir: &Path, is_windows: bool) -> Vec<PathBuf> {
+    let mut roots = Vec::with_capacity(if is_windows { 2 } else { 1 });
+    if is_windows {
+        roots.push(resource_dir.join("resources"));
+    }
+    roots.push(resource_dir.to_path_buf());
+    roots
+}
+
 /// Resolves the bundled `Sunshine` engine executable from Tauri resources or env override.
 pub fn resolve_sunshine_binary(resource_dir: Option<&Path>) -> Option<PathBuf> {
     let exe_name = if cfg!(target_os = "windows") {
@@ -229,12 +241,14 @@ pub fn resolve_sunshine_binary(resource_dir: Option<&Path>) -> Option<PathBuf> {
     };
     let mut candidates = Vec::new();
     if let Some(res) = resource_dir {
-        if cfg!(target_os = "macos") {
-            candidates.push(res.join("engine").join("MacOS").join(exe_name));
-            candidates.push(res.join("engine").join("MacOS").join("sunshine"));
+        for root in resource_roots_for_platform(res, cfg!(target_os = "windows")) {
+            if cfg!(target_os = "macos") {
+                candidates.push(root.join("engine").join("MacOS").join(exe_name));
+                candidates.push(root.join("engine").join("MacOS").join("sunshine"));
+            }
+            candidates.push(root.join("engine").join(exe_name));
+            candidates.push(root.join(exe_name));
         }
-        candidates.push(res.join("engine").join(exe_name));
-        candidates.push(res.join(exe_name));
     }
     if let Ok(env_path) = std::env::var("SIDELANTERN_SUNSHINE_BIN") {
         if !env_path.trim().is_empty() {
@@ -937,7 +951,9 @@ fn resolve_player_binary(resource_dir: Option<&Path>) -> Option<PathBuf> {
     };
     let mut candidates = Vec::new();
     if let Some(res) = resource_dir {
-        candidates.push(res.join("player").join(exe_name));
+        for root in resource_roots_for_platform(res, cfg!(target_os = "windows")) {
+            candidates.push(root.join("player").join(exe_name));
+        }
     }
     if let Ok(env_bin) = std::env::var("SIDELANTERN_PLAYER_BIN") {
         if !env_bin.trim().is_empty() {
@@ -2562,7 +2578,7 @@ pub async fn request_permission(
         platform_macos::open_permission_settings(&perm_id)?;
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = perm_id;
+    let _ = (app, perm_id);
     Ok(state.build_snapshot())
 }
 
@@ -3050,5 +3066,14 @@ mod tests {
         assert!(shared.network_router.easytier.get_state().available);
         assert!(shared.player.get_state().await.available);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resource_roots_include_windows_resources_subdir_first() {
+        let base = Path::new("/install/SideLantern");
+        let win_roots = resource_roots_for_platform(base, true);
+        assert_eq!(win_roots, vec![base.join("resources"), base.to_path_buf()]);
+        let mac_roots = resource_roots_for_platform(base, false);
+        assert_eq!(mac_roots, vec![base.to_path_buf()]);
     }
 }

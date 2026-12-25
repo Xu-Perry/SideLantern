@@ -5,7 +5,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DESKTOP_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 REPO_DIR="$(cd "$DESKTOP_DIR/.." && pwd)"
 
-ELECTRON_APP="$DESKTOP_DIR/node_modules/electron/dist/Electron.app"
+TAURI_BIN="${TAURI_BIN:-}"
+TAURI_MANIFEST="$DESKTOP_DIR/src-tauri/Cargo.toml"
+TAURI_CONF="$DESKTOP_DIR/src-tauri/tauri.conf.json"
 ENGINE_APP="$REPO_DIR/cmake-build-sidelantern/Sunshine.app"
 TSNET_BIN="$DESKTOP_DIR/native/tsnet/bin/side-lantern-tsnet"
 EASYTIER_BIN="$DESKTOP_DIR/native/easytier/bin/side-lantern-easytier"
@@ -22,7 +24,7 @@ export MACOSX_DEPLOYMENT_TARGET
 usage() {
   cat <<'EOF'
 Usage: build.sh [options]
-  --electron-app <path>     Path to Electron.app (default: desktop/node_modules/electron/dist/Electron.app)
+  --tauri-bin <path>        Path to prebuilt Tauri v2 side-lantern binary (optional; builds release binary if omitted)
   --engine-app <path>       Path to built Sunshine.app (default: cmake-build-sidelantern/Sunshine.app)
   --tsnet-bin <path>        Path to side-lantern-tsnet (default: desktop/native/tsnet/bin/side-lantern-tsnet)
   --easytier-bin <path>     Path to side-lantern-easytier (default: desktop/native/easytier/bin/side-lantern-easytier)
@@ -37,7 +39,7 @@ EOF
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --electron-app) ELECTRON_APP="$2"; shift 2 ;;
+    --tauri-bin) TAURI_BIN="$2"; shift 2 ;;
     --engine-app) ENGINE_APP="$2"; shift 2 ;;
     --tsnet-bin) TSNET_BIN="$2"; shift 2 ;;
     --easytier-bin) EASYTIER_BIN="$2"; shift 2 ;;
@@ -62,13 +64,27 @@ require_arm64() {
   fi
 }
 
-[[ -d "$ELECTRON_APP" ]] || { echo "Missing Electron.app: $ELECTRON_APP" >&2; exit 1; }
+VERSION="$(node -p "require('$DESKTOP_DIR/package.json').version")"
+TAURI_CONF_VERSION="$(node -p "require('$TAURI_CONF').version")"
+CARGO_VERSION="$(awk -F'"' '/^version[[:space:]]*=/ { print $2; exit }' "$TAURI_MANIFEST")"
+if [[ "$TAURI_CONF_VERSION" != "$VERSION" || "$CARGO_VERSION" != "$VERSION" ]]; then
+  echo "Version mismatch detected: desktop/package.json=$VERSION, tauri.conf.json=$TAURI_CONF_VERSION, Cargo.toml=$CARGO_VERSION" >&2
+  exit 1
+fi
+
+if [[ -z "$TAURI_BIN" ]]; then
+  echo "Building Tauri v2 desktop binary (MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET)..."
+  cargo build --locked --release --manifest-path "$TAURI_MANIFEST"
+  TAURI_BIN="$DESKTOP_DIR/src-tauri/target/release/side-lantern"
+fi
+
+[[ -x "$TAURI_BIN" ]] || { echo "Missing Tauri v2 binary: $TAURI_BIN" >&2; exit 1; }
 [[ -x "$ENGINE_APP/Contents/MacOS/Sunshine" ]] || { echo "Missing Sunshine binary: $ENGINE_APP/Contents/MacOS/Sunshine" >&2; exit 1; }
 [[ -f "$ENGINE_APP/Contents/Resources/assets/apps.json" ]] || { echo "Missing Sunshine assets/apps.json in $ENGINE_APP" >&2; exit 1; }
 [[ -x "$TSNET_BIN" ]] || { echo "Missing side-lantern-tsnet binary: $TSNET_BIN" >&2; exit 1; }
 [[ -x "$EASYTIER_BIN" ]] || { echo "Missing side-lantern-easytier binary: $EASYTIER_BIN" >&2; exit 1; }
 
-require_arm64 "$ELECTRON_APP/Contents/MacOS/Electron"
+require_arm64 "$TAURI_BIN"
 require_arm64 "$ENGINE_APP/Contents/MacOS/Sunshine"
 require_arm64 "$TSNET_BIN"
 require_arm64 "$EASYTIER_BIN"
@@ -84,7 +100,6 @@ else
   echo "Warning: sidelantern-player not found at $PLAYER_BIN; bundling without native player."
 fi
 
-VERSION="$(node -p "require('$DESKTOP_DIR/package.json').version")"
 mkdir -p "$OUTPUT_DIR"
 OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 
@@ -98,104 +113,11 @@ trap cleanup EXIT
 
 rm -rf "$APP_BUNDLE" "$DMG_PATH" "$DMG_STAGE"
 
-echo "Staging SideLantern.app ($VERSION)..."
-ditto "$ELECTRON_APP" "$APP_BUNDLE"
-mv "$APP_BUNDLE/Contents/MacOS/Electron" "$APP_BUNDLE/Contents/MacOS/SideLantern"
-rm -f "$APP_BUNDLE/Contents/Resources/default_app.asar"
-
-echo "Pruning unused Electron locales (keeping en, zh_CN, zh_TW)..."
-for lproj_dir in \
-  "$APP_BUNDLE/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources" \
-  "$APP_BUNDLE/Contents/Resources"; do
-  [[ -d "$lproj_dir" ]] || continue
-  shopt -s nullglob
-  for lproj in "$lproj_dir"/*.lproj; do
-    case "$(basename "$lproj")" in
-      en.lproj|zh_CN.lproj|zh_TW.lproj)
-        ;;
-      *)
-        rm -rf "$lproj"
-        ;;
-    esac
-  done
-  shopt -u nullglob
-done
-
-rename_helper() {
-  local old_name="$1"
-  local new_name="$2"
-  local bundle_id="$3"
-  local old_app="$APP_BUNDLE/Contents/Frameworks/${old_name}.app"
-  local new_app="$APP_BUNDLE/Contents/Frameworks/${new_name}.app"
-  if [[ ! -d "$old_app" ]]; then
-    return
-  fi
-  mv "$old_app" "$new_app"
-  if [[ -f "$new_app/Contents/MacOS/${old_name}" ]]; then
-    mv "$new_app/Contents/MacOS/${old_name}" "$new_app/Contents/MacOS/${new_name}"
-  fi
-  local helper_plist="$new_app/Contents/Info.plist"
-  /usr/libexec/PlistBuddy -c "Set :CFBundleExecutable $new_name" "$helper_plist" 2>/dev/null || \
-    /usr/libexec/PlistBuddy -c "Add :CFBundleExecutable string $new_name" "$helper_plist"
-  /usr/libexec/PlistBuddy -c "Set :CFBundleName $new_name" "$helper_plist" 2>/dev/null || \
-    /usr/libexec/PlistBuddy -c "Add :CFBundleName string $new_name" "$helper_plist"
-  /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $new_name" "$helper_plist" 2>/dev/null || \
-    /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string $new_name" "$helper_plist"
-  /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $bundle_id" "$helper_plist" 2>/dev/null || \
-    /usr/libexec/PlistBuddy -c "Add :CFBundleIdentifier string $bundle_id" "$helper_plist"
-}
-
-rename_helper "Electron Helper" "SideLantern Helper" "com.sidelantern.desktop.helper"
-rename_helper "Electron Helper (GPU)" "SideLantern Helper (GPU)" "com.sidelantern.desktop.helper.GPU"
-rename_helper "Electron Helper (Plugin)" "SideLantern Helper (Plugin)" "com.sidelantern.desktop.helper.Plugin"
-rename_helper "Electron Helper (Renderer)" "SideLantern Helper (Renderer)" "com.sidelantern.desktop.helper.Renderer"
-
-rewrite_macho_uuid() {
-  local binary="$1"
-  local seed="$2"
-  /usr/bin/python3 - "$binary" "$seed" <<'PY'
-import struct, sys, uuid
-
-path, seed = sys.argv[1], sys.argv[2]
-new_uuid = uuid.uuid5(uuid.NAMESPACE_DNS, seed).bytes
-
-with open(path, 'r+b') as f:
-    data = f.read(32)
-    magic, cputype, cpusubtype, filetype, ncmds, sizeofcmds, flags, reserved = struct.unpack('<IIIIIIII', data)
-    if magic != 0xFEEDFACF:
-        raise RuntimeError(f'Unsupported Mach-O magic 0x{magic:x} in {path}')
-    offset = 32
-    found = False
-    for _ in range(ncmds):
-        f.seek(offset)
-        cmd, cmdsize = struct.unpack('<II', f.read(8))
-        if cmd == 0x1B and cmdsize == 24:  # LC_UUID
-            f.seek(offset + 8)
-            f.write(new_uuid)
-            found = True
-            break
-        offset += cmdsize
-    if not found:
-        raise RuntimeError(f'LC_UUID load command not found in {path}')
-PY
-}
-
-echo "Assigning unique Mach-O LC_UUIDs to SideLantern binaries..."
-rewrite_macho_uuid "$APP_BUNDLE/Contents/MacOS/SideLantern" "com.sidelantern.desktop/$VERSION/SideLantern"
-for helper_name in "SideLantern Helper" "SideLantern Helper (GPU)" "SideLantern Helper (Plugin)" "SideLantern Helper (Renderer)"; do
-  helper_bin="$APP_BUNDLE/Contents/Frameworks/${helper_name}.app/Contents/MacOS/${helper_name}"
-  if [[ -f "$helper_bin" ]]; then
-    rewrite_macho_uuid "$helper_bin" "com.sidelantern.desktop/$VERSION/$helper_name"
-  fi
-done
-
-APP_RESOURCES="$APP_BUNDLE/Contents/Resources/app"
-mkdir -p "$APP_RESOURCES"
-cp "$DESKTOP_DIR/package.json" "$DESKTOP_DIR/main.cjs" "$DESKTOP_DIR/preload.cjs" "$DESKTOP_DIR/pairing-popup-preload.cjs" "$APP_RESOURCES/"
-ditto "$DESKTOP_DIR/assets" "$APP_RESOURCES/assets"
-ditto "$DESKTOP_DIR/lib" "$APP_RESOURCES/lib"
-ditto "$DESKTOP_DIR/renderer" "$APP_RESOURCES/renderer"
-rm -f "$APP_RESOURCES/renderer/app.test.cjs"
+echo "Staging SideLantern.app ($VERSION, Tauri v2)..."
+mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
+cp "$TAURI_BIN" "$APP_BUNDLE/Contents/MacOS/SideLantern"
+chmod +x "$APP_BUNDLE/Contents/MacOS/SideLantern"
+strip -x "$APP_BUNDLE/Contents/MacOS/SideLantern" 2>/dev/null || true
 
 if [[ -f "$DESKTOP_DIR/assets/app-icon.png" || -f "$DESKTOP_DIR/assets/app.ico" ]]; then
   echo "Generating SideLantern.icns..."
@@ -218,7 +140,6 @@ if [[ -f "$DESKTOP_DIR/assets/app-icon.png" || -f "$DESKTOP_DIR/assets/app.ico" 
 elif [[ -f "$ENGINE_APP/Contents/Resources/sunshine.icns" ]]; then
   cp "$ENGINE_APP/Contents/Resources/sunshine.icns" "$APP_BUNDLE/Contents/Resources/SideLantern.icns"
 fi
-rm -f "$APP_BUNDLE/Contents/Resources/electron.icns"
 
 ENGINE_DEST="$APP_BUNDLE/Contents/Resources/engine"
 mkdir -p "$ENGINE_DEST/MacOS" "$ENGINE_DEST/Resources" "$ENGINE_DEST/Frameworks"
@@ -853,6 +774,7 @@ fi
 for binary in "${engine_relocated_list[@]}"; do
   strip_stale_rpaths "$binary" "$ENGINE_DEST" "$ENGINE_DEST/MacOS"
 done
+verify_bundle_macho "main-app" "$APP_BUNDLE" "$APP_BUNDLE/Contents/MacOS" "" "$APP_BUNDLE/Contents/MacOS/SideLantern"
 verify_bundle_macho "engine" "$ENGINE_DEST" "$ENGINE_DEST/MacOS" "" "${engine_relocated_list[@]}"
 
 verify_relocated_list=("${engine_relocated_list[@]}")
@@ -882,6 +804,18 @@ if [[ "$INCLUDE_PLAYER" -eq 1 && -d "$PLAYER_FRAMEWORKS_DIR" ]]; then
     exit 1
   fi
 fi
+
+# Assert no legacy Electron artifacts leaked into the Tauri v2 bundle.
+for forbidden in \
+  "$APP_BUNDLE/Contents/Frameworks/Electron Framework.framework" \
+  "$APP_BUNDLE/Contents/Resources/app.asar" \
+  "$APP_BUNDLE/Contents/Resources/default_app.asar" \
+  "$APP_BUNDLE/Contents/Resources/app"; do
+  if [[ -e "$forbidden" ]]; then
+    echo "Error: Forbidden legacy Electron artifact found in $APP_BUNDLE: $forbidden" >&2
+    exit 1
+  fi
+done
 
 version_gt() {
   local lhs="$1"
@@ -919,19 +853,6 @@ minos_check_list=(
   "$APP_BUNDLE/Contents/MacOS/SideLantern"
   "${verify_relocated_list[@]}"
 )
-for helper_name in \
-  "SideLantern Helper" \
-  "SideLantern Helper (GPU)" \
-  "SideLantern Helper (Plugin)" \
-  "SideLantern Helper (Renderer)"; do
-  helper_bin="$APP_BUNDLE/Contents/Frameworks/${helper_name}.app/Contents/MacOS/${helper_name}"
-  if [[ -f "$helper_bin" ]]; then
-    minos_check_list+=("$helper_bin")
-  fi
-done
-if [[ -f "$APP_BUNDLE/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework" ]]; then
-  minos_check_list+=("$APP_BUNDLE/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework")
-fi
 if [[ -f "$DRIVER_DEST/Contents/MacOS/SideLanternMic" ]]; then
   minos_check_list+=("$DRIVER_DEST/Contents/MacOS/SideLanternMic")
 fi
@@ -948,8 +869,24 @@ for binary in "${minos_check_list[@]}"; do
   done < <(extract_macho_minos_slices "$binary")
 done
 
-echo "Updating Info.plist metadata..."
+echo "Writing Info.plist metadata..."
 PLIST="$APP_BUNDLE/Contents/Info.plist"
+cat > "$PLIST" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>NSHighResolutionCapable</key>
+  <true/>
+  <key>NSSupportsAutomaticGraphicsSwitching</key>
+  <true/>
+</dict>
+</plist>
+EOF
 plist_set() {
   local key="$1"
   local type="$2"
@@ -975,7 +912,6 @@ plist_set "NSScreenCaptureUsageDescription" "string" "SideLantern needs Screen R
 plist_set "NSAudioCaptureUsageDescription" "string" "SideLantern needs System Audio Capture permission to stream your Mac audio output."
 plist_set "NSMicrophoneUsageDescription" "string" "SideLantern may request Microphone access for audio capture compatibility."
 plist_set "NSLocalNetworkUsageDescription" "string" "SideLantern advertises itself over your local network so Moonlight clients can discover and connect to this Mac."
-/usr/libexec/PlistBuddy -c "Delete :ElectronAsarIntegrity" "$PLIST" >/dev/null 2>&1 || true
 /usr/libexec/PlistBuddy -c "Delete :NSBonjourServices" "$PLIST" >/dev/null 2>&1 || true
 /usr/libexec/PlistBuddy -c "Add :NSBonjourServices array" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :NSBonjourServices:0 string _nvstream._tcp" "$PLIST"
@@ -1088,20 +1024,6 @@ fi
 
 if [[ -d "$DRIVER_DEST" ]]; then
   codesign_item "$DRIVER_DEST"
-fi
-
-if [[ -d "$APP_BUNDLE/Contents/Frameworks" ]]; then
-  while IFS= read -r item; do
-    codesign_item "$item"
-  done < <(find "$APP_BUNDLE/Contents/Frameworks" -type f \( -name "*.dylib" -o -name "chrome_crashpad_handler" -o -name "app_shim_loader" -o -name "ShipIt" \) | sort)
-
-  while IFS= read -r helper_app; do
-    codesign_item "$helper_app" "$SCRIPT_DIR/entitlements.plist"
-  done < <(find "$APP_BUNDLE/Contents/Frameworks" -maxdepth 2 -type d -name "*.app" | sort)
-
-  while IFS= read -r fw; do
-    codesign_item "$fw"
-  done < <(find "$APP_BUNDLE/Contents/Frameworks" -maxdepth 2 -type d -name "*.framework" | sort)
 fi
 
 codesign_item "$APP_BUNDLE" "$SCRIPT_DIR/entitlements.plist"

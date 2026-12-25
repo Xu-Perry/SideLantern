@@ -91,19 +91,36 @@ jobs:
             brew install protobuf
           fi
 
-      - name: Cache Electron Download
-        uses: actions/cache@v4
-        with:
-          path: ~/Library/Caches/electron
-          key: electron-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/package-lock.json') }}
-
       - name: Install Desktop Dependencies and Run Unit Tests
         working-directory: desktop
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
         run: |
           set -euo pipefail
           npm ci
-          node node_modules/electron/install.js
           npm test
+
+      - name: Setup Rust for Tauri v2 Desktop
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --target aarch64-apple-darwin
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Cache Tauri v2 Cargo Dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+          shared-key: macos-15-tauri-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}
+          cache-on-failure: false
+
+      - name: Build Tauri v2 Desktop Binary (arm64, macOS 15.0+)
+        run: |
+          set -euo pipefail
+          export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET}"
+          cargo build --locked --release --manifest-path desktop/src-tauri/Cargo.toml --target aarch64-apple-darwin
+          ls -lh desktop/src-tauri/target/aarch64-apple-darwin/release/side-lantern
 
       - name: Test and Build Embedded Tailscale (side-lantern-tsnet)
         if: steps.tsnet_bin_cache.outputs.cache-hit != 'true'
@@ -341,7 +358,7 @@ jobs:
         run: |
           set -euo pipefail
           build_args=(
-            --electron-app desktop/node_modules/electron/dist/Electron.app
+            --tauri-bin desktop/src-tauri/target/aarch64-apple-darwin/release/side-lantern
             --engine-app cmake-build-sidelantern/Sunshine.app
             --tsnet-bin desktop/native/tsnet/bin/side-lantern-tsnet
             --easytier-bin desktop/native/easytier/bin/side-lantern-easytier
@@ -406,20 +423,18 @@ jobs:
           fi
           echo "Runner macOS: ${runner_os_version} | Deployment target / LSMinimumSystemVersion: ${MACOSX_DEPLOYMENT_TARGET} | Max allowed minOS: ${max_minos}"
 
-          check_targets=("${required_bins[@]}")
-          for helper_name in \
-            "SideLantern Helper" \
-            "SideLantern Helper (GPU)" \
-            "SideLantern Helper (Plugin)" \
-            "SideLantern Helper (Renderer)"; do
-            helper_bin="${APP_BUNDLE}/Contents/Frameworks/${helper_name}.app/Contents/MacOS/${helper_name}"
-            if [[ -f "${helper_bin}" ]]; then
-              check_targets+=("${helper_bin}")
+          for forbidden in \
+            "${APP_BUNDLE}/Contents/Frameworks/Electron Framework.framework" \
+            "${APP_BUNDLE}/Contents/Resources/app.asar" \
+            "${APP_BUNDLE}/Contents/Resources/default_app.asar" \
+            "${APP_BUNDLE}/Contents/Resources/app"; do
+            if [[ -e "${forbidden}" ]]; then
+              echo "Error: Forbidden legacy Electron artifact found: ${forbidden}" >&2
+              exit 1
             fi
           done
-          if [[ -f "${APP_BUNDLE}/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework" ]]; then
-            check_targets+=("${APP_BUNDLE}/Contents/Frameworks/Electron Framework.framework/Versions/A/Electron Framework")
-          fi
+
+          check_targets=("${required_bins[@]}")
           if [[ -f "${APP_BUNDLE}/Contents/Resources/drivers/SideLanternMic.driver/Contents/MacOS/SideLanternMic" ]]; then
             check_targets+=("${APP_BUNDLE}/Contents/Resources/drivers/SideLanternMic.driver/Contents/MacOS/SideLanternMic")
           fi
