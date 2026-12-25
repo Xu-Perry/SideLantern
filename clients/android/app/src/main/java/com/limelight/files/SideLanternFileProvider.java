@@ -21,6 +21,29 @@ import java.util.Locale;
  * completed downloaded files stored inside files/SideLanternTransfers/.
  */
 public class SideLanternFileProvider extends ContentProvider {
+    public static final String APK_MIME_TYPE = "application/vnd.android.package-archive";
+
+    /**
+     * Resolves well-known SideLantern MIME types without depending on Android's {@link MimeTypeMap}
+     * so stripped TV ROMs and pure JVM unit tests resolve {@code .apk} and {@code .log} reliably.
+     */
+    public static String resolveKnownMimeType(String filename) {
+        if (filename == null) {
+            return null;
+        }
+        int dot = filename.lastIndexOf('.');
+        if (dot >= 0 && dot < filename.length() - 1) {
+            String ext = filename.substring(dot + 1).toLowerCase(Locale.US);
+            if ("log".equals(ext)) {
+                return "text/plain";
+            }
+            if ("apk".equals(ext)) {
+                return APK_MIME_TYPE;
+            }
+        }
+        return null;
+    }
+
     public static String getAuthority(Context context) {
         return "files." + context.getPackageName();
     }
@@ -107,12 +130,13 @@ public class SideLanternFileProvider extends ContentProvider {
         try {
             File file = resolveFile(uri);
             String name = file.getName();
+            String knownMime = resolveKnownMimeType(name);
+            if (knownMime != null) {
+                return knownMime;
+            }
             int dot = name.lastIndexOf('.');
             if (dot >= 0 && dot < name.length() - 1) {
                 String ext = name.substring(dot + 1).toLowerCase(Locale.US);
-                if ("log".equals(ext)) {
-                    return "text/plain";
-                }
                 String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext);
                 if (mime != null) {
                     return mime;

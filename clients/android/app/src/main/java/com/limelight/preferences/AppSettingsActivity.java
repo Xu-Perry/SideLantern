@@ -25,6 +25,7 @@ import com.limelight.LimeLog;
 import com.limelight.R;
 import com.limelight.ui.SideLanternTheme;
 import com.limelight.ui.TvFocusHelper;
+import com.limelight.update.UpdateUiController;
 import com.limelight.utils.DiagnosticsLogExporter;
 import com.limelight.utils.UiHelper;
 
@@ -42,6 +43,7 @@ public class AppSettingsActivity extends Activity {
     private TextView exportLogsSubtitleTv;
     private TextView exportLogsChevronTv;
     private ProgressBar exportLogsProgressBar;
+    private UpdateUiController updateUiController;
 
     @Override
     protected void attachBaseContext(Context newBase) {
@@ -52,16 +54,36 @@ public class AppSettingsActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
+        updateUiController = new UpdateUiController(this);
         initializeViews();
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        if (updateUiController != null) {
+            updateUiController.onResume();
+        }
         SideLanternTheme.applySystemBarAppearance(this);
         View decor = getWindow().getDecorView();
         if (decor != null) {
             decor.requestApplyInsets();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        if (updateUiController != null) {
+            updateUiController.onPause();
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (updateUiController != null) {
+            updateUiController.onDestroy();
         }
     }
 
@@ -203,6 +225,8 @@ public class AppSettingsActivity extends Activity {
                 primary,
                 secondary,
                 v -> copyBuildInfo()));
+        aboutCard.addView(createCardDivider(dividerColor));
+        aboutCard.addView(createCheckUpdatesRow(primary, secondary));
 
         contentStack.addView(aboutCard, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -404,6 +428,55 @@ public class AppSettingsActivity extends Activity {
         }, "DiagnosticsLogExport");
         exportThread.setDaemon(true);
         exportThread.start();
+    }
+
+    private View createCheckUpdatesRow(int primaryColor, int secondaryColor) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setMinimumHeight(dp(56));
+        row.setPadding(dp(16), dp(14), dp(16), dp(14));
+        applySelectableBackground(row);
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+
+        TextView titleTv = new TextView(this);
+        titleTv.setText(R.string.sl_update_check_menu);
+        titleTv.setTextColor(primaryColor);
+        titleTv.setTextSize(16);
+        textCol.addView(titleTv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        TextView subtitleTv = new TextView(this);
+        subtitleTv.setText(R.string.sl_update_check_summary);
+        subtitleTv.setTextColor(secondaryColor);
+        subtitleTv.setTextSize(13);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = dp(3);
+        textCol.addView(subtitleTv, subLp);
+
+        LinearLayout.LayoutParams textColLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        textColLp.rightMargin = dp(12);
+        row.addView(textCol, textColLp);
+
+        TextView chevronTv = new TextView(this);
+        chevronTv.setText("›");
+        chevronTv.setTextColor(secondaryColor);
+        chevronTv.setTextSize(22);
+        chevronTv.setGravity(Gravity.CENTER);
+        row.addView(chevronTv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        row.setOnClickListener(v -> {
+            if (updateUiController != null) {
+                updateUiController.checkManually();
+            }
+        });
+        TvFocusHelper.applyFocusRing(row, 8f);
+        return row;
     }
 
     private View createInfoRow(String label, String value, boolean monospace,
