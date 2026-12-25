@@ -2545,3 +2545,138 @@ test('listen port forms use novalidate, distinguish reset/save/restart feedback,
     '监听端口已保存并重新连接。'
   );
 });
+
+test('renders updater banner, sidebar dot, settings card, and platform install flows', async () => {
+  const calls = [];
+  let onUpdateCb;
+  const makeUpdate = (overrides = {}) => ({
+    supported: true,
+    packaged: true,
+    platformKey: 'macos-arm64',
+    currentVersion: '0.0.5-rc.7',
+    channel: 'prerelease',
+    phase: 'available',
+    available: {
+      version: '0.0.5-rc.8',
+      tag: 'v0.0.5-rc.8',
+      channel: 'prerelease',
+      filename: 'SideLantern-0.0.5-rc.8-arm64.dmg',
+      sizeBytes: 10 * 1024 * 1024,
+      minOs: '15.0',
+      notes: {
+        zh: ['修复若干稳定性问题。'],
+        en: ['Improved stability.']
+      }
+    },
+    progress: { bytesReceived: 0, totalBytes: 10 * 1024 * 1024, percent: 0 },
+    downloadedPath: '',
+    dmgOpened: false,
+    error: null,
+    lastCheckedAt: 1000,
+    ignoredVersion: '',
+    bannerDismissed: false,
+    silentDiscovery: true,
+    manualCheck: false,
+    streamActive: false,
+    osUnsupportedMinOs: '',
+    ...overrides
+  });
+
+  const renderer = mount(
+    getState({ platform: 'darwin', preferences: { language: 'en', theme: 'system', launchAtLogin: false }, update: makeUpdate() }),
+    undefined,
+    undefined,
+    {
+      onUpdateState(cb) { onUpdateCb = cb; return () => {}; },
+      checkForUpdates: async () => { calls.push('check'); return makeUpdate({ phase: 'up_to_date', available: null, silentDiscovery: false }); },
+      downloadUpdate: async () => { calls.push('download'); return makeUpdate({ phase: 'downloading', progress: { bytesReceived: 5 * 1024 * 1024, totalBytes: 10 * 1024 * 1024, percent: 50 } }); },
+      cancelUpdateDownload: async () => { calls.push('cancel'); return makeUpdate({ phase: 'available' }); },
+      ignoreUpdateVersion: async (v) => { calls.push(`ignore:${v}`); return makeUpdate({ phase: 'idle', available: null, ignoredVersion: v, silentDiscovery: false }); },
+      dismissUpdateBanner: async () => { calls.push('dismiss'); return makeUpdate({ bannerDismissed: true }); },
+      installUpdate: async () => { calls.push('install'); return { ok: true, state: makeUpdate({ phase: 'ready', dmgOpened: true }) }; },
+      quitForUpdateInstall: async () => { calls.push('quit'); return { ok: true, state: makeUpdate({ phase: 'ready', dmgOpened: true }) }; },
+      openUpdateDownloadPage: async () => { calls.push('website'); return true; }
+    }
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+
+  // Silent discovery shows banner and sidebar dot + English notes.
+  assert.equal(renderer.element('update-banner').hidden, false);
+  assert.equal(renderer.element('preferences-update-dot').hidden, false);
+  assert.match(renderer.element('update-banner-title').textContent, /0\.0\.5-rc\.8/);
+  assert.equal(renderer.element('update-notes-list').children[0].textContent, 'Improved stability.');
+
+  // Switching to zh-CN localizes notes and banner.
+  renderer.publish(getState({ platform: 'darwin', preferences: { language: 'zh-CN', theme: 'system', launchAtLogin: false }, update: makeUpdate() }));
+  assert.equal(renderer.element('update-notes-list').children[0].textContent, '修复若干稳定性问题。');
+
+  // Dismissing banner hides banner while keeping dot visible.
+  await renderer.element('update-banner-dismiss').handlers.get('click')();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.at(-1), 'dismiss');
+  assert.equal(renderer.element('update-banner').hidden, true);
+  assert.equal(renderer.element('preferences-update-dot').hidden, false);
+
+  // Downloading shows progress bar and Cancel button.
+  await renderer.element('update-download-btn').handlers.get('click')();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(renderer.element('update-progress-wrap').hidden, false);
+  assert.equal(renderer.element('update-cancel-btn').hidden, false);
+  assert.equal(renderer.element('update-progress-bar').value, 50);
+
+  // macOS ready -> Open Installer (.dmg) -> mounted shows drag guide and Quit button.
+  onUpdateCb(makeUpdate({ phase: 'ready', dmgOpened: false }));
+  assert.equal(renderer.element('update-install-btn').hidden, false);
+  assert.equal(renderer.element('update-mac-guide').hidden, true);
+  assert.equal(renderer.element('update-quit-btn').hidden, true);
+
+  await renderer.element('update-install-btn').handlers.get('click')();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.at(-1), 'install');
+  assert.equal(renderer.element('update-mac-guide').hidden, false);
+  assert.equal(renderer.element('update-quit-btn').hidden, false);
+
+  await renderer.element('update-quit-btn').handlers.get('click')();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.at(-1), 'quit');
+
+  // Stream active hides banner and shows warning in Settings card.
+  onUpdateCb(makeUpdate({ phase: 'ready', streamActive: true }));
+  assert.equal(renderer.element('update-banner').hidden, true);
+  assert.equal(renderer.element('update-stream-warning').hidden, false);
+
+  // Windows ready shows Install & Restart label and no macOS guide.
+  renderer.publish(getState({
+    platform: 'win32',
+    preferences: { language: 'en', theme: 'system', launchAtLogin: false },
+    update: makeUpdate({ platformKey: 'windows-x64', phase: 'ready', dmgOpened: false })
+  }));
+  assert.equal(renderer.element('update-install-btn').textContent, 'Install & Restart');
+  assert.equal(renderer.element('update-mac-guide').hidden, true);
+
+  // SHA-256 error shows Retry and Open Download Page buttons.
+  onUpdateCb(makeUpdate({ phase: 'error', error: { code: 'sha256_mismatch', message: 'bad hash' } }));
+  assert.equal(renderer.element('update-retry-btn').hidden, false);
+  assert.equal(renderer.element('update-open-website-btn').hidden, false);
+  assert.match(renderer.element('update-status-text').textContent, /SHA-256/);
+  await renderer.element('update-open-website-btn').handlers.get('click')();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.at(-1), 'website');
+
+  // Ignore and check work cleanly.
+  await renderer.element('update-banner-ignore').handlers.get('click')();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.at(-1), 'ignore:0.0.5-rc.8');
+  assert.equal(renderer.element('preferences-update-dot').hidden, true);
+
+  await renderer.element('update-check-btn').handlers.get('click')();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(calls.at(-1), 'check');
+
+  // os_unsupported Retry button triggers checkForUpdates, never downloadUpdate.
+  calls.length = 0;
+  onUpdateCb(makeUpdate({ phase: 'error', osUnsupportedMinOs: '15.0', error: { code: 'os_unsupported', message: 'too old' } }));
+  await renderer.element('update-retry-btn').handlers.get('click')();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, ['check']);
+});

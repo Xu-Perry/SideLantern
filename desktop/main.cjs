@@ -1,4 +1,4 @@
-const { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, nativeTheme, Notification, powerMonitor, safeStorage, screen, shell, systemPreferences, Tray, ipcMain } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, Menu, nativeImage, nativeTheme, net, Notification, powerMonitor, safeStorage, screen, shell, systemPreferences, Tray, ipcMain } = require('electron');
 const { execFile } = require('node:child_process');
 const { once } = require('node:events');
 const { existsSync, mkdirSync } = require('node:fs');
@@ -39,7 +39,8 @@ const { createPlayerController, resolveLaunchNetworkPlan } = require('./lib/play
 const { createClipboardSyncController, createClipboardSyncLifecycle } = require('./lib/clipboard-sync.cjs');
 const { buildDiagnosticsSummary, createDiagnosticsLog } = require('./lib/diagnostics-log.cjs');
 const { mergeRemoteDevices } = require('./lib/remote-devices.cjs');
-const { createQuitGuard, executeQuitTeardown } = require('./lib/quit-guard.cjs');
+const { createQuitGuard, executeQuitTeardown, getActiveHostSessionCount } = require('./lib/quit-guard.cjs');
+const { createElectronNetFetch, createUpdateManager } = require('./lib/update-manager.cjs');
 const { formatRemoteError, toFriendlyRemoteError } = require('./lib/remote-error.cjs');
 const gamestream = require('./lib/gamestream-client.cjs');
 const { translate, formatPairingSource: resolvePairingSource } = require('./renderer/i18n.js');
@@ -149,6 +150,30 @@ function isPlayerActive() {
   const phase = player.getState().phase;
   return phase === 'connecting' || phase === 'streaming';
 }
+
+const updateManager = createUpdateManager({
+  dataDir,
+  updatesDir: path.join(dataDir, 'updates'),
+  stateFile: path.join(dataDir, 'update-state.json'),
+  currentVersion: app.getVersion(),
+  platform: process.platform,
+  arch: process.arch,
+  packaged: installed,
+  getOsVersion: () => (typeof process.getSystemVersion === 'function' ? process.getSystemVersion() : os.release()),
+  fetchFn: createElectronNetFetch({ netRequest: opts => net.request(opts) }),
+  openPath: filePath => shell.openPath(filePath),
+  openExternal: url => shell.openExternal(url),
+  isPlayerActive,
+  getHostSessionCount: () => getActiveHostSessionCount({ host }),
+  requestQuit: options => requestQuit(options),
+  onLog: message => logDesktop(message),
+  onChange: snapshot => {
+    const contents = window?.webContents;
+    if (contents && !contents.isDestroyed()) {
+      contents.send('side-lantern:update-state', snapshot);
+    }
+  }
+});
 
 const clipboardSync = createClipboardSyncController({
   clipboard,
@@ -535,7 +560,8 @@ function state() {
     hostPort,
     defaultHostPort: DEFAULT_HOST_PORT,
     managementPort: hostPort + 1,
-    version: app.getVersion()
+    version: app.getVersion(),
+    update: updateManager.getState()
   };
 }
 
@@ -849,6 +875,7 @@ const quitGuard = createQuitGuard({
     isForceRequested: () => forceQuitRequested,
     log: logDesktop,
     steps: [
+      {name: 'updateManager', run: () => updateManager.dispose()},
       {name: 'powerMonitor', run: () => unregisterPowerMonitor()},
       {name: 'hostRecovery', run: () => host.cancelRecovery('app_quit')},
       {name: 'activePairAbort', run: () => activePairAbort?.abort()},
@@ -1434,7 +1461,16 @@ function registerIpc() {
     openLogs,
     getLogs: async value => diagnosticsLog.readLogs({source: value?.source, maxLines: value?.maxLines}),
     exportLogs,
-    pickCoverImage: async value => pickCoverImage(value)
+    pickCoverImage: async value => pickCoverImage(value),
+    'update:getState': async () => updateManager.getState(),
+    'update:check': async () => updateManager.checkForUpdates({ manual: true }),
+    'update:download': async () => updateManager.downloadUpdate(),
+    'update:cancel': async () => updateManager.cancelDownload(),
+    'update:ignore': async version => updateManager.ignoreVersion(version),
+    'update:dismissBanner': async () => updateManager.dismissBanner(),
+    'update:install': async () => updateManager.installUpdate(),
+    'update:quitForInstall': async () => updateManager.quitForInstall(),
+    'update:openDownloadPage': async () => updateManager.openDownloadPage()
   };
   for (const [name, action] of Object.entries(actions)) {
     ipcMain.handle(`side-lantern:${name}`, async (event, input) => {
@@ -1853,6 +1889,7 @@ async function boot() {
     return;
   }
   await loadPreferences();
+  await updateManager.init();
   logDesktop(`startup version=${app.getVersion()} platform=${process.platform} arch=${process.arch} packaged=${installed} port=${hostPort}`);
   const clientState = await clientStore.load();
   await ensureClientIdentity().catch(err => {
@@ -1864,6 +1901,7 @@ async function boot() {
     await networkRouter.load();
     lanDiscovery.start();
     registerPowerMonitor();
+    updateManager.scheduleAutoCheck();
   }
   updateApplicationMenu();
   registerIpc();

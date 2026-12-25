@@ -55,6 +55,7 @@
         <button type="button" class="nav-button preferences" id="open-preferences">
           <span class="nav-icon gear" aria-hidden="true">⚙</span>
           <span data-i18n="appSettings">应用设置</span>
+          <span class="nav-dot" id="preferences-update-dot" hidden aria-hidden="true"></span>
         </button>
       </div>
     </aside>
@@ -65,6 +66,18 @@
       </header>
 
       <div class="page-content">
+        <div id="update-banner" class="update-banner" role="status" hidden>
+          <div class="update-banner-copy">
+            <strong id="update-banner-title"></strong>
+            <span id="update-banner-detail" class="muted"></span>
+          </div>
+          <div class="inline-controls">
+            <button type="button" class="button small primary" id="update-banner-view" data-i18n="updateViewAction">查看并更新</button>
+            <button type="button" class="button small" id="update-banner-ignore" data-i18n="updateIgnoreVersion">忽略此版本</button>
+            <button type="button" class="text-button" id="update-banner-dismiss" data-i18n="close">关闭</button>
+          </div>
+        </div>
+
         <div id="action-notice" class="notice" role="alert" hidden>
           <span id="action-message"></span>
           <button type="button" id="dismiss-notice" class="text-button" data-i18n="close">关闭</button>
@@ -753,7 +766,7 @@
     </form>
   </dialog>
 
-  <dialog id="preferences-dialog" aria-labelledby="preferences-heading">
+  <dialog id="preferences-dialog" class="preferences-dialog" aria-labelledby="preferences-heading">
     <header class="dialog-heading"><h2 id="preferences-heading" data-i18n="appSettings">应用设置</h2><button type="button" class="text-button" data-close data-i18n="close">关闭</button></header>
     <div class="setting-row">
       <div><label for="language" data-i18n="language">语言</label><p data-i18n="appliesImmediately">切换立即生效。</p></div>
@@ -781,7 +794,43 @@
         <button type="button" class="button" id="open-logs" data-i18n="openLogs">打开日志目录</button>
       </div>
     </div>
-    <div class="setting-row version-row"><span class="setting-label" data-i18n="version">SideLantern 版本</span><code id="version" data-i18n="versionLoading">读取中</code></div>
+    <section class="update-card" id="update-card" aria-labelledby="update-card-heading">
+      <div class="card-heading update-card-head">
+        <div>
+          <h3 id="update-card-heading" data-i18n="updateCardTitle">关于与更新</h3>
+          <div class="update-version-meta">
+            <span class="muted" data-i18n="version">SideLantern 版本</span>
+            <code id="version" data-i18n="versionLoading">读取中</code>
+          </div>
+        </div>
+        <button type="button" class="button small" id="update-check-btn" data-i18n="updateCheckNow">检查更新</button>
+      </div>
+      <p id="update-status-text" class="update-status-text muted" role="status"></p>
+      <div id="update-notes-wrap" class="update-notes-wrap" hidden>
+        <p id="update-notes-heading" class="update-notes-heading"></p>
+        <ul id="update-notes-list" class="update-notes-list"></ul>
+      </div>
+      <div id="update-progress-wrap" class="update-progress-wrap" hidden>
+        <progress id="update-progress-bar" max="100" value="0"></progress>
+        <div class="update-progress-meta">
+          <span id="update-progress-text" class="muted"></span>
+        </div>
+      </div>
+      <p id="update-stream-warning" class="inline-message error" role="alert" hidden data-i18n="updateStreamActiveWarning">当前正在进行串流，请先结束串流后再安装更新并重启。</p>
+      <p id="update-dev-note" class="inline-message" hidden data-i18n="updateDevModeNote">当前为开发运行环境，不会自动启动安装包。</p>
+      <div id="update-mac-guide" class="update-mac-guide" hidden>
+        <p id="update-mac-guide-text" data-i18n="updateMacDragGuide">安装包已在访达中打开，请将 SideLantern 拖入“应用程序”以替换旧版本，然后重新打开应用。</p>
+      </div>
+      <div id="update-actions" class="inline-controls update-actions">
+        <button type="button" class="button small primary" id="update-download-btn" hidden data-i18n="updateDownload">下载更新</button>
+        <button type="button" class="button small" id="update-cancel-btn" hidden data-i18n="updateCancelDownload">取消下载</button>
+        <button type="button" class="button small primary" id="update-install-btn" hidden data-i18n="updateInstallRestart">安装并重启</button>
+        <button type="button" class="button small" id="update-quit-btn" hidden data-i18n="updateQuitApp">退出 SideLantern</button>
+        <button type="button" class="button small" id="update-ignore-btn" hidden data-i18n="updateIgnoreVersion">忽略此版本</button>
+        <button type="button" class="button small primary" id="update-retry-btn" hidden data-i18n="updateRetry">重试</button>
+        <button type="button" class="button small" id="update-open-website-btn" hidden data-i18n="updateOpenWebsite">打开官方下载页</button>
+      </div>
+    </section>
     <p class="inline-message" id="preferences-feedback" role="status" hidden></p>
   </dialog>
 

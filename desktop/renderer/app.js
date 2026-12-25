@@ -159,6 +159,7 @@ let activeNoticeKey = '';
 let activeNoticeTone = 'error';
 let customResolutionEditing = false;
 let clientSettingsFeedback = { key: '', text: '', isError: false };
+let updateState = null;
 let currentLogSource = 'all';
 let logsLoading = false;
 let currentLogText = '';
@@ -1731,12 +1732,165 @@ function renderPreferences(snapshot) {
   setText('version', snapshot.version || t('versionUnknown'));
 }
 
+function setHidden(id, hidden) {
+  const target = byId(id);
+  if (target) target.hidden = Boolean(hidden);
+}
+
+function setDisabled(id, disabled) {
+  const target = byId(id);
+  if (target) target.disabled = Boolean(disabled);
+}
+
+function formatMegabytes(bytes) {
+  const num = Number(bytes) || 0;
+  return (num / (1024 * 1024)).toFixed(1);
+}
+
+function formatUpdateErrorMessage(error) {
+  if (!error) return '';
+  switch (error.code) {
+    case 'sha256_mismatch': return t('updateErrorSha256');
+    case 'size_mismatch': return t('updateErrorSize');
+    case 'timeout': return t('updateErrorTimeout');
+    case 'url_blocked': return t('updateErrorBlocked');
+    case 'os_unsupported': return t('updateOsUnsupported', {
+      version: updateState?.available?.version || '',
+      minOs: updateState?.osUnsupportedMinOs || updateState?.available?.minOs || ''
+    });
+    default: return t('updateErrorGeneric', { message: error.message || error.code || '' });
+  }
+}
+
+function renderUpdate(snapshot = updateState) {
+  updateState = snapshot || null;
+  const info = updateState;
+  const phase = info?.phase || 'idle';
+  const available = info?.available || null;
+  const isMac = state?.platform === 'darwin' || info?.platformKey === 'macos-arm64';
+  const hasActionableUpdate = Boolean(available && (phase === 'available' || phase === 'downloading' || phase === 'verifying' || phase === 'ready' || phase === 'installing'));
+  const showDot = Boolean(available && (phase === 'available' || phase === 'ready') && info?.supported);
+  setHidden('preferences-update-dot', !showDot);
+
+  const showBanner = Boolean(
+    info?.supported &&
+    info?.silentDiscovery &&
+    !info?.bannerDismissed &&
+    !info?.streamActive &&
+    available &&
+    (phase === 'available' || phase === 'ready')
+  );
+  setHidden('update-banner', !showBanner);
+  if (showBanner && available) {
+    setText('update-banner-title', t('updateBannerTitle', { version: available.version }));
+    setText('update-banner-detail', t(phase === 'ready' ? 'updateBannerReadyDetail' : 'updateBannerDetail'));
+  }
+
+  const checkBtn = byId('update-check-btn');
+  if (checkBtn) {
+    checkBtn.disabled = !info?.supported || phase === 'checking' || phase === 'downloading' || phase === 'verifying' || phase === 'installing';
+  }
+
+  const statusEl = byId('update-status-text');
+  let statusText = '';
+  let statusClass = 'update-status-text muted';
+  if (!info || phase === 'idle') {
+    statusText = '';
+  } else if (phase === 'unsupported' || !info.supported) {
+    statusText = t('updateUnsupported');
+  } else if (phase === 'checking') {
+    statusText = t('updateChecking');
+  } else if (phase === 'up_to_date') {
+    statusText = t('updateUpToDate');
+    statusClass = 'update-status-text is-ready';
+  } else if (phase === 'available' && available) {
+    statusText = t('updateAvailable', { version: available.version });
+    statusClass = 'update-status-text is-ready';
+  } else if (phase === 'downloading' && available) {
+    statusText = t('updateDownloading', { version: available.version });
+  } else if (phase === 'verifying') {
+    statusText = t('updateVerifying');
+  } else if (phase === 'ready' && available) {
+    statusText = t(isMac ? 'updateReadyMac' : 'updateReadyWindows', { version: available.version });
+    statusClass = 'update-status-text is-ready';
+  } else if (phase === 'installing') {
+    statusText = t('updateInstalling');
+    statusClass = 'update-status-text is-ready';
+  } else if (phase === 'error') {
+    statusText = formatUpdateErrorMessage(info.error);
+    statusClass = 'update-status-text is-error';
+  }
+  if (statusEl) {
+    statusEl.className = statusClass;
+    if (statusEl.textContent !== statusText) statusEl.textContent = statusText;
+    statusEl.hidden = !statusText;
+  }
+
+  const notesList = available?.notes
+    ? (language === 'zh-CN' ? available.notes.zh : available.notes.en)
+    : [];
+  const showNotes = Boolean(hasActionableUpdate && Array.isArray(notesList) && notesList.length > 0);
+  setHidden('update-notes-wrap', !showNotes);
+  if (showNotes) {
+    setText('update-notes-heading', t('updateNotesHeading', { version: available.version }));
+    const listEl = byId('update-notes-list');
+    if (listEl) {
+      const items = notesList.map((line) => {
+        const li = ui.createElement('li');
+        li.textContent = line;
+        return li;
+      });
+      listEl.replaceChildren(...items);
+    }
+  }
+
+  const showProgress = phase === 'downloading' || phase === 'verifying';
+  setHidden('update-progress-wrap', !showProgress);
+  if (showProgress) {
+    const progress = info?.progress || { bytesReceived: 0, totalBytes: available?.sizeBytes || 0, percent: 0 };
+    const bar = byId('update-progress-bar');
+    if (bar) bar.value = Math.max(0, Math.min(100, Number(progress.percent) || 0));
+    setText('update-progress-text', t('updateProgressText', {
+      percent: Math.max(0, Math.min(100, Number(progress.percent) || 0)),
+      received: formatMegabytes(progress.bytesReceived),
+      total: formatMegabytes(progress.totalBytes || available?.sizeBytes || 0)
+    }));
+  }
+
+  setHidden('update-stream-warning', !info?.streamActive);
+  const showDevNote = Boolean(info && info.supported && !info.packaged && phase === 'ready');
+  setHidden('update-dev-note', !showDevNote);
+  const showMacGuide = Boolean(isMac && phase === 'ready' && info?.dmgOpened);
+  setHidden('update-mac-guide', !showMacGuide);
+
+  const installBtn = byId('update-install-btn');
+  if (installBtn) {
+    const installLabel = isMac
+      ? t(info?.dmgOpened ? 'updateOpenDmgAgain' : 'updateOpenDmg')
+      : t('updateInstallRestart');
+    if (installBtn.textContent !== installLabel) installBtn.textContent = installLabel;
+    installBtn.hidden = phase !== 'ready';
+    installBtn.disabled = Boolean(info && !info.packaged);
+  }
+
+  setHidden('update-download-btn', phase !== 'available');
+  setHidden('update-cancel-btn', phase !== 'downloading');
+  setHidden('update-quit-btn', !(isMac && phase === 'ready' && info?.dmgOpened));
+  setHidden('update-ignore-btn', phase !== 'available');
+  setHidden('update-retry-btn', phase !== 'error');
+  setDisabled('update-retry-btn', phase === 'checking' || phase === 'downloading');
+  setHidden('update-open-website-btn', phase !== 'error');
+}
+
 function render() {
   updateLanguage();
   setBreadcrumb();
   if (byId('refresh')) byId('refresh').disabled = busy;
   if (byId('refresh-devices')) byId('refresh-devices').disabled = busy;
-  if (!state) return;
+  if (!state) {
+    renderUpdate(updateState);
+    return;
+  }
   renderDevicesDashboard(state);
   renderHost(state);
   renderApplications();
@@ -1744,6 +1898,7 @@ function render() {
   renderClientSettings(state);
   renderDisplay(state);
   renderPreferences(state);
+  renderUpdate(updateState);
   renderPairing();
   renderConfirmation();
 }
@@ -1752,6 +1907,7 @@ function receiveState(next) {
   if (!next) return;
   const phaseChanged = state?.phase !== next.phase;
   state = next;
+  if (next.update) updateState = next.update;
   pairingsSyncedAt = Date.now();
   const activeIds = new Set((next.phase === 'running' && Array.isArray(next.pairings) ? next.pairings : []).map(p => p.id));
   for (const id of [...failedPairingIds]) {
@@ -2683,7 +2839,92 @@ byId('stream-form').addEventListener('submit', (event) => {
 
 byId('open-preferences').addEventListener('click', () => {
   setStatusMessage('preferences-feedback', '');
+  renderUpdate(updateState);
   preferencesDialog.showModal();
+});
+
+byId('update-banner-view')?.addEventListener('click', () => {
+  setStatusMessage('preferences-feedback', '');
+  renderUpdate(updateState);
+  if (preferencesDialog && !preferencesDialog.open) preferencesDialog.showModal();
+  byId('update-card')?.focus?.();
+});
+
+byId('update-banner-ignore')?.addEventListener('click', () => {
+  if (!api?.ignoreUpdateVersion) return;
+  void api.ignoreUpdateVersion(updateState?.available?.version).then(renderUpdate).catch((error) => {
+    showError(errorText(error));
+  });
+});
+
+byId('update-banner-dismiss')?.addEventListener('click', () => {
+  if (!api?.dismissUpdateBanner) return;
+  void api.dismissUpdateBanner().then(renderUpdate).catch(() => {});
+});
+
+byId('update-check-btn')?.addEventListener('click', () => {
+  if (!api?.checkForUpdates) return;
+  void api.checkForUpdates().then(renderUpdate).catch((error) => {
+    setStatusMessage('preferences-feedback', errorText(error));
+  });
+});
+
+byId('update-download-btn')?.addEventListener('click', () => {
+  if (!api?.downloadUpdate) return;
+  void api.downloadUpdate().then(renderUpdate).catch((error) => {
+    setStatusMessage('preferences-feedback', errorText(error));
+  });
+});
+
+byId('update-cancel-btn')?.addEventListener('click', () => {
+  if (!api?.cancelUpdateDownload) return;
+  void api.cancelUpdateDownload().then(renderUpdate).catch(() => {});
+});
+
+byId('update-ignore-btn')?.addEventListener('click', () => {
+  if (!api?.ignoreUpdateVersion) return;
+  void api.ignoreUpdateVersion(updateState?.available?.version).then(renderUpdate).catch((error) => {
+    setStatusMessage('preferences-feedback', errorText(error));
+  });
+});
+
+byId('update-install-btn')?.addEventListener('click', () => {
+  if (!api?.installUpdate) return;
+  void api.installUpdate().then((result) => {
+    if (result?.state) renderUpdate(result.state);
+  }).catch((error) => {
+    setStatusMessage('preferences-feedback', errorText(error));
+  });
+});
+
+byId('update-quit-btn')?.addEventListener('click', () => {
+  if (!api?.quitForUpdateInstall) return;
+  void api.quitForUpdateInstall().then((result) => {
+    if (result?.state) renderUpdate(result.state);
+  }).catch((error) => {
+    setStatusMessage('preferences-feedback', errorText(error));
+  });
+});
+
+byId('update-retry-btn')?.addEventListener('click', () => {
+  const isOsUnsupported = Boolean(updateState?.osUnsupportedMinOs || updateState?.error?.code === 'os_unsupported');
+  if (!isOsUnsupported && updateState?.available && api?.downloadUpdate) {
+    void api.downloadUpdate().then(renderUpdate).catch((error) => {
+      setStatusMessage('preferences-feedback', errorText(error));
+    });
+    return;
+  }
+  if (!api?.checkForUpdates) return;
+  void api.checkForUpdates().then(renderUpdate).catch((error) => {
+    setStatusMessage('preferences-feedback', errorText(error));
+  });
+});
+
+byId('update-open-website-btn')?.addEventListener('click', () => {
+  if (!api?.openUpdateDownloadPage) return;
+  void api.openUpdateDownloadPage().catch((error) => {
+    setStatusMessage('preferences-feedback', errorText(error));
+  });
 });
 byId('virtual-mic-action')?.addEventListener('click', async () => {
   if (busy) return;
@@ -2971,6 +3212,9 @@ byId('restart-engine-permissions')?.addEventListener('click', restartPermissionE
 
 if (api) {
   const unsubscribe = api.onState(receiveState);
+  const unsubscribeUpdate = api.onUpdateState?.((next) => {
+    renderUpdate(next);
+  });
   const unsubscribePrompt = api.onOpenPairingPrompt?.(({ pairingId, forceFocus } = {}) => {
     pendingPairingPrompt = { pairingId: pairingId || null, forceFocus: Boolean(forceFocus) };
     flushPendingPairingPrompt();
@@ -2983,6 +3227,7 @@ if (api) {
   window.addEventListener('pagehide', () => {
     if (pairingCountdownTimer && typeof clearInterval === 'function') clearInterval(pairingCountdownTimer);
     unsubscribe();
+    unsubscribeUpdate?.();
     unsubscribePrompt?.();
   }, { once: true });
   void run(() => api.getState()).then((ok) => {

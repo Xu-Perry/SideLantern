@@ -51,6 +51,20 @@ contextBridge.exposeInMainWorld('sideLantern', {
   getLogs: options => invoke('getLogs', options),
   exportLogs: () => invoke('exportLogs'),
   pickCoverImage: current => invoke('pickCoverImage', current),
+  getUpdateState: () => invoke('update:getState'),
+  checkForUpdates: () => invoke('update:check'),
+  downloadUpdate: () => invoke('update:download'),
+  cancelUpdateDownload: () => invoke('update:cancel'),
+  ignoreUpdateVersion: version => invoke('update:ignore', version),
+  dismissUpdateBanner: () => invoke('update:dismissBanner'),
+  installUpdate: () => invoke('update:install'),
+  quitForUpdateInstall: () => invoke('update:quitForInstall'),
+  openUpdateDownloadPage: () => invoke('update:openDownloadPage'),
+  onUpdateState(callback) {
+    const listener = (_event, updateState) => callback(updateState);
+    ipcRenderer.on('side-lantern:update-state', listener);
+    return () => ipcRenderer.removeListener('side-lantern:update-state', listener);
+  },
   onState(callback) {
     const listener = (_event, state) => callback(state);
     ipcRenderer.on('side-lantern:state', listener);
