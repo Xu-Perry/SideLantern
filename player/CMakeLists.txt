@@ -194,9 +194,30 @@ target_include_directories(sidelantern_player_core
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
 )
 
-# Link FFmpeg/Opus before SDL3/OpenSSL so SUNSHINE_FFMPEG_DIR's -isystem include path
-# precedes /opt/homebrew/include (otherwise Clang demotes duplicate -I/-isystem dirs
-# behind /opt/homebrew/include and mixes Homebrew FFmpeg headers with Sunshine static libs).
+if(SUNSHINE_FFMPEG_DIR AND EXISTS "${SUNSHINE_FFMPEG_DIR}/include/libavcodec/avcodec.h")
+    # Remove the duplicate -isystem path emitted by pkg_check_modules() (which uses
+    # lib/pkgconfig/../../include) and add the canonical path as BEFORE -I instead.
+    # Otherwise Clang deduplicates the -I into the -isystem list behind SDL3's
+    # -I/opt/homebrew/include and mixes Homebrew FFmpeg headers with our static libs.
+    if(TARGET PkgConfig::PLAYER_FFMPEG)
+        set_target_properties(PkgConfig::PLAYER_FFMPEG PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "")
+    endif()
+    target_include_directories(sidelantern_player_core
+        BEFORE
+        PUBLIC
+            "${SUNSHINE_FFMPEG_DIR}/include"
+    )
+    if(TARGET PkgConfig::PLAYER_BUNDLED_OPUS)
+        set_target_properties(PkgConfig::PLAYER_BUNDLED_OPUS PROPERTIES INTERFACE_INCLUDE_DIRECTORIES "")
+        target_include_directories(sidelantern_player_core
+            BEFORE
+            PUBLIC
+                "${SUNSHINE_FFMPEG_DIR}/include/opus"
+        )
+    endif()
+endif()
+
+# Link FFmpeg/Opus before SDL3/OpenSSL so SUNSHINE_FFMPEG_DIR's include path precedes /opt/homebrew/include.
 target_link_libraries(sidelantern_player_core
     PUBLIC
         moonlight-common-c

@@ -58,6 +58,19 @@ jobs:
           go-version-file: desktop/native/tsnet/go.mod
           cache-dependency-path: desktop/native/tsnet/go.sum
 
+      - name: Resolve Trimmed FFmpeg Cache Key
+        id: ffmpeg_key
+        run: |
+          set -euo pipefail
+          echo "build_deps_sha=$(git ls-tree HEAD third-party/build-deps | awk '{print $3}')" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache Trimmed FFmpeg
+        id: trimmed_ffmpeg_cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/trimmed-ffmpeg
+          key: trimmed-ffmpeg-v1-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ steps.ffmpeg_key.outputs.build_deps_sha }}-${{ hashFiles('scripts/build-trimmed-ffmpeg.sh') }}
+
       - name: Cache Homebrew Downloads
         uses: actions/cache@v4
         with:
@@ -74,6 +87,7 @@ jobs:
           HOMEBREW_NO_INSTALL_UPGRADE: '1'
           HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
           EASYTIER_CACHE_HIT: ${{ steps.easytier_bin_cache.outputs.cache-hit }}
+          TRIMMED_FFMPEG_CACHE_HIT: ${{ steps.trimmed_ffmpeg_cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
           brew install \
@@ -89,6 +103,9 @@ jobs:
             sdl3
           if [[ "${EASYTIER_CACHE_HIT}" != "true" ]]; then
             brew install protobuf
+          fi
+          if [[ "${TRIMMED_FFMPEG_CACHE_HIT}" != "true" ]]; then
+            brew install meson
           fi
 
       - name: Install Desktop Dependencies and Run Unit Tests
@@ -207,6 +224,18 @@ jobs:
           restore-keys: |
             ccache-v1-build-macos-installer-macos-15-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-
 
+      - name: Build Trimmed Static FFmpeg Prefixes (arm64, macOS 15.0+)
+        if: steps.trimmed_ffmpeg_cache.outputs.cache-hit != 'true'
+        env:
+          FFMPEG_STAMP: trimmed-ffmpeg-v1-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ steps.ffmpeg_key.outputs.build_deps_sha }}-${{ hashFiles('scripts/build-trimmed-ffmpeg.sh') }}
+        run: |
+          set -euo pipefail
+          ./scripts/build-trimmed-ffmpeg.sh \
+            --profile all \
+            --output-dir "${RUNNER_TEMP}/trimmed-ffmpeg" \
+            --deployment-target "${MACOSX_DEPLOYMENT_TARGET}" \
+            --stamp "${FFMPEG_STAMP}"
+
       - name: Build Sunshine Engine (arm64, macOS 15.0+)
         run: |
           set -euo pipefail
@@ -237,6 +266,7 @@ jobs:
             -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET}" \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DFFMPEG_PREPARED_BINARIES="${RUNNER_TEMP}/trimmed-ffmpeg/ffmpeg-sunshine" \
             -DBUILD_DOCS=OFF \
             -DBUILD_TESTS=OFF \
             -DSUNSHINE_ENABLE_TRAY=OFF \
@@ -268,6 +298,7 @@ jobs:
             -DCMAKE_OBJCXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_OSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET}" \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DSUNSHINE_FFMPEG_DIR="${RUNNER_TEMP}/trimmed-ffmpeg/ffmpeg-player" \
             -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@4)"
 
           cmake --build cmake-build-player -j "$(sysctl -n hw.ncpu)"
