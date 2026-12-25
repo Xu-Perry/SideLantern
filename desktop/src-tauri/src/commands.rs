@@ -970,6 +970,19 @@ where
     }
 }
 
+/// Spawns an async task on the current Tokio runtime if active, falling back to
+/// `tauri::async_runtime::spawn` when called synchronously from `.setup()`.
+fn spawn_async_safe<F>(task: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(task);
+    } else {
+        tauri::async_runtime::spawn(task);
+    }
+}
+
 /// Thread-safe wrapper managed by Tauri.
 pub struct SharedState {
     pub inner: Arc<Mutex<RuntimeState>>,
@@ -1005,6 +1018,7 @@ impl SharedState {
         let diag_ts = Arc::clone(&diagnostics);
         let inner_ts = Arc::clone(&inner);
         let app_ts = Arc::clone(&app_handle);
+        let last_ts_sync = Arc::new(Mutex::new((String::new(), String::new(), String::new())));
         let tailscale = Arc::new(TailscaleController::new(
             ts_bin,
             data_dir.join("tailscale"),
@@ -1015,8 +1029,31 @@ impl SharedState {
                 if let Ok(mut g) = inner_ts.lock() {
                     g.remote_access_json = serde_json::to_value(ts_state).unwrap_or_else(|_| json!({}));
                 }
+                let sync_key = (
+                    ts_state.phase.clone(),
+                    ts_state.ip.clone(),
+                    ts_state.dns_name.clone(),
+                );
+                let sync_changed = last_ts_sync
+                    .lock()
+                    .map(|mut prev| {
+                        if *prev != sync_key {
+                            *prev = sync_key;
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
                 if let Some(app) = app_ts.lock().ok().and_then(|g| g.clone()) {
                     if let Some(st) = app.try_state::<SharedState>() {
+                        if sync_changed {
+                            let payload = st.network_router.get_remote_access_payload();
+                            let host_ref = Arc::clone(&st.host);
+                            spawn_async_safe(async move {
+                                let _ = host_ref.set_remote_access(payload).await;
+                            });
+                        }
                         let _ = app.emit(EVENT_STATE, &st.build_snapshot());
                     }
                 }
@@ -1027,6 +1064,7 @@ impl SharedState {
         let diag_et = Arc::clone(&diagnostics);
         let inner_et = Arc::clone(&inner);
         let app_et = Arc::clone(&app_handle);
+        let last_et_sync = Arc::new(Mutex::new((String::new(), String::new(), String::new())));
         let easytier = Arc::new(EasyTierController::new(
             et_bin,
             data_dir.join("easytier"),
@@ -1037,8 +1075,31 @@ impl SharedState {
                 if let Ok(mut g) = inner_et.lock() {
                     g.easytier_json = serde_json::to_value(et_state).unwrap_or_else(|_| json!({}));
                 }
+                let sync_key = (
+                    et_state.phase.clone(),
+                    et_state.ip.clone(),
+                    et_state.cidr.clone(),
+                );
+                let sync_changed = last_et_sync
+                    .lock()
+                    .map(|mut prev| {
+                        if *prev != sync_key {
+                            *prev = sync_key;
+                            true
+                        } else {
+                            false
+                        }
+                    })
+                    .unwrap_or(false);
                 if let Some(app) = app_et.lock().ok().and_then(|g| g.clone()) {
                     if let Some(st) = app.try_state::<SharedState>() {
+                        if sync_changed {
+                            let payload = st.network_router.get_remote_access_payload();
+                            let host_ref = Arc::clone(&st.host);
+                            spawn_async_safe(async move {
+                                let _ = host_ref.set_remote_access(payload).await;
+                            });
+                        }
                         let _ = app.emit(EVENT_STATE, &st.build_snapshot());
                     }
                 }
@@ -1413,6 +1474,135 @@ impl SharedState {
         let _ = self.host.set_remote_access(payload).await;
     }
 
+    /// Runs asynchronous startup parity tasks matching `desktop/main.cjs` `boot()`:
+    /// logs startup metadata, eagerly loads client identity, applies persisted
+    /// `allowRemoteControl` + `hostPort` to overlay hosting before `network_router.load()`,
+    /// restores enabled overlays, and auto-starts the host engine when `allowRemoteControl` is `true`.
+    pub async fn run_startup_services(&self) {
+        let (allow_remote_control, host_port, diagnostics) = {
+            let Ok(mut g) = self.inner.lock() else {
+                return;
+            };
+            let allow = g.client_store.get_state().allow_remote_control;
+            let port = g.host_port;
+            let inst = g.installed;
+            let diag = Arc::clone(&g.diagnostics);
+            diag.append(
+                "desktop",
+                &format!(
+                    "startup version={} platform={} arch={} packaged={} port={} allowRemoteControl={}",
+                    env!("CARGO_PKG_VERSION"),
+                    node_platform_name(),
+                    std::env::consts::ARCH,
+                    inst,
+                    port,
+                    allow
+                ),
+            );
+            if let Err(err) = g.ensure_identity() {
+                diag.append("desktop", &format!("client identity init failed: {err}"));
+            }
+            (allow, port, diag)
+        };
+
+        self.network_router
+            .set_hosting(allow_remote_control, host_port)
+            .await;
+
+        let router = Arc::clone(&self.network_router);
+        let overlay_task = async move {
+            router.load().await;
+        };
+
+        if allow_remote_control {
+            let host = Arc::clone(&self.host);
+            let inner = Arc::clone(&self.inner);
+            let diag_host = Arc::clone(&diagnostics);
+            let router_for_host = Arc::clone(&self.network_router);
+            let host_task = async move {
+                match host.start().await {
+                    Ok(st) => {
+                        if let Ok(mut g) = inner.lock() {
+                            g.host_state = st;
+                        }
+                        let payload = router_for_host.get_remote_access_payload();
+                        let _ = host.set_remote_access(payload).await;
+                    }
+                    Err(err) => {
+                        diag_host.append("desktop", &format!("auto-start host failed: {err}"));
+                    }
+                }
+            };
+            tokio::join!(overlay_task, host_task);
+            self.sync_remote_access_to_engine().await;
+        } else {
+            overlay_task.await;
+        }
+    }
+
+    /// Updates `allowRemoteControl`, syncs overlay hosting, and starts or stops the host engine
+    /// to match `desktop/main.cjs` `setAllowRemoteControl()`.
+    pub async fn set_allow_remote_control_core(&self, enabled: bool) -> Result<AppState, String> {
+        let host_port = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| "Application state lock poisoned.".to_owned())?;
+            guard.diagnostics.append(
+                "desktop",
+                &format!("allowRemoteControl -> {enabled}"),
+            );
+            guard.client_store.set_allow_remote_control(enabled)?;
+            guard.host_port
+        };
+        self.network_router.set_hosting(enabled, host_port).await;
+        if enabled {
+            if self.host.get_state().await.phase != "running" {
+                let host_state = self.host.start().await?;
+                if let Ok(mut guard) = self.inner.lock() {
+                    guard.host_state = host_state;
+                }
+                self.sync_remote_access_to_engine().await;
+            } else {
+                self.sync_remote_access_to_engine().await;
+            }
+        } else if self.host.get_state().await.phase != "stopped"
+            || self.host.is_desired_running().await
+        {
+            let host_state = self.host.stop().await?;
+            if let Ok(mut guard) = self.inner.lock() {
+                guard.host_state = host_state;
+            }
+        }
+        Ok(self.build_snapshot())
+    }
+
+    #[cfg(test)]
+    fn new_with_opener_for_test(
+        data_dir: PathBuf,
+        default_language: &str,
+        installed: bool,
+        opener: Arc<dyn HostOpener>,
+    ) -> Self {
+        let mut shared = Self::new(data_dir, default_language, installed);
+        let inner_host = Arc::clone(&shared.inner);
+        let diag_host = shared
+            .inner
+            .lock()
+            .map(|g| Arc::clone(&g.diagnostics))
+            .unwrap();
+        shared.host = Arc::new(HostController::new(
+            opener,
+            Arc::new(move |host_state| {
+                if let Ok(mut g) = inner_host.lock() {
+                    g.host_state = host_state.clone();
+                }
+            }),
+            Arc::new(move |line| diag_host.append("desktop", line)),
+        ));
+        shared
+    }
+
     async fn is_any_stream_active(&self) -> bool {
         let player_active = self.player.is_player_active().await;
         if player_active {
@@ -1685,11 +1875,20 @@ pub async fn start_host(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
 ) -> Result<AppState, String> {
+    let host_port = {
+        let mut guard = lock_state(&state)?;
+        guard.diagnostics.append("desktop", "host start requested");
+        guard.client_store.set_allow_remote_control(true)?;
+        guard.host_port
+    };
+    state.network_router.set_hosting(true, host_port).await;
     let host_state = state.host.start().await?;
     {
         let mut guard = lock_state(&state)?;
         guard.host_state = host_state;
+        guard.diagnostics.append("desktop", "host started");
     }
+    state.sync_remote_access_to_engine().await;
     let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
@@ -1700,10 +1899,18 @@ pub async fn stop_host(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
 ) -> Result<AppState, String> {
+    let host_port = {
+        let mut guard = lock_state(&state)?;
+        guard.diagnostics.append("desktop", "host stop requested");
+        guard.client_store.set_allow_remote_control(false)?;
+        guard.host_port
+    };
     let host_state = state.host.stop().await?;
+    state.network_router.set_hosting(false, host_port).await;
     {
         let mut guard = lock_state(&state)?;
         guard.host_state = host_state;
+        guard.diagnostics.append("desktop", "host stopped");
     }
     let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
@@ -1720,6 +1927,7 @@ pub async fn restart_host(
         let mut guard = lock_state(&state)?;
         guard.host_state = host_state;
     }
+    state.sync_remote_access_to_engine().await;
     let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
@@ -1731,15 +1939,9 @@ pub async fn set_allow_remote_control(
     state: State<'_, SharedState>,
     value: Option<bool>,
 ) -> Result<AppState, String> {
-    let enabled = value.unwrap_or(false);
-    let host_port = {
-        let mut guard = lock_state(&state)?;
-        guard.client_store.set_allow_remote_control(enabled)?;
-        guard.host_port
-    };
-    state.network_router.set_hosting(enabled, host_port).await;
-    state.sync_remote_access_to_engine().await;
-    let snapshot = state.build_snapshot();
+    let snapshot = state
+        .set_allow_remote_control_core(value.unwrap_or(false))
+        .await?;
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -3717,5 +3919,249 @@ mod tests {
             tx.send(42u32).unwrap();
         });
         assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), 42);
+    }
+
+    #[test]
+    fn spawn_async_safe_runs_outside_tokio_runtime() {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let (tx, rx) = std::sync::mpsc::channel();
+        spawn_async_safe(async move {
+            tx.send(99u32).unwrap();
+        });
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), 99);
+    }
+
+    struct StubStartupSession {
+        stopped: Arc<std::sync::atomic::AtomicBool>,
+        remote_access_calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl HostSession for StubStartupSession {
+        fn initial_settings(&self) -> Value {
+            json!({})
+        }
+        fn initial_output_id(&self) -> String {
+            String::new()
+        }
+        fn get_devices(
+            &self,
+        ) -> crate::host_controller::BoxFuture<'_, Result<Vec<Value>, String>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn get_pairings(
+            &self,
+        ) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+            Box::pin(async { Ok(Some(vec![])) })
+        }
+        fn get_sessions(
+            &self,
+        ) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+            Box::pin(async { Ok(Some(vec![])) })
+        }
+        fn get_permissions(
+            &self,
+        ) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+            Box::pin(async { Ok(Some(vec![])) })
+        }
+        fn get_displays(
+            &self,
+        ) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+            Box::pin(async { Ok(Some(vec![])) })
+        }
+        fn get_virtual_display(
+            &self,
+        ) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn set_virtual_display(
+            &self,
+            _payload: Value,
+        ) -> crate::host_controller::BoxFuture<'_, Result<Value, String>> {
+            Box::pin(async { Ok(json!({})) })
+        }
+        fn get_virtual_mic(
+            &self,
+        ) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn install_virtual_mic(
+            &self,
+        ) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn set_remote_access(
+            &self,
+            _payload: Value,
+        ) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+            let calls = Arc::clone(&self.remote_access_calls);
+            Box::pin(async move {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(None)
+            })
+        }
+        fn get_applications(
+            &self,
+        ) -> crate::host_controller::BoxFuture<'_, Result<Vec<Value>, String>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn save_application(
+            &self,
+            _input: Value,
+        ) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn delete_application(
+            &self,
+            _input: Value,
+        ) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn save_settings(
+            &self,
+            settings: Value,
+            _output_id: Option<String>,
+        ) -> crate::host_controller::BoxFuture<'_, Result<Value, String>> {
+            Box::pin(async move { Ok(settings) })
+        }
+        fn approve_pairing(
+            &self,
+            _payload: Value,
+        ) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn cancel_pairing(
+            &self,
+            _id: String,
+        ) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn unpair(
+            &self,
+            _id: String,
+        ) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn request_permission(
+            &self,
+            _id: String,
+        ) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn stop(&self) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+            let stopped = Arc::clone(&self.stopped);
+            Box::pin(async move {
+                stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            })
+        }
+    }
+
+    struct StubStartupOpener {
+        open_calls: Arc<std::sync::atomic::AtomicUsize>,
+        stopped: Arc<std::sync::atomic::AtomicBool>,
+        remote_access_calls: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    impl HostOpener for StubStartupOpener {
+        fn open(
+            &self,
+        ) -> crate::host_controller::BoxFuture<'_, Result<Arc<dyn HostSession>, HostError>>
+        {
+            let open_calls = Arc::clone(&self.open_calls);
+            let stopped = Arc::clone(&self.stopped);
+            let remote_access_calls = Arc::clone(&self.remote_access_calls);
+            Box::pin(async move {
+                open_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(Arc::new(StubStartupSession {
+                    stopped,
+                    remote_access_calls,
+                }) as Arc<dyn HostSession>)
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn startup_auto_starts_host_only_when_allow_remote_control_is_enabled() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("sl-startup-test-{nanos}"));
+
+        // Case 1: allowRemoteControl = true -> starts host, sets overlay hosting true, inits identity.
+        let enabled_dir = base.join("enabled");
+        std::fs::create_dir_all(&enabled_dir).unwrap();
+        std::fs::write(
+            enabled_dir.join("client-state.json"),
+            r#"{"allowRemoteControl":true,"migratedFromLegacyHost":true,"hosts":[]}"#,
+        )
+        .unwrap();
+        let opens_on = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stopped_on = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sync_on = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let shared_on = SharedState::new_with_opener_for_test(
+            enabled_dir.clone(),
+            "en",
+            true,
+            Arc::new(StubStartupOpener {
+                open_calls: Arc::clone(&opens_on),
+                stopped: Arc::clone(&stopped_on),
+                remote_access_calls: Arc::clone(&sync_on),
+            }),
+        );
+        shared_on.run_startup_services().await;
+        assert_eq!(opens_on.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(shared_on.host.get_state().await.phase, "running");
+        assert!(sync_on.load(std::sync::atomic::Ordering::SeqCst) >= 1);
+        assert!(shared_on.network_router.tailscale.get_state().hosting_enabled);
+        assert!(shared_on.network_router.easytier.get_state().hosting_enabled);
+        assert!(enabled_dir.join("client").join("client.pem").is_file());
+        let desktop_log = std::fs::read_to_string(enabled_dir.join("logs").join("desktop.log"))
+            .unwrap_or_default();
+        assert!(desktop_log.contains("allowRemoteControl=true"));
+
+        // Toggling allowRemoteControl off stops the host and disables overlay hosting.
+        let after_off = shared_on.set_allow_remote_control_core(false).await.unwrap();
+        assert!(!after_off.allow_remote_control);
+        assert_eq!(after_off.phase, "stopped");
+        assert!(stopped_on.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!shared_on.network_router.tailscale.get_state().hosting_enabled);
+        assert!(!shared_on.network_router.easytier.get_state().hosting_enabled);
+
+        // Toggling allowRemoteControl back on starts the host again.
+        let after_on = shared_on.set_allow_remote_control_core(true).await.unwrap();
+        assert!(after_on.allow_remote_control);
+        assert_eq!(after_on.phase, "running");
+        assert_eq!(opens_on.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert!(shared_on.network_router.tailscale.get_state().hosting_enabled);
+
+        // Case 2: allowRemoteControl = false -> does NOT start host, sets overlay hosting false.
+        let disabled_dir = base.join("disabled");
+        std::fs::create_dir_all(&disabled_dir).unwrap();
+        std::fs::write(
+            disabled_dir.join("client-state.json"),
+            r#"{"allowRemoteControl":false,"hosts":[]}"#,
+        )
+        .unwrap();
+        let opens_off = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let stopped_off = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let sync_off = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let shared_off = SharedState::new_with_opener_for_test(
+            disabled_dir.clone(),
+            "en",
+            true,
+            Arc::new(StubStartupOpener {
+                open_calls: Arc::clone(&opens_off),
+                stopped: Arc::clone(&stopped_off),
+                remote_access_calls: Arc::clone(&sync_off),
+            }),
+        );
+        shared_off.run_startup_services().await;
+        assert_eq!(opens_off.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(shared_off.host.get_state().await.phase, "stopped");
+        assert!(!shared_off.network_router.tailscale.get_state().hosting_enabled);
+        assert!(!shared_off.network_router.easytier.get_state().hosting_enabled);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

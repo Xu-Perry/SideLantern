@@ -162,13 +162,20 @@ pub fn run() {
                 state.lan_discovery.start();
                 state.updater.init_cleanup();
 
-                let router = Arc::clone(&state.network_router);
+                let startup_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Some(st) = startup_handle.try_state::<SharedState>() {
+                        st.run_startup_services().await;
+                        let snapshot = st.build_snapshot();
+                        let _ = startup_handle.emit(commands::EVENT_STATE, &snapshot);
+                    }
+                });
+
                 let updater = Arc::clone(&state.updater);
                 let host = Arc::clone(&state.host);
                 let player = Arc::clone(&state.player);
                 let emit_handle = handle.clone();
                 tauri::async_runtime::spawn(async move {
-                    router.load().await;
                     tokio::time::sleep(Duration::from_millis(update_manager::COLD_START_DELAY_MS))
                         .await;
                     let host_active = host

@@ -148,6 +148,7 @@ impl PermissionGuide {
 #[serde(rename_all = "camelCase")]
 pub struct Preferences {
     pub theme: String,
+    #[serde(default)]
     pub language: String,
     pub launch_at_login: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -505,6 +506,60 @@ mod tests {
                 complete: true
             })
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loads_real_world_electron_preferences_json_without_data_loss() {
+        let dir = temp_dir("electron-compat");
+        let store = PreferencesStore::new(&dir, "en");
+
+        let full_electron_json = r#"{
+  "theme": "dark",
+  "launchAtLogin": true,
+  "language": "zh-CN",
+  "permissionGuide": { "step": 4, "complete": true },
+  "hostPort": 49100,
+  "pairingPopupEnabled": false,
+  "remoteOnlyMode": true,
+  "remoteOnlyPreviousBindAddress": "192.168.10.5",
+  "futureUnknownField": "ignored"
+}"#;
+        fs::write(store.file_path(), full_electron_json).unwrap();
+        let loaded = store.load();
+        assert_eq!(loaded.theme, "dark");
+        assert!(loaded.launch_at_login);
+        assert_eq!(loaded.language, "zh-CN");
+        assert_eq!(
+            loaded.permission_guide,
+            Some(PermissionGuide {
+                step: 4,
+                complete: true
+            })
+        );
+        assert_eq!(loaded.host_port, Some(49100));
+        assert!(!loaded.pairing_popup_enabled);
+        assert!(loaded.remote_only_mode);
+        assert_eq!(
+            loaded.remote_only_previous_bind_address.as_deref(),
+            Some("192.168.10.5")
+        );
+
+        // Older Electron preferences.json omitting language and newer optional flags.
+        let minimal_electron_json = r#"{
+  "theme": "light",
+  "launchAtLogin": true,
+  "hostPort": 47989
+}"#;
+        fs::write(store.file_path(), minimal_electron_json).unwrap();
+        let loaded_minimal = store.load();
+        assert_eq!(loaded_minimal.theme, "light");
+        assert!(loaded_minimal.launch_at_login);
+        assert_eq!(loaded_minimal.language, "en");
+        assert_eq!(loaded_minimal.host_port, Some(47989));
+        assert!(loaded_minimal.pairing_popup_enabled);
+        assert!(!loaded_minimal.remote_only_mode);
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -299,19 +299,45 @@ pub fn start_app_drag(window: &tauri::WebviewWindow) -> Result<(), String> {
     Ok(())
 }
 
-/// Default macOS user data directory (`~/Library/Application Support/SideLantern`).
-#[cfg(target_os = "macos")]
-pub fn default_user_data_dir() -> PathBuf {
-    let home = std::env::var("HOME").unwrap_or_else(|_| ".".to_owned());
-    PathBuf::from(home)
+/// Resolves the macOS user data directory (`~/Library/Application Support/SideLantern`)
+/// matching Electron `app.getPath('userData')`.
+pub fn resolve_macos_user_data_dir(home: Option<&str>) -> PathBuf {
+    let base = home
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(".");
+    PathBuf::from(base)
         .join("Library")
         .join("Application Support")
         .join("SideLantern")
 }
 
+/// Default macOS user data directory (`~/Library/Application Support/SideLantern`).
+#[cfg(target_os = "macos")]
+pub fn default_user_data_dir() -> PathBuf {
+    let home = std::env::var("HOME").ok();
+    resolve_macos_user_data_dir(home.as_deref())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolves_macos_user_data_dir_matching_electron() {
+        assert_eq!(
+            resolve_macos_user_data_dir(Some("/Users/alice")),
+            PathBuf::from("/Users/alice/Library/Application Support/SideLantern")
+        );
+        assert_eq!(
+            resolve_macos_user_data_dir(Some("  ")),
+            PathBuf::from("./Library/Application Support/SideLantern")
+        );
+        assert_eq!(
+            resolve_macos_user_data_dir(None),
+            PathBuf::from("./Library/Application Support/SideLantern")
+        );
+    }
 
     #[test]
     fn maps_permission_settings_urls_and_rejects_unknown_ids() {
