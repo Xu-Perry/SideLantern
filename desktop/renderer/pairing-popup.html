@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SideLantern</title>
   <link rel="stylesheet" href="pairing-popup.css">
@@ -60,6 +60,7 @@
   </main>
 
   <script src="i18n.js"></script>
+  <script src="tauri-bridge.js"></script>
   <script src="pairing-popup.js"></script>
 </body>
 </html>

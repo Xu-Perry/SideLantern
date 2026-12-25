@@ -156,7 +156,7 @@ try {
     }
     $renderer = Join-Path $app 'renderer'
     New-Item -ItemType Directory -Path $renderer | Out-Null
-    foreach ($name in @('index.html', 'styles.css', 'i18n.js', 'app.js', 'pairing-popup.html', 'pairing-popup.css', 'pairing-popup.js', 'chevron-light.svg', 'chevron-dark.svg')) {
+    foreach ($name in @('index.html', 'styles.css', 'i18n.js', 'i18n-strings.json', 'tauri-bridge.js', 'app.js', 'pairing-popup.html', 'pairing-popup.css', 'pairing-popup.js', 'chevron-light.svg', 'chevron-dark.svg')) {
         Copy-BundleItem (Get-Item -LiteralPath (Join-Path $desktop "renderer\$name")) $renderer
     }
     $engineAssets = Join-Path $engineStage 'assets'
