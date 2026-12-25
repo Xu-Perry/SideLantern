@@ -13,17 +13,8 @@ const goButtons = [...ui.querySelectorAll('[data-go]')];
 const logSourceButtons = [...ui.querySelectorAll('[data-log-source]')];
 const PRESET_RESOLUTIONS = ['1280x720', '1920x1080', '2560x1440', '2560x1600', '3440x1440', '3840x2160'];
 
-const pageTitles = {
-  devices: 'remoteDevices',
-  host: 'thisHost',
-  'client-settings': 'clientSettings'
-};
-const hostTabTitles = {
-  overview: 'hostTabOverview',
-  apps: 'hostTabApps',
-  display: 'hostTabDisplay',
-  settings: 'hostTabSettings'
-};
+const VALID_PAGES = new Set(['devices', 'host', 'client-settings']);
+const VALID_HOST_TABS = new Set(['overview', 'apps', 'display', 'settings']);
 const phaseLabels = {
   stopped: 'serviceStopped',
   starting: 'serviceStarting',
@@ -255,29 +246,20 @@ function errorText(error) {
   return message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
 }
 
-function setBreadcrumb() {
-  if (currentPage === 'host') {
-    setText('breadcrumb', `${t('thisHost')} / ${t(hostTabTitles[currentHostTab] ?? 'hostTabOverview')}`);
-    return;
-  }
-  setText('breadcrumb', t(pageTitles[currentPage] ?? 'remoteDevices'));
-}
-
 function showPage(page) {
-  if (!pageTitles[page] || page === currentPage) return;
+  if (!VALID_PAGES.has(page) || page === currentPage) return;
   currentPage = page;
   for (const other of navButtons) {
     if (other.dataset.page === page) other.setAttribute('aria-current', 'page');
     else other.removeAttribute('aria-current');
   }
   for (const panel of panels) panel.hidden = panel.dataset.panel !== page;
-  setBreadcrumb();
   if (currentPage === 'devices') void api?.warmupRemoteDevices?.()?.catch?.(() => {});
   if (currentPage === 'host' && currentHostTab === 'apps') void refreshApplications();
 }
 
 function showHostTab(tab) {
-  if (!hostTabTitles[tab]) return;
+  if (!VALID_HOST_TABS.has(tab)) return;
   currentHostTab = tab;
   for (const button of hostTabButtons) {
     button.setAttribute('aria-selected', String(button.dataset.hostTab === tab));
@@ -285,7 +267,6 @@ function showHostTab(tab) {
   for (const panel of hostSubPanels) {
     panel.hidden = panel.dataset.hostPanel !== tab;
   }
-  setBreadcrumb();
   if (currentPage === 'host' && currentHostTab === 'apps') void refreshApplications();
 }
 
@@ -1939,7 +1920,6 @@ function renderUpdate(snapshot = updateState) {
 
 function render() {
   updateLanguage();
-  setBreadcrumb();
   if (byId('refresh')) byId('refresh').disabled = busy;
   if (byId('refresh-devices')) byId('refresh-devices').disabled = busy;
   if (!state) {
