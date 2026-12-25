@@ -462,6 +462,10 @@ export function renderReleasesJs(data) {
   return `${lines.join('\n')}\n`;
 }
 
+function normalizeLineEndings(value) {
+  return value.replace(/\r\n/g, '\n');
+}
+
 /**
  * Validate `releases.json` and either verify parity (`check: true`) or write `releases.js`.
  *
@@ -499,7 +503,7 @@ export function syncWebsiteReleases({
 
   const expected = renderReleasesJs(parsed);
   const current = fs.existsSync(resolvedJs) ? fs.readFileSync(resolvedJs, 'utf8') : null;
-  const inSync = current === expected;
+  const inSync = current !== null && normalizeLineEndings(current) === expected;
 
   if (check) {
     return {

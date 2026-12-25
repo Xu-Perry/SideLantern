@@ -154,6 +154,47 @@ test('syncWebsiteReleases detects drift in --check mode and writes updated relea
   }
 });
 
+test('syncWebsiteReleases normalizes CRLF in --check mode while still detecting content drift', async () => {
+  const { renderReleasesJs, syncWebsiteReleases } = await loadSyncModule();
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sl-releases-crlf-'));
+  try {
+    const tmpJson = path.join(tmpDir, 'releases.json');
+    const tmpJs = path.join(tmpDir, 'releases.js');
+    fs.copyFileSync(jsonPath, tmpJson);
+
+    const expectedLf = renderReleasesJs(readJsonClone());
+    const expectedCrlf = expectedLf.replace(/\n/g, '\r\n');
+    assert.notEqual(expectedCrlf, expectedLf);
+
+    fs.writeFileSync(tmpJs, expectedCrlf, 'utf8');
+    const crlfCheck = syncWebsiteReleases({ jsonPath: tmpJson, jsPath: tmpJs, check: true });
+    assert.equal(crlfCheck.ok, true);
+    assert.equal(crlfCheck.inSync, true);
+    assert.equal(crlfCheck.wrote, false);
+    assert.deepEqual(crlfCheck.errors, []);
+
+    const crlfDrifted = expectedCrlf.replace(
+      'window.SIDELANTERN_RELEASE = {',
+      'window.SIDELANTERN_RELEASE = { /* drift */'
+    );
+    assert.notEqual(crlfDrifted, expectedCrlf);
+    fs.writeFileSync(tmpJs, crlfDrifted, 'utf8');
+    const driftCheck = syncWebsiteReleases({ jsonPath: tmpJson, jsPath: tmpJs, check: true });
+    assert.equal(driftCheck.ok, false);
+    assert.equal(driftCheck.inSync, false);
+    assert.equal(driftCheck.wrote, false);
+    assert.ok(driftCheck.errors.length > 0);
+
+    const rewrite = syncWebsiteReleases({ jsonPath: tmpJson, jsPath: tmpJs, check: false });
+    assert.equal(rewrite.ok, true);
+    assert.equal(rewrite.wrote, true);
+    assert.equal(fs.readFileSync(tmpJs, 'utf8'), expectedLf);
+    assert.equal(fs.readFileSync(tmpJs, 'utf8').includes('\r\n'), false);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
 test('CLI rejects unknown flags with non-zero exit code', () => {
   for (const flag of ['--chekc', '--dry-run', 'unexpected']) {
     const cli = spawnSync(process.execPath, [scriptPath, flag], { encoding: 'utf8' });
