@@ -204,16 +204,6 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .nav-icon.gear { font-size: 17px; line-height: 1; }
 
 .workspace { min-width: 0; }
-.workspace-bar {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px 12px;
-  min-height: 54px;
-  color: var(--muted);
-  padding: 7px clamp(18px, 3.6vw, 42px);
-  border-bottom: 1px solid var(--stroke);
-}
 .inline-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .page-content { max-width: 1220px; margin-inline: auto; padding: 24px clamp(18px, 3.6vw, 42px) 34px; }
 .page-heading, .card-heading, .dialog-heading, .setting-row, .item-row, .section-head, .subtab-head {
@@ -839,7 +829,6 @@ dialog h2 { font-size: 21px; font-weight: 680; }
   .navigation { display: flex; flex-wrap: wrap; }
   .nav-button { width: auto; min-height: 36px; }
   .sidebar-bottom { padding-top: 0; border-top: 0; }
-  .workspace-bar { min-height: 46px; }
   .page-content { padding: 18px 16px 26px; }
   .device-row { grid-template-columns: auto minmax(0, 1fr) auto; }
   .host-port-controls { align-items: flex-start; }

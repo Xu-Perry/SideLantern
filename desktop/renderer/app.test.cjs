@@ -167,9 +167,25 @@ const getState = (overrides = {}) => ({
 const nextTurn = () => new Promise((resolve) => setImmediate(resolve));
 const submit = { preventDefault() {} };
 
-test('the workspace header leaves window actions to the native chrome', () => {
-  const header = markup.match(/<header class="workspace-bar">([\s\S]*?)<\/header>/)[1];
-  assert.doesNotMatch(header, /最小化到托盘|退出/);
+test('workspace omits the redundant top title bar while keeping a single heading per view and the update banner', () => {
+  assert.doesNotMatch(markup, /class="workspace-bar"|id="breadcrumb"/);
+  const workspace = markup.match(/<main class="workspace">([\s\S]*?)<\/main>/)[1];
+  assert.match(workspace, /^\s*<div class="page-content">/);
+  assert.doesNotMatch(workspace, /最小化到托盘/);
+
+  const pageContentIdx = workspace.indexOf('<div class="page-content">');
+  const updateBannerIdx = workspace.indexOf('id="update-banner"');
+  const actionNoticeIdx = workspace.indexOf('id="action-notice"');
+  const firstPanelIdx = workspace.indexOf('data-panel="devices"');
+  assert.ok(pageContentIdx >= 0 && updateBannerIdx > pageContentIdx && actionNoticeIdx > updateBannerIdx && firstPanelIdx > actionNoticeIdx);
+
+  for (const panel of ['devices', 'host', 'client-settings']) {
+    const section = markup.match(new RegExp(`<section data-panel="${panel}"[\\s\\S]*?<\\/section>\\s*(?=<section data-panel=|\\s*<\\/div>\\s*<\\/main>)`))[0];
+    const headings = [...section.matchAll(/<h1\b[^>]*>/g)];
+    assert.equal(headings.length, 1, `expected exactly one h1 heading in panel ${panel}`);
+    assert.match(section, /<header class="page-heading">/);
+  }
+  assert.match(markup, /<dialog id="preferences-dialog"[\s\S]*?<header class="dialog-heading"><h2 id="preferences-heading" data-i18n="appSettings">/);
 });
 
 test('opens the streaming apps sub-tab under This Host and saves an edited application', async () => {
@@ -257,7 +273,7 @@ test('changing language immediately translates the existing page and preserves d
   renderer.element('language').value = 'en';
   const change = renderer.element('language').handlers.get('change')();
   assert.equal(renderer.document.documentElement.lang, 'en');
-  assert.equal(renderer.element('breadcrumb').textContent, 'Host settings / Engine settings');
+  assert.equal(renderer.document.getElementById('breadcrumb'), null);
   assert.equal(renderer.staticLabel.textContent, 'App settings');
   assert.equal(renderer.element('host-phase').textContent, 'Service running');
   assert.equal(renderer.hostSubPanels.find(panel => panel.dataset.hostPanel === 'settings').hidden, false);
