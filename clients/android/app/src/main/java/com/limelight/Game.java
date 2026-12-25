@@ -363,8 +363,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private boolean waitForAllFingersUp = false;
     private int activeFingerCount = 0;
     private final Set<Integer> activeNativeTouchPointers = new HashSet<>();
-    private final PortraitStreamLayout.ActivePointerTracker activePenPointers =
-            new PortraitStreamLayout.ActivePointerTracker();
+    private final PortraitStreamLayout.PenEventRouter penEventRouter =
+            new PortraitStreamLayout.PenEventRouter();
     private final PortraitStreamLayout.ActivePointerTracker activeStylusFallbackPointers =
             new PortraitStreamLayout.ActivePointerTracker();
     private final PortraitStreamLayout.FingerPointerFilter fingerPointerFilter =
@@ -2760,34 +2760,51 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
         int masked = event.getActionMasked();
         if (masked == MotionEvent.ACTION_MOVE) {
-            // Move events may impact all active tracked stylus pointers
-            boolean handledStylusEvent = false;
+            // Move events may impact active pen pointers, ignored out-of-video pen pointers,
+            // or stylus-fallback pointers (on hosts returning LI_ERR_UNSUPPORTED).
+            boolean anySent = false;
+            boolean anySwallowed = false;
+            boolean anyFallback = false;
             for (int i = 0; i < event.getPointerCount(); i++) {
                 byte toolType = convertToolTypeToStylusToolType(event, i);
                 if (toolType == MoonBridge.LI_TOOL_TYPE_UNKNOWN) {
                     // Not a stylus pointer, so skip it
                     continue;
                 }
-                handledStylusEvent = true;
                 int pointerId = event.getPointerId(i);
-                if (!activePenPointers.isTracked(pointerId)) {
+                PortraitStreamLayout.PenRoute route = penEventRouter.routeMove(pointerId);
+                if (route == PortraitStreamLayout.PenRoute.SWALLOW) {
+                    anySwallowed = true;
+                    continue;
+                }
+                if (route == PortraitStreamLayout.PenRoute.FALLBACK) {
+                    anyFallback = true;
                     continue;
                 }
                 float[] normalizedCoords = getStreamViewRelativeNormalizedXY(view, event, i);
                 if (!sendPenEventForPointer(view, event, eventType, toolType, i, normalizedCoords)) {
                     // Pen events aren't supported by the host
-                    activePenPointers.clear();
+                    penEventRouter.clear();
                     return false;
                 }
+                anySent = true;
             }
-            return handledStylusEvent;
+            if (anyFallback) {
+                return false;
+            }
+            return anySent || anySwallowed;
         }
         else if (masked == MotionEvent.ACTION_CANCEL) {
-            boolean hadActive = activePenPointers.onCancel();
-            if (!hadActive && currentStreamLayout.topAnchored) {
+            PortraitStreamLayout.PenRoute route = penEventRouter.routeCancel(
+                    currentStreamLayout.topAnchored,
+                    !activeStylusFallbackPointers.isEmpty());
+            if (route == PortraitStreamLayout.PenRoute.SWALLOW) {
                 return true;
             }
-            // Cancel impacts all active pointers
+            if (route == PortraitStreamLayout.PenRoute.FALLBACK) {
+                return false;
+            }
+            // Cancel impacts all active pen pointers
             return conn.sendPenEvent(MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL, MoonBridge.LI_TOOL_TYPE_UNKNOWN, (byte)0,
                     0, 0, 0, 0, 0,
                     MoonBridge.LI_ROT_UNKNOWN, MoonBridge.LI_TILT_UNKNOWN) != MoonBridge.LI_ERR_UNSUPPORTED;
@@ -2800,15 +2817,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
             int pointerId = event.getPointerId(idx);
             float[] normalizedCoords = getStrictStreamViewNormalizedXY(view, event, idx);
-            if (normalizedCoords == null) {
-                activePenPointers.onDown(pointerId, false);
+            PortraitStreamLayout.PenRoute route = penEventRouter.routeDown(pointerId, normalizedCoords != null);
+            if (route == PortraitStreamLayout.PenRoute.SWALLOW) {
                 return true;
             }
-            if (!sendPenEventForPointer(view, event, eventType, toolType, idx, normalizedCoords)) {
-                return false;
-            }
-            activePenPointers.onDown(pointerId, true);
-            return true;
+            boolean supported = sendPenEventForPointer(view, event, eventType, toolType, idx, normalizedCoords);
+            penEventRouter.onDownSendResult(pointerId, supported);
+            return supported;
         }
         else if (masked == MotionEvent.ACTION_UP || masked == MotionEvent.ACTION_POINTER_UP) {
             int idx = event.getActionIndex();
@@ -2817,8 +2832,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 return false;
             }
             int pointerId = event.getPointerId(idx);
-            if (!activePenPointers.onUp(pointerId)) {
+            PortraitStreamLayout.PenRoute route = penEventRouter.routeUp(pointerId);
+            if (route == PortraitStreamLayout.PenRoute.SWALLOW) {
                 return true;
+            }
+            if (route == PortraitStreamLayout.PenRoute.FALLBACK) {
+                return false;
             }
             float[] normalizedCoords = getStreamViewRelativeNormalizedXY(view, event, idx);
             return sendPenEventForPointer(view, event, eventType, toolType, idx, normalizedCoords);
@@ -2831,7 +2850,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 return false;
             }
             float[] normalizedCoords = getStrictStreamViewNormalizedXY(view, event, idx);
-            if (normalizedCoords == null) {
+            if (penEventRouter.routeHover(normalizedCoords != null) == PortraitStreamLayout.PenRoute.SWALLOW) {
                 return true;
             }
             return sendPenEventForPointer(view, event, eventType, toolType, idx, normalizedCoords);
@@ -5249,7 +5268,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private void cancelAllTouches() {
         ignoredTrackpadPointers.clear();
         fingerPointerFilter.clear();
-        activePenPointers.clear();
+        penEventRouter.clear();
         activeStylusFallbackPointers.clear();
         touchGestureStateMachine.clearTouchSlots();
         if (trackpadGestureEngine != null) {
@@ -6486,7 +6505,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private void resetLocalGestureState(MotionEvent cancelEvent) {
         ignoredTrackpadPointers.clear();
         fingerPointerFilter.clear();
-        activePenPointers.clear();
+        penEventRouter.clear();
         activeStylusFallbackPointers.clear();
         boolean wasTwoFinger = touchGestureStateMachine.resetAll();
         if (wasTwoFinger

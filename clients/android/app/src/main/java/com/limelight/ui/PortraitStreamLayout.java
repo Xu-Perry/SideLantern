@@ -411,6 +411,101 @@ public final class PortraitStreamLayout {
     }
 
     /**
+     * Routing decision returned by {@link PenEventRouter}.
+     */
+    public enum PenRoute {
+        SEND_PEN,
+        SWALLOW,
+        FALLBACK
+    }
+
+    /**
+     * Pure JVM router for stylus/pen events that distinguishes:
+     * <ul>
+     *   <li>active pen pointers (started inside video bounds and accepted by the host),</li>
+     *   <li>explicitly ignored out-of-video pen pointers (started in top safe inset or bottom dark area), and</li>
+     *   <li>untracked pointers (e.g., hosts returning {@code LI_ERR_UNSUPPORTED} so stylus fallback owns them).</li>
+     * </ul>
+     *
+     * <p>This ensures {@code LI_ERR_UNSUPPORTED} hosts never have {@code MOVE}, {@code UP}, or
+     * {@code CANCEL} swallowed after stylus fallback receives the initial {@code DOWN}.
+     */
+    public static final class PenEventRouter {
+        private final Set<Integer> activePenIds = new HashSet<>();
+        private final Set<Integer> ignoredPenIds = new HashSet<>();
+
+        public PenRoute routeDown(int pointerId, boolean inBounds) {
+            if (!inBounds) {
+                activePenIds.remove(pointerId);
+                ignoredPenIds.add(pointerId);
+                return PenRoute.SWALLOW;
+            }
+            ignoredPenIds.remove(pointerId);
+            return PenRoute.SEND_PEN;
+        }
+
+        public void onDownSendResult(int pointerId, boolean supported) {
+            if (supported) {
+                ignoredPenIds.remove(pointerId);
+                activePenIds.add(pointerId);
+            } else {
+                activePenIds.remove(pointerId);
+                ignoredPenIds.remove(pointerId);
+            }
+        }
+
+        public PenRoute routeMove(int pointerId) {
+            if (activePenIds.contains(pointerId)) {
+                return PenRoute.SEND_PEN;
+            }
+            if (ignoredPenIds.contains(pointerId)) {
+                return PenRoute.SWALLOW;
+            }
+            return PenRoute.FALLBACK;
+        }
+
+        public PenRoute routeUp(int pointerId) {
+            if (activePenIds.remove(pointerId)) {
+                return PenRoute.SEND_PEN;
+            }
+            if (ignoredPenIds.remove(pointerId)) {
+                return PenRoute.SWALLOW;
+            }
+            return PenRoute.FALLBACK;
+        }
+
+        public PenRoute routeCancel(boolean topAnchored, boolean fallbackHasActive) {
+            boolean hadActivePen = !activePenIds.isEmpty();
+            activePenIds.clear();
+            ignoredPenIds.clear();
+            if (hadActivePen) {
+                return PenRoute.SEND_PEN;
+            }
+            if (fallbackHasActive) {
+                return PenRoute.FALLBACK;
+            }
+            return topAnchored ? PenRoute.SWALLOW : PenRoute.SEND_PEN;
+        }
+
+        public PenRoute routeHover(boolean inBounds) {
+            return inBounds ? PenRoute.SEND_PEN : PenRoute.SWALLOW;
+        }
+
+        public boolean hasActivePen() {
+            return !activePenIds.isEmpty();
+        }
+
+        public boolean isIgnored(int pointerId) {
+            return ignoredPenIds.contains(pointerId);
+        }
+
+        public void clear() {
+            activePenIds.clear();
+            ignoredPenIds.clear();
+        }
+    }
+
+    /**
      * Decision returned by {@link FingerPointerFilter#onEvent}.
      */
     public static final class FingerEventDecision {

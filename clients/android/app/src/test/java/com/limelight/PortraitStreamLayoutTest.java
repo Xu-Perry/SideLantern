@@ -449,4 +449,70 @@ public class PortraitStreamLayoutTest {
         assertEquals(1, recovered.activePointerCount);
         assertFalse(filter.isIgnored(7));
     }
+
+    @Test
+    public void penEventRouterPreservesStylusFallbackOnUnsupportedHost() {
+        PortraitStreamLayout.PenEventRouter penRouter = new PortraitStreamLayout.PenEventRouter();
+        PortraitStreamLayout.ActivePointerTracker fallback = new PortraitStreamLayout.ActivePointerTracker();
+
+        // 1. Host returns LI_ERR_UNSUPPORTED: DOWN -> MOVE -> UP must all reach stylus fallback
+        assertEquals(PortraitStreamLayout.PenRoute.SEND_PEN, penRouter.routeDown(10, true));
+        penRouter.onDownSendResult(10, false);
+        assertFalse(penRouter.hasActivePen());
+        assertFalse(penRouter.isIgnored(10));
+        assertTrue(fallback.onDown(10, true));
+
+        assertEquals(PortraitStreamLayout.PenRoute.FALLBACK, penRouter.routeMove(10));
+        assertTrue(fallback.isTracked(10));
+
+        assertEquals(PortraitStreamLayout.PenRoute.FALLBACK, penRouter.routeUp(10));
+        assertTrue(fallback.onUp(10));
+        assertTrue(fallback.isEmpty());
+
+        // 2. Host returns LI_ERR_UNSUPPORTED: DOWN -> MOVE -> CANCEL in top-anchor mode releases button
+        assertEquals(PortraitStreamLayout.PenRoute.SEND_PEN, penRouter.routeDown(11, true));
+        penRouter.onDownSendResult(11, false);
+        assertTrue(fallback.onDown(11, true));
+
+        assertEquals(PortraitStreamLayout.PenRoute.FALLBACK, penRouter.routeMove(11));
+        assertEquals(PortraitStreamLayout.PenRoute.FALLBACK,
+                penRouter.routeCancel(true, !fallback.isEmpty()));
+        assertTrue(fallback.onCancel());
+        assertTrue(fallback.isEmpty());
+
+        // 3. Out-of-video pen press is explicitly SWALLOWED (never falls back to stylus click)
+        assertEquals(PortraitStreamLayout.PenRoute.SWALLOW, penRouter.routeDown(12, false));
+        assertTrue(penRouter.isIgnored(12));
+        assertEquals(PortraitStreamLayout.PenRoute.SWALLOW, penRouter.routeMove(12));
+        assertEquals(PortraitStreamLayout.PenRoute.SWALLOW, penRouter.routeUp(12));
+        assertFalse(penRouter.isIgnored(12));
+
+        // 4. Subsequent in-bounds stroke with same pointerId on unsupported host falls back cleanly
+        assertEquals(PortraitStreamLayout.PenRoute.SEND_PEN, penRouter.routeDown(12, true));
+        penRouter.onDownSendResult(12, false);
+        assertEquals(PortraitStreamLayout.PenRoute.FALLBACK, penRouter.routeMove(12));
+        assertEquals(PortraitStreamLayout.PenRoute.FALLBACK, penRouter.routeUp(12));
+
+        // 5. Supported pen host routes full lifecycle and CANCEL to SEND_PEN
+        assertEquals(PortraitStreamLayout.PenRoute.SEND_PEN, penRouter.routeDown(13, true));
+        penRouter.onDownSendResult(13, true);
+        assertTrue(penRouter.hasActivePen());
+        assertEquals(PortraitStreamLayout.PenRoute.SEND_PEN, penRouter.routeMove(13));
+        assertEquals(PortraitStreamLayout.PenRoute.SEND_PEN, penRouter.routeUp(13));
+        assertFalse(penRouter.hasActivePen());
+
+        assertEquals(PortraitStreamLayout.PenRoute.SEND_PEN, penRouter.routeDown(14, true));
+        penRouter.onDownSendResult(14, true);
+        assertEquals(PortraitStreamLayout.PenRoute.SEND_PEN,
+                penRouter.routeCancel(true, false));
+        assertFalse(penRouter.hasActivePen());
+
+        // 6. Empty CANCEL swallows when topAnchored and forwards when centered; HOVER filters strictly
+        assertEquals(PortraitStreamLayout.PenRoute.SWALLOW,
+                penRouter.routeCancel(true, false));
+        assertEquals(PortraitStreamLayout.PenRoute.SEND_PEN,
+                penRouter.routeCancel(false, false));
+        assertEquals(PortraitStreamLayout.PenRoute.SWALLOW, penRouter.routeHover(false));
+        assertEquals(PortraitStreamLayout.PenRoute.SEND_PEN, penRouter.routeHover(true));
+    }
 }
