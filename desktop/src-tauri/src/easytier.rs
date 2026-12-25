@@ -903,20 +903,317 @@ fn handle_event(
     }
 }
 
-/// Supervises the standalone `side-lantern-easytier` process over NDJSON stdin/stdout.
-pub struct EasyTierController {
-    binary_path: Option<PathBuf>,
+struct EasyTierRuntimeRefs {
+    binary_path: Arc<StdMutex<Option<PathBuf>>>,
     state_dir: PathBuf,
-    config_file: PathBuf,
-    base_port: StdMutex<u16>,
-    config: StdMutex<EasyTierConfig>,
+    base_port: Arc<StdMutex<u16>>,
+    config: Arc<StdMutex<EasyTierConfig>>,
     state: Arc<StdMutex<EasyTierState>>,
     waiters: Arc<StdMutex<PendingWaiters>>,
     consecutive_restarts: Arc<StdMutex<usize>>,
+    restart_cancel_tx: Arc<StdMutex<Option<watch::Sender<bool>>>>,
+    active: Arc<Mutex<Option<ActiveChild>>>,
+    on_change: Arc<dyn Fn(&EasyTierState) + Send + Sync>,
+    on_log: Arc<dyn Fn(&str) + Send + Sync>,
+    backoff_initial_ms: u64,
+    backoff_max_ms: u64,
+}
+
+impl EasyTierRuntimeRefs {
+    fn cancel_pending_restart(&self) {
+        if let Ok(mut guard) = self.restart_cancel_tx.lock() {
+            if let Some(tx) = guard.take() {
+                let _ = tx.send(true);
+            }
+        }
+    }
+
+    fn spawn_helper(
+        &self,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+        Box::pin(async move {
+        let Some(bin) = self.binary_path.lock().ok().and_then(|g| g.clone()) else {
+            return Err("当前环境缺少内置 EasyTier 组件。".to_owned());
+        };
+        if !bin.is_file() {
+            return Err("当前环境缺少内置 EasyTier 组件。".to_owned());
+        }
+        let cfg = self.config.lock().map_err(|_| "lock poisoned".to_owned())?.clone();
+        if !cfg.enabled || cfg.custom_peers.is_empty() {
+            return Err(MISSING_PEERS_ERROR.to_owned());
+        }
+        if self.active.lock().await.is_some() {
+            return Ok(());
+        }
+        fs::create_dir_all(&self.state_dir)
+            .map_err(|e| format!("Failed to create EasyTier state directory: {e}"))?;
+
+        let (hostname, hosting_enabled, disable_upnp) = {
+            let s = self.state.lock().map_err(|_| "lock poisoned".to_owned())?;
+            (s.hostname.clone(), s.hosting_enabled, s.disable_upnp)
+        };
+        let base_port = self.base_port.lock().map(|g| *g).unwrap_or(47989);
+        (self.on_log)(&format!(
+            "[lifecycle] starting easytier helper hostname={hostname} basePort={base_port} hosting={hosting_enabled} disableUpnp={disable_upnp} peers={}",
+            cfg.custom_peers.len()
+        ));
+
+        let mut cmd = Command::new(&bin);
+        cmd.stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(target_os = "windows")]
+        cmd.creation_flags(0x0800_0000);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("无法启动 EasyTier 组件：{e}"))?;
+
+        let mut stdin = child.stdin.take();
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<String>();
+        let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
+        let (exited_tx, exited_rx) = watch::channel(false);
+
+        let writer_task = tokio::spawn(async move {
+            let Some(ref mut w) = stdin else {
+                return;
+            };
+            while let Some(line) = cmd_rx.recv().await {
+                if w.write_all(line.as_bytes()).await.is_err()
+                    || w.write_all(b"\n").await.is_err()
+                    || w.flush().await.is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let state_out = Arc::clone(&self.state);
+        let waiters_out = Arc::clone(&self.waiters);
+        let restarts_out = Arc::clone(&self.consecutive_restarts);
+        let change_out = Arc::clone(&self.on_change);
+        let log_out = Arc::clone(&self.on_log);
+        let stdout_task = tokio::spawn(async move {
+            let Some(out) = stdout else {
+                return;
+            };
+            let mut lines = BufReader::new(out).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(event) = serde_json::from_str::<Value>(trimmed) {
+                    handle_event(
+                        &event,
+                        &state_out,
+                        &waiters_out,
+                        &restarts_out,
+                        &change_out,
+                        &log_out,
+                    );
+                }
+            }
+        });
+
+        let log_err = Arc::clone(&self.on_log);
+        let stderr_task = tokio::spawn(async move {
+            let Some(mut err) = stderr else {
+                return;
+            };
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = err.read(&mut buf).await {
+                if n == 0 {
+                    break;
+                }
+                log_err(&String::from_utf8_lossy(&buf[..n]));
+            }
+        });
+
+        let refs = self.clone_refs();
+        let cmd_tx_exit = cmd_tx.clone();
+        tokio::spawn(async move {
+            let mut stopping = false;
+            let status = tokio::select! {
+                res = child.wait() => res,
+                _ = &mut stop_rx => {
+                    stopping = true;
+                    let _ = cmd_tx_exit.send(r#"{"type":"stop"}"#.to_owned());
+                    match tokio::time::timeout(Duration::from_millis(STOP_GRACE_MS), child.wait()).await {
+                        Ok(res) => res,
+                        Err(_) => {
+                            let _ = child.kill().await;
+                            child.wait().await
+                        }
+                    }
+                }
+            };
+            let _ = tokio::time::timeout(Duration::from_millis(250), async {
+                let _ = tokio::join!(stdout_task, stderr_task);
+            })
+            .await;
+            writer_task.abort();
+            let code_desc = match &status {
+                Ok(s) => s
+                    .code()
+                    .map(|c| c.to_string())
+                    .unwrap_or_else(|| "signal".to_owned()),
+                Err(e) => e.to_string(),
+            };
+            (refs.on_log)(&format!("[lifecycle] exit status={code_desc} stopping={stopping}"));
+            *refs.active.lock().await = None;
+            let mut schedule_delay_ms: Option<u64> = None;
+            let snap = {
+                let mut s = refs.state.lock().unwrap();
+                s.reset_runtime(stopping);
+                if stopping {
+                    s.phase = "stopped".to_owned();
+                } else {
+                    s.phase = "error".to_owned();
+                    s.error = Some(format!("EasyTier 服务意外退出（{code_desc}）。"));
+                    let should_restart = refs
+                        .config
+                        .lock()
+                        .map(|c| c.enabled && !c.custom_peers.is_empty())
+                        .unwrap_or(false);
+                    if should_restart {
+                        let attempt = refs
+                            .consecutive_restarts
+                            .lock()
+                            .map(|mut c| {
+                                let next = *c;
+                                if next < MAX_CONSECUTIVE_RESTARTS {
+                                    *c = next + 1;
+                                }
+                                next
+                            })
+                            .unwrap_or(MAX_CONSECUTIVE_RESTARTS);
+                        if attempt < MAX_CONSECUTIVE_RESTARTS {
+                            let delay_ms = (refs
+                                .backoff_initial_ms
+                                .saturating_mul(1u64 << attempt))
+                            .min(refs.backoff_max_ms);
+                            (refs.on_log)(&format!(
+                                "[lifecycle] scheduling helper restart #{}/{} in {delay_ms}ms",
+                                attempt + 1,
+                                MAX_CONSECUTIVE_RESTARTS
+                            ));
+                            schedule_delay_ms = Some(delay_ms);
+                        } else {
+                            (refs.on_log)(&format!(
+                                "[lifecycle] max consecutive restarts ({MAX_CONSECUTIVE_RESTARTS}) reached; not restarting automatically"
+                            ));
+                        }
+                    }
+                }
+                s.clone()
+            };
+            if let Ok(mut w) = refs.waiters.lock() {
+                w.reject_all("EasyTier 服务已停止。", &snap.peers);
+            }
+            (refs.on_change)(&snap);
+            if let Some(delay_ms) = schedule_delay_ms {
+                refs.cancel_pending_restart();
+                let (cancel_tx, mut cancel_rx) = watch::channel(false);
+                if let Ok(mut guard) = refs.restart_cancel_tx.lock() {
+                    *guard = Some(cancel_tx);
+                }
+                let restart_refs = refs.clone_refs();
+                tokio::spawn(async move {
+                    let canceled = tokio::select! {
+                        _ = cancel_rx.changed() => true,
+                        _ = tokio::time::sleep(Duration::from_millis(delay_ms)) => false,
+                    };
+                    if canceled {
+                        return;
+                    }
+                    let still_enabled = restart_refs
+                        .config
+                        .lock()
+                        .map(|c| c.enabled && !c.custom_peers.is_empty())
+                        .unwrap_or(false);
+                    if still_enabled && restart_refs.active.lock().await.is_none() {
+                        let _ = restart_refs.spawn_helper().await;
+                    }
+                });
+            }
+            let _ = exited_tx.send(true);
+        });
+
+        let mut start_cmd = json!({
+            "type": "start",
+            "networkName": cfg.network_name,
+            "networkSecret": cfg.network_secret,
+            "peers": cfg.custom_peers,
+            "hostname": hostname,
+            "basePort": base_port,
+            "hostingEnabled": hosting_enabled,
+            "stateDir": self.state_dir.display().to_string(),
+        });
+        if let Some(lp) = cfg.listen_port.filter(|&p| p > 0) {
+            start_cmd["listenPort"] = json!(lp);
+        }
+        if disable_upnp {
+            start_cmd["disableUpnp"] = json!(true);
+        }
+        let _ = cmd_tx.send(start_cmd.to_string());
+
+        *self.active.lock().await = Some(ActiveChild {
+            cmd_tx,
+            stop_tx: Some(stop_tx),
+            exited_rx,
+        });
+        if let Ok(mut s) = self.state.lock() {
+            s.phase = "starting".to_owned();
+            s.signaling_connected = false;
+            s.listen_port = 0;
+            s.listen_port_fallback = false;
+            s.error = None;
+            let snap = s.clone();
+            drop(s);
+            (self.on_change)(&snap);
+        }
+        Ok(())
+        })
+    }
+
+    fn clone_refs(&self) -> Self {
+        Self {
+            binary_path: Arc::clone(&self.binary_path),
+            state_dir: self.state_dir.clone(),
+            base_port: Arc::clone(&self.base_port),
+            config: Arc::clone(&self.config),
+            state: Arc::clone(&self.state),
+            waiters: Arc::clone(&self.waiters),
+            consecutive_restarts: Arc::clone(&self.consecutive_restarts),
+            restart_cancel_tx: Arc::clone(&self.restart_cancel_tx),
+            active: Arc::clone(&self.active),
+            on_change: Arc::clone(&self.on_change),
+            on_log: Arc::clone(&self.on_log),
+            backoff_initial_ms: self.backoff_initial_ms,
+            backoff_max_ms: self.backoff_max_ms,
+        }
+    }
+}
+
+/// Supervises the standalone `side-lantern-easytier` process over NDJSON stdin/stdout.
+pub struct EasyTierController {
+    binary_path: Arc<StdMutex<Option<PathBuf>>>,
+    state_dir: PathBuf,
+    config_file: PathBuf,
+    base_port: Arc<StdMutex<u16>>,
+    config: Arc<StdMutex<EasyTierConfig>>,
+    state: Arc<StdMutex<EasyTierState>>,
+    waiters: Arc<StdMutex<PendingWaiters>>,
+    consecutive_restarts: Arc<StdMutex<usize>>,
+    restart_cancel_tx: Arc<StdMutex<Option<watch::Sender<bool>>>>,
     active: Arc<Mutex<Option<ActiveChild>>>,
     op_lock: Mutex<()>,
     on_change: Arc<dyn Fn(&EasyTierState) + Send + Sync>,
     on_log: Arc<dyn Fn(&str) + Send + Sync>,
+    backoff_initial_ms: StdMutex<u64>,
+    backoff_max_ms: StdMutex<u64>,
 }
 
 impl EasyTierController {
@@ -933,11 +1230,11 @@ impl EasyTierController {
         let formatted_hostname = format_easytier_hostname(&hostname);
         let config_file = state_dir.join("config.json");
         Self {
-            binary_path,
+            binary_path: Arc::new(StdMutex::new(binary_path)),
             state_dir,
             config_file,
-            base_port: StdMutex::new(base_port),
-            config: StdMutex::new(EasyTierConfig::default()),
+            base_port: Arc::new(StdMutex::new(base_port)),
+            config: Arc::new(StdMutex::new(EasyTierConfig::default())),
             state: Arc::new(StdMutex::new(EasyTierState::new(
                 available,
                 formatted_hostname,
@@ -946,10 +1243,63 @@ impl EasyTierController {
             ))),
             waiters: Arc::new(StdMutex::new(PendingWaiters::new())),
             consecutive_restarts: Arc::new(StdMutex::new(0)),
+            restart_cancel_tx: Arc::new(StdMutex::new(None)),
             active: Arc::new(Mutex::new(None)),
             op_lock: Mutex::new(()),
             on_change,
             on_log,
+            backoff_initial_ms: StdMutex::new(RESTART_BACKOFF_INITIAL_MS),
+            backoff_max_ms: StdMutex::new(RESTART_BACKOFF_MAX_MS),
+        }
+    }
+
+    fn runtime_refs(&self) -> EasyTierRuntimeRefs {
+        EasyTierRuntimeRefs {
+            binary_path: Arc::clone(&self.binary_path),
+            state_dir: self.state_dir.clone(),
+            base_port: Arc::clone(&self.base_port),
+            config: Arc::clone(&self.config),
+            state: Arc::clone(&self.state),
+            waiters: Arc::clone(&self.waiters),
+            consecutive_restarts: Arc::clone(&self.consecutive_restarts),
+            restart_cancel_tx: Arc::clone(&self.restart_cancel_tx),
+            active: Arc::clone(&self.active),
+            on_change: Arc::clone(&self.on_change),
+            on_log: Arc::clone(&self.on_log),
+            backoff_initial_ms: self
+                .backoff_initial_ms
+                .lock()
+                .map(|g| *g)
+                .unwrap_or(RESTART_BACKOFF_INITIAL_MS),
+            backoff_max_ms: self
+                .backoff_max_ms
+                .lock()
+                .map(|g| *g)
+                .unwrap_or(RESTART_BACKOFF_MAX_MS),
+        }
+    }
+
+    /// Updates the resolved `side-lantern-easytier` binary path (e.g. from Tauri `resource_dir`).
+    pub fn set_binary_path(&self, path: Option<PathBuf>) {
+        let available = path.as_ref().is_some_and(|p| p.is_file());
+        if let Ok(mut g) = self.binary_path.lock() {
+            *g = path;
+        }
+        if let Ok(mut s) = self.state.lock() {
+            s.available = available;
+            let snap = s.clone();
+            drop(s);
+            (self.on_change)(&snap);
+        }
+    }
+
+    #[cfg(test)]
+    fn set_backoff_for_test(&self, initial_ms: u64, max_ms: u64) {
+        if let Ok(mut g) = self.backoff_initial_ms.lock() {
+            *g = initial_ms;
+        }
+        if let Ok(mut g) = self.backoff_max_ms.lock() {
+            *g = max_ms;
         }
     }
 
@@ -1017,7 +1367,13 @@ impl EasyTierController {
     fn save_config(&self, cfg: &EasyTierConfig) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(cfg)
             .map_err(|e| format!("Failed to serialize EasyTier config: {e}"))?;
-        write_file_atomic(&self.config_file, &bytes)
+        write_file_atomic(&self.config_file, &bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&self.config_file, fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
     }
 
     fn load_config(&self) -> EasyTierConfig {
@@ -1098,219 +1454,17 @@ impl EasyTierController {
     }
 
     async fn start_helper_locked(&self) -> Result<(), String> {
-        let Some(ref bin) = self.binary_path else {
-            return Err("当前环境缺少内置 EasyTier 组件。".to_owned());
-        };
-        if !bin.is_file() {
-            return Err("当前环境缺少内置 EasyTier 组件。".to_owned());
-        }
-        let cfg = self.config.lock().map_err(|_| "lock poisoned".to_owned())?.clone();
-        if cfg.custom_peers.is_empty() {
-            return Err(MISSING_PEERS_ERROR.to_owned());
-        }
-        if self.active.lock().await.is_some() {
-            return Ok(());
-        }
+        self.runtime_refs().cancel_pending_restart();
         if self.ensure_credentials() {
             let updated = self.config.lock().map_err(|_| "lock poisoned".to_owned())?.clone();
             self.save_config(&updated)?;
             self.sync_config_to_state();
         }
-        let cfg = self.config.lock().map_err(|_| "lock poisoned".to_owned())?.clone();
-        fs::create_dir_all(&self.state_dir)
-            .map_err(|e| format!("Failed to create EasyTier state directory: {e}"))?;
-
-        let (hostname, hosting_enabled, disable_upnp) = {
-            let s = self.state.lock().map_err(|_| "lock poisoned".to_owned())?;
-            (s.hostname.clone(), s.hosting_enabled, s.disable_upnp)
-        };
-        let base_port = self.base_port.lock().map(|g| *g).unwrap_or(47989);
-        (self.on_log)(&format!(
-            "[lifecycle] starting easytier helper hostname={hostname} basePort={base_port} hosting={hosting_enabled} disableUpnp={disable_upnp} peers={}",
-            cfg.custom_peers.len()
-        ));
-
-        let mut cmd = Command::new(bin);
-        cmd.stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(0x0800_0000);
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("无法启动 EasyTier 组件：{e}"))?;
-
-        let mut stdin = child.stdin.take();
-        let stdout = child.stdout.take();
-        let stderr = child.stderr.take();
-        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<String>();
-        let (stop_tx, mut stop_rx) = oneshot::channel::<()>();
-        let (exited_tx, exited_rx) = watch::channel(false);
-
-        let writer_task = tokio::spawn(async move {
-            let Some(ref mut w) = stdin else {
-                return;
-            };
-            while let Some(line) = cmd_rx.recv().await {
-                if w.write_all(line.as_bytes()).await.is_err()
-                    || w.write_all(b"\n").await.is_err()
-                    || w.flush().await.is_err()
-                {
-                    break;
-                }
-            }
-        });
-
-        let state_out = Arc::clone(&self.state);
-        let waiters_out = Arc::clone(&self.waiters);
-        let restarts_out = Arc::clone(&self.consecutive_restarts);
-        let change_out = Arc::clone(&self.on_change);
-        let log_out = Arc::clone(&self.on_log);
-        let stdout_task = tokio::spawn(async move {
-            let Some(out) = stdout else {
-                return;
-            };
-            let mut lines = BufReader::new(out).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                let trimmed = line.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if let Ok(event) = serde_json::from_str::<Value>(trimmed) {
-                    handle_event(
-                        &event,
-                        &state_out,
-                        &waiters_out,
-                        &restarts_out,
-                        &change_out,
-                        &log_out,
-                    );
-                }
-            }
-        });
-
-        let log_err = Arc::clone(&self.on_log);
-        let stderr_task = tokio::spawn(async move {
-            let Some(mut err) = stderr else {
-                return;
-            };
-            let mut buf = [0u8; 4096];
-            while let Ok(n) = err.read(&mut buf).await {
-                if n == 0 {
-                    break;
-                }
-                log_err(&String::from_utf8_lossy(&buf[..n]));
-            }
-        });
-
-        let active_ref = Arc::clone(&self.active);
-        let state_exit = Arc::clone(&self.state);
-        let waiters_exit = Arc::clone(&self.waiters);
-        let restarts_exit = Arc::clone(&self.consecutive_restarts);
-        let change_exit = Arc::clone(&self.on_change);
-        let log_exit = Arc::clone(&self.on_log);
-        let cmd_tx_exit = cmd_tx.clone();
-        tokio::spawn(async move {
-            let mut stopping = false;
-            let status = tokio::select! {
-                res = child.wait() => res,
-                _ = &mut stop_rx => {
-                    stopping = true;
-                    let _ = cmd_tx_exit.send(r#"{"type":"stop"}"#.to_owned());
-                    match tokio::time::timeout(Duration::from_millis(STOP_GRACE_MS), child.wait()).await {
-                        Ok(res) => res,
-                        Err(_) => {
-                            let _ = child.kill().await;
-                            child.wait().await
-                        }
-                    }
-                }
-            };
-            let _ = tokio::time::timeout(Duration::from_millis(250), async {
-                let _ = tokio::join!(stdout_task, stderr_task);
-            })
-            .await;
-            writer_task.abort();
-            let code_desc = match &status {
-                Ok(s) => s
-                    .code()
-                    .map(|c| c.to_string())
-                    .unwrap_or_else(|| "signal".to_owned()),
-                Err(e) => e.to_string(),
-            };
-            log_exit(&format!("[lifecycle] exit status={code_desc} stopping={stopping}"));
-            *active_ref.lock().await = None;
-            let snap = {
-                let mut s = state_exit.lock().unwrap();
-                s.reset_runtime(stopping);
-                if stopping {
-                    s.phase = "stopped".to_owned();
-                } else {
-                    s.phase = "error".to_owned();
-                    s.error = Some(format!("EasyTier 服务意外退出（{code_desc}）。"));
-                    let attempt = restarts_exit.lock().map(|mut c| {
-                        let next = *c;
-                        if next < MAX_CONSECUTIVE_RESTARTS {
-                            *c = next + 1;
-                        }
-                        next
-                    }).unwrap_or(MAX_CONSECUTIVE_RESTARTS);
-                    if attempt < MAX_CONSECUTIVE_RESTARTS {
-                        let delay_ms = (RESTART_BACKOFF_INITIAL_MS.saturating_mul(1u64 << attempt))
-                            .min(RESTART_BACKOFF_MAX_MS);
-                        log_exit(&format!(
-                            "[lifecycle] backoff #{}/{} ({delay_ms}ms) after unexpected exit",
-                            attempt + 1,
-                            MAX_CONSECUTIVE_RESTARTS
-                        ));
-                    }
-                }
-                s.clone()
-            };
-            if let Ok(mut w) = waiters_exit.lock() {
-                w.reject_all("EasyTier 服务已停止。", &snap.peers);
-            }
-            change_exit(&snap);
-            let _ = exited_tx.send(true);
-        });
-
-        let mut start_cmd = json!({
-            "type": "start",
-            "networkName": cfg.network_name,
-            "networkSecret": cfg.network_secret,
-            "peers": cfg.custom_peers,
-            "hostname": hostname,
-            "basePort": base_port,
-            "hostingEnabled": hosting_enabled,
-            "stateDir": self.state_dir.display().to_string(),
-        });
-        if let Some(lp) = cfg.listen_port.filter(|&p| p > 0) {
-            start_cmd["listenPort"] = json!(lp);
-        }
-        if disable_upnp {
-            start_cmd["disableUpnp"] = json!(true);
-        }
-        let _ = cmd_tx.send(start_cmd.to_string());
-
-        *self.active.lock().await = Some(ActiveChild {
-            cmd_tx,
-            stop_tx: Some(stop_tx),
-            exited_rx,
-        });
-        if let Ok(mut s) = self.state.lock() {
-            s.phase = "starting".to_owned();
-            s.signaling_connected = false;
-            s.listen_port = 0;
-            s.listen_port_fallback = false;
-            s.error = None;
-            let snap = s.clone();
-            drop(s);
-            (self.on_change)(&snap);
-        }
-        Ok(())
+        self.runtime_refs().spawn_helper().await
     }
 
     async fn stop_helper_locked(&self) {
+        self.runtime_refs().cancel_pending_restart();
         if let Ok(mut c) = self.consecutive_restarts.lock() {
             *c = 0;
         }
@@ -1844,5 +1998,76 @@ mod tests {
         let st = ctrl.get_state();
         assert_eq!(st.peers.len(), 1);
         assert_eq!(st.peers[0].rtt_ms, 19);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn schedules_backoff_restart_on_crash_cancels_cleanly_and_protects_config_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!(
+            "sl-et-backoff-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let counter_file = dir.join("starts.log");
+        let script = dir.join("fake-easytier.sh");
+        fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho x >> '{}'\nexit 1\n",
+                counter_file.display()
+            ),
+        )
+        .unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let ctrl = EasyTierController::new(
+            Some(script),
+            dir.clone(),
+            "Mac".to_owned(),
+            47989,
+            false,
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        );
+        ctrl.set_backoff_for_test(40, 200);
+        ctrl.set_custom_peers(Some(&json!(["tcp://relay.example.com:11010"])))
+            .await
+            .unwrap();
+        // Verify config.json has strict 0600 permissions on Unix.
+        let mode = fs::metadata(dir.join("config.json"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+
+        ctrl.set_enabled(true).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(320)).await;
+        let lines = fs::read_to_string(&counter_file).unwrap_or_default();
+        let count_before_stop = lines.lines().count();
+        assert!(
+            count_before_stop >= 2,
+            "expected backoff restart after unexpected exit, got {count_before_stop} start(s)"
+        );
+
+        ctrl.set_enabled(false).await.unwrap();
+        let count_at_stop = fs::read_to_string(&counter_file)
+            .unwrap_or_default()
+            .lines()
+            .count();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let count_after_wait = fs::read_to_string(&counter_file)
+            .unwrap_or_default()
+            .lines()
+            .count();
+        assert_eq!(
+            count_after_wait, count_at_stop,
+            "disabling EasyTier must cancel any pending backoff restart"
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

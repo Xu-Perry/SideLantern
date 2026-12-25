@@ -477,7 +477,9 @@ pub struct SharedState {
     pub clipboard_sync: Arc<ClipboardSyncController>,
     pub updater: Arc<UpdateManager>,
     pub pairing_prompt: Arc<Mutex<PairingPromptStateMachine>>,
-    pub active_pair_abort: Arc<Mutex<Option<watch::Sender<bool>>>>,
+    pub active_pair_abort: Arc<Mutex<Option<(u64, watch::Sender<bool>)>>>,
+    pub pair_abort_seq: Arc<std::sync::atomic::AtomicU64>,
+    pub resource_dir: Arc<Mutex<Option<PathBuf>>>,
     pub app_handle: Arc<Mutex<Option<AppHandle>>>,
     pub quit_in_progress: AtomicBool,
 }
@@ -676,15 +678,55 @@ impl SharedState {
             updater,
             pairing_prompt,
             active_pair_abort: Arc::new(Mutex::new(None)),
+            pair_abort_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            resource_dir: Arc::new(Mutex::new(None)),
             app_handle,
             quit_in_progress: AtomicBool::new(false),
         }
     }
 
-    /// Binds the live Tauri `AppHandle` for background push events & popup management.
-    pub fn attach_app_handle(&self, handle: AppHandle, _resource_dir: Option<PathBuf>) {
+    /// Binds the live Tauri `AppHandle` and propagates `resource_dir` into bundled
+    /// helper resolvers (`player`, `tailscale`, `easytier`, and `virtual_mic`).
+    pub fn attach_app_handle(&self, handle: AppHandle, resource_dir: Option<PathBuf>) {
         if let Ok(mut g) = self.app_handle.lock() {
             *g = Some(handle);
+        }
+        self.apply_resource_dir(resource_dir);
+    }
+
+    /// Propagates a resolved `resource_dir` into bundled helper resolvers and virtual mic status.
+    pub fn apply_resource_dir(&self, resource_dir: Option<PathBuf>) {
+        if let Ok(mut g) = self.resource_dir.lock() {
+            *g = resource_dir.clone();
+        }
+        let res_ref = resource_dir.as_deref();
+        if let Some(ts_bin) = resolve_tsnet_binary(res_ref) {
+            self.network_router.tailscale.set_binary_path(Some(ts_bin));
+        }
+        if let Some(et_bin) = resolve_easytier_binary(res_ref) {
+            self.network_router.easytier.set_binary_path(Some(et_bin));
+        }
+        if let Some(player_bin) = resolve_player_binary(res_ref) {
+            let player_ref = Arc::clone(&self.player);
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(async move {
+                    player_ref.set_binary_path(player_bin).await;
+                });
+            } else {
+                tauri::async_runtime::spawn(async move {
+                    player_ref.set_binary_path(player_bin).await;
+                });
+            }
+        }
+        if let Ok(mut g) = self.inner.lock() {
+            let needs_reboot = g.virtual_mic_needs_reboot;
+            g.virtual_mic = get_virtual_mic_status(
+                node_platform_name(),
+                res_ref,
+                Path::new("."),
+                Path::new(DEFAULT_INSTALL_PATH),
+                needs_reboot,
+            );
         }
     }
 
@@ -1827,8 +1869,12 @@ pub async fn pair_remote_host(
     };
 
     let (abort_tx, abort_rx) = watch::channel(false);
+    let pair_token = state
+        .pair_abort_seq
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        + 1;
     if let Ok(mut g) = state.active_pair_abort.lock() {
-        if let Some(prev) = g.replace(abort_tx) {
+        if let Some((_, prev)) = g.replace((pair_token, abort_tx)) {
             let _ = prev.send(true);
         }
     }
@@ -1837,7 +1883,9 @@ pub async fn pair_remote_host(
         Ok(ep) => ep,
         Err(err) => {
             if let Ok(mut g) = state.active_pair_abort.lock() {
-                *g = None;
+                if g.as_ref().is_some_and(|(tok, _)| *tok == pair_token) {
+                    *g = None;
+                }
             }
             return Err(format_action_err(
                 &err,
@@ -1910,7 +1958,9 @@ pub async fn pair_remote_host(
     .await;
 
     if let Ok(mut g) = state.active_pair_abort.lock() {
-        *g = None;
+        if g.as_ref().is_some_and(|(tok, _)| *tok == pair_token) {
+            *g = None;
+        }
     }
     if is_overlay && !state.player.is_player_active().await {
         state.network_router.clear_target(Some(&provider_id)).await;
@@ -1961,7 +2011,7 @@ pub async fn pair_remote_host(
 #[tauri::command]
 pub fn cancel_remote_pairing(state: State<'_, SharedState>) -> Result<AppState, String> {
     if let Ok(mut g) = state.active_pair_abort.lock() {
-        if let Some(tx) = g.take() {
+        if let Some((_, tx)) = g.take() {
             let _ = tx.send(true);
         }
     }
@@ -2108,10 +2158,25 @@ pub async fn start_remote_stream(
     let endpoint = state.resolve_endpoint_for_device(&device).await.map_err(|e| {
         format_action_err(&e, None, 0, &device.name, &device.address, is_overlay, &language)
     })?;
-    let server_info = fetch_server_info(&endpoint, Some(&identity), 6000, false, None)
-        .await
-        .map_err(|e| {
-            format_action_err(
+    if endpoint.server_cert_pem.trim().is_empty() {
+        if endpoint.is_overlay {
+            state
+                .network_router
+                .clear_target(Some(&endpoint.provider_id))
+                .await;
+        }
+        return Err("请先完成设备配对，再开始串流。".to_owned());
+    }
+    let server_info = match fetch_server_info(&endpoint, Some(&identity), 6000, false, None).await {
+        Ok(info) => info,
+        Err(e) => {
+            if endpoint.is_overlay {
+                state
+                    .network_router
+                    .clear_target(Some(&endpoint.provider_id))
+                    .await;
+            }
+            return Err(format_action_err(
                 &e.message,
                 e.code.as_deref(),
                 e.status_code,
@@ -2119,8 +2184,9 @@ pub async fn start_remote_stream(
                 &device.address,
                 is_overlay,
                 &language,
-            )
-        })?;
+            ));
+        }
+    };
     let mut active_ep = endpoint.clone();
     if server_info.https_port > 0 && !active_ep.is_overlay {
         active_ep.https_port = server_info.https_port;
@@ -2146,10 +2212,16 @@ pub async fn start_remote_stream(
         manual_video: modes.manual_video_version > 0,
         surround_audio_info: 196_610,
     };
-    let started = start_or_resume_stream_session(&active_ep, &identity, &server_info, &launch_opts)
-        .await
-        .map_err(|e| {
-            format_action_err(
+    let started = match start_or_resume_stream_session(&active_ep, &identity, &server_info, &launch_opts).await {
+        Ok(plan) => plan,
+        Err(e) => {
+            if active_ep.is_overlay {
+                state
+                    .network_router
+                    .clear_target(Some(&active_ep.provider_id))
+                    .await;
+            }
+            return Err(format_action_err(
                 &e.message,
                 e.code.as_deref(),
                 e.status_code,
@@ -2157,8 +2229,9 @@ pub async fn start_remote_stream(
                 &device.address,
                 is_overlay,
                 &language,
-            )
-        })?;
+            ));
+        }
+    };
 
     let rtsp_url = if active_ep.is_overlay && active_ep.local_rtsp_port > 0 {
         rewrite_rtsp_for_loopback(&started.session.session_url, active_ep.local_rtsp_port)
@@ -2166,10 +2239,17 @@ pub async fn start_remote_stream(
         started.session.session_url.clone()
     };
     if active_ep.is_overlay && !started.session.ri_key_hex.is_empty() {
-        state
+        if let Err(err) = state
             .network_router
             .set_target_rtsp_key(&started.session.ri_key_hex, Some(&active_ep.provider_id))
-            .await?;
+            .await
+        {
+            state
+                .network_router
+                .clear_target(Some(&active_ep.provider_id))
+                .await;
+            return Err(err);
+        }
     }
 
     let saved_id = {
@@ -2870,6 +2950,52 @@ mod tests {
         );
         assert_eq!(summary["tailscalePeerCount"].as_u64(), Some(1));
         assert_eq!(summary["tailscalePeers"].as_array().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn apply_resource_dir_wires_bundled_helpers_and_player() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("sl-resdir-test-{nanos}"));
+        let res_dir = dir.join("Resources");
+        let engine_dir = if cfg!(target_os = "macos") {
+            res_dir.join("engine").join("MacOS")
+        } else {
+            res_dir.join("engine")
+        };
+        let player_dir = res_dir.join("player");
+        std::fs::create_dir_all(&engine_dir).unwrap();
+        std::fs::create_dir_all(&player_dir).unwrap();
+        let ts_name = if cfg!(target_os = "windows") {
+            "side-lantern-tsnet.exe"
+        } else {
+            "side-lantern-tsnet"
+        };
+        let et_name = if cfg!(target_os = "windows") {
+            "side-lantern-easytier.exe"
+        } else {
+            "side-lantern-easytier"
+        };
+        let pl_name = if cfg!(target_os = "windows") {
+            "sidelantern-player.exe"
+        } else {
+            "sidelantern-player"
+        };
+        std::fs::write(engine_dir.join(ts_name), b"ts").unwrap();
+        std::fs::write(engine_dir.join(et_name), b"et").unwrap();
+        std::fs::write(player_dir.join(pl_name), b"pl").unwrap();
+
+        let shared = SharedState::new(dir.clone(), "en", true);
+        shared.apply_resource_dir(Some(res_dir.clone()));
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+
+        assert_eq!(shared.resource_dir.lock().unwrap().as_deref(), Some(res_dir.as_path()));
+        assert!(shared.network_router.tailscale.get_state().available);
+        assert!(shared.network_router.easytier.get_state().available);
+        assert!(shared.player.get_state().await.available);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -25,6 +25,7 @@ pub const OFFICIAL_DOWNLOAD_PAGE: &str = "https://sidelantern.com/#download";
 
 pub const MAX_METADATA_BYTES: usize = 256 * 1024;
 pub const METADATA_TIMEOUT_MS: u64 = 10_000;
+pub const DOWNLOAD_CONNECT_TIMEOUT_MS: u64 = 15_000;
 pub const DOWNLOAD_STALL_TIMEOUT_MS: u64 = 30_000;
 pub const MAX_REDIRECTS: usize = 5;
 pub const CHECK_THROTTLE_MS: u64 = 24 * 60 * 60 * 1000;
@@ -750,38 +751,78 @@ pub fn cleanup_updates_directory(
     removed
 }
 
-fn build_http_client() -> Result<reqwest::Client, UpdaterError> {
+fn build_http_client(connect_timeout: Duration) -> Result<reqwest::Client, UpdaterError> {
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     // System proxy is enabled by default in reqwest; enforce redirect::Policy::none()
     // so every redirect hop is validated against the HTTPS allowlist manually.
+    // Use connect_timeout instead of a total client timeout so large installer downloads
+    // are governed exclusively by per-chunk stall timeouts and user cancellation.
     reqwest::Client::builder()
+        .connect_timeout(connect_timeout)
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| UpdaterError::new("network", format!("Failed to build HTTP client: {e}")))
 }
 
 /// Fetches a URL while validating every redirect hop (up to `max_redirects`).
+///
+/// When `total_timeout` is `Some`, bounds each request end-to-end (used for small metadata JSON).
+/// When `header_stall_timeout` is `Some`, bounds only the response-header wait without placing
+/// a total timeout on the subsequent streaming body. Optional `cancel_rx` aborts header waits
+/// immediately when the user cancels.
 pub async fn fetch_with_validated_redirects(
     client: &reqwest::Client,
     raw_url: &str,
     purpose: UrlPurpose,
     max_redirects: usize,
-    timeout: Duration,
+    total_timeout: Option<Duration>,
+    header_stall_timeout: Option<Duration>,
+    mut cancel_rx: Option<&mut watch::Receiver<bool>>,
 ) -> Result<(reqwest::Response, Url), UpdaterError> {
     let mut current = validate_allowed_url(raw_url, purpose)?;
     for hop in 0..=max_redirects {
-        let mut req = client.get(current.clone()).timeout(timeout);
+        let mut req = client.get(current.clone());
+        if let Some(limit) = total_timeout {
+            req = req.timeout(limit);
+        }
         if purpose == UrlPurpose::Metadata {
             req = req.header("Accept", "application/json");
         }
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| {
-                let code = if e.is_timeout() { "timeout" } else { "network" };
-                UpdaterError::new(code, format!("Request failed: {e}"))
-            })?;
+        let send_fut = async {
+            if let Some(stall) = header_stall_timeout {
+                tokio::time::timeout(stall, req.send())
+                    .await
+                    .map_err(|_| {
+                        UpdaterError::new(
+                            "timeout",
+                            format!("Response headers timed out after {}ms.", stall.as_millis()),
+                        )
+                    })?
+                    .map_err(|e| {
+                        let code = if e.is_timeout() { "timeout" } else { "network" };
+                        UpdaterError::new(code, format!("Request failed: {e}"))
+                    })
+            } else {
+                req.send().await.map_err(|e| {
+                    let code = if e.is_timeout() { "timeout" } else { "network" };
+                    UpdaterError::new(code, format!("Request failed: {e}"))
+                })
+            }
+        };
+        let resp = if let Some(rx) = cancel_rx.as_deref_mut() {
+            if *rx.borrow() {
+                return Err(UpdaterError::new("canceled", "Download canceled by user."));
+            }
+            tokio::select! {
+                _ = rx.changed() => {
+                    return Err(UpdaterError::new("canceled", "Download canceled by user."));
+                }
+                res = send_fut => res?,
+            }
+        } else {
+            send_fut.await?
+        };
         let status = resp.status();
         if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
             let loc = resp
@@ -1006,7 +1047,7 @@ impl UpdateManager {
 
         let platform_key = current.platform_key.clone().unwrap_or_default();
         let fetch_result = async {
-            let client = build_http_client()?;
+            let client = build_http_client(Duration::from_millis(self.metadata_timeout_ms))?;
             let mut last_err = UpdaterError::new("network", "Could not fetch release metadata.");
             for url in &self.metadata_urls {
                 match fetch_with_validated_redirects(
@@ -1014,7 +1055,9 @@ impl UpdateManager {
                     url,
                     UrlPurpose::Metadata,
                     MAX_REDIRECTS,
-                    Duration::from_millis(self.metadata_timeout_ms),
+                    Some(Duration::from_millis(self.metadata_timeout_ms)),
+                    None,
+                    None,
                 )
                 .await
                 {
@@ -1152,12 +1195,15 @@ impl UpdateManager {
         part_path: &Path,
         cancel_rx: &mut watch::Receiver<bool>,
     ) -> Result<(), UpdaterError> {
+        let stall_duration = Duration::from_millis(self.stall_timeout_ms.max(50));
         let (resp, _) = fetch_with_validated_redirects(
             client,
             url,
             UrlPurpose::Download,
             MAX_REDIRECTS,
-            Duration::from_millis(self.stall_timeout_ms),
+            None,
+            Some(stall_duration),
+            Some(cancel_rx),
         )
         .await?;
         if !resp.status().is_success() {
@@ -1338,7 +1384,7 @@ impl UpdateManager {
         }
 
         let result = async {
-            let client = build_http_client()?;
+            let client = build_http_client(Duration::from_millis(DOWNLOAD_CONNECT_TIMEOUT_MS))?;
             let mut last_err = UpdaterError::new("network", "Download failed.");
             for (idx, url) in urls.iter().enumerate() {
                 match self
@@ -1656,7 +1702,7 @@ mod tests {
                 let _ = sock.write_all(&body).await;
             }
         });
-        let client = build_http_client().unwrap();
+        let client = build_http_client(Duration::from_millis(DOWNLOAD_CONNECT_TIMEOUT_MS)).unwrap();
         let resp = client.get(format!("http://{addr}/releases.json")).send().await.unwrap();
         let err = read_bounded_bytes(resp, 1024).await.unwrap_err();
         assert_eq!(err.code, "metadata_too_large");
@@ -1664,14 +1710,16 @@ mod tests {
 
     #[tokio::test]
     async fn blocks_redirects_and_guards_active_streams_on_install() {
-        let client = build_http_client().unwrap();
+        let client = build_http_client(Duration::from_millis(DOWNLOAD_CONNECT_TIMEOUT_MS)).unwrap();
         // Non-HTTPS or disallowed redirect target rejected before sending request.
         let err = fetch_with_validated_redirects(
             &client,
             "https://evil.example/SideLantern.dmg",
             UrlPurpose::Download,
             MAX_REDIRECTS,
-            Duration::from_secs(2),
+            None,
+            Some(Duration::from_secs(2)),
+            None,
         )
         .await
         .unwrap_err();
@@ -1705,6 +1753,68 @@ mod tests {
         let dev_err = dev_mgr.prepare_install(false).unwrap_err();
         assert_eq!(dev_err.error.unwrap().code, "dev_mode");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn download_header_wait_cancels_and_does_not_apply_total_timeout() {
+        // Test 1: cancel_rx cancels an in-flight header wait immediately without waiting for stall timeout.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((sock, _)) = listener.accept().await {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                drop(sock);
+            }
+        });
+        let client = build_http_client(Duration::from_secs(5)).unwrap();
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            let _ = cancel_tx.send(true);
+        });
+        let req = client.get(format!("http://{addr}/slow-headers"));
+        let start = std::time::Instant::now();
+        let canceled = tokio::select! {
+            _ = cancel_rx.changed() => true,
+            _ = tokio::time::timeout(Duration::from_secs(5), req.send()) => false,
+        };
+        assert!(canceled, "header wait must abort promptly on user cancel");
+        assert!(start.elapsed() < Duration::from_secs(2));
+
+        // Test 2: streaming body succeeds even when total duration exceeds per-chunk stall timeout.
+        let body_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let body_addr = body_listener.local_addr().unwrap();
+        let payload = b"chunk1chunk2chunk3".to_vec();
+        let payload_len = payload.len();
+        tokio::spawn(async move {
+            if let Ok((mut sock, _)) = body_listener.accept().await {
+                let mut buf = [0u8; 512];
+                let _ = sock.read(&mut buf).await;
+                let head = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {payload_len}\r\nConnection: close\r\n\r\n"
+                );
+                let _ = sock.write_all(head.as_bytes()).await;
+                let _ = sock.flush().await;
+                for part in payload.chunks(6) {
+                    let _ = sock.write_all(part).await;
+                    let _ = sock.flush().await;
+                    tokio::time::sleep(Duration::from_millis(60)).await;
+                }
+            }
+        });
+        let resp = client
+            .get(format!("http://{body_addr}/installer.dmg"))
+            .send()
+            .await
+            .unwrap();
+        let mut stream = resp.bytes_stream();
+        let mut collected = Vec::new();
+        while let Ok(Some(Ok(chunk))) =
+            tokio::time::timeout(Duration::from_millis(120), stream.next()).await
+        {
+            collected.extend_from_slice(&chunk);
+        }
+        assert_eq!(collected, b"chunk1chunk2chunk3");
     }
 
     #[test]

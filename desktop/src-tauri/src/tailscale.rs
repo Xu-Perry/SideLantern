@@ -777,7 +777,7 @@ fn handle_event(
 
 /// Supervises the standalone `side-lantern-tsnet` process over NDJSON stdin/stdout.
 pub struct TailscaleController {
-    binary_path: Option<PathBuf>,
+    binary_path: StdMutex<Option<PathBuf>>,
     state_dir: PathBuf,
     config_file: PathBuf,
     base_port: StdMutex<u16>,
@@ -806,7 +806,7 @@ impl TailscaleController {
         let formatted_hostname = format_tailscale_hostname(&hostname);
         let config_file = state_dir.join("config.json");
         Self {
-            binary_path,
+            binary_path: StdMutex::new(binary_path),
             state_dir,
             config_file,
             base_port: StdMutex::new(base_port),
@@ -823,6 +823,20 @@ impl TailscaleController {
             open_external,
             on_change,
             on_log,
+        }
+    }
+
+    /// Updates the resolved `side-lantern-tsnet` binary path (e.g. from Tauri `resource_dir`).
+    pub fn set_binary_path(&self, path: Option<PathBuf>) {
+        let available = path.as_ref().is_some_and(|p| p.is_file());
+        if let Ok(mut g) = self.binary_path.lock() {
+            *g = path;
+        }
+        if let Ok(mut s) = self.state.lock() {
+            s.available = available;
+            let snap = s.clone();
+            drop(s);
+            (self.on_change)(&snap);
         }
     }
 
@@ -918,7 +932,7 @@ impl TailscaleController {
     }
 
     async fn start_helper_locked(&self) -> Result<(), String> {
-        let Some(ref bin) = self.binary_path else {
+        let Some(bin) = self.binary_path.lock().ok().and_then(|g| g.clone()) else {
             return Err("当前环境缺少内置 Tailscale 组件。".to_owned());
         };
         if !bin.is_file() {
@@ -944,7 +958,7 @@ impl TailscaleController {
             "[lifecycle] starting tsnet helper hostname={hostname} basePort={base_port} hosting={hosting_enabled}"
         ));
 
-        let mut cmd = Command::new(bin);
+        let mut cmd = Command::new(&bin);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());

@@ -488,27 +488,52 @@ impl ClipboardSyncState {
 
 /// Manages the active background clipboard sync loop during outbound streaming.
 pub struct ClipboardSyncController {
-    stop_tx: Mutex<Option<watch::Sender<bool>>>,
-    session_key: Mutex<String>,
+    stop_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
+    session_key: Arc<Mutex<String>>,
+    generation: Arc<std::sync::atomic::AtomicU64>,
+    start_count: Arc<std::sync::atomic::AtomicU64>,
     on_log: Arc<dyn Fn(&str) + Send + Sync>,
 }
 
 impl ClipboardSyncController {
     pub fn new(on_log: Arc<dyn Fn(&str) + Send + Sync>) -> Self {
         Self {
-            stop_tx: Mutex::new(None),
-            session_key: Mutex::new(String::new()),
+            stop_tx: Arc::new(Mutex::new(None)),
+            session_key: Arc::new(Mutex::new(String::new())),
+            generation: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            start_count: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             on_log,
         }
     }
 
+    /// Returns the number of times a new clipboard sync loop was actually spawned.
+    pub fn start_count(&self) -> u64 {
+        self.start_count.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Starts clipboard sync for `session_key`. If already running for the exact same
+    /// `session_key`, this call is an idempotent no-op so frequent player stats pushes
+    /// do not tear down and restart the sync loop.
     pub async fn start(
         &self,
         session_key: String,
         endpoint: GameStreamEndpoint,
         identity: ClientIdentity,
     ) {
+        {
+            let active_key = self.session_key.lock().await;
+            let has_sender = self.stop_tx.lock().await.is_some();
+            if has_sender && !session_key.is_empty() && *active_key == session_key {
+                return;
+            }
+        }
         self.stop("restart").await;
+        let my_gen = self
+            .generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1;
+        self.start_count
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let (stop_tx, mut stop_rx) = watch::channel(false);
         *self.stop_tx.lock().await = Some(stop_tx);
         *self.session_key.lock().await = session_key;
@@ -516,51 +541,60 @@ impl ClipboardSyncController {
         let backend = Arc::new(NativeClipboardBackend);
         let transport = Arc::new(GameStreamClipboardTransport::new(endpoint, identity));
         let on_log = Arc::clone(&self.on_log);
+        let stop_tx_ref = Arc::clone(&self.stop_tx);
+        let session_key_ref = Arc::clone(&self.session_key);
+        let gen_ref = Arc::clone(&self.generation);
         on_log("clipboard sync started");
 
         tokio::spawn(async move {
             let mut state = ClipboardSyncState::default();
             state.prime_local_baseline(backend.as_ref());
-            let mut host_delay = state.prime_host_baseline(transport.as_ref(), on_log.as_ref()).await;
-            if state.stopped_reason.is_some() {
-                if let Some(ref r) = state.stopped_reason {
-                    on_log(&format!("clipboard sync stopped ({r})"));
-                }
-                return;
-            }
-            let mut local_tick = tokio::time::interval(Duration::from_millis(DEFAULT_LOCAL_INTERVAL_MS));
-            local_tick.tick().await;
-            let host_sleep = tokio::time::sleep(Duration::from_millis(host_delay.max(200)));
-            tokio::pin!(host_sleep);
+            let mut host_delay = state
+                .prime_host_baseline(transport.as_ref(), on_log.as_ref())
+                .await;
+            if state.stopped_reason.is_none() {
+                let mut local_tick =
+                    tokio::time::interval(Duration::from_millis(DEFAULT_LOCAL_INTERVAL_MS));
+                local_tick.tick().await;
+                let host_sleep = tokio::time::sleep(Duration::from_millis(host_delay.max(200)));
+                tokio::pin!(host_sleep);
 
-            loop {
-                tokio::select! {
-                    _ = stop_rx.changed() => {
-                        if *stop_rx.borrow() {
-                            break;
+                loop {
+                    tokio::select! {
+                        _ = stop_rx.changed() => {
+                            if *stop_rx.borrow() {
+                                break;
+                            }
                         }
-                    }
-                    _ = local_tick.tick() => {
-                        state.poll_local_once(backend.as_ref(), transport.as_ref(), on_log.as_ref()).await;
-                        if let Some(ref r) = state.stopped_reason {
-                            on_log(&format!("clipboard sync stopped ({r})"));
-                            break;
+                        _ = local_tick.tick() => {
+                            state.poll_local_once(backend.as_ref(), transport.as_ref(), on_log.as_ref()).await;
+                            if state.stopped_reason.is_some() {
+                                break;
+                            }
                         }
-                    }
-                    _ = &mut host_sleep => {
-                        host_delay = state.poll_host_once(backend.as_ref(), transport.as_ref(), on_log.as_ref()).await;
-                        if let Some(ref r) = state.stopped_reason {
-                            on_log(&format!("clipboard sync stopped ({r})"));
-                            break;
+                        _ = &mut host_sleep => {
+                            host_delay = state.poll_host_once(backend.as_ref(), transport.as_ref(), on_log.as_ref()).await;
+                            if state.stopped_reason.is_some() {
+                                break;
+                            }
+                            host_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(host_delay.max(200)));
                         }
-                        host_sleep.as_mut().reset(tokio::time::Instant::now() + Duration::from_millis(host_delay.max(200)));
                     }
                 }
+            }
+            if let Some(ref r) = state.stopped_reason {
+                on_log(&format!("clipboard sync stopped ({r})"));
+            }
+            if gen_ref.load(std::sync::atomic::Ordering::SeqCst) == my_gen {
+                *stop_tx_ref.lock().await = None;
+                *session_key_ref.lock().await = String::new();
             }
         });
     }
 
     pub async fn stop(&self, reason: &str) {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let prev = self.stop_tx.lock().await.take();
         *self.session_key.lock().await = String::new();
         if let Some(tx) = prev {
@@ -709,5 +743,48 @@ mod tests {
             concealed: StdMutex::new(false),
         };
         assert_eq!(read_local_text_snapshot(&cb), LocalClipboardSnapshot::TooLarge);
+    }
+
+    #[tokio::test]
+    async fn deduplicates_start_by_session_key_and_restarts_on_new_key() {
+        let logs = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let logs_ref = Arc::clone(&logs);
+        let ctrl = ClipboardSyncController::new(Arc::new(move |msg| {
+            logs_ref.lock().unwrap().push(msg.to_owned());
+        }));
+        let id = ClientIdentity {
+            cert_pem: String::new(),
+            key_pem: String::new(),
+            unique_id: "0123456789abcdef".to_owned(),
+            cert_signature: Vec::new(),
+            cert_file: std::path::PathBuf::new(),
+            key_file: std::path::PathBuf::new(),
+        };
+        let ep = GameStreamEndpoint {
+            host: "127.0.0.1".to_owned(),
+            http_port: 1,
+            https_port: 2,
+            ..Default::default()
+        };
+
+        ctrl.start("host-a|127.0.0.1|2".to_owned(), ep.clone(), id.clone())
+            .await;
+        assert_eq!(ctrl.start_count(), 1);
+
+        // Repeated start with identical session_key (e.g. during stats pushes) is a no-op.
+        ctrl.start("host-a|127.0.0.1|2".to_owned(), ep.clone(), id.clone())
+            .await;
+        ctrl.start("host-a|127.0.0.1|2".to_owned(), ep.clone(), id.clone())
+            .await;
+        assert_eq!(ctrl.start_count(), 1);
+        assert!(
+            !logs.lock().unwrap().iter().any(|l| l.contains("restart")),
+            "identical session_key must not tear down or restart sync loop"
+        );
+
+        // Switching to a different session_key cleanly restarts sync.
+        ctrl.start("host-b|127.0.0.1|3".to_owned(), ep, id).await;
+        assert_eq!(ctrl.start_count(), 2);
+        ctrl.stop("test_done").await;
     }
 }
