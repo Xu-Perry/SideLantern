@@ -10,6 +10,11 @@
 /releases.js
   Cache-Control: public, max-age=300
 
+/releases.json
+  Cache-Control: public, max-age=300
+  Content-Type: application/json; charset=utf-8
+  Access-Control-Allow-Origin: *
+
 /app.js
   Cache-Control: public, max-age=300
 
