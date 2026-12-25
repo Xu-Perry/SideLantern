@@ -314,3 +314,50 @@ test('renderer HTML CSP allows Tauri IPC while blocking external origins and reg
   );
   assert.match(buildPs1, /\$TauriExecutable/);
 });
+
+test('pairing IPC contract matches Rust commands, capabilities, and background poll loop', async () => {
+  const mainMock = createTauriMock({ windowLabel: 'main' });
+  const mainWin = runBridge({ internals: mainMock.internals, windowLabel: 'main' });
+  await mainWin.sideLantern.pairRemoteHost({ hostId: 'lan:192.168.1.2:47989', pin: '4821' });
+  await mainWin.sideLantern.cancelRemotePairing();
+  await mainWin.sideLantern.approvePairing({ id: '0123456789abcdef0123456789abcdef', pin: '4821', name: 'iPad' });
+  await mainWin.sideLantern.cancelPairing('0123456789abcdef0123456789abcdef');
+  await mainWin.sideLantern.setPreferences({ pairingPopupEnabled: false });
+
+  assert.deepEqual(JSON.parse(JSON.stringify(mainMock.calls)), [
+    { cmd: 'pair_remote_host', args: { value: { hostId: 'lan:192.168.1.2:47989', pin: '4821' } } },
+    { cmd: 'cancel_remote_pairing' },
+    { cmd: 'approve_pairing', args: { value: { id: '0123456789abcdef0123456789abcdef', pin: '4821', name: 'iPad' } } },
+    { cmd: 'cancel_pairing', args: { id: '0123456789abcdef0123456789abcdef' } },
+    { cmd: 'set_preferences', args: { value: { pairingPopupEnabled: false } } }
+  ]);
+
+  const pairingMock = createTauriMock({ windowLabel: 'pairing-popup' });
+  const pairingWin = runBridge({
+    internals: pairingMock.internals,
+    windowLabel: 'pairing-popup',
+    pathname: '/pairing-popup.html',
+    hasPopupForm: true
+  });
+  await pairingWin.sideLanternPairing.getState();
+  await pairingWin.sideLanternPairing.approvePairing({ id: '0123456789abcdef0123456789abcdef', pin: '4821', name: 'iPad' });
+  await pairingWin.sideLanternPairing.cancelPairing('0123456789abcdef0123456789abcdef');
+  await pairingWin.sideLanternPairing.dismiss();
+  assert.deepEqual(JSON.parse(JSON.stringify(pairingMock.calls)), [
+    { cmd: 'pairing_get_state' },
+    { cmd: 'pairing_approve_pairing', args: { value: { id: '0123456789abcdef0123456789abcdef', pin: '4821', name: 'iPad' } } },
+    { cmd: 'pairing_cancel_pairing', args: { id: '0123456789abcdef0123456789abcdef' } },
+    { cmd: 'pairing_dismiss' }
+  ]);
+
+  const capabilitiesPath = path.join(desktopDir, 'src-tauri', 'capabilities', 'default.json');
+  const capabilities = JSON.parse(fs.readFileSync(capabilitiesPath, 'utf8'));
+  assert.ok(capabilities.windows.includes('main'), 'capabilities must cover main window');
+  assert.ok(capabilities.windows.includes('pairing-popup'), 'capabilities must cover pairing-popup window');
+  assert.ok(capabilities.permissions.includes('core:default'), 'capabilities must include core:default');
+
+  const libRs = fs.readFileSync(rustLibPath, 'utf8');
+  assert.match(libRs, /PAIRING_POLL_INTERVAL_MS/, 'lib.rs must wire the 1500ms pairing poll timer');
+  assert.match(libRs, /run_polling_tick/, 'lib.rs poll loop must call SharedState::run_polling_tick');
+  assert.doesNotMatch(libRs, /\btokio::spawn\b/, 'lib.rs must use tauri::async_runtime::spawn, not bare tokio::spawn');
+});

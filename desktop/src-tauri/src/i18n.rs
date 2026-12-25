@@ -68,9 +68,110 @@ pub fn translate_with(language: &str, key: &str, values: &[(&str, &str)]) -> Str
     output
 }
 
+/// Formatted source metadata for an incoming pairing request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PairingSourceLabel {
+    pub kind: String,
+    pub label: String,
+    pub show_address: bool,
+}
+
+/// Maps an overlay provider identifier to its display name (matches `desktop/renderer/i18n.js`).
+pub fn provider_display_name(provider_id: &str) -> &'static str {
+    match provider_id.trim().to_ascii_lowercase().as_str() {
+        "tailscale" => "Tailscale",
+        "easytier" => "EasyTier",
+        "headscale" => "Headscale",
+        "zerotier" => "ZeroTier",
+        "direct_ipv6" => "Direct IPv6",
+        _ => "",
+    }
+}
+
+/// Returns `true` when `address` represents a loopback host address.
+pub fn is_loopback_address(address: &str) -> bool {
+    let trimmed = address.trim().to_ascii_lowercase();
+    let value = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(&trimmed);
+    if value.is_empty() {
+        return false;
+    }
+    if matches!(value, "localhost" | "::1" | "0:0:0:0:0:0:0:1") {
+        return true;
+    }
+    let ipv4 = value.strip_prefix("::ffff:").unwrap_or(value);
+    let mut parts = ipv4.split('.');
+    let mut count = 0;
+    let first = parts.next();
+    if first != Some("127") {
+        return false;
+    }
+    for part in parts {
+        count += 1;
+        if part.is_empty() || part.len() > 3 || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+    }
+    count == 3
+}
+
+/// Formats the localized origin badge/text for a pairing request (`desktop/renderer/i18n.js`).
+pub fn format_pairing_source(pairing: &serde_json::Value, language: &str) -> PairingSourceLabel {
+    if pairing
+        .get("viaOverlay")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        let provider_id = pairing
+            .get("overlayProvider")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let display_name = provider_display_name(&provider_id);
+        if !display_name.is_empty() {
+            let label = if provider_id == "tailscale" {
+                translate(language, "pairingSourceTailscale").to_owned()
+            } else {
+                translate_with(language, "pairingSourceProvider", &[("provider", display_name)])
+            };
+            return PairingSourceLabel {
+                kind: provider_id,
+                label,
+                show_address: false,
+            };
+        }
+        return PairingSourceLabel {
+            kind: "overlay".to_owned(),
+            label: translate(language, "pairingSourceOverlay").to_owned(),
+            show_address: false,
+        };
+    }
+    let address = pairing
+        .get("address")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if !address.is_empty() && !is_loopback_address(address) {
+        return PairingSourceLabel {
+            kind: "lan".to_owned(),
+            label: translate_with(language, "pairingSourceLan", &[("address", address)]),
+            show_address: true,
+        };
+    }
+    PairingSourceLabel {
+        kind: "lan".to_owned(),
+        label: translate(language, "pairingSourceLocal").to_owned(),
+        show_address: false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn embeds_non_empty_shared_dictionary() {
@@ -96,5 +197,35 @@ mod tests {
 
         let preserved = translate_with("en", "updateBannerTitle", &[("other", "x")]);
         assert!(preserved.contains("{version}"), "unknown placeholder should stay intact: {preserved}");
+    }
+
+    #[test]
+    fn formats_pairing_sources_matching_renderer_i18n() {
+        let ts = format_pairing_source(
+            &json!({ "viaOverlay": true, "overlayProvider": "tailscale" }),
+            "en",
+        );
+        assert_eq!(ts.kind, "tailscale");
+        assert_eq!(ts.label, "Tailscale Remote");
+        assert!(!ts.show_address);
+
+        let et = format_pairing_source(
+            &json!({ "viaOverlay": true, "overlayProvider": "easytier" }),
+            "zh-CN",
+        );
+        assert_eq!(et.kind, "easytier");
+        assert_eq!(et.label, "EasyTier 远程");
+
+        let lan = format_pairing_source(&json!({ "address": "192.168.1.42" }), "en");
+        assert_eq!(lan.kind, "lan");
+        assert_eq!(lan.label, "LAN · 192.168.1.42");
+        assert!(lan.show_address);
+
+        let loopback = format_pairing_source(&json!({ "address": "127.0.0.1" }), "zh-CN");
+        assert_eq!(loopback.label, "本地网络");
+        assert!(!loopback.show_address);
+        assert!(is_loopback_address("[::1]"));
+        assert!(is_loopback_address("::ffff:127.0.0.1"));
+        assert!(!is_loopback_address("192.168.1.1"));
     }
 }

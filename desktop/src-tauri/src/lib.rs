@@ -168,6 +168,30 @@ pub fn run() {
                         st.run_startup_services().await;
                         let snapshot = st.build_snapshot();
                         let _ = startup_handle.emit(commands::EVENT_STATE, &snapshot);
+                        tray::refresh_tray_menu(&startup_handle);
+                    }
+                });
+
+                let poll_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut interval = tokio::time::interval(Duration::from_millis(
+                        pairing_prompt::PAIRING_POLL_INTERVAL_MS,
+                    ));
+                    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                    // Skip the immediate first tick so cold startup finishes without racing.
+                    interval.tick().await;
+                    loop {
+                        interval.tick().await;
+                        let Some(st) = poll_handle.try_state::<SharedState>() else {
+                            break;
+                        };
+                        if st
+                            .quit_in_progress
+                            .load(std::sync::atomic::Ordering::SeqCst)
+                        {
+                            break;
+                        }
+                        st.run_polling_tick(&poll_handle).await;
                     }
                 });
 

@@ -24,8 +24,9 @@ use crate::host_port::{apply_host_port_change, HostPortHooks};
 use crate::lan_discovery::{LanDiscovery, DEFAULT_SERVICE};
 use crate::network_router::NetworkRouter;
 use crate::pairing_prompt::{
-    close_pairing_popup_window, current_timestamp_ms, execute_prompt_actions,
-    is_main_window_focused, is_pairing_popup_open, PairingPromptStateMachine,
+    close_pairing_popup_with_guard, current_timestamp_ms, execute_prompt_actions,
+    is_main_window_focused, is_main_window_visible, is_pairing_popup_open, PairingPopupGuard,
+    PairingPromptStateMachine, PromptAction,
 };
 use crate::player_controller::{resolve_launch_network_plan, PlayerController, PlayerState};
 use crate::preferences::{
@@ -178,6 +179,8 @@ pub struct AppState {
     pub management_port: u16,
     pub version: String,
     pub update: UpdateState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_pairing_prompt: Option<Value>,
 }
 
 /// Snapshot returned to the pairing popup (`window.sideLanternPairing.getState`).
@@ -762,7 +765,9 @@ pub struct RuntimeState {
     pub virtual_mic: Value,
     pub virtual_mic_needs_reboot: bool,
     pub last_copied_text: Option<String>,
+    pub focus_pairing_id: Option<String>,
     pub focus_nonce: u64,
+    pub pending_main_pairing_prompt: Option<Value>,
     pub installed: bool,
     pub remote_access_json: Value,
     pub easytier_json: Value,
@@ -820,7 +825,9 @@ impl RuntimeState {
             virtual_mic,
             virtual_mic_needs_reboot: false,
             last_copied_text: None,
+            focus_pairing_id: None,
             focus_nonce: 0,
+            pending_main_pairing_prompt: None,
             installed,
             remote_access_json: json!({
                 "available": false,
@@ -940,21 +947,33 @@ impl RuntimeState {
             management_port: self.host_port.saturating_add(1),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             update: self.update_override.clone().unwrap_or_default(),
+            pending_pairing_prompt: None,
         }
     }
 
     /// Builds a `PairingPopupState` snapshot matching the pairing popup contract.
     pub fn pairing_snapshot(&self) -> PairingPopupState {
+        let focus_pairing_id = self
+            .focus_pairing_id
+            .clone()
+            .filter(|id| {
+                self.host_state
+                    .pairings
+                    .iter()
+                    .any(|p| p.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            })
+            .or_else(|| {
+                self.host_state
+                    .pairings
+                    .first()
+                    .and_then(|p| p.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
         PairingPopupState {
             phase: self.host_state.phase.clone(),
             pairings: self.host_state.pairings.clone(),
-            focus_pairing_id: self
-                .host_state
-                .pairings
-                .first()
-                .and_then(|p| p.get("id"))
-                .and_then(Value::as_str)
-                .map(str::to_owned),
+            focus_pairing_id,
             focus_nonce: self.focus_nonce,
             language: self.preferences.language.clone(),
             theme: self.preferences.theme.clone(),
@@ -1056,6 +1075,14 @@ where
     }
 }
 
+/// Public wrapper around [`spawn_async_safe`] for sibling modules (e.g. `pairing_prompt`).
+pub fn spawn_async_safe_pub<F>(task: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    spawn_async_safe(task);
+}
+
 /// Thread-safe wrapper managed by Tauri.
 pub struct SharedState {
     pub inner: Arc<Mutex<RuntimeState>>,
@@ -1066,6 +1093,7 @@ pub struct SharedState {
     pub clipboard_sync: Arc<ClipboardSyncController>,
     pub updater: Arc<UpdateManager>,
     pub pairing_prompt: Arc<Mutex<PairingPromptStateMachine>>,
+    pub pairing_popup_guard: Arc<Mutex<PairingPopupGuard>>,
     pub active_pair_abort: Arc<Mutex<Option<(u64, watch::Sender<bool>)>>>,
     pub pair_abort_seq: Arc<std::sync::atomic::AtomicU64>,
     pub resource_dir: Arc<Mutex<Option<PathBuf>>>,
@@ -1083,6 +1111,7 @@ impl SharedState {
         let inner = Arc::new(Mutex::new(runtime));
         let app_handle: Arc<Mutex<Option<AppHandle>>> = Arc::new(Mutex::new(None));
         let pairing_prompt = Arc::new(Mutex::new(PairingPromptStateMachine::default()));
+        let pairing_popup_guard = Arc::new(Mutex::new(PairingPopupGuard::default()));
 
         let hostname = local_hostname();
         let ts_bin = resolve_tsnet_binary(None);
@@ -1227,6 +1256,7 @@ impl SharedState {
         let inner_host = Arc::clone(&inner);
         let app_host = Arc::clone(&app_handle);
         let prompt_host = Arc::clone(&pairing_prompt);
+        let guard_host = Arc::clone(&pairing_popup_guard);
         let resource_dir: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
         let host = Arc::new(HostController::new(
             Arc::new(DefaultHostOpener {
@@ -1236,14 +1266,16 @@ impl SharedState {
                 diagnostics: Arc::clone(&diagnostics),
             }),
             Arc::new(move |host_state| {
-                let (popup_enabled, language, popup_val) = if let Ok(mut g) = inner_host.lock() {
+                let (popup_enabled, language) = if let Ok(mut g) = inner_host.lock() {
                     g.host_state = host_state.clone();
+                    if host_state.phase != "running" || host_state.pairings.is_empty() {
+                        g.focus_pairing_id = None;
+                    }
                     let enabled = resolve_pairing_popup_enabled(Some(&g.preferences));
                     let lang = g.preferences.language.clone();
-                    let popup = serde_json::to_value(g.pairing_snapshot()).unwrap_or_else(|_| json!({}));
-                    (enabled, lang, popup)
+                    (enabled, lang)
                 } else {
-                    (true, "zh-CN".to_owned(), json!({}))
+                    (true, "zh-CN".to_owned())
                 };
                 if let Some(app) = app_host.lock().ok().and_then(|g| g.clone()) {
                     let focused = is_main_window_focused(&app);
@@ -1254,8 +1286,20 @@ impl SharedState {
                             pm.sync(host_state, focused, popup_enabled, open, current_timestamp_ms())
                         })
                         .unwrap_or_default();
+                    let main_window_existed = app.get_webview_window(crate::tray::MAIN_WINDOW_LABEL).is_some();
+                    let popup_val = apply_focus_and_snapshot_popup(
+                        &inner_host,
+                        &actions,
+                        !main_window_existed,
+                    );
                     if !actions.is_empty() {
-                        execute_prompt_actions(&app, actions, &popup_val, &language);
+                        execute_prompt_actions(
+                            &app,
+                            actions,
+                            &popup_val,
+                            &language,
+                            Some(&guard_host),
+                        );
                     }
                     if let Some(st) = app.try_state::<SharedState>() {
                         let _ = app.emit(EVENT_STATE, &st.build_snapshot());
@@ -1320,6 +1364,7 @@ impl SharedState {
             clipboard_sync,
             updater,
             pairing_prompt,
+            pairing_popup_guard,
             active_pair_abort: Arc::new(Mutex::new(None)),
             pair_abort_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             resource_dir,
@@ -1709,6 +1754,53 @@ impl SharedState {
         shared
     }
 
+    /// Explicitly opens a pairing prompt (e.g. from a tray menu item click).
+    pub fn open_pairing_prompt(&self, app: &AppHandle, pairing_id: Option<&str>) {
+        let (popup_enabled, language) = self
+            .inner
+            .lock()
+            .map(|g| {
+                (
+                    resolve_pairing_popup_enabled(Some(&g.preferences)),
+                    g.preferences.language.clone(),
+                )
+            })
+            .unwrap_or_else(|_| (true, "zh-CN".to_owned()));
+        let actions = self
+            .pairing_prompt
+            .lock()
+            .map(|pm| pm.open_prompt(pairing_id, popup_enabled))
+            .unwrap_or_default();
+        if actions.is_empty() {
+            return;
+        }
+        let main_window_existed = app.get_webview_window(crate::tray::MAIN_WINDOW_LABEL).is_some();
+        let popup_val = apply_focus_and_snapshot_popup(
+            &self.inner,
+            &actions,
+            !main_window_existed,
+        );
+        execute_prompt_actions(
+            app,
+            actions,
+            &popup_val,
+            &language,
+            Some(&self.pairing_popup_guard),
+        );
+    }
+
+    /// Runs one tick of the 1500ms background poll loop matching `desktop/main.cjs`.
+    pub async fn run_polling_tick(&self, app: &AppHandle) {
+        if self.quit_in_progress.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        if is_main_window_visible(app) {
+            let _ = self.host.refresh().await;
+        } else if self.host.get_state().await.phase == "running" {
+            let _ = self.host.refresh_pairings().await;
+        }
+    }
+
     async fn is_any_stream_active(&self) -> bool {
         let player_active = self.player.is_player_active().await;
         if player_active {
@@ -1990,9 +2082,75 @@ fn format_action_err(
     format_remote_error(&info, host_name, host_address, is_overlay, language)
 }
 
+fn apply_focus_and_snapshot_popup(
+    inner: &Arc<Mutex<RuntimeState>>,
+    actions: &[PromptAction],
+    main_window_recreating: bool,
+) -> Value {
+    let mut requested_popup_focus: Option<String> = None;
+    let mut requested_main_prompt: Option<Option<String>> = None;
+    for action in actions {
+        match action {
+            PromptAction::OpenPopup {
+                focus_pairing_id, ..
+            } => {
+                requested_popup_focus = Some(focus_pairing_id.clone());
+            }
+            PromptAction::OpenMainWindowPairing { pairing_id } => {
+                requested_main_prompt = Some(pairing_id.clone());
+            }
+            _ => {}
+        }
+    }
+    let Ok(mut g) = inner.lock() else {
+        return json!({});
+    };
+    if let Some(focus_id) = requested_popup_focus {
+        g.focus_pairing_id = if focus_id.is_empty() {
+            None
+        } else {
+            Some(focus_id)
+        };
+        g.focus_nonce = g.focus_nonce.wrapping_add(1);
+    }
+    if let Some(pairing_id_opt) = requested_main_prompt {
+        let effective_id = pairing_id_opt
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                g.host_state
+                    .pairings
+                    .first()
+                    .and_then(|p| p.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
+        g.focus_pairing_id = effective_id.clone();
+        g.focus_nonce = g.focus_nonce.wrapping_add(1);
+        if main_window_recreating {
+            g.pending_main_pairing_prompt = Some(json!({
+                "pairingId": effective_id,
+                "forceFocus": true
+            }));
+        }
+    }
+    serde_json::to_value(g.pairing_snapshot()).unwrap_or_else(|_| json!({}))
+}
+
+fn take_pending_main_pairing_prompt(inner: &Arc<Mutex<RuntimeState>>) -> Option<Value> {
+    inner
+        .lock()
+        .ok()
+        .and_then(|mut g| g.pending_main_pairing_prompt.take())
+}
+
 #[tauri::command]
-pub fn get_state(state: State<'_, SharedState>) -> Result<AppState, String> {
-    Ok(state.build_snapshot())
+pub async fn get_state(state: State<'_, SharedState>) -> Result<AppState, String> {
+    if state.host.get_state().await.phase == "running" {
+        let _ = state.host.refresh().await;
+    }
+    let mut snapshot = state.build_snapshot();
+    snapshot.pending_pairing_prompt = take_pending_main_pairing_prompt(&state.inner);
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -2016,6 +2174,7 @@ pub async fn start_host(
     state.sync_remote_access_to_engine().await;
     let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
+    crate::tray::refresh_tray_menu(&app);
     Ok(snapshot)
 }
 
@@ -2039,6 +2198,7 @@ pub async fn stop_host(
     }
     let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
+    crate::tray::refresh_tray_menu(&app);
     Ok(snapshot)
 }
 
@@ -2068,6 +2228,7 @@ pub async fn set_allow_remote_control(
         .set_allow_remote_control_core(value.unwrap_or(false))
         .await?;
     emit_state(&app, &snapshot);
+    crate::tray::refresh_tray_menu(&app);
     Ok(snapshot)
 }
 
@@ -3285,6 +3446,7 @@ pub fn set_preferences(
     let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     let _ = app.emit(EVENT_PAIRING_STATE, &popup);
+    crate::tray::refresh_tray_menu(&app);
     Ok(snapshot)
 }
 
@@ -3643,16 +3805,44 @@ pub async fn pairing_approve_pairing(
     value: Option<Value>,
 ) -> Result<PairingPopupState, String> {
     let payload = value.ok_or_else(|| "需要选择有效的配对请求。".to_owned())?;
-    let host_state = state.host.approve_pairing(payload).await?;
-    let popup_snap = {
-        let mut guard = lock_state(&state)?;
-        guard.host_state = host_state;
-        guard.pairing_snapshot()
-    };
-    let main_snap = state.build_snapshot();
-    emit_state(&app, &main_snap);
-    let _ = app.emit(EVENT_PAIRING_STATE, &popup_snap);
-    Ok(popup_snap)
+    if let Ok(mut g) = state.pairing_popup_guard.lock() {
+        g.begin_approve();
+    }
+    let result = state.host.approve_pairing(payload).await;
+    match result {
+        Ok(host_state) => {
+            let queue_empty = host_state.pairings.is_empty();
+            let popup_snap = {
+                let mut guard = lock_state(&state)?;
+                guard.host_state = host_state;
+                guard.pairing_snapshot()
+            };
+            let should_close = state
+                .pairing_popup_guard
+                .lock()
+                .map(|mut g| g.finish_approve_success(queue_empty, current_timestamp_ms()))
+                .unwrap_or(queue_empty);
+            let main_snap = state.build_snapshot();
+            emit_state(&app, &main_snap);
+            let _ = app.emit(EVENT_PAIRING_STATE, &popup_snap);
+            if should_close && is_pairing_popup_open(&app) {
+                close_pairing_popup_with_guard(&app, &state.pairing_popup_guard, false);
+            }
+            Ok(popup_snap)
+        }
+        Err(err) => {
+            let queue_empty = state.host.get_state().await.pairings.is_empty();
+            let should_close = state
+                .pairing_popup_guard
+                .lock()
+                .map(|mut g| g.finish_approve_error(queue_empty, current_timestamp_ms()))
+                .unwrap_or(false);
+            if should_close && is_pairing_popup_open(&app) {
+                close_pairing_popup_with_guard(&app, &state.pairing_popup_guard, false);
+            }
+            Err(err)
+        }
+    }
 }
 
 #[tauri::command]
@@ -3675,8 +3865,14 @@ pub async fn pairing_cancel_pairing(
 }
 
 #[tauri::command]
-pub fn pairing_dismiss(app: tauri::AppHandle) -> Result<Value, String> {
-    close_pairing_popup_window(&app);
+pub fn pairing_dismiss(app: tauri::AppHandle, state: State<'_, SharedState>) -> Result<Value, String> {
+    if let Ok(mut g) = state.pairing_popup_guard.lock() {
+        g.force_dismiss();
+    }
+    if let Ok(mut g) = state.inner.lock() {
+        g.focus_pairing_id = None;
+    }
+    close_pairing_popup_with_guard(&app, &state.pairing_popup_guard, true);
     Ok(json!({ "dismissed": true }))
 }
 
@@ -4636,6 +4832,85 @@ mod tests {
         let healed_disk = std::fs::read_to_string(&conf_path).unwrap();
         assert!(!healed_disk.contains("bind_address = 127.0.0.1"));
         assert!(healed_disk.contains("lan_discovery = enabled"));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn pairing_snapshot_preserves_requested_focus_and_increments_nonce() {
+        let (base, mut rt) = temp_runtime("pairing-focus");
+        let p1 = json!({ "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "iPad" });
+        let p2 = json!({ "id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "name": "Phone" });
+        rt.host_state.phase = "running".to_owned();
+        rt.host_state.pairings = vec![p1.clone(), p2.clone()];
+
+        let inner = Arc::new(Mutex::new(rt));
+        let actions = vec![PromptAction::OpenPopup {
+            pairings: vec![p1, p2],
+            focus_pairing_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
+            steal_focus: true,
+        }];
+        let snap1 = apply_focus_and_snapshot_popup(&inner, &actions, false);
+        assert_eq!(
+            snap1.get("focusPairingId").and_then(Value::as_str),
+            Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        );
+        assert_eq!(snap1.get("focusNonce").and_then(Value::as_u64), Some(1));
+
+        // Second OpenPopup increments nonce again.
+        let snap2 = apply_focus_and_snapshot_popup(&inner, &actions, false);
+        assert_eq!(snap2.get("focusNonce").and_then(Value::as_u64), Some(2));
+
+        // Removing the focused pairing falls back cleanly to the remaining first item.
+        {
+            let mut g = inner.lock().unwrap();
+            g.host_state.pairings.retain(|p| {
+                p.get("id").and_then(Value::as_str) != Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+            });
+            let fallback = g.pairing_snapshot();
+            assert_eq!(
+                fallback.focus_pairing_id.as_deref(),
+                Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn open_main_window_pairing_queues_handoff_when_recreating_window() {
+        let (base, mut rt) = temp_runtime("pairing-main-recreate");
+        let p1 = json!({ "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "iPad" });
+        rt.host_state.phase = "running".to_owned();
+        rt.host_state.pairings = vec![p1];
+        let inner = Arc::new(Mutex::new(rt));
+
+        // Main window closed to tray -> recreating queues pending prompt + bumps focusNonce.
+        let recreate_actions = vec![PromptAction::OpenMainWindowPairing {
+            pairing_id: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned()),
+        }];
+        let snap = apply_focus_and_snapshot_popup(&inner, &recreate_actions, true);
+        assert_eq!(
+            snap.get("focusPairingId").and_then(Value::as_str),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        assert_eq!(snap.get("focusNonce").and_then(Value::as_u64), Some(1));
+
+        // Freshly recreated main window's initial get_state() receives and clears the handoff once.
+        let first_handoff = take_pending_main_pairing_prompt(&inner);
+        assert_eq!(
+            first_handoff,
+            Some(json!({
+                "pairingId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "forceFocus": true
+            }))
+        );
+        assert_eq!(take_pending_main_pairing_prompt(&inner), None);
+
+        // Already-open main window emits directly without queuing a stale handoff.
+        let snap2 = apply_focus_and_snapshot_popup(&inner, &recreate_actions, false);
+        assert_eq!(snap2.get("focusNonce").and_then(Value::as_u64), Some(2));
+        assert_eq!(take_pending_main_pairing_prompt(&inner), None);
 
         let _ = std::fs::remove_dir_all(&base);
     }

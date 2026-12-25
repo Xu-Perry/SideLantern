@@ -24,6 +24,8 @@ pub const TRAY_ID: &str = "sidelantern-tray";
 
 const MENU_OPEN_ID: &str = "tray-open";
 const MENU_EXIT_ID: &str = "tray-exit";
+const MENU_PAIRING_PREFIX: &str = "tray-pairing:";
+const MAX_TRAY_PAIRINGS: usize = 5;
 
 #[cfg(target_os = "macos")]
 const TRAY_ICON_BYTES: &[u8] = include_bytes!("../../assets/trayTemplate.png");
@@ -56,26 +58,76 @@ pub fn apply_activation_policy(app: &AppHandle, show_dock_icon: bool) {
     let _ = (app, show_dock_icon);
 }
 
-/// Returns the current language preference for tray menu labels.
-fn current_language(app: &AppHandle) -> String {
+/// Returns the current language preference and hosting state for tray menu labels.
+fn current_tray_context(app: &AppHandle) -> (String, bool, Vec<serde_json::Value>) {
     app.try_state::<SharedState>()
         .and_then(|state| {
-            state
-                .inner
-                .lock()
-                .ok()
-                .map(|guard| guard.preferences.language.clone())
+            state.inner.lock().ok().map(|guard| {
+                let pairings = if guard.host_state.phase == "running" {
+                    guard.host_state.pairings.clone()
+                } else {
+                    Vec::new()
+                };
+                (
+                    guard.preferences.language.clone(),
+                    guard.client_store.get_state().allow_remote_control,
+                    pairings,
+                )
+            })
         })
-        .unwrap_or_else(|| "zh-CN".to_owned())
+        .unwrap_or_else(|| ("zh-CN".to_owned(), false, Vec::new()))
 }
 
-/// Creates the system tray icon and localized context menu.
-pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
-    let language = current_language(app);
+/// Formats tray tooltip matching `desktop/main.cjs`.
+pub fn format_tray_tooltip(language: &str, pending_count: usize, hosting: bool) -> String {
+    if pending_count > 0 {
+        let count_str = pending_count.to_string();
+        i18n::translate_with(language, "trayPairingTooltip", &[("count", &count_str)])
+    } else if hosting {
+        "SideLantern · Host Ready".to_owned()
+    } else {
+        "SideLantern".to_owned()
+    }
+}
+
+/// Builds the localized tray context menu including up to 5 pending pairing items.
+fn build_tray_menu(
+    app: &AppHandle,
+    language: &str,
+    pairings: &[serde_json::Value],
+) -> tauri::Result<Menu<tauri::Wry>> {
+    let menu = Menu::new(app)?;
+    let visible_pairings = pairings.iter().take(MAX_TRAY_PAIRINGS);
+    let mut added_pairing = false;
+    for pairing in visible_pairings {
+        let Some(id) = pairing.get("id").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let device = pairing
+            .get("name")
+            .and_then(serde_json::Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| i18n::translate(language, "moonlightDevice"));
+        let source = i18n::format_pairing_source(pairing, language);
+        let label = i18n::translate_with(
+            language,
+            "trayPairingItem",
+            &[("device", device), ("source", &source.label)],
+        );
+        let item_id = format!("{MENU_PAIRING_PREFIX}{id}");
+        let item = MenuItem::with_id(app, item_id, label, true, None::<&str>)?;
+        menu.append(&item)?;
+        added_pairing = true;
+    }
+    if added_pairing {
+        let sep = PredefinedMenuItem::separator(app)?;
+        menu.append(&sep)?;
+    }
+
     let open_item = MenuItem::with_id(
         app,
         MENU_OPEN_ID,
-        i18n::translate(&language, "trayOpen"),
+        i18n::translate(language, "trayOpen"),
         true,
         None::<&str>,
     )?;
@@ -83,25 +135,57 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let exit_item = MenuItem::with_id(
         app,
         MENU_EXIT_ID,
-        i18n::translate(&language, "trayExit"),
+        i18n::translate(language, "trayExit"),
         true,
         None::<&str>,
     )?;
-    let menu = Menu::with_items(app, &[&open_item, &separator, &exit_item])?;
+    menu.append(&open_item)?;
+    menu.append(&separator)?;
+    menu.append(&exit_item)?;
+    Ok(menu)
+}
+
+/// Refreshes the system tray tooltip and context menu with pending pairings and localized labels.
+pub fn update_tray_menu(app: &AppHandle, pairings: &[serde_json::Value]) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    let (language, hosting, _) = current_tray_context(app);
+    let tooltip = format_tray_tooltip(&language, pairings.len(), hosting);
+    let _ = tray.set_tooltip(Some(&tooltip));
+    if let Ok(menu) = build_tray_menu(app, &language, pairings) {
+        let _ = tray.set_menu(Some(menu));
+    }
+}
+
+/// Refreshes the system tray menu using the current runtime state snapshot.
+pub fn refresh_tray_menu(app: &AppHandle) {
+    let (_, _, pairings) = current_tray_context(app);
+    update_tray_menu(app, &pairings);
+}
+
+/// Creates the system tray icon and localized context menu.
+pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
+    let (language, hosting, pairings) = current_tray_context(app);
+    let menu = build_tray_menu(app, &language, &pairings)?;
+    let tooltip = format_tray_tooltip(&language, pairings.len(), hosting);
 
     let icon = Image::from_bytes(TRAY_ICON_BYTES)?;
     let builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("SideLantern")
+        .tooltip(&tooltip)
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id().as_ref() {
-            MENU_OPEN_ID => {
+        .on_menu_event(|app, event| {
+            let id = event.id().as_ref();
+            if id == MENU_OPEN_ID {
                 let _ = show_main_window(app);
-            }
-            MENU_EXIT_ID => {
+            } else if id == MENU_EXIT_ID {
                 request_app_quit(app.clone(), "tray", false);
+            } else if let Some(pairing_id) = id.strip_prefix(MENU_PAIRING_PREFIX) {
+                if let Some(state) = app.try_state::<SharedState>() {
+                    state.open_pairing_prompt(app, Some(pairing_id));
+                }
             }
-            _ => {}
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -353,5 +437,22 @@ mod tests {
             "side-lantern".to_owned(),
             "--import-profile".to_owned()
         ]));
+    }
+
+    #[test]
+    fn formats_tray_tooltip_for_pending_pairings_and_hosting_state() {
+        assert_eq!(format_tray_tooltip("en", 0, false), "SideLantern");
+        assert_eq!(
+            format_tray_tooltip("en", 0, true),
+            "SideLantern · Host Ready"
+        );
+        assert_eq!(
+            format_tray_tooltip("en", 2, true),
+            "SideLantern · 2 pairing request(s)"
+        );
+        assert_eq!(
+            format_tray_tooltip("zh-CN", 1, false),
+            "SideLantern · 1 个待处理配对请求"
+        );
     }
 }
