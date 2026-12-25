@@ -96,10 +96,14 @@ fn dpapi_protect(data: &[u8], entropy: Option<&[u8]>) -> Result<Vec<u8>, SecretE
         cbData: u32::try_from(data.len()).map_err(|_| SecretError::Failed("Data too large".to_owned()))?,
         pbData: data.as_ptr() as *mut u8,
     };
-    let entropy_blob = entropy.map(|e| CRYPT_INTEGER_BLOB {
-        cbData: e.len() as u32,
-        pbData: e.as_ptr() as *mut u8,
-    });
+    let entropy_blob = match entropy {
+        Some(e) => Some(CRYPT_INTEGER_BLOB {
+            cbData: u32::try_from(e.len())
+                .map_err(|_| SecretError::Failed("Entropy too large".to_owned()))?,
+            pbData: e.as_ptr() as *mut u8,
+        }),
+        None => None,
+    };
     let mut out_blob = CRYPT_INTEGER_BLOB {
         cbData: 0,
         pbData: std::ptr::null_mut(),
@@ -140,10 +144,14 @@ fn dpapi_unprotect(data: &[u8], entropy: Option<&[u8]>) -> Result<Vec<u8>, Secre
             .map_err(|_| SecretError::RotateSecret("Data too large".to_owned()))?,
         pbData: data.as_ptr() as *mut u8,
     };
-    let entropy_blob = entropy.map(|e| CRYPT_INTEGER_BLOB {
-        cbData: e.len() as u32,
-        pbData: e.as_ptr() as *mut u8,
-    });
+    let entropy_blob = match entropy {
+        Some(e) => Some(CRYPT_INTEGER_BLOB {
+            cbData: u32::try_from(e.len())
+                .map_err(|_| SecretError::RotateSecret("Entropy too large".to_owned()))?,
+            pbData: e.as_ptr() as *mut u8,
+        }),
+        None => None,
+    };
     let mut out_blob = CRYPT_INTEGER_BLOB {
         cbData: 0,
         pbData: std::ptr::null_mut(),

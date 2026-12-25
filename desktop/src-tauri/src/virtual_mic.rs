@@ -223,15 +223,20 @@ pub fn get_virtual_mic_status(
             .find(|p| Path::new(p).exists())
             .unwrap_or_default();
         let steam_installed = !inf_path.is_empty();
+        let endpoints_ready = if steam_installed {
+            probe_windows_steam_endpoints()
+        } else {
+            false
+        };
         json!({
             "platform": "win32",
             "supported": true,
             "steamInstalled": steam_installed,
             "driverInfFound": !inf_path.is_empty(),
-            "endpointsReady": false,
-            "installed": false,
+            "endpointsReady": endpoints_ready,
+            "installed": endpoints_ready,
             "driverInfPath": inf_path,
-            "needsReboot": needs_reboot,
+            "needsReboot": if endpoints_ready { false } else { needs_reboot },
         })
     } else {
         json!({
@@ -243,6 +248,31 @@ pub fn get_virtual_mic_status(
             "installPath": "",
         })
     }
+}
+
+/// Probes whether Steam Streaming Audio endpoints (microphone + speakers) are ready on Windows.
+#[cfg(target_os = "windows")]
+pub fn probe_windows_steam_endpoints() -> bool {
+    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+    let ps_exe = format!(r"{sys_root}\System32\WindowsPowerShell\v1.0\powershell.exe");
+    let script = "@(Get-PnpDevice -Class AudioEndpoint -Status OK -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -like '*Steam Streaming*' }).Count";
+    let output = std::process::Command::new(&ps_exe)
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .output();
+    match output {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
+            .trim()
+            .parse::<u32>()
+            .map(|count| count >= 2)
+            .unwrap_or(false),
+        _ => false,
+    }
+}
+
+/// Non-Windows stub for Steam Streaming Audio endpoint probing.
+#[cfg(not(target_os = "windows"))]
+pub fn probe_windows_steam_endpoints() -> bool {
+    false
 }
 
 /// Default OS-backed macOS virtual mic operations using `/usr/bin/osascript`.

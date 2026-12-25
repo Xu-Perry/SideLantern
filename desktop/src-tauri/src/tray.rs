@@ -268,7 +268,27 @@ pub fn request_app_quit(app: AppHandle, source: &'static str, force: bool) {
         let log_fn = move |line: &str| log_diag.append("desktop", line);
         let player_step = Arc::clone(&player);
         let host_step = Arc::clone(&host);
+        let clipboard_step = app
+            .try_state::<SharedState>()
+            .map(|st| Arc::clone(&st.clipboard_sync));
+        let router_step = app
+            .try_state::<SharedState>()
+            .map(|st| Arc::clone(&st.network_router));
+        let lan_step = app
+            .try_state::<SharedState>()
+            .map(|st| Arc::clone(&st.lan_discovery));
         let steps = vec![
+            TeardownStep {
+                name: "clipboardSync",
+                run: Box::new(move || {
+                    Box::pin(async move {
+                        if let Some(cb) = clipboard_step {
+                            cb.stop("app_quit").await;
+                        }
+                        Ok(())
+                    })
+                }),
+            },
             TeardownStep {
                 name: "player",
                 run: Box::new(move || {
@@ -283,6 +303,20 @@ pub fn request_app_quit(app: AppHandle, source: &'static str, force: bool) {
                 run: Box::new(move || {
                     Box::pin(async move {
                         let _ = host_step.stop().await;
+                        Ok(())
+                    })
+                }),
+            },
+            TeardownStep {
+                name: "helpers",
+                run: Box::new(move || {
+                    Box::pin(async move {
+                        if let Some(lan) = lan_step {
+                            lan.stop();
+                        }
+                        if let Some(router) = router_step {
+                            router.teardown().await;
+                        }
                         Ok(())
                     })
                 }),

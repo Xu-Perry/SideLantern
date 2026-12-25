@@ -240,6 +240,11 @@ impl HostController {
     pub async fn record_unexpected_failure(&self, error: &HostError, reason: &str) -> HostState {
         let mut inner = self.inner.lock().await;
         inner.current = None;
+        // Clear stale runtime state so UI/quit-guard never see dead pairings/sessions after a crash.
+        inner.state.pairings.clear();
+        inner.state.sessions = None;
+        inner.state.permissions = None;
+        inner.state.legacy_pairing = false;
         if error.is_non_recoverable() {
             inner.desired_running = false;
             inner.recovery_attempts = 0;
@@ -786,6 +791,8 @@ mod tests {
             )
             .await;
         assert!(conflict.recovery.is_none());
+        assert!(conflict.pairings.is_empty());
+        assert!(conflict.sessions.is_none());
         assert!(!controller.is_desired_running().await);
 
         let stopped = controller.stop().await.unwrap();

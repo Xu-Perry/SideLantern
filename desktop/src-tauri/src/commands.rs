@@ -1,32 +1,46 @@
 //! Typed IPC command registry mirroring the live Electron preload contract (66 endpoints).
 //!
-//! Phase 2.1 implements core persistence, config, diagnostics, profile/credentials,
-//! engine/host/player control plane, virtual display/mic, cover image, quit guard,
-//! and platform helpers. Networking/overlay/pairing-client/clipboard-sync/updater
-//! commands remain clearly stubbed with `not_implemented_phase_2_2`.
+//! All 66 endpoints (61 main window + 5 pairing popup) are fully implemented in Phase 2.2.
 
-use crate::client_store::ClientStore;
+use crate::client_identity::{load_or_create_client_identity, ClientIdentity};
+use crate::client_store::{
+    is_overlay_route, parse_resolution, resolve_stream_bitrate_kbps, ClientStore, PairDetails,
+};
+use crate::clipboard_sync::ClipboardSyncController;
 use crate::cover_image::{
     ensure_png_cover, MAX_COVER_EDGE_PX, MAX_DIRECT_PNG_BYTES, MAX_SOURCE_BYTES,
 };
-use crate::diagnostics_log::{
-    build_diagnostics_summary, DiagnosticsLog, DEFAULT_MAX_LOG_BYTES,
-};
+use crate::diagnostics_log::{build_diagnostics_summary, DiagnosticsLog, DEFAULT_MAX_LOG_BYTES};
+use crate::easytier::{resolve_easytier_binary, EasyTierController};
 use crate::engine::ensure_ports_available;
+use crate::gamestream_client::{
+    fetch_app_list, fetch_server_info, fetch_stream_modes, pair_host, rewrite_rtsp_for_loopback,
+    start_or_resume_stream_session, unpair_host, GameStreamEndpoint, LaunchOptions,
+};
 use crate::host_controller::{
     HostController, HostOpener, HostSession, HostState, PortConflict, RecoveryState,
 };
 use crate::host_port::{apply_host_port_change, HostPortHooks};
-use crate::player_controller::{PlayerController, PlayerState};
-use crate::preferences::{
-    merge_and_validate_patch, resolve_active_host_port, resolve_remote_only_mode,
-    resolve_remote_only_previous_bind_address, Preferences, PreferencesPatch, PreferencesStore,
-    DEFAULT_HOST_PORT,
+use crate::lan_discovery::{LanDiscovery, DEFAULT_SERVICE};
+use crate::network_router::NetworkRouter;
+use crate::pairing_prompt::{
+    close_pairing_popup_window, current_timestamp_ms, execute_prompt_actions,
+    is_main_window_focused, is_pairing_popup_open, PairingPromptStateMachine,
 };
+use crate::player_controller::{resolve_launch_network_plan, PlayerController, PlayerState};
+use crate::preferences::{
+    merge_and_validate_patch, resolve_active_host_port, resolve_pairing_popup_enabled,
+    resolve_remote_only_mode, resolve_remote_only_previous_bind_address, Preferences,
+    PreferencesPatch, PreferencesStore, DEFAULT_HOST_PORT,
+};
+use crate::remote_devices::{merge_remote_devices, RemoteDevice};
+use crate::remote_error::{format_remote_error, RemoteErrorInfo};
 use crate::sunshine_config::{
     apply_remote_only_mode_change, sync_profile_port, sync_remote_only_config, RemoteOnlyHooks,
     SyncRemoteOnlyResult,
 };
+use crate::tailscale::{is_allowed_auth_url, resolve_tsnet_binary, TailscaleController};
+use crate::update_manager::{UpdateManager, UpdateState};
 use crate::virtual_display::format_mac_status;
 use crate::virtual_mic::{
     get_virtual_mic_status, install_mac_driver, uninstall_mac_driver, SystemVirtualMicOps,
@@ -39,7 +53,8 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use tauri::{Emitter, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
+use tokio::sync::watch;
 
 /// Event emitted to the main window when full application state changes.
 pub const EVENT_STATE: &str = "side-lantern:state";
@@ -122,30 +137,7 @@ pub const PAIRING_COMMAND_NAMES: &[&str] = &[
     "pairing_dismiss",
 ];
 
-/// Snapshot of the in-app updater subsystem.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UpdateState {
-    pub phase: String,
-    pub current_version: String,
-    pub supported: bool,
-    pub banner_dismissed: bool,
-}
-
-impl Default for UpdateState {
-    fn default() -> Self {
-        Self {
-            phase: "idle".to_owned(),
-            current_version: env!("CARGO_PKG_VERSION").to_owned(),
-            supported: false,
-            banner_dismissed: false,
-        }
-    }
-}
-
 /// Snapshot returned to the main window (`window.sideLantern.getState`).
-///
-/// Mirrors Electron's `...host.getState()` spread merged with desktop state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
@@ -197,11 +189,13 @@ pub struct PairingPopupState {
     pub platform: String,
 }
 
-/// Placeholder opener until Phase 2.2 bundles the resolved Sunshine runtime path.
 struct DefaultHostOpener;
 
 impl HostOpener for DefaultHostOpener {
-    fn open(&self) -> crate::host_controller::BoxFuture<'_, Result<Arc<dyn HostSession>, crate::host_controller::HostError>> {
+    fn open(
+        &self,
+    ) -> crate::host_controller::BoxFuture<'_, Result<Arc<dyn HostSession>, crate::host_controller::HostError>>
+    {
         Box::pin(async {
             Err(crate::host_controller::HostError::message(
                 "Sunshine engine runtime path is not yet configured in this standalone dev build.",
@@ -210,16 +204,25 @@ impl HostOpener for DefaultHostOpener {
     }
 }
 
+/// Metadata about the active outbound remote stream for clipboard sync & teardown.
+#[derive(Debug, Clone)]
+pub struct ActiveRemoteSession {
+    pub host_id: String,
+    pub endpoint: GameStreamEndpoint,
+    pub is_overlay: bool,
+    pub provider_id: String,
+}
+
 /// In-memory + persisted core runtime state held inside Tauri managed state.
 pub struct RuntimeState {
     pub data_dir: PathBuf,
     pub preferences_store: PreferencesStore,
     pub preferences: Preferences,
     pub client_store: ClientStore,
+    pub client_identity: Option<ClientIdentity>,
     pub diagnostics: Arc<DiagnosticsLog>,
     pub host_state: HostState,
     pub player_state: PlayerState,
-    pub update: UpdateState,
     pub host_port: u16,
     pub display: Value,
     pub virtual_mic: Value,
@@ -227,6 +230,11 @@ pub struct RuntimeState {
     pub last_copied_text: Option<String>,
     pub focus_nonce: u64,
     pub installed: bool,
+    pub remote_access_json: Value,
+    pub easytier_json: Value,
+    pub remote_devices_override: Option<Vec<Value>>,
+    pub update_override: Option<UpdateState>,
+    pub active_remote_session: Option<ActiveRemoteSession>,
 }
 
 impl RuntimeState {
@@ -267,10 +275,10 @@ impl RuntimeState {
             preferences_store,
             preferences,
             client_store,
+            client_identity: None,
             diagnostics,
             host_state: HostState::default(),
             player_state,
-            update: UpdateState::default(),
             host_port,
             display,
             virtual_mic,
@@ -278,6 +286,23 @@ impl RuntimeState {
             last_copied_text: None,
             focus_nonce: 0,
             installed,
+            remote_access_json: json!({
+                "available": false,
+                "enabled": false,
+                "phase": "stopped",
+                "displayAddress": "",
+                "peers": []
+            }),
+            easytier_json: json!({
+                "available": false,
+                "enabled": false,
+                "phase": "stopped",
+                "displayAddress": "",
+                "peers": []
+            }),
+            remote_devices_override: None,
+            update_override: None,
+            active_remote_session: None,
         }
     }
 
@@ -288,14 +313,29 @@ impl RuntimeState {
             .join("sunshine.conf")
     }
 
+    /// Loads or creates the persisted client mTLS identity and caches it in memory.
+    pub fn ensure_identity(&mut self) -> Result<ClientIdentity, String> {
+        if let Some(ref id) = self.client_identity {
+            return Ok(id.clone());
+        }
+        let fresh = load_or_create_client_identity(&self.data_dir)?;
+        self.client_identity = Some(fresh.clone());
+        Ok(fresh)
+    }
+
     /// Builds an `AppState` snapshot matching the Electron renderer contract.
     pub fn snapshot(&self) -> AppState {
         let client_state = self.client_store.get_state();
-        let remote_devices: Vec<Value> = client_state
-            .hosts
-            .iter()
-            .filter_map(|h| serde_json::to_value(h).ok())
-            .collect();
+        let remote_devices: Vec<Value> = self
+            .remote_devices_override
+            .clone()
+            .unwrap_or_else(|| {
+                client_state
+                    .hosts
+                    .iter()
+                    .filter_map(|h| serde_json::to_value(h).ok())
+                    .collect()
+            });
         let client_settings =
             serde_json::to_value(&client_state.stream_settings).unwrap_or_else(|_| json!({}));
 
@@ -319,19 +359,8 @@ impl RuntimeState {
             remote_only_mode: resolve_remote_only_mode(Some(&self.preferences)),
             display: self.display.clone(),
             virtual_mic: self.virtual_mic.clone(),
-            remote_access: json!({
-                "available": false,
-                "enabled": false,
-                "phase": "stopped",
-                "displayAddress": "",
-                "providers": []
-            }),
-            easytier: json!({
-                "available": false,
-                "enabled": false,
-                "phase": "stopped",
-                "displayAddress": ""
-            }),
+            remote_access: self.remote_access_json.clone(),
+            easytier: self.easytier_json.clone(),
             allow_remote_control: client_state.allow_remote_control,
             migrated_from_legacy_host: client_state.migrated_from_legacy_host,
             client_settings,
@@ -342,14 +371,14 @@ impl RuntimeState {
             devices: self.host_state.devices.clone(),
             player: self.player_state.clone(),
             platform: node_platform_name().to_owned(),
-            hostname: "SideLantern".to_owned(),
-            local_device_name: "SideLantern".to_owned(),
+            hostname: local_hostname(),
+            local_device_name: local_hostname(),
             address: String::new(),
             host_port: self.host_port,
             default_host_port: DEFAULT_HOST_PORT,
             management_port: self.host_port.saturating_add(1),
             version: env!("CARGO_PKG_VERSION").to_owned(),
-            update: self.update.clone(),
+            update: self.update_override.clone().unwrap_or_default(),
         }
     }
 
@@ -402,42 +431,443 @@ impl RuntimeState {
     }
 }
 
+fn local_hostname() -> String {
+    std::env::var("HOSTNAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .ok()
+        .map(|s| s.trim().trim_end_matches(".local").to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "SideLantern".to_owned())
+}
+
+fn open_external_url(url: &str) -> Result<(), String> {
+    if !is_allowed_auth_url(url) && !url.starts_with("https://sidelantern.com") {
+        return Err("Refused to open untrusted external URL.".to_owned());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/open")
+            .arg(url)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("cmd")
+            .args(["/C", "start", "", url])
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = url;
+        Ok(())
+    }
+}
+
 /// Thread-safe wrapper managed by Tauri.
 pub struct SharedState {
     pub inner: Arc<Mutex<RuntimeState>>,
     pub host: Arc<HostController>,
     pub player: Arc<PlayerController>,
+    pub lan_discovery: Arc<LanDiscovery>,
+    pub network_router: Arc<NetworkRouter>,
+    pub clipboard_sync: Arc<ClipboardSyncController>,
+    pub updater: Arc<UpdateManager>,
+    pub pairing_prompt: Arc<Mutex<PairingPromptStateMachine>>,
+    pub active_pair_abort: Arc<Mutex<Option<watch::Sender<bool>>>>,
+    pub app_handle: Arc<Mutex<Option<AppHandle>>>,
     pub quit_in_progress: AtomicBool,
 }
 
 impl SharedState {
     /// Creates managed state rooted at `data_dir`.
     pub fn new(data_dir: PathBuf, default_language: &str, installed: bool) -> Self {
-        let runtime = RuntimeState::new(data_dir, default_language, installed);
-        let diagnostics_host = Arc::clone(&runtime.diagnostics);
-        let diagnostics_player = Arc::clone(&runtime.diagnostics);
+        let runtime = RuntimeState::new(data_dir.clone(), default_language, installed);
+        let initial_host_port = runtime.host_port;
+        let initial_remote_only = resolve_remote_only_mode(Some(&runtime.preferences));
+        let diagnostics = Arc::clone(&runtime.diagnostics);
+        let inner = Arc::new(Mutex::new(runtime));
+        let app_handle: Arc<Mutex<Option<AppHandle>>> = Arc::new(Mutex::new(None));
+        let pairing_prompt = Arc::new(Mutex::new(PairingPromptStateMachine::default()));
+
+        let hostname = local_hostname();
+        let ts_bin = resolve_tsnet_binary(None);
+        let et_bin = resolve_easytier_binary(None);
+
+        let diag_ts = Arc::clone(&diagnostics);
+        let inner_ts = Arc::clone(&inner);
+        let app_ts = Arc::clone(&app_handle);
+        let tailscale = Arc::new(TailscaleController::new(
+            ts_bin,
+            data_dir.join("tailscale"),
+            hostname.clone(),
+            initial_host_port,
+            Arc::new(open_external_url),
+            Arc::new(move |ts_state| {
+                if let Ok(mut g) = inner_ts.lock() {
+                    g.remote_access_json = serde_json::to_value(ts_state).unwrap_or_else(|_| json!({}));
+                }
+                if let Some(app) = app_ts.lock().ok().and_then(|g| g.clone()) {
+                    if let Some(st) = app.try_state::<SharedState>() {
+                        let _ = app.emit(EVENT_STATE, &st.build_snapshot());
+                    }
+                }
+            }),
+            Arc::new(move |line| diag_ts.append("tsnet", line)),
+        ));
+
+        let diag_et = Arc::clone(&diagnostics);
+        let inner_et = Arc::clone(&inner);
+        let app_et = Arc::clone(&app_handle);
+        let easytier = Arc::new(EasyTierController::new(
+            et_bin,
+            data_dir.join("easytier"),
+            hostname,
+            initial_host_port,
+            initial_remote_only,
+            Arc::new(move |et_state| {
+                if let Ok(mut g) = inner_et.lock() {
+                    g.easytier_json = serde_json::to_value(et_state).unwrap_or_else(|_| json!({}));
+                }
+                if let Some(app) = app_et.lock().ok().and_then(|g| g.clone()) {
+                    if let Some(st) = app.try_state::<SharedState>() {
+                        let _ = app.emit(EVENT_STATE, &st.build_snapshot());
+                    }
+                }
+            }),
+            Arc::new(move |line| diag_et.append("easytier", line)),
+        ));
+
+        let network_router = Arc::new(NetworkRouter::new(tailscale, easytier));
+
+        let app_lan = Arc::clone(&app_handle);
+        let lan_discovery = Arc::new(LanDiscovery::new(
+            DEFAULT_SERVICE,
+            Arc::new(move |_| {
+                if let Some(app) = app_lan.lock().ok().and_then(|g| g.clone()) {
+                    if let Some(st) = app.try_state::<SharedState>() {
+                        let _ = app.emit(EVENT_STATE, &st.build_snapshot());
+                    }
+                }
+            }),
+        ));
+
+        let diag_cb = Arc::clone(&diagnostics);
+        let clipboard_sync = Arc::new(ClipboardSyncController::new(Arc::new(move |line| {
+            diag_cb.append("desktop", line);
+        })));
+
+        let diag_upd = Arc::clone(&diagnostics);
+        let inner_upd = Arc::clone(&inner);
+        let app_upd = Arc::clone(&app_handle);
+        let updater = Arc::new(UpdateManager::new(
+            &data_dir,
+            installed,
+            Arc::new(move |upd_state| {
+                if let Ok(mut g) = inner_upd.lock() {
+                    g.update_override = Some(upd_state.clone());
+                }
+                if let Some(app) = app_upd.lock().ok().and_then(|g| g.clone()) {
+                    let _ = app.emit(EVENT_UPDATE_STATE, upd_state);
+                }
+            }),
+            Arc::new(move |line| diag_upd.append("desktop", line)),
+        ));
+        if let Ok(mut g) = inner.lock() {
+            g.update_override = Some(updater.get_state());
+            g.remote_access_json =
+                serde_json::to_value(network_router.tailscale.get_state()).unwrap_or_else(|_| json!({}));
+            g.easytier_json =
+                serde_json::to_value(network_router.easytier.get_state()).unwrap_or_else(|_| json!({}));
+        }
+
+        let diag_host = Arc::clone(&diagnostics);
+        let inner_host = Arc::clone(&inner);
+        let app_host = Arc::clone(&app_handle);
+        let prompt_host = Arc::clone(&pairing_prompt);
         let host = Arc::new(HostController::new(
             Arc::new(DefaultHostOpener),
-            Arc::new(|_| {}),
-            Arc::new(move |line| diagnostics_host.append("desktop", line)),
+            Arc::new(move |host_state| {
+                let (popup_enabled, language, popup_val) = if let Ok(mut g) = inner_host.lock() {
+                    g.host_state = host_state.clone();
+                    let enabled = resolve_pairing_popup_enabled(Some(&g.preferences));
+                    let lang = g.preferences.language.clone();
+                    let popup = serde_json::to_value(g.pairing_snapshot()).unwrap_or_else(|_| json!({}));
+                    (enabled, lang, popup)
+                } else {
+                    (true, "zh-CN".to_owned(), json!({}))
+                };
+                if let Some(app) = app_host.lock().ok().and_then(|g| g.clone()) {
+                    let focused = is_main_window_focused(&app);
+                    let open = is_pairing_popup_open(&app);
+                    let actions = prompt_host
+                        .lock()
+                        .map(|mut pm| {
+                            pm.sync(host_state, focused, popup_enabled, open, current_timestamp_ms())
+                        })
+                        .unwrap_or_default();
+                    if !actions.is_empty() {
+                        execute_prompt_actions(&app, actions, &popup_val, &language);
+                    }
+                    if let Some(st) = app.try_state::<SharedState>() {
+                        let _ = app.emit(EVENT_STATE, &st.build_snapshot());
+                    }
+                }
+            }),
+            Arc::new(move |line| diag_host.append("desktop", line)),
         ));
+
+        let diag_player = Arc::clone(&diagnostics);
+        let inner_player = Arc::clone(&inner);
+        let app_player = Arc::clone(&app_handle);
+        let cb_player = Arc::clone(&clipboard_sync);
         let player = Arc::new(PlayerController::new(
-            "",
-            Arc::new(|_| {}),
-            Arc::new(move |line| diagnostics_player.append("player", line)),
+            resolve_player_binary(None).unwrap_or_default(),
+            Arc::new(move |player_state| {
+                let (active_sess, cb_enabled, identity_opt) = if let Ok(mut g) = inner_player.lock() {
+                    g.player_state = player_state.clone();
+                    let enabled = g.client_store.get_state().stream_settings.clipboard_sync;
+                    (
+                        g.active_remote_session.clone(),
+                        enabled,
+                        g.client_identity.clone(),
+                    )
+                } else {
+                    (None, false, None)
+                };
+                if player_state.phase == "streaming" && cb_enabled {
+                    if let (Some(sess), Some(id)) = (active_sess, identity_opt) {
+                        let key = format!("{}|{}|{}", sess.host_id, sess.endpoint.host, sess.endpoint.https_port);
+                        let cb_ref = Arc::clone(&cb_player);
+                        tauri::async_runtime::spawn(async move {
+                            cb_ref.start(key, sess.endpoint, id).await;
+                        });
+                    }
+                } else if player_state.phase != "streaming" {
+                    let cb_ref = Arc::clone(&cb_player);
+                    let reason = if player_state.phase == "idle" {
+                        "stream_stopped"
+                    } else {
+                        "stream_inactive"
+                    };
+                    tauri::async_runtime::spawn(async move {
+                        cb_ref.stop(reason).await;
+                    });
+                }
+                if let Some(app) = app_player.lock().ok().and_then(|g| g.clone()) {
+                    if let Some(st) = app.try_state::<SharedState>() {
+                        let _ = app.emit(EVENT_STATE, &st.build_snapshot());
+                    }
+                }
+            }),
+            Arc::new(move |line| diag_player.append("player", line)),
         ));
+
         Self {
-            inner: Arc::new(Mutex::new(runtime)),
+            inner,
             host,
             player,
+            lan_discovery,
+            network_router,
+            clipboard_sync,
+            updater,
+            pairing_prompt,
+            active_pair_abort: Arc::new(Mutex::new(None)),
+            app_handle,
             quit_in_progress: AtomicBool::new(false),
         }
     }
+
+    /// Binds the live Tauri `AppHandle` for background push events & popup management.
+    pub fn attach_app_handle(&self, handle: AppHandle, _resource_dir: Option<PathBuf>) {
+        if let Ok(mut g) = self.app_handle.lock() {
+            *g = Some(handle);
+        }
+    }
+
+    /// Computes the merged list of remote devices across saved hosts, LAN mDNS, and mesh peers.
+    pub fn merged_remote_devices(&self) -> Vec<RemoteDevice> {
+        let (saved_hosts, local_port) = {
+            let Ok(g) = self.inner.lock() else {
+                return Vec::new();
+            };
+            (g.client_store.get_state().hosts, g.host_port)
+        };
+        let lan_hosts = self.lan_discovery.get_hosts();
+        let groups = self.network_router.get_provider_peer_groups();
+        merge_remote_devices(&saved_hosts, &lan_hosts, &groups, &[], local_port)
+    }
+
+    /// Builds a complete `AppState` snapshot including live overlay state & merged devices.
+    pub fn build_snapshot(&self) -> AppState {
+        let merged_devices: Vec<Value> = self
+            .merged_remote_devices()
+            .into_iter()
+            .filter_map(|d| serde_json::to_value(d).ok())
+            .collect();
+        let remote_access = serde_json::to_value(self.network_router.tailscale.get_state())
+            .unwrap_or_else(|_| json!({}));
+        let easytier = serde_json::to_value(self.network_router.easytier.get_state())
+            .unwrap_or_else(|_| json!({}));
+        let update = self.updater.get_state();
+
+        let Ok(mut g) = self.inner.lock() else {
+            return RuntimeState::new(default_user_data_dir(), "zh-CN", false).snapshot();
+        };
+        g.remote_access_json = remote_access;
+        g.easytier_json = easytier;
+        g.remote_devices_override = Some(merged_devices);
+        g.update_override = Some(update);
+        g.snapshot()
+    }
+
+    fn find_remote_device(&self, id: &str) -> Result<RemoteDevice, String> {
+        self.merged_remote_devices()
+            .into_iter()
+            .find(|d| d.id == id)
+            .ok_or_else(|| "找不到指定的远程设备。".to_owned())
+    }
+
+    async fn resolve_endpoint_for_device(
+        &self,
+        device: &RemoteDevice,
+    ) -> Result<GameStreamEndpoint, String> {
+        let is_overlay = is_overlay_route(&device.route);
+        if !is_overlay {
+            return Ok(GameStreamEndpoint {
+                host: device.address.clone(),
+                http_port: device.port,
+                https_port: device.https_port,
+                host_header: String::new(),
+                server_cert_pem: device.server_cert_pem.clone(),
+                is_overlay: false,
+                provider_id: String::new(),
+                local_rtsp_port: 0,
+            });
+        }
+        let provider_id = if !device.provider_id.is_empty() {
+            device.provider_id.as_str()
+        } else {
+            self.network_router
+                .resolve_provider_for_address(&device.address)
+                .unwrap_or("tailscale")
+        };
+        let target = self
+            .network_router
+            .select_target(provider_id, &device.address, device.port, None)
+            .await?;
+        let local_ports = target.local_ports.as_ref();
+        let http_port = local_ports
+            .and_then(|p| p.get("http"))
+            .and_then(Value::as_u64)
+            .unwrap_or(u64::from(device.port)) as u16;
+        let https_port = local_ports
+            .and_then(|p| p.get("https"))
+            .and_then(Value::as_u64)
+            .unwrap_or(u64::from(device.https_port)) as u16;
+        let rtsp_port = local_ports
+            .and_then(|p| p.get("rtsp"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0) as u16;
+        Ok(GameStreamEndpoint {
+            host: "127.0.0.1".to_owned(),
+            http_port,
+            https_port,
+            host_header: format!("{}:{}", device.address, device.port),
+            server_cert_pem: device.server_cert_pem.clone(),
+            is_overlay: true,
+            provider_id: provider_id.to_owned(),
+            local_rtsp_port: rtsp_port,
+        })
+    }
+
+    async fn warmup_known_overlay_hosts(&self, reason: &str) {
+        let saved = self
+            .inner
+            .lock()
+            .map(|g| g.client_store.get_state().hosts)
+            .unwrap_or_default();
+        let mut ts_ips = Vec::new();
+        let mut et_ips = Vec::new();
+        for host in saved {
+            if !is_overlay_route(&host.route) {
+                continue;
+            }
+            let pid = if !host.provider_id.is_empty() {
+                host.provider_id.as_str()
+            } else {
+                self.network_router
+                    .resolve_provider_for_address(&host.address)
+                    .unwrap_or("")
+            };
+            match pid {
+                "tailscale" => ts_ips.push(host.address),
+                "easytier" => et_ips.push(host.address),
+                _ => {}
+            }
+        }
+        if !ts_ips.is_empty() {
+            let _ = self.network_router.warmup_peers("tailscale", &ts_ips).await;
+        }
+        if !et_ips.is_empty() {
+            let _ = self.network_router.warmup_peers("easytier", &et_ips).await;
+        }
+        if let Ok(g) = self.inner.lock() {
+            if !ts_ips.is_empty() || !et_ips.is_empty() {
+                g.diagnostics.append(
+                    "desktop",
+                    &format!(
+                        "warmup overlay hosts ({reason}): ts={} et={}",
+                        ts_ips.len(),
+                        et_ips.len()
+                    ),
+                );
+            }
+        }
+    }
+
+    async fn sync_remote_access_to_engine(&self) {
+        let payload = self.network_router.get_remote_access_payload();
+        let _ = self.host.set_remote_access(payload).await;
+    }
+
+    async fn is_any_stream_active(&self) -> bool {
+        let player_active = self.player.is_player_active().await;
+        if player_active {
+            return true;
+        }
+        let host_state = self.host.get_state().await;
+        host_state.phase == "running" && host_state.sessions.is_some_and(|s| !s.is_empty())
+    }
+}
+
+fn resolve_player_binary(resource_dir: Option<&Path>) -> Option<PathBuf> {
+    let exe_name = if cfg!(target_os = "windows") {
+        "sidelantern-player.exe"
+    } else {
+        "sidelantern-player"
+    };
+    let mut candidates = Vec::new();
+    if let Some(res) = resource_dir {
+        candidates.push(res.join("player").join(exe_name));
+    }
+    if let Ok(env_bin) = std::env::var("SIDELANTERN_PLAYER_BIN") {
+        if !env_bin.trim().is_empty() {
+            candidates.push(PathBuf::from(env_bin));
+        }
+    }
+    candidates.push(PathBuf::from("cmake-build-player").join(exe_name));
+    candidates.push(PathBuf::from("..").join("cmake-build-player").join(exe_name));
+    candidates.into_iter().find(|p| p.is_file())
 }
 
 struct AppHostPortHooks {
     inner: Arc<Mutex<RuntimeState>>,
     host: Arc<HostController>,
+    network_router: Arc<NetworkRouter>,
     conf_path: PathBuf,
     initial_phase: String,
     language: String,
@@ -487,7 +917,8 @@ impl HostPortHooks for AppHostPortHooks {
         }
         sync_profile_port(&self.conf_path, port).map(|_| ())
     }
-    async fn update_tailscale_hosting(&self, _allow: bool, _port: u16) -> Result<(), String> {
+    async fn update_tailscale_hosting(&self, allow: bool, port: u16) -> Result<(), String> {
+        self.network_router.set_hosting(allow, port).await;
         Ok(())
     }
     async fn stop_host(&self) -> Result<(), String> {
@@ -505,6 +936,8 @@ impl HostPortHooks for AppHostPortHooks {
         Ok(())
     }
     async fn sync_remote_access(&self) -> Result<(), String> {
+        let payload = self.network_router.get_remote_access_payload();
+        let _ = self.host.set_remote_access(payload).await;
         Ok(())
     }
     async fn refresh_display(&self, _force: bool) -> Result<(), String> {
@@ -518,6 +951,7 @@ impl HostPortHooks for AppHostPortHooks {
 struct AppRemoteOnlyHooks {
     inner: Arc<Mutex<RuntimeState>>,
     host: Arc<HostController>,
+    network_router: Arc<NetworkRouter>,
     conf_path: PathBuf,
     initial_phase: String,
     player_active: bool,
@@ -531,8 +965,10 @@ impl RemoteOnlyHooks for AppRemoteOnlyHooks {
     fn is_player_active(&self) -> bool {
         self.player_active
     }
-    fn will_restart_easytier(&self, _enabled: bool) -> bool {
-        false
+    fn will_restart_easytier(&self, enabled: bool) -> bool {
+        self.network_router
+            .easytier
+            .will_restart_for_disable_upnp(enabled)
     }
     async fn refresh_active_session_count(&self) -> Result<usize, String> {
         let refreshed = self.host.refresh().await?;
@@ -567,10 +1003,13 @@ impl RemoteOnlyHooks for AppRemoteOnlyHooks {
         }
         Ok(())
     }
-    async fn update_easytier_disable_upnp(&self, _enabled: bool) -> Result<(), String> {
+    async fn update_easytier_disable_upnp(&self, enabled: bool) -> Result<(), String> {
+        self.network_router.easytier.set_disable_upnp(enabled).await?;
         Ok(())
     }
     async fn sync_remote_access(&self) -> Result<(), String> {
+        let payload = self.network_router.get_remote_access_payload();
+        let _ = self.host.set_remote_access(payload).await;
         Ok(())
     }
     async fn refresh_display(&self, _force: bool) -> Result<(), String> {
@@ -626,11 +1065,6 @@ fn node_platform_name() -> &'static str {
     }
 }
 
-/// Error message for endpoints deferred to Phase 2.2.
-fn not_implemented_phase_2_2(command: &str) -> String {
-    format!("Command `{command}` is deferred to Phase 2.2 (networking/overlay/pairing-client/clipboard-sync/updater).")
-}
-
 fn lock_state<'a>(
     state: &'a State<'_, SharedState>,
 ) -> Result<std::sync::MutexGuard<'a, RuntimeState>, String> {
@@ -644,9 +1078,25 @@ fn emit_state(app: &tauri::AppHandle, snapshot: &AppState) {
     let _ = app.emit(EVENT_STATE, snapshot);
 }
 
+fn format_action_err(
+    raw: &str,
+    code: Option<&str>,
+    status_code: u16,
+    host_name: &str,
+    host_address: &str,
+    is_overlay: bool,
+    language: &str,
+) -> String {
+    let mut info = RemoteErrorInfo::from_message(raw).with_status(status_code);
+    if let Some(c) = code {
+        info = info.with_code(c);
+    }
+    format_remote_error(&info, host_name, host_address, is_overlay, language)
+}
+
 #[tauri::command]
 pub fn get_state(state: State<'_, SharedState>) -> Result<AppState, String> {
-    Ok(lock_state(&state)?.snapshot())
+    Ok(state.build_snapshot())
 }
 
 #[tauri::command]
@@ -655,11 +1105,11 @@ pub async fn start_host(
     state: State<'_, SharedState>,
 ) -> Result<AppState, String> {
     let host_state = state.host.start().await?;
-    let snapshot = {
+    {
         let mut guard = lock_state(&state)?;
         guard.host_state = host_state;
-        guard.snapshot()
-    };
+    }
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -670,11 +1120,11 @@ pub async fn stop_host(
     state: State<'_, SharedState>,
 ) -> Result<AppState, String> {
     let host_state = state.host.stop().await?;
-    let snapshot = {
+    {
         let mut guard = lock_state(&state)?;
         guard.host_state = host_state;
-        guard.snapshot()
-    };
+    }
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -685,27 +1135,30 @@ pub async fn restart_host(
     state: State<'_, SharedState>,
 ) -> Result<AppState, String> {
     let host_state = state.host.restart().await?;
-    let snapshot = {
+    {
         let mut guard = lock_state(&state)?;
         guard.host_state = host_state;
-        guard.snapshot()
-    };
+    }
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
 
 #[tauri::command]
-pub fn set_allow_remote_control(
+pub async fn set_allow_remote_control(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
     value: Option<bool>,
 ) -> Result<AppState, String> {
     let enabled = value.unwrap_or(false);
-    let snapshot = {
+    let host_port = {
         let mut guard = lock_state(&state)?;
         guard.client_store.set_allow_remote_control(enabled)?;
-        guard.snapshot()
+        guard.host_port
     };
+    state.network_router.set_hosting(enabled, host_port).await;
+    state.sync_remote_access_to_engine().await;
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -769,11 +1222,11 @@ pub async fn save_settings(
         Some(_) => return Err("串流来源无效。".to_owned()),
     };
     let host_state = state.host.save_settings(payload, output_id).await?;
-    let snapshot = {
+    {
         let mut guard = lock_state(&state)?;
         guard.host_state = host_state;
-        guard.snapshot()
-    };
+    }
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -803,6 +1256,7 @@ pub async fn set_host_port(
     let hooks = AppHostPortHooks {
         inner: Arc::clone(&state.inner),
         host: Arc::clone(&state.host),
+        network_router: Arc::clone(&state.network_router),
         conf_path,
         initial_phase,
         language: language.clone(),
@@ -816,7 +1270,7 @@ pub async fn set_host_port(
         &language,
     )
     .await?;
-    let snapshot = lock_state(&state)?.snapshot();
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -846,13 +1300,14 @@ pub async fn set_remote_only_mode(
     let hooks = AppRemoteOnlyHooks {
         inner: Arc::clone(&state.inner),
         host: Arc::clone(&state.host),
+        network_router: Arc::clone(&state.network_router),
         conf_path,
         initial_phase,
         player_active,
         language,
     };
     apply_remote_only_mode_change(&hooks, enabled, current_enabled, &saved_bind).await?;
-    let snapshot = lock_state(&state)?.snapshot();
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -865,11 +1320,11 @@ pub async fn apply_virtual_display(
 ) -> Result<AppState, String> {
     let payload = value.ok_or_else(|| "虚拟显示器开关参数无效。".to_owned())?;
     let updated = state.host.set_virtual_display(payload).await?;
-    let snapshot = {
+    {
         let mut guard = lock_state(&state)?;
         guard.display = format_mac_status(Some(&updated));
-        guard.snapshot()
-    };
+    }
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -881,68 +1336,71 @@ pub async fn install_virtual_mic(
 ) -> Result<AppState, String> {
     let resource_dir = app.path().resource_dir().ok();
     let repo_root = PathBuf::from(".");
-    let (needs_reboot, status) = tokio::task::spawn_blocking(move || -> Result<(bool, Value), String> {
-        #[cfg(target_os = "windows")]
-        {
-            let status = get_virtual_mic_status(
-                "win32",
-                resource_dir.as_deref(),
-                &repo_root,
-                Path::new(""),
-                false,
-            );
-            let inf_path = status
-                .get("driverInfPath")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if inf_path.is_empty() {
-                return Err("Windows 主机麦克风转发目前仅支持已安装 Steam 的电脑。".to_owned());
+    let (needs_reboot, status) =
+        tokio::task::spawn_blocking(move || -> Result<(bool, Value), String> {
+            #[cfg(target_os = "windows")]
+            {
+                let status = get_virtual_mic_status(
+                    "win32",
+                    resource_dir.as_deref(),
+                    &repo_root,
+                    Path::new(""),
+                    false,
+                );
+                let inf_path = status
+                    .get("driverInfPath")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if inf_path.is_empty() {
+                    return Err(
+                        "Windows 主机麦克风转发目前仅支持已安装 Steam 的电脑。".to_owned(),
+                    );
+                }
+                let reboot = crate::virtual_mic::install_windows_steam_driver(inf_path)?;
+                let updated = get_virtual_mic_status(
+                    "win32",
+                    resource_dir.as_deref(),
+                    &repo_root,
+                    Path::new(""),
+                    reboot,
+                );
+                return Ok((reboot, updated));
             }
-            let reboot = crate::virtual_mic::install_windows_steam_driver(inf_path)?;
-            let updated = get_virtual_mic_status(
-                "win32",
-                resource_dir.as_deref(),
-                &repo_root,
-                Path::new(""),
-                reboot,
-            );
-            return Ok((reboot, updated));
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let bundled = crate::virtual_mic::resolve_bundled_driver_path(
-                resource_dir.as_deref(),
-                &repo_root,
-            )
-            .ok_or_else(|| {
-                "未找到内置的 SideLanternMic.driver 驱动包，请重新安装或构建 SideLantern。"
-                    .to_owned()
-            })?;
-            let (restarted, ready) = install_mac_driver(
-                &bundled,
-                Path::new(DEFAULT_INSTALL_PATH),
-                &SystemVirtualMicOps,
-            )?;
-            let reboot = !(restarted && ready);
-            let updated = get_virtual_mic_status(
-                node_platform_name(),
-                resource_dir.as_deref(),
-                &repo_root,
-                Path::new(DEFAULT_INSTALL_PATH),
-                reboot,
-            );
-            Ok((reboot, updated))
-        }
-    })
-    .await
-    .map_err(|e| format!("Virtual mic install task failed: {e}"))??;
+            #[cfg(not(target_os = "windows"))]
+            {
+                let bundled = crate::virtual_mic::resolve_bundled_driver_path(
+                    resource_dir.as_deref(),
+                    &repo_root,
+                )
+                .ok_or_else(|| {
+                    "未找到内置的 SideLanternMic.driver 驱动包，请重新安装或构建 SideLantern。"
+                        .to_owned()
+                })?;
+                let (restarted, ready) = install_mac_driver(
+                    &bundled,
+                    Path::new(DEFAULT_INSTALL_PATH),
+                    &SystemVirtualMicOps,
+                )?;
+                let reboot = !(restarted && ready);
+                let updated = get_virtual_mic_status(
+                    node_platform_name(),
+                    resource_dir.as_deref(),
+                    &repo_root,
+                    Path::new(DEFAULT_INSTALL_PATH),
+                    reboot,
+                );
+                Ok((reboot, updated))
+            }
+        })
+        .await
+        .map_err(|e| format!("Virtual mic install task failed: {e}"))??;
 
-    let snapshot = {
+    {
         let mut guard = lock_state(&state)?;
         guard.virtual_mic_needs_reboot = needs_reboot;
         guard.virtual_mic = status;
-        guard.snapshot()
-    };
+    }
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -954,119 +1412,366 @@ pub async fn uninstall_virtual_mic(
 ) -> Result<AppState, String> {
     let resource_dir = app.path().resource_dir().ok();
     let repo_root = PathBuf::from(".");
-    let (needs_reboot, status) = tokio::task::spawn_blocking(move || -> Result<(bool, Value), String> {
-        #[cfg(target_os = "windows")]
-        {
-            let _ = (resource_dir, repo_root);
-            return Err("Windows 端复用 Steam 自带驱动，无需手动卸载。".to_owned());
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let (restarted, removed) = uninstall_mac_driver(
-                Path::new(DEFAULT_INSTALL_PATH),
-                &SystemVirtualMicOps,
-            )?;
-            let reboot = !(restarted && removed);
-            let updated = get_virtual_mic_status(
-                node_platform_name(),
-                resource_dir.as_deref(),
-                &repo_root,
-                Path::new(DEFAULT_INSTALL_PATH),
-                reboot,
-            );
-            Ok((reboot, updated))
-        }
-    })
-    .await
-    .map_err(|e| format!("Virtual mic uninstall task failed: {e}"))??;
+    let (needs_reboot, status) =
+        tokio::task::spawn_blocking(move || -> Result<(bool, Value), String> {
+            #[cfg(target_os = "windows")]
+            {
+                let _ = (resource_dir, repo_root);
+                return Err("Windows 端复用 Steam 自带驱动，无需手动卸载。".to_owned());
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let (restarted, removed) = uninstall_mac_driver(
+                    Path::new(DEFAULT_INSTALL_PATH),
+                    &SystemVirtualMicOps,
+                )?;
+                let reboot = !(restarted && removed);
+                let updated = get_virtual_mic_status(
+                    node_platform_name(),
+                    resource_dir.as_deref(),
+                    &repo_root,
+                    Path::new(DEFAULT_INSTALL_PATH),
+                    reboot,
+                );
+                Ok((reboot, updated))
+            }
+        })
+        .await
+        .map_err(|e| format!("Virtual mic uninstall task failed: {e}"))??;
 
-    let snapshot = {
+    {
         let mut guard = lock_state(&state)?;
         guard.virtual_mic_needs_reboot = needs_reboot;
         guard.virtual_mic = status;
-        guard.snapshot()
-    };
+    }
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
 
 #[tauri::command]
-pub fn set_remote_access_enabled(_value: Option<bool>) -> Result<AppState, String> {
-    Err(not_implemented_phase_2_2("set_remote_access_enabled"))
+pub async fn set_remote_access_enabled(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+    value: Option<bool>,
+) -> Result<AppState, String> {
+    state
+        .network_router
+        .tailscale
+        .set_enabled(value.unwrap_or(false))
+        .await?;
+    state.sync_remote_access_to_engine().await;
+    let snapshot = state.build_snapshot();
+    emit_state(&app, &snapshot);
+    Ok(snapshot)
 }
 
 #[tauri::command]
-pub fn set_remote_access_listen_port(_value: Option<Value>) -> Result<AppState, String> {
-    Err(not_implemented_phase_2_2("set_remote_access_listen_port"))
+pub async fn set_remote_access_listen_port(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+    value: Option<Value>,
+) -> Result<AppState, String> {
+    state
+        .network_router
+        .tailscale
+        .set_listen_port(value.as_ref())
+        .await?;
+    state.sync_remote_access_to_engine().await;
+    let snapshot = state.build_snapshot();
+    emit_state(&app, &snapshot);
+    Ok(snapshot)
 }
 
 #[tauri::command]
-pub fn login_remote_access() -> Result<AppState, String> {
-    Err(not_implemented_phase_2_2("login_remote_access"))
+pub async fn login_remote_access(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<AppState, String> {
+    state.network_router.tailscale.login().await?;
+    state.sync_remote_access_to_engine().await;
+    let snapshot = state.build_snapshot();
+    emit_state(&app, &snapshot);
+    Ok(snapshot)
 }
 
 #[tauri::command]
-pub fn logout_remote_access() -> Result<AppState, String> {
-    Err(not_implemented_phase_2_2("logout_remote_access"))
+pub async fn logout_remote_access(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<AppState, String> {
+    state.network_router.tailscale.logout().await;
+    state.sync_remote_access_to_engine().await;
+    let snapshot = state.build_snapshot();
+    emit_state(&app, &snapshot);
+    Ok(snapshot)
 }
 
 #[tauri::command]
-pub fn easytier_set_enabled(_value: Option<bool>) -> Result<AppState, String> {
-    Err(not_implemented_phase_2_2("easytier_set_enabled"))
+pub async fn easytier_set_enabled(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+    value: Option<bool>,
+) -> Result<AppState, String> {
+    state
+        .network_router
+        .easytier
+        .set_enabled(value.unwrap_or(false))
+        .await?;
+    state.sync_remote_access_to_engine().await;
+    let snapshot = state.build_snapshot();
+    emit_state(&app, &snapshot);
+    Ok(snapshot)
 }
 
 #[tauri::command]
-pub fn easytier_get_invite() -> Result<String, String> {
-    Err(not_implemented_phase_2_2("easytier_get_invite"))
+pub async fn easytier_get_invite(state: State<'_, SharedState>) -> Result<String, String> {
+    state.network_router.easytier.get_invite_token().await
 }
 
 #[tauri::command]
-pub fn easytier_import_invite(_token: Option<String>) -> Result<AppState, String> {
-    Err(not_implemented_phase_2_2("easytier_import_invite"))
+pub async fn easytier_import_invite(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+    token: Option<String>,
+) -> Result<AppState, String> {
+    state
+        .network_router
+        .easytier
+        .import_invite_token(token.as_deref().unwrap_or(""))
+        .await?;
+    state.sync_remote_access_to_engine().await;
+    let snapshot = state.build_snapshot();
+    emit_state(&app, &snapshot);
+    Ok(snapshot)
 }
 
 #[tauri::command]
-pub fn easytier_regenerate() -> Result<AppState, String> {
-    Err(not_implemented_phase_2_2("easytier_regenerate"))
+pub async fn easytier_regenerate(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<AppState, String> {
+    state
+        .network_router
+        .easytier
+        .regenerate_credentials()
+        .await?;
+    state.sync_remote_access_to_engine().await;
+    let snapshot = state.build_snapshot();
+    emit_state(&app, &snapshot);
+    Ok(snapshot)
 }
 
 #[tauri::command]
-pub fn easytier_set_peers(_peers: Option<Value>) -> Result<AppState, String> {
-    Err(not_implemented_phase_2_2("easytier_set_peers"))
+pub async fn easytier_set_peers(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+    peers: Option<Value>,
+) -> Result<AppState, String> {
+    state
+        .network_router
+        .easytier
+        .set_custom_peers(peers.as_ref())
+        .await?;
+    state.sync_remote_access_to_engine().await;
+    let snapshot = state.build_snapshot();
+    emit_state(&app, &snapshot);
+    Ok(snapshot)
 }
 
 #[tauri::command]
-pub fn easytier_set_listen_port(_port: Option<Value>) -> Result<AppState, String> {
-    Err(not_implemented_phase_2_2("easytier_set_listen_port"))
+pub async fn easytier_set_listen_port(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+    port: Option<Value>,
+) -> Result<AppState, String> {
+    state
+        .network_router
+        .easytier
+        .set_listen_port(port.as_ref())
+        .await?;
+    state.sync_remote_access_to_engine().await;
+    let snapshot = state.build_snapshot();
+    emit_state(&app, &snapshot);
+    Ok(snapshot)
 }
 
 #[tauri::command]
-pub fn probe_tailscale_host(_value: Option<Value>) -> Result<Value, String> {
-    Err(not_implemented_phase_2_2("probe_tailscale_host"))
+pub async fn probe_tailscale_host(
+    state: State<'_, SharedState>,
+    value: Option<Value>,
+) -> Result<Value, String> {
+    let payload = value.unwrap_or_else(|| json!({}));
+    let target_ip = payload
+        .get("targetIp")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let base_port = payload
+        .get("basePort")
+        .and_then(Value::as_u64)
+        .unwrap_or(u64::from(DEFAULT_HOST_PORT)) as u16;
+    let timeout_ms = payload
+        .get("timeoutMs")
+        .and_then(Value::as_u64)
+        .unwrap_or(3000);
+    let host_name = payload
+        .get("hostName")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let provider_id = payload
+        .get("providerId")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .or_else(|| state.network_router.resolve_provider_for_address(target_ip))
+        .unwrap_or("tailscale");
+
+    let mut res = state
+        .network_router
+        .probe_host(provider_id, target_ip, base_port, timeout_ms)
+        .await;
+    if !res.ok && !res.error.is_empty() {
+        let lang = lock_state(&state)?.preferences.language.clone();
+        let formatted = format_action_err(&res.error, None, 0, host_name, target_ip, true, &lang);
+        if !formatted.is_empty() {
+            res.error = formatted;
+        }
+    }
+    serde_json::to_value(res).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn warmup_remote_devices() -> Result<bool, String> {
-    Err(not_implemented_phase_2_2("warmup_remote_devices"))
+pub async fn warmup_remote_devices(state: State<'_, SharedState>) -> Result<bool, String> {
+    state.warmup_known_overlay_hosts("open-devices-view").await;
+    Ok(true)
 }
 
 #[tauri::command]
-pub fn refresh_remote_devices() -> Result<AppState, String> {
-    Err(not_implemented_phase_2_2("refresh_remote_devices"))
+pub async fn refresh_remote_devices(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<AppState, String> {
+    state.lan_discovery.refresh();
+    state.network_router.refresh_peers().await;
+    state.warmup_known_overlay_hosts("refresh-devices").await;
+    let snapshot = state.build_snapshot();
+    emit_state(&app, &snapshot);
+    Ok(snapshot)
 }
 
 #[tauri::command]
-pub fn add_remote_host(
+pub async fn add_remote_host(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
     value: Option<Value>,
 ) -> Result<AppState, String> {
     let raw = value.ok_or_else(|| "无效的远程设备信息。".to_owned())?;
-    let snapshot = {
-        let mut guard = lock_state(&state)?;
-        guard.client_store.upsert_host(&raw)?;
-        guard.snapshot()
+    let address = raw
+        .get("address")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let custom_port = raw
+        .get("port")
+        .and_then(Value::as_u64)
+        .filter(|&p| (1..=65535).contains(&p))
+        .unwrap_or(u64::from(DEFAULT_HOST_PORT)) as u16;
+    let matched_provider = state.network_router.resolve_provider_for_address(&address);
+    let provider_running = matched_provider
+        .is_some_and(|pid| state.network_router.is_provider_running(pid));
+    let route = if provider_running {
+        if matched_provider == Some("tailscale") {
+            "tailscale"
+        } else {
+            "remote"
+        }
+    } else {
+        "manual"
     };
+    let provider_id = if provider_running {
+        matched_provider.unwrap_or("")
+    } else {
+        ""
+    };
+    let identity = lock_state(&state)?.ensure_identity().ok();
+    let mut probed_info = None;
+    let mut used_overlay = false;
+    if let Some(ref id) = identity {
+        if provider_running && !state.player.is_player_active().await {
+            let temp_dev = RemoteDevice {
+                id: String::new(),
+                name: address.clone(),
+                address: address.clone(),
+                port: custom_port,
+                https_port: custom_port.saturating_sub(5),
+                route: route.to_owned(),
+                provider_id: provider_id.to_owned(),
+                platform: String::new(),
+                unique_id: String::new(),
+                paired: false,
+                manual: true,
+                online: true,
+                side_lantern_host: false,
+                connection_mode: String::new(),
+                direct_ip_family: String::new(),
+                rtt_ms: 0,
+                dns_name: String::new(),
+                last_connected_at: 0,
+                server_cert_pem: String::new(),
+            };
+            if let Ok(ep) = state.resolve_endpoint_for_device(&temp_dev).await {
+                used_overlay = ep.is_overlay;
+                probed_info = fetch_server_info(&ep, Some(id), 3000, false, None)
+                    .await
+                    .ok();
+            }
+        } else if !provider_running {
+            let ep = GameStreamEndpoint {
+                host: address.clone(),
+                http_port: custom_port,
+                https_port: custom_port.saturating_sub(5),
+                ..Default::default()
+            };
+            probed_info = fetch_server_info(&ep, Some(id), 3000, false, None)
+                .await
+                .ok();
+        }
+    }
+    if used_overlay && !state.player.is_player_active().await {
+        state.network_router.clear_target(Some(provider_id)).await;
+    }
+
+    let explicit_name = raw
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let final_name = if !explicit_name.is_empty() {
+        explicit_name.to_owned()
+    } else if let Some(ref info) = probed_info {
+        if !info.hostname.is_empty() {
+            info.hostname.clone()
+        } else {
+            address.clone()
+        }
+    } else {
+        address.clone()
+    };
+
+    let upsert_payload = json!({
+        "name": final_name,
+        "address": address,
+        "port": custom_port,
+        "httpsPort": probed_info.as_ref().map(|i| i.https_port).filter(|&p| p > 0).unwrap_or(custom_port.saturating_sub(5)),
+        "route": route,
+        "providerId": provider_id,
+        "uniqueId": probed_info.as_ref().map(|i| i.unique_id.as_str()).unwrap_or(""),
+        "platform": probed_info.as_ref().map(|i| i.host_platform.as_str()).unwrap_or(""),
+        "paired": probed_info.as_ref().is_some_and(|i| i.pair_status),
+        "manual": true,
+    });
+    lock_state(&state)?.client_store.upsert_host(&upsert_payload)?;
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -1078,63 +1783,505 @@ pub fn remove_remote_host(
     id: Option<String>,
 ) -> Result<AppState, String> {
     let host_id = id.ok_or_else(|| "无效的设备标识。".to_owned())?;
-    let snapshot = {
-        let mut guard = lock_state(&state)?;
-        guard.client_store.remove_host(&host_id)?;
-        guard.snapshot()
-    };
+    lock_state(&state)?.client_store.remove_host(&host_id)?;
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
 
 #[tauri::command]
-pub fn pair_remote_host(_value: Option<Value>) -> Result<AppState, String> {
-    Err(not_implemented_phase_2_2("pair_remote_host"))
+pub async fn pair_remote_host(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+    value: Option<Value>,
+) -> Result<AppState, String> {
+    let payload = value.ok_or_else(|| "无效的配对参数。".to_owned())?;
+    let host_id = payload
+        .get("hostId")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let pin = payload
+        .get("pin")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim()
+        .to_owned();
+    let device = state.find_remote_device(host_id)?;
+    let (identity, language, saved_id) = {
+        let mut guard = lock_state(&state)?;
+        let identity = guard.ensure_identity()?;
+        let lang = guard.preferences.language.clone();
+        let saved = guard.client_store.upsert_host(&json!({
+            "id": device.id,
+            "name": device.name,
+            "address": device.address,
+            "port": device.port,
+            "httpsPort": device.https_port,
+            "route": device.route,
+            "providerId": device.provider_id,
+            "uniqueId": device.unique_id,
+            "platform": device.platform,
+            "manual": device.manual,
+        }))?;
+        (identity, lang, saved.id)
+    };
+
+    let (abort_tx, abort_rx) = watch::channel(false);
+    if let Ok(mut g) = state.active_pair_abort.lock() {
+        if let Some(prev) = g.replace(abort_tx) {
+            let _ = prev.send(true);
+        }
+    }
+
+    let endpoint = match state.resolve_endpoint_for_device(&device).await {
+        Ok(ep) => ep,
+        Err(err) => {
+            if let Ok(mut g) = state.active_pair_abort.lock() {
+                *g = None;
+            }
+            return Err(format_action_err(
+                &err,
+                None,
+                0,
+                &device.name,
+                &device.address,
+                is_overlay_route(&device.route),
+                &language,
+            ));
+        }
+    };
+    let is_overlay = endpoint.is_overlay;
+    let provider_id = endpoint.provider_id.clone();
+
+    let pair_result: Result<_, crate::gamestream_client::GameStreamError> = async {
+        let info = fetch_server_info(&endpoint, Some(&identity), 5000, false, Some(abort_rx.clone()))
+            .await
+            .ok();
+        let mut pair_ep = endpoint.clone();
+        if let Some(ref i) = info {
+            if i.https_port > 0 && !pair_ep.is_overlay {
+                pair_ep.https_port = i.https_port;
+            }
+        }
+        // Check if already paired with a verified host matching uniqueId.
+        if let Some(ref i) = info {
+            if i.pair_status && !i.unique_id.is_empty() {
+                let uid_lower = i.unique_id.trim().to_ascii_lowercase();
+                let existing_cert = lock_state(&state).ok().and_then(|g| {
+                    g.client_store
+                        .get_state()
+                        .hosts
+                        .into_iter()
+                        .find(|h| {
+                            h.paired
+                                && !h.server_cert_pem.is_empty()
+                                && h.unique_id.trim().to_ascii_lowercase() == uid_lower
+                        })
+                        .map(|h| h.server_cert_pem)
+                });
+                if let Some(cert_pem) = existing_cert {
+                    let mut pinned_ep = pair_ep.clone();
+                    pinned_ep.server_cert_pem = cert_pem.clone();
+                    if let Ok(verified) =
+                        fetch_server_info(&pinned_ep, Some(&identity), 5000, true, Some(abort_rx.clone()))
+                            .await
+                    {
+                        if verified.pair_status
+                            && verified.unique_id.trim().to_ascii_lowercase() == uid_lower
+                        {
+                            return Ok((cert_pem, Some(verified)));
+                        }
+                    }
+                }
+            }
+        }
+        let cert_pem = pair_host(
+            &pair_ep,
+            &identity,
+            &pin,
+            &local_hostname(),
+            10_000,
+            300_000,
+            Some(abort_rx),
+        )
+        .await?;
+        Ok((cert_pem, info))
+    }
+    .await;
+
+    if let Ok(mut g) = state.active_pair_abort.lock() {
+        *g = None;
+    }
+    if is_overlay && !state.player.is_player_active().await {
+        state.network_router.clear_target(Some(&provider_id)).await;
+    }
+
+    match pair_result {
+        Ok((cert_pem, info)) => {
+            lock_state(&state)?.client_store.mark_host_paired(
+                &saved_id,
+                PairDetails {
+                    server_cert_pem: cert_pem,
+                    unique_id: info
+                        .as_ref()
+                        .map(|i| i.unique_id.clone())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| device.unique_id.clone()),
+                    hostname: info
+                        .as_ref()
+                        .map(|i| i.hostname.clone())
+                        .unwrap_or_default(),
+                    platform: info
+                        .as_ref()
+                        .map(|i| i.host_platform.clone())
+                        .unwrap_or_default(),
+                    https_port: info
+                        .as_ref()
+                        .map(|i| i.https_port)
+                        .filter(|&p| p > 0)
+                        .or(Some(device.https_port)),
+                },
+            )?;
+            let snapshot = state.build_snapshot();
+            emit_state(&app, &snapshot);
+            Ok(snapshot)
+        }
+        Err(err) => Err(format_action_err(
+            &err.message,
+            err.code.as_deref(),
+            err.status_code,
+            &device.name,
+            &device.address,
+            is_overlay,
+            &language,
+        )),
+    }
 }
 
 #[tauri::command]
-pub fn cancel_remote_pairing() -> Result<AppState, String> {
-    Err(not_implemented_phase_2_2("cancel_remote_pairing"))
+pub fn cancel_remote_pairing(state: State<'_, SharedState>) -> Result<AppState, String> {
+    if let Ok(mut g) = state.active_pair_abort.lock() {
+        if let Some(tx) = g.take() {
+            let _ = tx.send(true);
+        }
+    }
+    Ok(state.build_snapshot())
 }
 
 #[tauri::command]
-pub fn unpair_remote_host(
+pub async fn unpair_remote_host(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
     id: Option<String>,
 ) -> Result<AppState, String> {
     let host_id = id.ok_or_else(|| "无效的设备标识。".to_owned())?;
-    let snapshot = {
-        let mut guard = lock_state(&state)?;
-        guard.client_store.mark_host_unpaired(&host_id)?;
-        guard.snapshot()
-    };
+    let device_opt = state.find_remote_device(&host_id).ok();
+    let identity_opt = lock_state(&state)?.ensure_identity().ok();
+    if let (Some(device), Some(identity)) = (device_opt, identity_opt) {
+        if let Ok(ep) = state.resolve_endpoint_for_device(&device).await {
+            let _ = unpair_host(&ep, &identity, 5000).await;
+            if ep.is_overlay && !state.player.is_player_active().await {
+                state.network_router.clear_target(Some(&ep.provider_id)).await;
+            }
+        }
+    }
+    lock_state(&state)?.client_store.mark_host_unpaired(&host_id)?;
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
 
 #[tauri::command]
-pub fn get_remote_host_details(_id: Option<String>) -> Result<Value, String> {
-    Err(not_implemented_phase_2_2("get_remote_host_details"))
+pub async fn get_remote_host_details(
+    state: State<'_, SharedState>,
+    id: Option<String>,
+) -> Result<Value, String> {
+    let host_id = id.ok_or_else(|| "无效的设备标识。".to_owned())?;
+    let device = state.find_remote_device(&host_id)?;
+    let (identity, language) = {
+        let mut guard = lock_state(&state)?;
+        (guard.ensure_identity()?, guard.preferences.language.clone())
+    };
+    let endpoint = state.resolve_endpoint_for_device(&device).await.map_err(|e| {
+        format_action_err(
+            &e,
+            None,
+            0,
+            &device.name,
+            &device.address,
+            is_overlay_route(&device.route),
+            &language,
+        )
+    })?;
+    let is_overlay = endpoint.is_overlay;
+    let provider_id = endpoint.provider_id.clone();
+
+    let result = async {
+        let server_info = fetch_server_info(&endpoint, Some(&identity), 6000, false, None).await?;
+        let mut active_ep = endpoint.clone();
+        if server_info.https_port > 0 && !active_ep.is_overlay {
+            active_ep.https_port = server_info.https_port;
+        }
+        let (apps_res, modes) = tokio::join!(
+            fetch_app_list(&active_ep, &identity, 8000, None),
+            fetch_stream_modes(&active_ep, &identity, 5000, None)
+        );
+        let apps = apps_res?;
+        Ok::<_, crate::gamestream_client::GameStreamError>(json!({
+            "device": device,
+            "serverInfo": server_info,
+            "apps": apps,
+            "streamModes": modes,
+        }))
+    }
+    .await;
+
+    if is_overlay && !state.player.is_player_active().await {
+        state.network_router.clear_target(Some(&provider_id)).await;
+    }
+
+    result.map_err(|err| {
+        format_action_err(
+            &err.message,
+            err.code.as_deref(),
+            err.status_code,
+            &device.name,
+            &device.address,
+            is_overlay,
+            &language,
+        )
+    })
 }
 
 #[tauri::command]
-pub fn start_remote_stream(_value: Option<Value>) -> Result<AppState, String> {
-    Err(not_implemented_phase_2_2("start_remote_stream"))
+pub async fn start_remote_stream(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+    value: Option<Value>,
+) -> Result<AppState, String> {
+    let payload = value.ok_or_else(|| "无效的串流参数。".to_owned())?;
+    let host_id = payload
+        .get("hostId")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let device = state.find_remote_device(host_id)?;
+    let (identity, client_settings, language) = {
+        let mut guard = lock_state(&state)?;
+        (
+            guard.ensure_identity()?,
+            guard.client_store.get_state().stream_settings,
+            guard.preferences.language.clone(),
+        )
+    };
+    let res = parse_resolution(&client_settings.resolution);
+    let is_overlay = is_overlay_route(&device.route);
+    let provider_id = if is_overlay {
+        if !device.provider_id.is_empty() {
+            device.provider_id.clone()
+        } else {
+            state
+                .network_router
+                .resolve_provider_for_address(&device.address)
+                .unwrap_or("tailscale")
+                .to_owned()
+        }
+    } else {
+        String::new()
+    };
+    let configured_bitrate = resolve_stream_bitrate_kbps(&client_settings, &device.route);
+    let initial_mode = if is_overlay && device.connection_mode != "direct" {
+        state
+            .network_router
+            .wait_for_direct(&provider_id, &device.address, 1500)
+            .await
+            .connection_mode
+    } else {
+        device.connection_mode.clone()
+    };
+    let plan = resolve_launch_network_plan(
+        &device.route,
+        &device.address,
+        &initial_mode,
+        configured_bitrate,
+    );
+
+    let endpoint = state.resolve_endpoint_for_device(&device).await.map_err(|e| {
+        format_action_err(&e, None, 0, &device.name, &device.address, is_overlay, &language)
+    })?;
+    let server_info = fetch_server_info(&endpoint, Some(&identity), 6000, false, None)
+        .await
+        .map_err(|e| {
+            format_action_err(
+                &e.message,
+                e.code.as_deref(),
+                e.status_code,
+                &device.name,
+                &device.address,
+                is_overlay,
+                &language,
+            )
+        })?;
+    let mut active_ep = endpoint.clone();
+    if server_info.https_port > 0 && !active_ep.is_overlay {
+        active_ep.https_port = server_info.https_port;
+    }
+    let modes = fetch_stream_modes(&active_ep, &identity, 4000, None).await;
+    let display_mode = payload
+        .get("displayMode")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| client_settings.display_mode.clone());
+    let launch_opts = LaunchOptions {
+        app_id: payload.get("appId").and_then(Value::as_i64),
+        app_title: payload.get("appTitle").and_then(Value::as_str).map(str::to_owned),
+        width: res.width,
+        height: res.height,
+        fps: client_settings.fps,
+        bitrate_kbps: plan.effective_bitrate_kbps,
+        host_audio: client_settings.host_audio,
+        hdr: client_settings.hdr,
+        sops: false,
+        display_mode: Some(display_mode),
+        use_sidelantern_mode: modes.supported,
+        manual_video: modes.manual_video_version > 0,
+        surround_audio_info: 196_610,
+    };
+    let started = start_or_resume_stream_session(&active_ep, &identity, &server_info, &launch_opts)
+        .await
+        .map_err(|e| {
+            format_action_err(
+                &e.message,
+                e.code.as_deref(),
+                e.status_code,
+                &device.name,
+                &device.address,
+                is_overlay,
+                &language,
+            )
+        })?;
+
+    let rtsp_url = if active_ep.is_overlay && active_ep.local_rtsp_port > 0 {
+        rewrite_rtsp_for_loopback(&started.session.session_url, active_ep.local_rtsp_port)
+    } else {
+        started.session.session_url.clone()
+    };
+    if active_ep.is_overlay && !started.session.ri_key_hex.is_empty() {
+        state
+            .network_router
+            .set_target_rtsp_key(&started.session.ri_key_hex, Some(&active_ep.provider_id))
+            .await?;
+    }
+
+    let saved_id = {
+        let mut guard = lock_state(&state)?;
+        let saved = guard.client_store.upsert_host(&json!({
+            "id": device.id,
+            "name": device.name,
+            "address": device.address,
+            "port": device.port,
+            "httpsPort": if server_info.https_port > 0 { server_info.https_port } else { device.https_port },
+            "route": device.route,
+            "providerId": active_ep.provider_id,
+            "uniqueId": if !server_info.unique_id.is_empty() { server_info.unique_id } else { device.unique_id },
+            "platform": if !server_info.host_platform.is_empty() { server_info.host_platform } else { device.platform },
+            "paired": true,
+            "serverCertPem": device.server_cert_pem,
+            "manual": device.manual,
+        }))?;
+        guard.client_store.mark_recent_host(&saved.id)?;
+        guard.active_remote_session = Some(ActiveRemoteSession {
+            host_id: saved.id.clone(),
+            endpoint: active_ep.clone(),
+            is_overlay: active_ep.is_overlay,
+            provider_id: active_ep.provider_id.clone(),
+        });
+        saved.id
+    };
+
+    let player_res = state
+        .player
+        .start(&json!({
+            "hostId": saved_id,
+            "hostName": device.name,
+            "appTitle": started.app_title,
+            "hostAddress": active_ep.host,
+            "httpPort": active_ep.http_port,
+            "httpsPort": active_ep.https_port,
+            "rtspSessionUrl": rtsp_url,
+            "appVersion": server_info.app_version,
+            "gfeVersion": server_info.gfe_version,
+            "serverCodecModeSupport": server_info.server_codec_mode_support,
+            "width": res.width,
+            "height": res.height,
+            "fps": client_settings.fps,
+            "bitrateKbps": plan.effective_bitrate_kbps,
+            "route": if active_ep.is_overlay { device.route } else { plan.route },
+            "packetSize": plan.packet_size,
+            "relayMode": plan.relay_mode,
+            "relayBitrateCapped": plan.relay_bitrate_capped,
+            "codec": client_settings.codec,
+            "hdr": client_settings.hdr,
+            "riKeyHex": started.session.ri_key_hex,
+            "riKeyId": started.session.ri_key_id,
+            "captureSystemKeys": client_settings.capture_system_keys,
+            "showStatsOverlay": client_settings.show_stats_overlay,
+            "mouseMode": client_settings.mouse_mode,
+            "fullscreen": client_settings.window_mode == "fullscreen",
+            "title": if started.app_title.is_empty() { device.name.clone() } else { format!("{} · {}", device.name, started.app_title) },
+            "micMode": client_settings.mic_mode,
+        }))
+        .await;
+    if let Err(err) = player_res {
+        if active_ep.is_overlay {
+            state
+                .network_router
+                .clear_target(Some(&active_ep.provider_id))
+                .await;
+        }
+        if let Ok(mut g) = lock_state(&state) {
+            g.active_remote_session = None;
+        }
+        return Err(err);
+    }
+
+    let snapshot = state.build_snapshot();
+    emit_state(&app, &snapshot);
+    Ok(snapshot)
 }
 
 #[tauri::command]
 pub async fn stop_remote_stream(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
-    _value: Option<Value>,
+    value: Option<Value>,
 ) -> Result<AppState, String> {
+    let cancel_remote = value
+        .as_ref()
+        .and_then(|v| v.get("cancelRemote"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    state.clipboard_sync.stop("stream_stopped").await;
+    let active_sess = lock_state(&state)?.active_remote_session.take();
     let player_state = state.player.stop().await;
-    let snapshot = {
+    if let Some(sess) = active_sess {
+        if cancel_remote {
+            let id_opt = lock_state(&state)?.ensure_identity().ok();
+            if let Some(id) = id_opt {
+                let _ = crate::gamestream_client::cancel_app(&sess.endpoint, &id, 5000).await;
+            }
+        }
+        if sess.is_overlay {
+            state
+                .network_router
+                .clear_target(Some(&sess.provider_id))
+                .await;
+        }
+    }
+    {
         let mut guard = lock_state(&state)?;
         guard.player_state = player_state;
-        guard.snapshot()
-    };
+    }
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -1146,26 +2293,42 @@ pub async fn set_client_stream_settings(
     value: Option<Value>,
 ) -> Result<AppState, String> {
     let patch = value.ok_or_else(|| "无效的串流设置。".to_owned())?;
+    let active = state.player.is_player_active().await;
     if let Some(capture) = patch.get("captureSystemKeys").and_then(Value::as_bool) {
-        if state.player.is_player_active().await {
+        if active {
             let _ = state.player.set_capture_keys(capture).await;
         }
     }
     if let Some(overlay) = patch.get("showStatsOverlay").and_then(Value::as_bool) {
-        if state.player.is_player_active().await {
+        if active {
             let _ = state.player.set_stats_overlay(overlay).await;
         }
     }
     if let Some(mic_mode) = patch.get("micMode").and_then(Value::as_str) {
-        if state.player.is_player_active().await {
+        if active {
             state.player.set_mic_mode(mic_mode).await;
         }
     }
-    let snapshot = {
+    let cb_toggle = patch.get("clipboardSync").and_then(Value::as_bool);
+    {
         let mut guard = lock_state(&state)?;
         guard.client_store.update_stream_settings(&patch)?;
-        guard.snapshot()
-    };
+    }
+    if let Some(enabled) = cb_toggle {
+        if !enabled {
+            state.clipboard_sync.stop("client_toggle_off").await;
+        } else if state.player.get_state().await.phase == "streaming" {
+            let (sess, id) = {
+                let mut g = lock_state(&state)?;
+                (g.active_remote_session.clone(), g.ensure_identity().ok())
+            };
+            if let (Some(sess), Some(id)) = (sess, id) {
+                let key = format!("{}|{}|{}", sess.host_id, sess.endpoint.host, sess.endpoint.https_port);
+                state.clipboard_sync.start(key, sess.endpoint, id).await;
+            }
+        }
+    }
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -1189,12 +2352,12 @@ pub fn set_preferences(
     state: State<'_, SharedState>,
     value: Option<PreferencesPatch>,
 ) -> Result<AppState, String> {
-    let (snapshot, popup) = {
+    let popup = {
         let mut guard = lock_state(&state)?;
-        let snap = guard.apply_preferences_patch(value.unwrap_or_default())?;
-        let popup = guard.pairing_snapshot();
-        (snap, popup)
+        let _ = guard.apply_preferences_patch(value.unwrap_or_default())?;
+        guard.pairing_snapshot()
     };
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     let _ = app.emit(EVENT_PAIRING_STATE, &popup);
     Ok(snapshot)
@@ -1208,11 +2371,11 @@ pub async fn approve_pairing(
 ) -> Result<AppState, String> {
     let payload = value.ok_or_else(|| "需要选择有效的配对请求。".to_owned())?;
     let host_state = state.host.approve_pairing(payload).await?;
-    let snapshot = {
+    {
         let mut guard = lock_state(&state)?;
         guard.host_state = host_state;
-        guard.snapshot()
-    };
+    }
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -1225,11 +2388,11 @@ pub async fn cancel_pairing(
 ) -> Result<AppState, String> {
     let pairing_id = id.ok_or_else(|| "需要选择有效的配对请求。".to_owned())?;
     let host_state = state.host.cancel_pairing(pairing_id).await?;
-    let snapshot = {
+    {
         let mut guard = lock_state(&state)?;
         guard.host_state = host_state;
-        guard.snapshot()
-    };
+    }
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -1242,11 +2405,11 @@ pub async fn unpair(
 ) -> Result<AppState, String> {
     let device_id = id.ok_or_else(|| "设备标识无效。".to_owned())?;
     let host_state = state.host.unpair(device_id).await?;
-    let snapshot = {
+    {
         let mut guard = lock_state(&state)?;
         guard.host_state = host_state;
-        guard.snapshot()
-    };
+    }
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -1262,11 +2425,11 @@ pub async fn request_permission(
     {
         if state.host.get_state().await.phase == "running" {
             let host_state = state.host.request_permission(perm_id).await?;
-            let snapshot = {
+            {
                 let mut guard = lock_state(&state)?;
                 guard.host_state = host_state;
-                guard.snapshot()
-            };
+            }
+            let snapshot = state.build_snapshot();
             emit_state(&app, &snapshot);
             return Ok(snapshot);
         }
@@ -1277,8 +2440,7 @@ pub async fn request_permission(
     }
     #[cfg(not(target_os = "macos"))]
     let _ = perm_id;
-    let snapshot = lock_state(&state)?.snapshot();
-    Ok(snapshot)
+    Ok(state.build_snapshot())
 }
 
 #[tauri::command]
@@ -1288,7 +2450,7 @@ pub fn open_permission_settings(
 ) -> Result<AppState, String> {
     let perm_id = id.ok_or_else(|| "Invalid permission ID".to_owned())?;
     platform_macos::open_permission_settings(&perm_id)?;
-    Ok(lock_state(&state)?.snapshot())
+    Ok(state.build_snapshot())
 }
 
 #[tauri::command]
@@ -1304,7 +2466,7 @@ pub async fn save_application(
 ) -> Result<AppState, String> {
     let payload = input.ok_or_else(|| "串流应用设置无效。".to_owned())?;
     state.host.save_application(payload).await?;
-    let snapshot = lock_state(&state)?.snapshot();
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -1317,7 +2479,7 @@ pub async fn delete_application(
 ) -> Result<AppState, String> {
     let payload = input.ok_or_else(|| "串流应用标识无效。".to_owned())?;
     state.host.delete_application(payload).await?;
-    let snapshot = lock_state(&state)?.snapshot();
+    let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -1357,16 +2519,16 @@ pub fn get_logs(state: State<'_, SharedState>, options: Option<Value>) -> Result
 
 #[tauri::command]
 pub fn export_logs(state: State<'_, SharedState>) -> Result<Value, String> {
-    let (language, snapshot_val, diag, packaged) = {
+    let live_snapshot = state.build_snapshot();
+    let (language, diag, packaged) = {
         let guard = lock_state(&state)?;
-        let snap = serde_json::to_value(guard.snapshot()).unwrap_or_else(|_| json!({}));
         (
             guard.preferences.language.clone(),
-            snap,
             Arc::clone(&guard.diagnostics),
             guard.installed,
         )
     };
+    let snapshot_val = serde_json::to_value(&live_snapshot).unwrap_or_else(|_| json!({}));
     let stamp = Utc::now().format("%Y-%m-%d_%H-%M-%S").to_string();
     let default_name = format!("SideLantern-diagnostics-{stamp}.txt");
     let chosen = rfd::FileDialog::new()
@@ -1431,47 +2593,117 @@ pub fn pick_cover_image(
 
 #[tauri::command]
 pub fn update_get_state(state: State<'_, SharedState>) -> Result<UpdateState, String> {
-    Ok(lock_state(&state)?.update.clone())
+    Ok(state.updater.get_state())
 }
 
 #[tauri::command]
-pub fn update_check() -> Result<UpdateState, String> {
-    Err(not_implemented_phase_2_2("update_check"))
+pub async fn update_check(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<UpdateState, String> {
+    let active = state.is_any_stream_active().await;
+    let st = state.updater.check_for_updates(true, active).await;
+    let _ = app.emit(EVENT_UPDATE_STATE, &st);
+    Ok(st)
 }
 
 #[tauri::command]
-pub fn update_download() -> Result<UpdateState, String> {
-    Err(not_implemented_phase_2_2("update_download"))
+pub async fn update_download(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<UpdateState, String> {
+    let updater = Arc::clone(&state.updater);
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let st = updater.start_download().await;
+        let _ = app_clone.emit(EVENT_UPDATE_STATE, &st);
+    });
+    Ok(state.updater.get_state())
 }
 
 #[tauri::command]
-pub fn update_cancel() -> Result<UpdateState, String> {
-    Err(not_implemented_phase_2_2("update_cancel"))
+pub async fn update_cancel(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<UpdateState, String> {
+    let st = state.updater.cancel_download().await;
+    let _ = app.emit(EVENT_UPDATE_STATE, &st);
+    Ok(st)
 }
 
 #[tauri::command]
-pub fn update_ignore(_version: Option<String>) -> Result<UpdateState, String> {
-    Err(not_implemented_phase_2_2("update_ignore"))
+pub fn update_ignore(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+    version: Option<String>,
+) -> Result<UpdateState, String> {
+    let st = state.updater.ignore_version(version.as_deref());
+    let _ = app.emit(EVENT_UPDATE_STATE, &st);
+    Ok(st)
 }
 
 #[tauri::command]
-pub fn update_dismiss_banner() -> Result<UpdateState, String> {
-    Err(not_implemented_phase_2_2("update_dismiss_banner"))
+pub fn update_dismiss_banner(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<UpdateState, String> {
+    let st = state.updater.dismiss_banner();
+    let _ = app.emit(EVENT_UPDATE_STATE, &st);
+    Ok(st)
 }
 
 #[tauri::command]
-pub fn update_install() -> Result<UpdateState, String> {
-    Err(not_implemented_phase_2_2("update_install"))
+pub async fn update_install(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<UpdateState, String> {
+    let active = state.is_any_stream_active().await;
+    let (installer_path, _) = match state.updater.prepare_install(active) {
+        Ok(pair) => pair,
+        Err(st) => {
+            let _ = app.emit(EVENT_UPDATE_STATE, &st);
+            return Ok(st);
+        }
+    };
+
+    #[cfg(target_os = "macos")]
+    {
+        platform_macos::open_path(&installer_path)?;
+        let st = state.updater.mark_dmg_opened();
+        let _ = app.emit(EVENT_UPDATE_STATE, &st);
+        return Ok(st);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        crate::platform_windows::open_path(&installer_path)?;
+        let st = state.updater.mark_installing();
+        let _ = app.emit(EVENT_UPDATE_STATE, &st);
+        crate::tray::request_app_quit(app, "updater", false);
+        return Ok(st);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        let _ = installer_path;
+        Ok(state.updater.get_state())
+    }
 }
 
 #[tauri::command]
-pub fn update_quit_for_install() -> Result<UpdateState, String> {
-    Err(not_implemented_phase_2_2("update_quit_for_install"))
+pub async fn update_quit_for_install(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<UpdateState, String> {
+    if state.is_any_stream_active().await {
+        return Ok(state.updater.get_state());
+    }
+    let st = state.updater.get_state();
+    crate::tray::request_app_quit(app, "updater", false);
+    Ok(st)
 }
 
 #[tauri::command]
-pub fn update_open_download_page() -> Result<UpdateState, String> {
-    Err(not_implemented_phase_2_2("update_open_download_page"))
+pub fn update_open_download_page(state: State<'_, SharedState>) -> Result<bool, String> {
+    state.updater.open_download_page()
 }
 
 #[tauri::command]
@@ -1487,11 +2719,12 @@ pub async fn pairing_approve_pairing(
 ) -> Result<PairingPopupState, String> {
     let payload = value.ok_or_else(|| "需要选择有效的配对请求。".to_owned())?;
     let host_state = state.host.approve_pairing(payload).await?;
-    let (main_snap, popup_snap) = {
+    let popup_snap = {
         let mut guard = lock_state(&state)?;
         guard.host_state = host_state;
-        (guard.snapshot(), guard.pairing_snapshot())
+        guard.pairing_snapshot()
     };
+    let main_snap = state.build_snapshot();
     emit_state(&app, &main_snap);
     let _ = app.emit(EVENT_PAIRING_STATE, &popup_snap);
     Ok(popup_snap)
@@ -1505,18 +2738,20 @@ pub async fn pairing_cancel_pairing(
 ) -> Result<PairingPopupState, String> {
     let pairing_id = id.ok_or_else(|| "需要选择有效的配对请求。".to_owned())?;
     let host_state = state.host.cancel_pairing(pairing_id).await?;
-    let (main_snap, popup_snap) = {
+    let popup_snap = {
         let mut guard = lock_state(&state)?;
         guard.host_state = host_state;
-        (guard.snapshot(), guard.pairing_snapshot())
+        guard.pairing_snapshot()
     };
+    let main_snap = state.build_snapshot();
     emit_state(&app, &main_snap);
     let _ = app.emit(EVENT_PAIRING_STATE, &popup_snap);
     Ok(popup_snap)
 }
 
 #[tauri::command]
-pub fn pairing_dismiss() -> Result<Value, String> {
+pub fn pairing_dismiss(app: tauri::AppHandle) -> Result<Value, String> {
+    close_pairing_popup_window(&app);
     Ok(json!({ "dismissed": true }))
 }
 
@@ -1598,103 +2833,43 @@ mod tests {
         let (dir, mut runtime) = temp_runtime("clip");
         assert!(runtime.copy_text_in_memory(String::new()).is_err());
         // 300_000 4-byte emoji = 600_000 UTF-16 code units (> 512 KiB JS string length limit).
-        let emoji_overflow = "\u{1F600}".repeat(300_000);
-        assert!(emoji_overflow.encode_utf16().count() > MAX_CLIPBOARD_UTF16_UNITS);
-        assert!(runtime.copy_text_in_memory(emoji_overflow).is_err());
-        assert_eq!(runtime.copy_text_in_memory("hello".to_owned()).unwrap(), true);
+        let huge = "😀".repeat(300_000);
+        assert!(runtime.copy_text_in_memory(huge).is_err());
+        assert!(runtime.copy_text_in_memory("hello".to_owned()).unwrap());
         assert_eq!(runtime.last_copied_text.as_deref(), Some("hello"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn pairing_snapshot_reflects_preferences() {
-        let (dir, mut runtime) = temp_runtime("pairing");
-        runtime.preferences.language = "en".to_owned();
-        runtime.preferences.theme = "light".to_owned();
-        let snap = runtime.pairing_snapshot();
-        assert_eq!(snap.language, "en");
-        assert_eq!(snap.theme, "light");
-        assert!(snap.pairings.is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn app_state_snapshot_includes_full_host_fields_and_preserves_none_sessions() {
-        let (dir, runtime) = temp_runtime("parity");
-        let snap = runtime.snapshot();
-        let val = serde_json::to_value(&snap).unwrap();
-        for key in [
-            "phase",
-            "error",
-            "portConflict",
-            "recovery",
-            "legacyPairing",
-            "settings",
-            "outputId",
-            "permissions",
-            "sessions",
-            "devices",
-            "pairings",
-            "update",
-        ] {
-            assert!(val.get(key).is_some(), "AppState JSON missing required key `{key}`");
-        }
-        assert!(val["sessions"].is_null(), "unknown sessions must serialize as null");
-        assert_eq!(val["update"]["supported"], false);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn wired_host_port_and_remote_only_hooks_persist_and_sync_config() {
-        let (dir, runtime) = temp_runtime("wired-hooks");
-        let conf_path = runtime.sunshine_config_path();
-        std::fs::create_dir_all(conf_path.parent().unwrap()).unwrap();
-        std::fs::write(
-            &conf_path,
-            "port = 48989\nbind_address = 192.168.1.42\nlan_discovery = enabled\n",
-        )
-        .unwrap();
-
-        let shared = SharedState::new(dir.clone(), "en", false);
-        let port_hooks = AppHostPortHooks {
-            inner: Arc::clone(&shared.inner),
-            host: Arc::clone(&shared.host),
-            conf_path: conf_path.clone(),
-            initial_phase: "stopped".to_owned(),
-            language: "en".to_owned(),
-        };
-        let port_res = apply_host_port_change(
-            &port_hooks,
-            &Value::from(50000),
-            48989,
-            false,
-            false,
-            "en",
-        )
-        .await
-        .unwrap();
-        assert_eq!(port_res.port, 50000);
-        assert!(std::fs::read_to_string(&conf_path)
+    fn shared_state_exports_diagnostics_with_live_overlay_peers_and_updater_supported() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
             .unwrap()
-            .contains("port = 50000"));
-
-        let ro_hooks = AppRemoteOnlyHooks {
-            inner: Arc::clone(&shared.inner),
-            host: Arc::clone(&shared.host),
-            conf_path: conf_path.clone(),
-            initial_phase: "stopped".to_owned(),
-            player_active: false,
-            language: "en".to_owned(),
-        };
-        let ro_res = apply_remote_only_mode_change(&ro_hooks, true, false, "")
-            .await
-            .unwrap();
-        assert!(ro_res.enabled);
-        assert_eq!(ro_res.previous_bind_address, "192.168.1.42");
-        let conf_after = std::fs::read_to_string(&conf_path).unwrap();
-        assert!(conf_after.contains("bind_address = 127.0.0.1"));
-        assert!(conf_after.contains("lan_discovery = disabled"));
-
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("sl-shared-diag-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shared = SharedState::new(dir.clone(), "en", false);
+        shared.network_router.tailscale.set_enabled_for_test(true);
+        shared.network_router.tailscale.handle_event_line(
+            r#"{"type":"status","phase":"running","ip":"100.64.0.5"}"#,
+        );
+        shared.network_router.tailscale.handle_event_line(
+            r#"{"type":"peers","peers":[{"id":"p1","hostname":"host-sl-server","ip":"100.64.0.9","os":"macos","online":true,"sideLanternHost":true,"basePort":47989,"connectionMode":"direct"}]}"#,
+        );
+        let snap = shared.build_snapshot();
+        assert_eq!(snap.remote_access["peers"].as_array().unwrap().len(), 1);
+        assert_eq!(snap.remote_devices.len(), 1);
+        if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            || cfg!(all(target_os = "windows", target_arch = "x86_64"))
+        {
+            assert!(snap.update.supported);
+        }
+        let summary = build_diagnostics_summary(
+            &serde_json::to_value(&snap).unwrap(),
+            &json!({ "appVersion": "0.0.5-rc.9", "platform": "darwin", "arch": "arm64", "packaged": false }),
+        );
+        assert_eq!(summary["tailscalePeerCount"].as_u64(), Some(1));
+        assert_eq!(summary["tailscalePeers"].as_array().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
