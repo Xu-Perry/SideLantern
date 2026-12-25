@@ -1,18 +1,60 @@
-//! Tauri v2 desktop host scaffold for SideLantern (Phase 2.0).
+//! Tauri v2 desktop host core control plane for SideLantern (Phase 2.1).
 
+pub mod client_store;
 pub mod commands;
+pub mod cover_image;
+pub mod diagnostics_log;
+pub mod engine;
+pub mod host_controller;
+pub mod host_port;
 pub mod i18n;
+pub mod platform_macos;
+pub mod platform_windows;
+pub mod player_controller;
+pub mod preferences;
+pub mod profile;
+pub mod quit_guard;
+pub mod sunshine_api;
+pub mod sunshine_config;
 pub mod tray;
+pub mod virtual_display;
+pub mod virtual_mic;
+pub mod windows_service;
 
 use commands::SharedState;
 use tauri::Manager;
 
 /// Builds and runs the Tauri v2 application shell.
 ///
-/// The main window is intentionally not declared in `tauri.conf.json` so
-/// launching with `--tray` starts headless with only the tray icon active.
+/// Supports `--tray` headless startup, `--export-profile` / `--import-profile` CLI migration,
+/// tray-owned window destroy/recreate lifecycle, and macOS Dock `Reopen`.
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
+    if tray::requests_migration(&args) {
+        let data_dir = {
+            #[cfg(target_os = "macos")]
+            {
+                platform_macos::default_user_data_dir()
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                platform_windows::default_user_data_dir()
+            }
+        };
+        let storage = profile::default_backup_storage().expect("backup storage unavailable");
+        match profile::handle_migration_cli(&args, &data_dir.join("host"), storage.as_ref()) {
+            Ok(Some(msg)) => {
+                println!("{msg}");
+                return;
+            }
+            Ok(None) => {}
+            Err(err) => {
+                eprintln!("{err}");
+                std::process::exit(1);
+            }
+        }
+    }
+
     let start_in_tray = tray::should_start_in_tray(&args);
 
     let builder = tauri::Builder::default()
@@ -95,22 +137,39 @@ pub fn run() {
             }
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::CloseRequested { api, .. } => {
                 if window.label() == tray::MAIN_WINDOW_LABEL {
-                    let handle = window.app_handle().clone();
-                    if matches!(event, tauri::WindowEvent::Destroyed) {
-                        tray::on_main_window_destroyed(&handle);
-                    }
+                    api.prevent_close();
+                    tray::destroy_main_window_to_tray(window.app_handle());
                 }
             }
+            tauri::WindowEvent::Resized(_) => {
+                if window.label() == tray::MAIN_WINDOW_LABEL
+                    && window.is_minimized().unwrap_or(false)
+                {
+                    tray::destroy_main_window_to_tray(window.app_handle());
+                }
+            }
+            tauri::WindowEvent::Destroyed => {
+                if window.label() == tray::MAIN_WINDOW_LABEL {
+                    tray::on_main_window_destroyed(window.app_handle());
+                }
+            }
+            _ => {}
         });
 
     let app = builder
         .build(tauri::generate_context!())
         .expect("failed to build SideLantern Tauri application");
 
-    app.run(|_app_handle, event| {
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = event {
+            let _ = tray::show_main_window(app_handle);
+            return;
+        }
+        let _ = app_handle;
         if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
             if code.is_none() {
                 // Keep the tray-owned process alive when the last window is destroyed.

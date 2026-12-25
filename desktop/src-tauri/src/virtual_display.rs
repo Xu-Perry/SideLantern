@@ -1,0 +1,380 @@
+//! Virtual display discovery and control wrappers (macOS virtual screen & Windows MttVDD).
+//!
+//! Mirrors `desktop/lib/virtual-display.cjs`.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+/// Display mode reported by the engine or Windows probe helper.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct DisplayMode {
+    pub width: u32,
+    pub height: u32,
+    pub refresh_rate: u32,
+}
+
+impl DisplayMode {
+    /// Returns `true` when dimensions are positive and refresh rate > 1 Hz.
+    pub fn is_valid(&self) -> bool {
+        self.width > 0 && self.height > 0 && self.refresh_rate > 1
+    }
+}
+
+/// Output entry parsed from `ProbeVirtualDisplay.exe`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeOutput {
+    pub windows_name: String,
+    pub mode: Option<DisplayMode>,
+    pub modes: Vec<DisplayMode>,
+}
+
+/// Result parsed from `ProbeVirtualDisplay.exe`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ProbeResult {
+    pub detected: bool,
+    pub outputs: Vec<ProbeOutput>,
+}
+
+fn is_windows_display_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix(r"\\.\display") else {
+        return false;
+    };
+    !rest.is_empty() && !rest.starts_with('0') && rest.chars().all(|c| c.is_ascii_digit())
+}
+
+fn is_device_uuid_braced(value: &str) -> bool {
+    let Some(inner) = value.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+        return false;
+    };
+    let parts: Vec<&str> = inner.split('-').collect();
+    parts.len() == 5
+        && parts[0].len() == 8
+        && parts[1].len() == 4
+        && parts[2].len() == 4
+        && parts[3].len() == 4
+        && parts[4].len() == 12
+        && parts
+            .iter()
+            .all(|p| p.chars().all(|c| c.is_ascii_hexdigit()))
+}
+
+/// Parses tab-separated stdout from `ProbeVirtualDisplay.exe`.
+pub fn parse_windows_probe_output(stdout: &str) -> Result<ProbeResult, String> {
+    let mut lines = stdout.trim().lines();
+    let presence = lines
+        .next()
+        .ok_or_else(|| "Windows display probe returned invalid data.".to_owned())?;
+    let detected = match presence {
+        "present\t1" => true,
+        "present\t0" => false,
+        _ => return Err("Windows display probe returned invalid data.".to_owned()),
+    };
+
+    let mut outputs: BTreeMap<String, ProbeOutput> = BTreeMap::new();
+    for line in lines {
+        let fields: Vec<&str> = line.split('\t').collect();
+        if fields.len() < 2 {
+            continue;
+        }
+        let tag = fields[0];
+        let name = fields[1];
+        if !is_windows_display_name(name) {
+            continue;
+        }
+        if tag == "display" {
+            outputs.insert(
+                name.to_owned(),
+                ProbeOutput {
+                    windows_name: name.to_owned(),
+                    mode: None,
+                    modes: Vec::new(),
+                },
+            );
+        } else if fields.len() >= 5 {
+            let Some(out) = outputs.get_mut(name) else {
+                continue;
+            };
+            let (Ok(width), Ok(height), Ok(refresh_rate)) = (
+                fields[2].parse::<u32>(),
+                fields[3].parse::<u32>(),
+                fields[4].parse::<u32>(),
+            ) else {
+                continue;
+            };
+            let mode = DisplayMode {
+                width,
+                height,
+                refresh_rate,
+            };
+            if tag == "current" {
+                out.mode = Some(mode);
+            } else if tag == "mode" {
+                out.modes.push(mode);
+            }
+        }
+    }
+
+    Ok(ProbeResult {
+        detected,
+        outputs: outputs.into_values().collect(),
+    })
+}
+
+/// Deduplicates and sorts supported display modes by width, height, refresh rate.
+pub fn supported_modes(modes: &[DisplayMode]) -> Vec<DisplayMode> {
+    let mut unique: BTreeMap<(u32, u32, u32), DisplayMode> = BTreeMap::new();
+    for mode in modes {
+        if mode.is_valid() {
+            unique.insert((mode.width, mode.height, mode.refresh_rate), mode.clone());
+        }
+    }
+    unique.into_values().collect()
+}
+
+fn parse_modes_value(value: Option<&Value>) -> Vec<DisplayMode> {
+    let Some(arr) = value.and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let raw: Vec<DisplayMode> = arr
+        .iter()
+        .filter_map(|item| {
+            Some(DisplayMode {
+                width: item.get("width")?.as_u64()? as u32,
+                height: item.get("height")?.as_u64()? as u32,
+                refresh_rate: item.get("refreshRate")?.as_u64()? as u32,
+            })
+        })
+        .collect();
+    supported_modes(&raw)
+}
+
+fn parse_single_mode(value: Option<&Value>) -> Option<DisplayMode> {
+    let item = value?.as_object()?;
+    let mode = DisplayMode {
+        width: item.get("width")?.as_u64()? as u32,
+        height: item.get("height")?.as_u64()? as u32,
+        refresh_rate: item.get("refreshRate")?.as_u64()? as u32,
+    };
+    mode.is_valid().then_some(mode)
+}
+
+fn windows_managed_reason(state: &str, enabled: bool, controllable: bool) -> &'static str {
+    if enabled && controllable {
+        return "SideLantern 虚拟副屏已启用，可在串流设置或支持无线副屏的客户端中选择。";
+    }
+    if !enabled && controllable {
+        return "Windows 虚拟显示器已就绪，可在此手动启用，或由支持无线副屏的客户端按需自动启用。";
+    }
+    match state {
+        "multiple_targets" => "检测到多个 MttVDD 虚拟显示器，请在 Windows 显示设置或驱动控制面板中管理。",
+        "primary_or_sole" => "虚拟显示器当前为主显示器或唯一活动屏幕，无法在此直接关闭。",
+        "mirrored" => "虚拟显示器当前处于复制/镜像模式，请在 Windows 显示设置中切换为扩展模式后再管理。",
+        _ => "已检测到共享虚拟显示器。请在 Windows 或驱动控制面板中启停和修改模式。",
+    }
+}
+
+/// Formats macOS virtual display status from the engine's `/api/virtual-display` response.
+pub fn format_mac_status(managed: Option<&Value>) -> Value {
+    let Some(managed) = managed else {
+        return json!({
+            "available": false,
+            "controllable": false,
+            "detected": false,
+            "enabled": false,
+            "modes": [],
+            "outputs": [],
+            "reason": "启动服务后可管理 macOS 虚拟显示器。"
+        });
+    };
+    if managed.get("available").and_then(Value::as_bool) != Some(true) {
+        return json!({
+            "available": false,
+            "controllable": false,
+            "detected": false,
+            "enabled": false,
+            "modes": [],
+            "outputs": [],
+            "reason": "当前系统环境不支持 macOS 虚拟显示器。"
+        });
+    }
+    let modes = parse_modes_value(managed.get("modes"));
+    let mode = parse_single_mode(managed.get("mode"));
+    let enabled = managed.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    let output_id = managed
+        .get("outputId")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let display_name = managed
+        .get("displayName")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+
+    let mut out = json!({
+        "available": true,
+        "controllable": managed.get("controllable").and_then(Value::as_bool).unwrap_or(false),
+        "detected": true,
+        "enabled": enabled,
+        "modes": modes,
+        "outputs": if enabled {
+            let mut entry = json!({ "displayName": display_name, "modes": modes });
+            if let Some(m) = mode {
+                entry.as_object_mut().unwrap().insert("mode".to_owned(), serde_json::to_value(m).unwrap());
+            }
+            if !output_id.is_empty() {
+                entry.as_object_mut().unwrap().insert("outputId".to_owned(), Value::String(output_id.to_owned()));
+            }
+            json!([entry])
+        } else {
+            json!([])
+        },
+        "reason": if enabled {
+            "SideLantern 虚拟副屏已启用，可在串流设置或支持无线副屏的客户端中选择。"
+        } else {
+            "macOS 虚拟显示器已就绪，可在此手动启用，或由支持无线副屏的客户端按需自动启用。"
+        }
+    });
+    if enabled && !output_id.is_empty() {
+        out.as_object_mut()
+            .unwrap()
+            .insert("outputId".to_owned(), Value::String(output_id.to_owned()));
+    }
+    if let Some(sync) = managed.get("syncResolution").and_then(Value::as_bool) {
+        out.as_object_mut()
+            .unwrap()
+            .insert("syncResolution".to_owned(), Value::Bool(sync));
+    }
+    out
+}
+
+/// Formats Windows virtual display status from the engine's `/api/virtual-display` response.
+pub fn format_windows_managed_status(managed: &Value) -> Value {
+    let available = managed.get("available").and_then(Value::as_bool).unwrap_or(false);
+    if !available {
+        let detected = managed.get("detected").and_then(Value::as_bool).unwrap_or(false);
+        return json!({
+            "available": false,
+            "controllable": false,
+            "detected": detected,
+            "enabled": false,
+            "modes": [],
+            "outputs": [],
+            "reason": if detected {
+                "驱动已安装。支持无线副屏的客户端连接时会尝试自动启用虚拟屏。如果驱动尚未提供虚拟屏，请在驱动控制面板中启用一个。"
+            } else {
+                "未检测到 MttVDD 虚拟显示驱动。"
+            }
+        });
+    }
+
+    let modes = parse_modes_value(managed.get("modes"));
+    let mode = parse_single_mode(managed.get("mode"));
+    let enabled = managed.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+    let controllable = managed.get("controllable").and_then(Value::as_bool).unwrap_or(false);
+    let state = managed.get("state").and_then(Value::as_str).unwrap_or("");
+    let display_name = managed.get("displayName").and_then(Value::as_str).unwrap_or("");
+    let raw_output_id = managed.get("outputId").and_then(Value::as_str).unwrap_or("");
+    let output_id = if is_device_uuid_braced(raw_output_id) {
+        raw_output_id.to_ascii_lowercase()
+    } else {
+        String::new()
+    };
+    let identified = enabled && state != "multiple_targets" && (!display_name.is_empty() || !output_id.is_empty() || mode.is_some());
+
+    let mut out = json!({
+        "available": true,
+        "controllable": controllable,
+        "detected": true,
+        "enabled": enabled,
+        "modes": modes,
+        "outputs": if identified {
+            let mut entry = json!({
+                "windowsName": display_name,
+                "displayName": display_name,
+                "modes": modes,
+            });
+            if let Some(m) = mode {
+                entry.as_object_mut().unwrap().insert("mode".to_owned(), serde_json::to_value(m).unwrap());
+            }
+            if !output_id.is_empty() {
+                entry.as_object_mut().unwrap().insert("outputId".to_owned(), Value::String(output_id.clone()));
+            }
+            json!([entry])
+        } else {
+            json!([])
+        },
+        "reason": windows_managed_reason(state, enabled, controllable),
+    });
+    if identified && !output_id.is_empty() {
+        out.as_object_mut()
+            .unwrap()
+            .insert("outputId".to_owned(), Value::String(output_id));
+    }
+    if let Some(sync) = managed.get("syncResolution").and_then(Value::as_bool) {
+        out.as_object_mut()
+            .unwrap()
+            .insert("syncResolution".to_owned(), Value::Bool(sync));
+    }
+    out
+}
+
+/// Executes `ProbeVirtualDisplay.exe` on Windows when present.
+#[cfg(target_os = "windows")]
+pub fn run_windows_probe(probe_exe: &std::path::Path) -> Result<ProbeResult, String> {
+    let output = std::process::Command::new(probe_exe)
+        .output()
+        .map_err(|e| format!("Failed to run ProbeVirtualDisplay: {e}"))?;
+    if !output.status.success() {
+        return Err("Windows display probe exited with an error.".to_owned());
+    }
+    parse_windows_probe_output(&String::from_utf8_lossy(&output.stdout))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_probe_output_and_deduplicates_modes() {
+        let stdout = "present\t1\ndisplay\t\\\\.\\DISPLAY3\ncurrent\t\\\\.\\DISPLAY3\t1920\t1080\t60\nmode\t\\\\.\\DISPLAY3\t2560\t1440\t120\nmode\t\\\\.\\DISPLAY3\t1920\t1080\t60\nmode\t\\\\.\\DISPLAY3\t1920\t1080\t60\n";
+        let parsed = parse_windows_probe_output(stdout).unwrap();
+        assert!(parsed.detected);
+        assert_eq!(parsed.outputs.len(), 1);
+        let deduped = supported_modes(&parsed.outputs[0].modes);
+        assert_eq!(deduped.len(), 2);
+        assert_eq!(deduped[0].width, 1920);
+        assert_eq!(deduped[1].width, 2560);
+        assert!(parse_windows_probe_output("invalid").is_err());
+    }
+
+    #[test]
+    fn formats_mac_and_windows_managed_statuses() {
+        let stopped = format_mac_status(None);
+        assert_eq!(stopped["available"], false);
+
+        let mac_on = format_mac_status(Some(&json!({
+            "available": true,
+            "controllable": true,
+            "enabled": true,
+            "outputId": "macos-virtual-sidelantern",
+            "displayName": "SideLantern Virtual",
+            "modes": [{ "width": 1920, "height": 1080, "refreshRate": 60 }]
+        })));
+        assert_eq!(mac_on["enabled"], true);
+        assert_eq!(mac_on["outputId"], "macos-virtual-sidelantern");
+
+        let win_on = format_windows_managed_status(&json!({
+            "available": true,
+            "controllable": true,
+            "enabled": true,
+            "state": "ready",
+            "outputId": "{11111111-2222-3333-4444-555555555555}",
+            "displayName": "\\\\.\\DISPLAY5"
+        }));
+        assert_eq!(win_on["available"], true);
+        assert_eq!(win_on["outputId"], "{11111111-2222-3333-4444-555555555555}");
+    }
+}

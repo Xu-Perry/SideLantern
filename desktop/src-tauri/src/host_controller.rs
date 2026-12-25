@@ -1,0 +1,794 @@
+//! Host lifecycle state machine, polling, recovery backoff, and active-stream guard.
+//!
+//! Mirrors `desktop/lib/host-controller.cjs`.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::sync::Mutex;
+
+/// Default automatic recovery backoff schedule (milliseconds).
+pub const DEFAULT_RECOVERY_DELAYS_MS: &[u64] = &[3000, 10000, 30000, 30000, 30000];
+/// Healthy uptime window after which the recovery counter resets.
+pub const DEFAULT_STABILITY_WINDOW_MS: u64 = 30000;
+/// Calm polling interval while parked in `waiting_for_session`.
+pub const DEFAULT_SESSION_POLL_MS: u64 = 60000;
+/// Localized error displayed when Windows reports an inactive desktop session (code 5).
+pub const INACTIVE_SESSION_ERROR_MESSAGE: &str =
+    "当前 Windows 会话暂未激活，将在会话恢复或解锁后自动重启串流主机。";
+
+/// Default host encoding settings snapshot.
+pub fn default_host_settings() -> Value {
+    json!({
+        "encoder": "auto",
+        "encodingQualityPreset": "auto",
+        "maxBitrateMbps": 0,
+        "hevc": "auto",
+        "av1": "auto",
+        "audio": true,
+        "adaptiveStreaming": true,
+        "clipboardSync": true,
+        "micForwarding": true
+    })
+}
+
+/// Port conflict metadata exposed in host state.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PortConflict {
+    pub port: u16,
+    pub protocol: String,
+    pub base_port: u16,
+    pub system_code: String,
+}
+
+/// Auto-recovery state exposed to the renderer UI.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryState {
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempts: Option<usize>,
+    pub max_attempts: usize,
+    pub next_attempt_at: Option<u64>,
+    pub reason: String,
+}
+
+/// Structured host lifecycle error distinguishing non-recoverable and inactive-session states.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostError {
+    pub message: String,
+    pub code: Option<String>,
+    pub service_error_code: Option<u32>,
+    pub port_conflict: Option<PortConflict>,
+    pub non_recoverable: bool,
+}
+
+impl HostError {
+    pub fn message(msg: impl Into<String>) -> Self {
+        Self {
+            message: msg.into(),
+            code: None,
+            service_error_code: None,
+            port_conflict: None,
+            non_recoverable: false,
+        }
+    }
+
+    pub fn is_non_recoverable(&self) -> bool {
+        self.non_recoverable
+            || self.port_conflict.is_some()
+            || self.code.as_deref() == Some("PORT_CONFLICT")
+    }
+
+    pub fn is_inactive_session(&self) -> bool {
+        self.service_error_code == Some(5)
+            || (self.code.as_deref() == Some("SIDE_LANTERN_SERVICE_REJECTED")
+                && self.service_error_code == Some(5))
+            || self
+                .message
+                .contains("SideLantern service rejected the desktop (5)")
+    }
+}
+
+impl From<String> for HostError {
+    fn from(message: String) -> Self {
+        Self::message(message)
+    }
+}
+
+impl std::fmt::Display for HostError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Boxed async result helper for object-safe host backend traits.
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Active engine session abstraction used by [`HostController`].
+pub trait HostSession: Send + Sync {
+    fn initial_settings(&self) -> Value;
+    fn initial_output_id(&self) -> String;
+    fn get_devices(&self) -> BoxFuture<'_, Result<Vec<Value>, String>>;
+    fn get_pairings(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>>;
+    fn get_sessions(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>>;
+    fn get_permissions(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>>;
+    fn get_displays(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>>;
+    fn get_virtual_display(&self) -> BoxFuture<'_, Result<Option<Value>, String>>;
+    fn set_virtual_display(&self, payload: Value) -> BoxFuture<'_, Result<Value, String>>;
+    fn get_virtual_mic(&self) -> BoxFuture<'_, Result<Option<Value>, String>>;
+    fn install_virtual_mic(&self) -> BoxFuture<'_, Result<Option<Value>, String>>;
+    fn set_remote_access(&self, payload: Value) -> BoxFuture<'_, Result<Option<Value>, String>>;
+    fn get_applications(&self) -> BoxFuture<'_, Result<Vec<Value>, String>>;
+    fn save_application(&self, input: Value) -> BoxFuture<'_, Result<(), String>>;
+    fn delete_application(&self, input: Value) -> BoxFuture<'_, Result<(), String>>;
+    fn save_settings(
+        &self,
+        settings: Value,
+        output_id: Option<String>,
+    ) -> BoxFuture<'_, Result<Value, String>>;
+    fn approve_pairing(&self, payload: Value) -> BoxFuture<'_, Result<(), String>>;
+    fn cancel_pairing(&self, id: String) -> BoxFuture<'_, Result<(), String>>;
+    fn unpair(&self, id: String) -> BoxFuture<'_, Result<(), String>>;
+    fn request_permission(&self, id: String) -> BoxFuture<'_, Result<(), String>>;
+    fn stop(&self) -> BoxFuture<'_, Result<(), String>>;
+}
+
+/// Factory opening a fresh [`HostSession`].
+pub trait HostOpener: Send + Sync {
+    fn open(&self) -> BoxFuture<'_, Result<Arc<dyn HostSession>, HostError>>;
+}
+
+/// Host controller state snapshot.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HostState {
+    pub phase: String,
+    pub error: Option<String>,
+    pub port_conflict: Option<PortConflict>,
+    pub recovery: Option<RecoveryState>,
+    pub devices: Vec<Value>,
+    pub pairings: Vec<Value>,
+    pub legacy_pairing: bool,
+    pub sessions: Option<Vec<Value>>,
+    pub permissions: Option<Vec<Value>>,
+    pub settings: Value,
+    pub output_id: String,
+}
+
+impl Default for HostState {
+    fn default() -> Self {
+        Self {
+            phase: "stopped".to_owned(),
+            error: None,
+            port_conflict: None,
+            recovery: None,
+            devices: Vec::new(),
+            pairings: Vec::new(),
+            legacy_pairing: false,
+            sessions: None,
+            permissions: None,
+            settings: default_host_settings(),
+            output_id: String::new(),
+        }
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+struct Inner {
+    state: HostState,
+    current: Option<Arc<dyn HostSession>>,
+    desired_running: bool,
+    recovery_attempts: usize,
+    backoff_schedule: Vec<u64>,
+}
+
+/// Thread-safe Sunshine host lifecycle controller with serialized operations and recovery state.
+pub struct HostController {
+    opener: Arc<dyn HostOpener>,
+    inner: Mutex<Inner>,
+    op_lock: Mutex<()>,
+    on_change: Arc<dyn Fn(&HostState) + Send + Sync>,
+    on_log: Arc<dyn Fn(&str) + Send + Sync>,
+}
+
+impl HostController {
+    /// Creates a new controller backed by `opener`.
+    pub fn new(
+        opener: Arc<dyn HostOpener>,
+        on_change: Arc<dyn Fn(&HostState) + Send + Sync>,
+        on_log: Arc<dyn Fn(&str) + Send + Sync>,
+    ) -> Self {
+        Self {
+            opener,
+            inner: Mutex::new(Inner {
+                state: HostState::default(),
+                current: None,
+                desired_running: false,
+                recovery_attempts: 0,
+                backoff_schedule: DEFAULT_RECOVERY_DELAYS_MS.to_vec(),
+            }),
+            op_lock: Mutex::new(()),
+            on_change,
+            on_log,
+        }
+    }
+
+    /// Returns a cloned snapshot of the current host state.
+    pub async fn get_state(&self) -> HostState {
+        self.inner.lock().await.state.clone()
+    }
+
+    /// Returns whether the host should automatically recover after unexpected exits.
+    pub async fn is_desired_running(&self) -> bool {
+        self.inner.lock().await.desired_running
+    }
+
+    /// Computes and records the next recovery state after an unexpected failure.
+    pub async fn record_unexpected_failure(&self, error: &HostError, reason: &str) -> HostState {
+        let mut inner = self.inner.lock().await;
+        inner.current = None;
+        if error.is_non_recoverable() {
+            inner.desired_running = false;
+            inner.recovery_attempts = 0;
+            inner.state.phase = "error".to_owned();
+            inner.state.error = Some(error.message.clone());
+            inner.state.port_conflict = error.port_conflict.clone();
+            inner.state.recovery = None;
+        } else if error.is_inactive_session() && inner.desired_running {
+            inner.state.phase = "error".to_owned();
+            inner.state.error = Some(INACTIVE_SESSION_ERROR_MESSAGE.to_owned());
+            inner.state.port_conflict = None;
+            inner.state.recovery = Some(RecoveryState {
+                status: "waiting_for_session".to_owned(),
+                attempt: None,
+                attempts: Some(inner.recovery_attempts),
+                max_attempts: inner.backoff_schedule.len(),
+                next_attempt_at: Some(now_ms() + DEFAULT_SESSION_POLL_MS),
+                reason: "inactive_session".to_owned(),
+            });
+            (self.on_log)("[host-recovery] session inactive; parked in waiting_for_session");
+        } else if !inner.desired_running {
+            inner.state.phase = "error".to_owned();
+            inner.state.error = Some(error.message.clone());
+            inner.state.recovery = None;
+        } else if inner.recovery_attempts >= inner.backoff_schedule.len() {
+            inner.state.phase = "error".to_owned();
+            inner.state.error = Some(error.message.clone());
+            inner.state.recovery = Some(RecoveryState {
+                status: "exhausted".to_owned(),
+                attempt: None,
+                attempts: Some(inner.recovery_attempts),
+                max_attempts: inner.backoff_schedule.len(),
+                next_attempt_at: None,
+                reason: reason.to_owned(),
+            });
+        } else {
+            let next_attempt = inner.recovery_attempts + 1;
+            inner.recovery_attempts = next_attempt;
+            let delay_ms = inner.backoff_schedule[next_attempt - 1];
+            inner.state.phase = "error".to_owned();
+            inner.state.error = Some(error.message.clone());
+            inner.state.recovery = Some(RecoveryState {
+                status: "scheduled".to_owned(),
+                attempt: Some(next_attempt),
+                attempts: None,
+                max_attempts: inner.backoff_schedule.len(),
+                next_attempt_at: Some(now_ms() + delay_ms),
+                reason: reason.to_owned(),
+            });
+            (self.on_log)(&format!(
+                "[host-recovery] scheduled attempt {next_attempt}/{} in {delay_ms}ms",
+                inner.backoff_schedule.len()
+            ));
+        }
+        let snapshot = inner.state.clone();
+        drop(inner);
+        (self.on_change)(&snapshot);
+        snapshot
+    }
+
+    async fn emit_state(&self, snapshot: &HostState) {
+        (self.on_change)(snapshot);
+    }
+
+    async fn start_internal(&self) -> Result<HostState, String> {
+        {
+            let mut inner = self.inner.lock().await;
+            if inner.state.phase == "running" {
+                return Ok(inner.state.clone());
+            }
+            if inner.current.is_some() {
+                return Err("上一个测试引擎仍在退出。".to_owned());
+            }
+            inner.state.phase = "starting".to_owned();
+            inner.state.error = None;
+            inner.state.port_conflict = None;
+            inner.state.recovery = None;
+            let snap = inner.state.clone();
+            drop(inner);
+            self.emit_state(&snap).await;
+        }
+
+        match self.opener.open().await {
+            Ok(session) => {
+                let snap = {
+                    let mut inner = self.inner.lock().await;
+                    inner.desired_running = true;
+                    inner.recovery_attempts = 0;
+                    inner.state.phase = "running".to_owned();
+                    inner.state.error = None;
+                    inner.state.port_conflict = None;
+                    inner.state.recovery = None;
+                    inner.state.settings = session.initial_settings();
+                    inner.state.output_id = session.initial_output_id();
+                    inner.current = Some(session);
+                    inner.state.clone()
+                };
+                self.emit_state(&snap).await;
+                self.refresh().await
+            }
+            Err(err) => {
+                let snap = {
+                    let mut inner = self.inner.lock().await;
+                    if err.is_non_recoverable() {
+                        inner.desired_running = false;
+                        inner.recovery_attempts = 0;
+                    }
+                    inner.state.phase = "error".to_owned();
+                    inner.state.error = Some(err.message.clone());
+                    inner.state.port_conflict = err.port_conflict.clone();
+                    inner.state.recovery = None;
+                    inner.state.clone()
+                };
+                self.emit_state(&snap).await;
+                Err(err.message)
+            }
+        }
+    }
+
+    async fn stop_internal(&self) -> Result<HostState, String> {
+        let session = {
+            let mut inner = self.inner.lock().await;
+            inner.desired_running = false;
+            inner.recovery_attempts = 0;
+            let sess = inner.current.clone();
+            if sess.is_some() {
+                inner.state.phase = "stopping".to_owned();
+                inner.state.error = None;
+                inner.state.port_conflict = None;
+                inner.state.recovery = None;
+                inner.state.pairings.clear();
+                inner.state.sessions = None;
+                inner.state.permissions = None;
+                inner.state.legacy_pairing = false;
+                let snap = inner.state.clone();
+                drop(inner);
+                self.emit_state(&snap).await;
+                sess
+            } else {
+                None
+            }
+        };
+
+        if let Some(sess) = session {
+            if let Err(err) = sess.stop().await {
+                let snap = {
+                    let mut inner = self.inner.lock().await;
+                    inner.state.phase = "error".to_owned();
+                    inner.state.error = Some(err.clone());
+                    inner.state.port_conflict = None;
+                    inner.state.recovery = None;
+                    inner.state.clone()
+                };
+                self.emit_state(&snap).await;
+                return Err(err);
+            }
+        }
+
+        let snap = {
+            let mut inner = self.inner.lock().await;
+            inner.current = None;
+            inner.state.phase = "stopped".to_owned();
+            inner.state.error = None;
+            inner.state.port_conflict = None;
+            inner.state.recovery = None;
+            inner.state.pairings.clear();
+            inner.state.sessions = None;
+            inner.state.permissions = None;
+            inner.state.legacy_pairing = false;
+            inner.state.clone()
+        };
+        self.emit_state(&snap).await;
+        Ok(snap)
+    }
+
+    /// Starts the Sunshine host engine and performs an initial status refresh.
+    pub async fn start(&self) -> Result<HostState, String> {
+        let _guard = self.op_lock.lock().await;
+        self.start_internal().await
+    }
+
+    /// Stops the Sunshine host engine cleanly.
+    pub async fn stop(&self) -> Result<HostState, String> {
+        let _guard = self.op_lock.lock().await;
+        self.stop_internal().await
+    }
+
+    /// Restarts the Sunshine host engine cleanly.
+    pub async fn restart(&self) -> Result<HostState, String> {
+        let _guard = self.op_lock.lock().await;
+        self.stop_internal().await?;
+        self.start_internal().await
+    }
+
+    /// Refreshes devices, pairings, active sessions, and permissions from the running engine.
+    pub async fn refresh(&self) -> Result<HostState, String> {
+        let session = {
+            let inner = self.inner.lock().await;
+            if inner.state.phase != "running" {
+                return Ok(inner.state.clone());
+            }
+            inner.current.clone()
+        };
+        let Some(sess) = session else {
+            return Ok(self.get_state().await);
+        };
+
+        let (dev_res, pair_res, sess_res, perm_res) = tokio::join!(
+            sess.get_devices(),
+            sess.get_pairings(),
+            sess.get_sessions(),
+            sess.get_permissions()
+        );
+        let snap = {
+            let mut inner = self.inner.lock().await;
+            if inner.state.phase == "running" {
+                match (dev_res, pair_res, sess_res) {
+                    (Ok(devices), Ok(pairings), Ok(sessions)) => {
+                        inner.state.devices = devices;
+                        inner.state.legacy_pairing = pairings.is_none();
+                        inner.state.pairings = pairings.unwrap_or_default();
+                        inner.state.sessions = sessions;
+                        inner.state.permissions = perm_res.ok().flatten();
+                        inner.state.error = None;
+                    }
+                    (Err(e), _, _) | (_, Err(e), _) | (_, _, Err(e)) => {
+                        inner.state.sessions = None;
+                        inner.state.permissions = None;
+                        inner.state.error = Some(e);
+                    }
+                }
+            }
+            inner.state.clone()
+        };
+        self.emit_state(&snap).await;
+        Ok(snap)
+    }
+
+    /// Quietly refreshes pending pairing requests (used for tray/popup polling).
+    pub async fn refresh_pairings(&self) -> HostState {
+        let session = {
+            let inner = self.inner.lock().await;
+            if inner.state.phase != "running" {
+                return inner.state.clone();
+            }
+            inner.current.clone()
+        };
+        let Some(sess) = session else {
+            return self.get_state().await;
+        };
+        if let Ok(requests) = sess.get_pairings().await {
+            let sessions = if requests.as_ref().is_some_and(|r| !r.is_empty()) {
+                sess.get_sessions().await.ok()
+            } else {
+                None
+            };
+            let snap = {
+                let mut inner = self.inner.lock().await;
+                if inner.state.phase == "running" {
+                    inner.state.legacy_pairing = requests.is_none();
+                    inner.state.pairings = requests.unwrap_or_default();
+                    if let Some(s) = sessions {
+                        inner.state.sessions = s;
+                    }
+                }
+                inner.state.clone()
+            };
+            self.emit_state(&snap).await;
+            return snap;
+        }
+        self.get_state().await
+    }
+
+    async fn require_session(&self) -> Result<Arc<dyn HostSession>, String> {
+        let inner = self.inner.lock().await;
+        if inner.state.phase != "running" {
+            return Err("请先启动串流主机。".to_owned());
+        }
+        inner
+            .current
+            .clone()
+            .ok_or_else(|| "请先启动串流主机。".to_owned())
+    }
+
+    /// Saves host stream settings and restarts the engine (guards display switching while streaming).
+    pub async fn save_settings(
+        &self,
+        settings: Value,
+        output_id: Option<String>,
+    ) -> Result<HostState, String> {
+        let _guard = self.op_lock.lock().await;
+        let sess = self.require_session().await?;
+        if output_id.is_some() {
+            let sessions = sess.get_sessions().await?;
+            match sessions {
+                Some(list) if list.is_empty() => {}
+                _ => return Err("请先结束当前串流，再切换显示器。".to_owned()),
+            }
+        }
+        sess.save_settings(settings, output_id).await?;
+        self.stop_internal().await?;
+        self.start_internal().await
+    }
+
+    pub async fn get_applications(&self) -> Result<Vec<Value>, String> {
+        self.require_session().await?.get_applications().await
+    }
+
+    pub async fn save_application(&self, input: Value) -> Result<(), String> {
+        self.require_session().await?.save_application(input).await
+    }
+
+    pub async fn delete_application(&self, input: Value) -> Result<(), String> {
+        self.require_session().await?.delete_application(input).await
+    }
+
+    pub async fn approve_pairing(&self, payload: Value) -> Result<HostState, String> {
+        let _guard = self.op_lock.lock().await;
+        self.require_session().await?.approve_pairing(payload).await?;
+        self.refresh().await
+    }
+
+    pub async fn cancel_pairing(&self, id: String) -> Result<HostState, String> {
+        let _guard = self.op_lock.lock().await;
+        self.require_session().await?.cancel_pairing(id).await?;
+        self.refresh().await
+    }
+
+    pub async fn unpair(&self, id: String) -> Result<HostState, String> {
+        let _guard = self.op_lock.lock().await;
+        self.require_session().await?.unpair(id).await?;
+        self.refresh().await
+    }
+
+    pub async fn request_permission(&self, id: String) -> Result<HostState, String> {
+        let _guard = self.op_lock.lock().await;
+        self.require_session().await?.request_permission(id).await?;
+        self.refresh().await
+    }
+
+    pub async fn get_displays(&self) -> Result<Option<Vec<Value>>, String> {
+        let sess = {
+            let inner = self.inner.lock().await;
+            inner.current.clone()
+        };
+        let Some(sess) = sess else {
+            return Ok(None);
+        };
+        sess.get_displays().await
+    }
+
+    pub async fn get_virtual_display(&self) -> Result<Option<Value>, String> {
+        let sess = {
+            let inner = self.inner.lock().await;
+            inner.current.clone()
+        };
+        let Some(sess) = sess else {
+            return Ok(None);
+        };
+        sess.get_virtual_display().await
+    }
+
+    pub async fn set_virtual_display(&self, payload: Value) -> Result<Value, String> {
+        let _guard = self.op_lock.lock().await;
+        self.require_session().await?.set_virtual_display(payload).await
+    }
+
+    pub async fn get_virtual_mic(&self) -> Result<Option<Value>, String> {
+        let sess = {
+            let inner = self.inner.lock().await;
+            inner.current.clone()
+        };
+        let Some(sess) = sess else {
+            return Ok(None);
+        };
+        sess.get_virtual_mic().await
+    }
+
+    pub async fn install_virtual_mic(&self) -> Result<Option<Value>, String> {
+        let _guard = self.op_lock.lock().await;
+        self.require_session().await?.install_virtual_mic().await
+    }
+
+    pub async fn set_remote_access(&self, payload: Value) -> Result<Option<Value>, String> {
+        let sess = {
+            let inner = self.inner.lock().await;
+            if inner.state.phase != "running" {
+                return Ok(None);
+            }
+            inner.current.clone()
+        };
+        let Some(sess) = sess else {
+            return Ok(None);
+        };
+        sess.set_remote_access(payload).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    struct MockSession {
+        sessions: Mutex<Vec<Value>>,
+        stopped: AtomicBool,
+    }
+
+    impl HostSession for MockSession {
+        fn initial_settings(&self) -> Value {
+            default_host_settings()
+        }
+        fn initial_output_id(&self) -> String {
+            String::new()
+        }
+        fn get_devices(&self) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+            Box::pin(async { Ok(vec![json!({ "id": "dev-1", "name": "iPad" })]) })
+        }
+        fn get_pairings(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+            Box::pin(async { Ok(Some(vec![])) })
+        }
+        fn get_sessions(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+            Box::pin(async { Ok(Some(self.sessions.lock().await.clone())) })
+        }
+        fn get_permissions(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+            Box::pin(async { Ok(Some(vec![])) })
+        }
+        fn get_displays(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+            Box::pin(async { Ok(Some(vec![])) })
+        }
+        fn get_virtual_display(&self) -> BoxFuture<'_, Result<Option<Value>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn set_virtual_display(&self, _p: Value) -> BoxFuture<'_, Result<Value, String>> {
+            Box::pin(async { Ok(json!({ "enabled": true })) })
+        }
+        fn get_virtual_mic(&self) -> BoxFuture<'_, Result<Option<Value>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn install_virtual_mic(&self) -> BoxFuture<'_, Result<Option<Value>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn set_remote_access(&self, _p: Value) -> BoxFuture<'_, Result<Option<Value>, String>> {
+            Box::pin(async { Ok(None) })
+        }
+        fn get_applications(&self) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+            Box::pin(async { Ok(vec![]) })
+        }
+        fn save_application(&self, _i: Value) -> BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn delete_application(&self, _i: Value) -> BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn save_settings(
+            &self,
+            _s: Value,
+            _o: Option<String>,
+        ) -> BoxFuture<'_, Result<Value, String>> {
+            Box::pin(async { Ok(default_host_settings()) })
+        }
+        fn approve_pairing(&self, _p: Value) -> BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn cancel_pairing(&self, _id: String) -> BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn unpair(&self, _id: String) -> BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn request_permission(&self, _id: String) -> BoxFuture<'_, Result<(), String>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn stop(&self) -> BoxFuture<'_, Result<(), String>> {
+            self.stopped.store(true, Ordering::Relaxed);
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct MockOpener {
+        session: Arc<MockSession>,
+    }
+
+    impl HostOpener for MockOpener {
+        fn open(&self) -> BoxFuture<'_, Result<Arc<dyn HostSession>, HostError>> {
+            let s = self.session.clone();
+            Box::pin(async move { Ok(s as Arc<dyn HostSession>) })
+        }
+    }
+
+    #[tokio::test]
+    async fn transitions_lifecycle_guards_display_switch_and_parks_inactive_session() {
+        let session = Arc::new(MockSession {
+            sessions: Mutex::new(vec![json!({ "deviceId": "dev-1" })]),
+            stopped: AtomicBool::new(false),
+        });
+        let opener = Arc::new(MockOpener {
+            session: Arc::clone(&session),
+        });
+        let controller = HostController::new(opener, Arc::new(|_| {}), Arc::new(|_| {}));
+
+        let running = controller.start().await.unwrap();
+        assert_eq!(running.phase, "running");
+        assert_eq!(running.devices.len(), 1);
+        assert!(controller.is_desired_running().await);
+
+        // Switching display while streaming must fail.
+        assert!(controller
+            .save_settings(default_host_settings(), Some("macos-virtual-sidelantern".to_owned()))
+            .await
+            .is_err());
+
+        // Inactive Windows service error 5 parks in waiting_for_session without consuming attempts.
+        let parked = controller
+            .record_unexpected_failure(
+                &HostError {
+                    message: "SideLantern service rejected the desktop (5)".to_owned(),
+                    code: Some("SIDE_LANTERN_SERVICE_REJECTED".to_owned()),
+                    service_error_code: Some(5),
+                    port_conflict: None,
+                    non_recoverable: false,
+                },
+                "engine_exit",
+            )
+            .await;
+        assert_eq!(parked.recovery.unwrap().status, "waiting_for_session");
+
+        // Port conflict is non-recoverable and disables desired_running.
+        let conflict = controller
+            .record_unexpected_failure(
+                &HostError {
+                    message: "conflict".to_owned(),
+                    code: Some("PORT_CONFLICT".to_owned()),
+                    service_error_code: None,
+                    port_conflict: Some(PortConflict {
+                        port: 47989,
+                        protocol: "TCP".to_owned(),
+                        base_port: 47989,
+                        system_code: "EADDRINUSE".to_owned(),
+                    }),
+                    non_recoverable: false,
+                },
+                "port",
+            )
+            .await;
+        assert!(conflict.recovery.is_none());
+        assert!(!controller.is_desired_running().await);
+
+        let stopped = controller.stop().await.unwrap();
+        assert_eq!(stopped.phase, "stopped");
+    }
+}

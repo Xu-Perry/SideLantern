@@ -7,6 +7,13 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 
 use crate::commands::SharedState;
 use crate::i18n;
+use crate::quit_guard::{
+    evaluate_quit_guard, run_teardown_steps, QuitDecision, TeardownStep,
+    DEFAULT_FORCE_STEP_TIMEOUT_MS, DEFAULT_SESSION_REFRESH_TIMEOUT_MS,
+};
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
 
 /// Window label for the primary desktop UI.
 pub const MAIN_WINDOW_LABEL: &str = "main";
@@ -52,16 +59,34 @@ pub fn apply_activation_policy(app: &AppHandle, show_dock_icon: bool) {
 /// Returns the current language preference for tray menu labels.
 fn current_language(app: &AppHandle) -> String {
     app.try_state::<SharedState>()
-        .and_then(|state| state.0.lock().ok().map(|guard| guard.preferences.language.clone()))
+        .and_then(|state| {
+            state
+                .inner
+                .lock()
+                .ok()
+                .map(|guard| guard.preferences.language.clone())
+        })
         .unwrap_or_else(|| "zh-CN".to_owned())
 }
 
 /// Creates the system tray icon and localized context menu.
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let language = current_language(app);
-    let open_item = MenuItem::with_id(app, MENU_OPEN_ID, i18n::translate(&language, "trayOpen"), true, None::<&str>)?;
+    let open_item = MenuItem::with_id(
+        app,
+        MENU_OPEN_ID,
+        i18n::translate(&language, "trayOpen"),
+        true,
+        None::<&str>,
+    )?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let exit_item = MenuItem::with_id(app, MENU_EXIT_ID, i18n::translate(&language, "trayExit"), true, None::<&str>)?;
+    let exit_item = MenuItem::with_id(
+        app,
+        MENU_EXIT_ID,
+        i18n::translate(&language, "trayExit"),
+        true,
+        None::<&str>,
+    )?;
     let menu = Menu::with_items(app, &[&open_item, &separator, &exit_item])?;
 
     let icon = Image::from_bytes(TRAY_ICON_BYTES)?;
@@ -74,7 +99,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                 let _ = show_main_window(app);
             }
             MENU_EXIT_ID => {
-                app.exit(0);
+                request_app_quit(app.clone(), "tray", false);
             }
             _ => {}
         })
@@ -124,6 +149,152 @@ pub fn on_main_window_destroyed(app: &AppHandle) {
     apply_activation_policy(app, false);
 }
 
+/// Destroys the main window on minimize/close to release WebView memory while keeping tray alive.
+pub fn destroy_main_window_to_tray(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let _ = window.destroy();
+    }
+    on_main_window_destroyed(app);
+}
+
+/// Evaluates `quit_guard` (inbound host sessions + outbound player) and runs ordered teardown
+/// (`player` -> `host` -> `diagnosticsLog`) before exiting the process.
+pub fn request_app_quit(app: AppHandle, source: &'static str, force: bool) {
+    let Some(state) = app.try_state::<SharedState>() else {
+        app.exit(0);
+        return;
+    };
+    if !force && state.quit_in_progress.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let host = Arc::clone(&state.host);
+    let player = Arc::clone(&state.player);
+    let inner = Arc::clone(&state.inner);
+    let quit_flag_state = app.clone();
+
+    tauri::async_runtime::spawn(async move {
+        let (language, diagnostics) = {
+            let Ok(guard) = inner.lock() else {
+                app.exit(0);
+                return;
+            };
+            (
+                guard.preferences.language.clone(),
+                Arc::clone(&guard.diagnostics),
+            )
+        };
+        diagnostics.append(
+            "desktop",
+            &format!("quit requested (source={source}, force={force})"),
+        );
+
+        let host_sessions = if host.get_state().await.phase == "running" {
+            match tokio::time::timeout(
+                Duration::from_millis(DEFAULT_SESSION_REFRESH_TIMEOUT_MS),
+                host.refresh(),
+            )
+            .await
+            {
+                Ok(Ok(refreshed)) => refreshed.sessions.map(|s| s.len()).unwrap_or(0),
+                _ => host
+                    .get_state()
+                    .await
+                    .sessions
+                    .map(|s| s.len())
+                    .unwrap_or(0),
+            }
+        } else {
+            0
+        };
+        let player_active = player.is_player_active().await;
+
+        let decision = if force || (host_sessions == 0 && !player_active) {
+            QuitDecision::Proceed
+        } else {
+            let dialog = crate::quit_guard::build_quit_dialog_options(
+                &language,
+                host_sessions,
+                player_active,
+            );
+            let quit_label = dialog.quit_anyway_label.clone();
+            let keep_label = dialog.keep_running_label.clone();
+            let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+            let title = dialog.title.clone();
+            let description = format!("{}\n\n{}", dialog.message, dialog.detail);
+            let dispatch = app.run_on_main_thread(move || {
+                let res = rfd::MessageDialog::new()
+                    .set_level(rfd::MessageLevel::Warning)
+                    .set_title(&title)
+                    .set_description(description)
+                    .set_buttons(rfd::MessageButtons::OkCancelCustom(
+                        quit_label.clone(),
+                        keep_label,
+                    ))
+                    .show();
+                let confirmed = match res {
+                    rfd::MessageDialogResult::Ok => true,
+                    rfd::MessageDialogResult::Custom(label) => label == quit_label,
+                    _ => false,
+                };
+                let _ = tx.send(confirmed);
+            });
+            let confirmed = if dispatch.is_ok() {
+                rx.await.unwrap_or(false)
+            } else {
+                false
+            };
+            evaluate_quit_guard(force, &language, host_sessions, player_active, |_| confirmed)
+                .await
+        };
+
+        if let QuitDecision::Canceled {
+            host_sessions,
+            player_active,
+        } = decision
+        {
+            diagnostics.append(
+                "desktop",
+                &format!(
+                    "quit canceled (host_sessions={host_sessions}, player_active={player_active}, source={source})"
+                ),
+            );
+            if let Some(st) = quit_flag_state.try_state::<SharedState>() {
+                st.quit_in_progress.store(false, Ordering::SeqCst);
+            }
+            return;
+        }
+
+        let log_diag = Arc::clone(&diagnostics);
+        let log_fn = move |line: &str| log_diag.append("desktop", line);
+        let player_step = Arc::clone(&player);
+        let host_step = Arc::clone(&host);
+        let steps = vec![
+            TeardownStep {
+                name: "player",
+                run: Box::new(move || {
+                    Box::pin(async move {
+                        let _ = player_step.stop().await;
+                        Ok(())
+                    })
+                }),
+            },
+            TeardownStep {
+                name: "host",
+                run: Box::new(move || {
+                    Box::pin(async move {
+                        let _ = host_step.stop().await;
+                        Ok(())
+                    })
+                }),
+            },
+        ];
+
+        let timeout = force.then(|| Duration::from_millis(DEFAULT_FORCE_STEP_TIMEOUT_MS));
+        let _ = run_teardown_steps(steps, timeout, &log_fn).await;
+        app.exit(0);
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,10 +302,22 @@ mod tests {
     #[test]
     fn detects_tray_and_migration_flags() {
         assert!(!should_start_in_tray(&["side-lantern".to_owned()]));
-        assert!(should_start_in_tray(&["side-lantern".to_owned(), "--tray".to_owned()]));
+        assert!(should_start_in_tray(&[
+            "side-lantern".to_owned(),
+            "--tray".to_owned()
+        ]));
 
-        assert!(!requests_migration(&["side-lantern".to_owned(), "--tray".to_owned()]));
-        assert!(requests_migration(&["side-lantern".to_owned(), "--export-profile".to_owned()]));
-        assert!(requests_migration(&["side-lantern".to_owned(), "--import-profile".to_owned()]));
+        assert!(!requests_migration(&[
+            "side-lantern".to_owned(),
+            "--tray".to_owned()
+        ]));
+        assert!(requests_migration(&[
+            "side-lantern".to_owned(),
+            "--export-profile".to_owned()
+        ]));
+        assert!(requests_migration(&[
+            "side-lantern".to_owned(),
+            "--import-profile".to_owned()
+        ]));
     }
 }
