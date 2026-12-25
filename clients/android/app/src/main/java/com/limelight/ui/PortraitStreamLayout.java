@@ -1,6 +1,8 @@
 package com.limelight.ui;
 
+import java.util.HashSet;
 import java.util.Objects;
+import java.util.Set;
 
 /**
  * Pure JVM layout geometry and touch hit-testing helper for mobile portrait streaming.
@@ -270,7 +272,8 @@ public final class PortraitStreamLayout {
             }
 
             int topY = safeTop;
-            if (topY + renderedHeight > containerHeight) {
+            // Overflow-safe check: renderedHeight is clamped to [1, containerHeight]
+            if (topY > containerHeight - renderedHeight) {
                 topY = Math.max(0, containerHeight - renderedHeight);
             }
 
@@ -347,5 +350,168 @@ public final class PortraitStreamLayout {
             return false;
         }
         return localX >= 0f && localX <= width && localY >= 0f && localY <= height;
+    }
+
+    /**
+     * Pure JVM tracker for active pointer IDs that originated inside the video frame
+     * (used by pen/stylus events and stylus fallback so unpaired moves/ups/hovers outside
+     * the video frame never emit phantom clamped inputs).
+     */
+    public static final class ActivePointerTracker {
+        private final Set<Integer> trackedIds = new HashSet<>();
+
+        /**
+         * Tracks {@code pointerId} on DOWN when inside the video bounds.
+         *
+         * @return true if the pointer started inside bounds and is now tracked.
+         */
+        public boolean onDown(int pointerId, boolean inBounds) {
+            if (!inBounds) {
+                trackedIds.remove(pointerId);
+                return false;
+            }
+            trackedIds.add(pointerId);
+            return true;
+        }
+
+        /**
+         * Returns whether {@code pointerId} is currently tracked from an in-bounds DOWN.
+         */
+        public boolean isTracked(int pointerId) {
+            return trackedIds.contains(pointerId);
+        }
+
+        /**
+         * Removes {@code pointerId} on UP/POINTER_UP.
+         *
+         * @return true if the pointer was tracked and should emit its UP event.
+         */
+        public boolean onUp(int pointerId) {
+            return trackedIds.remove(pointerId);
+        }
+
+        /**
+         * Clears all tracked pointers on CANCEL.
+         *
+         * @return true if at least one tracked pointer was active.
+         */
+        public boolean onCancel() {
+            boolean hadActive = !trackedIds.isEmpty();
+            trackedIds.clear();
+            return hadActive;
+        }
+
+        public boolean isEmpty() {
+            return trackedIds.isEmpty();
+        }
+
+        public void clear() {
+            trackedIds.clear();
+        }
+    }
+
+    /**
+     * Decision returned by {@link FingerPointerFilter#onEvent}.
+     */
+    public static final class FingerEventDecision {
+        public static final FingerEventDecision DROP = new FingerEventDecision(true, -1, 0);
+
+        public final boolean consume;
+        public final int actionMasked;
+        public final int activePointerCount;
+
+        FingerEventDecision(boolean consume, int actionMasked, int activePointerCount) {
+            this.consume = consume;
+            this.actionMasked = actionMasked;
+            this.activePointerCount = activePointerCount;
+        }
+    }
+
+    /**
+     * Pure JVM pre-filter for Touchscreen/Absolute finger pointers that keeps out-of-video
+     * pointers (e.g. a thumb resting in the bottom dark area or top safe inset) out of
+     * {@code StreamTouchGestureStateMachine} while preserving full lifecycle completion
+     * for pointers that originated inside the video frame.
+     *
+     * <p>Action constants mirror {@code android.view.MotionEvent.ACTION_*} so JVM tests
+     * run without Android stubs.
+     */
+    public static final class FingerPointerFilter {
+        public static final int ACTION_DOWN = 0;
+        public static final int ACTION_UP = 1;
+        public static final int ACTION_MOVE = 2;
+        public static final int ACTION_CANCEL = 3;
+        public static final int ACTION_POINTER_DOWN = 5;
+        public static final int ACTION_POINTER_UP = 6;
+
+        private final Set<Integer> ignoredIds = new HashSet<>();
+
+        /**
+         * Filters and rewrites a finger event before it enters the gesture state machine.
+         *
+         * @param actionMasked          Masked motion event action.
+         * @param actionPointerId       Pointer ID for DOWN/UP actions.
+         * @param actionPointerInBounds Whether the action pointer lies inside the video frame.
+         * @param rawPointerCount       Total pointer count in the raw motion event.
+         * @param ignoredCountInEvent   Count of pointers in the raw event currently ignored.
+         * @return Decision indicating whether to drop or dispatch with rewritten action/count.
+         */
+        public FingerEventDecision onEvent(int actionMasked,
+                                           int actionPointerId,
+                                           boolean actionPointerInBounds,
+                                           int rawPointerCount,
+                                           int ignoredCountInEvent) {
+            if (actionMasked == ACTION_CANCEL) {
+                ignoredIds.clear();
+                return new FingerEventDecision(false, ACTION_CANCEL, Math.max(0, rawPointerCount));
+            }
+
+            if (actionMasked == ACTION_DOWN || actionMasked == ACTION_POINTER_DOWN) {
+                if (!actionPointerInBounds) {
+                    ignoredIds.add(actionPointerId);
+                    return FingerEventDecision.DROP;
+                }
+                boolean removedStale = ignoredIds.remove(actionPointerId);
+                int effectiveIgnored = removedStale ? Math.max(0, ignoredCountInEvent - 1) : ignoredCountInEvent;
+                int activeCount = Math.max(1, rawPointerCount - effectiveIgnored);
+                int effectiveAction = (activeCount == 1) ? ACTION_DOWN : ACTION_POINTER_DOWN;
+                return new FingerEventDecision(false, effectiveAction, activeCount);
+            }
+
+            if (actionMasked == ACTION_UP || actionMasked == ACTION_POINTER_UP) {
+                boolean wasIgnored = ignoredIds.remove(actionPointerId);
+                if (actionMasked == ACTION_UP) {
+                    ignoredIds.clear();
+                }
+                if (wasIgnored) {
+                    return FingerEventDecision.DROP;
+                }
+                int activeBeforeLift = Math.max(1, rawPointerCount - ignoredCountInEvent);
+                int effectiveAction = (activeBeforeLift == 1) ? ACTION_UP : ACTION_POINTER_UP;
+                return new FingerEventDecision(false, effectiveAction, activeBeforeLift);
+            }
+
+            if (actionMasked == ACTION_MOVE) {
+                int activeCount = rawPointerCount - ignoredCountInEvent;
+                if (activeCount <= 0) {
+                    return FingerEventDecision.DROP;
+                }
+                return new FingerEventDecision(false, ACTION_MOVE, activeCount);
+            }
+
+            return new FingerEventDecision(false, actionMasked, Math.max(0, rawPointerCount - ignoredCountInEvent));
+        }
+
+        public boolean isIgnored(int pointerId) {
+            return ignoredIds.contains(pointerId);
+        }
+
+        public boolean hasIgnored() {
+            return !ignoredIds.isEmpty();
+        }
+
+        public void clear() {
+            ignoredIds.clear();
+        }
     }
 }

@@ -323,4 +323,130 @@ public class PortraitStreamLayoutTest {
                 1080, 2340, 1920, 1080, 108, false);
         assertEquals(desktop, desktopAgain);
     }
+
+    @Test
+    public void overflowSafeClampHandlesMaxIntTopSafeInset() {
+        PortraitStreamLayout.Result maxInt = PortraitStreamLayout.compute(
+                1080, 1100, 1920, 1080, Integer.MAX_VALUE, false);
+        assertTrue(maxInt.topAnchored);
+        assertEquals(608, maxInt.videoFrame.height);
+        assertEquals(492, maxInt.videoFrame.top); // 1100 - 608, no int overflow wrap
+        assertEquals(1100, maxInt.videoFrame.bottom());
+        assertTrue(maxInt.bottomDarkArea.isEmpty());
+
+        PortraitStreamLayout.Result nearMaxInt = PortraitStreamLayout.compute(
+                1080, 1100, 1920, 1080, Integer.MAX_VALUE - 10, false);
+        assertTrue(nearMaxInt.topAnchored);
+        assertEquals(492, nearMaxInt.videoFrame.top);
+        assertEquals(1100, nearMaxInt.videoFrame.bottom());
+    }
+
+    @Test
+    public void activePointerTrackerFiltersOutOfVideoPenAndStylusEvents() {
+        PortraitStreamLayout.ActivePointerTracker tracker = new PortraitStreamLayout.ActivePointerTracker();
+
+        // Out-of-video DOWN is rejected and leaves no tracked pointer
+        assertFalse(tracker.onDown(0, false));
+        assertFalse(tracker.isTracked(0));
+        assertFalse(tracker.onUp(0));
+        assertFalse(tracker.onCancel());
+        assertTrue(tracker.isEmpty());
+
+        // In-video DOWN is tracked; stays tracked until UP even if pointer drags outside
+        assertTrue(tracker.onDown(1, true));
+        assertTrue(tracker.isTracked(1));
+        // Simultaneous out-of-video secondary pointer does not disturb pointer 1
+        assertFalse(tracker.onDown(2, false));
+        assertTrue(tracker.isTracked(1));
+        assertFalse(tracker.isTracked(2));
+
+        // Unpaired UP for pointer 2 ignored; UP for pointer 1 accepted and clears tracking
+        assertFalse(tracker.onUp(2));
+        assertTrue(tracker.onUp(1));
+        assertFalse(tracker.isTracked(1));
+        assertFalse(tracker.onUp(1));
+        assertTrue(tracker.isEmpty());
+
+        // CANCEL clears active tracking and reports whether anything was active
+        assertTrue(tracker.onDown(3, true));
+        assertTrue(tracker.onCancel());
+        assertTrue(tracker.isEmpty());
+        assertFalse(tracker.onCancel());
+    }
+
+    @Test
+    public void fingerPointerFilterKeepsDarkAreaThumbOutOfGestureStateMachine() {
+        PortraitStreamLayout.FingerPointerFilter filter = new PortraitStreamLayout.FingerPointerFilter();
+        int down = PortraitStreamLayout.FingerPointerFilter.ACTION_DOWN;
+        int up = PortraitStreamLayout.FingerPointerFilter.ACTION_UP;
+        int move = PortraitStreamLayout.FingerPointerFilter.ACTION_MOVE;
+        int cancel = PortraitStreamLayout.FingerPointerFilter.ACTION_CANCEL;
+        int pDown = PortraitStreamLayout.FingerPointerFilter.ACTION_POINTER_DOWN;
+        int pUp = PortraitStreamLayout.FingerPointerFilter.ACTION_POINTER_UP;
+
+        // 1. Thumb rests in bottom dark area (pid=0) -> dropped
+        PortraitStreamLayout.FingerEventDecision d0 = filter.onEvent(down, 0, false, 1, 0);
+        assertTrue(d0.consume);
+        assertTrue(filter.isIgnored(0));
+
+        // 2. Index finger taps inside video (pid=1) -> rewritten to single ACTION_DOWN (count=1)
+        PortraitStreamLayout.FingerEventDecision d1 = filter.onEvent(pDown, 1, true, 2, 1);
+        assertFalse(d1.consume);
+        assertEquals(down, d1.actionMasked);
+        assertEquals(1, d1.activePointerCount);
+
+        // 3. Move while thumb rests -> activePointerCount stays 1
+        PortraitStreamLayout.FingerEventDecision m1 = filter.onEvent(move, 1, true, 2, 1);
+        assertFalse(m1.consume);
+        assertEquals(move, m1.actionMasked);
+        assertEquals(1, m1.activePointerCount);
+
+        // 4. Index finger lifts after dragging into bottom dark area -> STILL completes as ACTION_UP
+        PortraitStreamLayout.FingerEventDecision u1 = filter.onEvent(pUp, 1, false, 2, 1);
+        assertFalse(u1.consume);
+        assertEquals(up, u1.actionMasked);
+        assertEquals(1, u1.activePointerCount);
+
+        // 5. Resting thumb lifts -> dropped and clears ignored set
+        PortraitStreamLayout.FingerEventDecision u0 = filter.onEvent(up, 0, false, 1, 1);
+        assertTrue(u0.consume);
+        assertFalse(filter.hasIgnored());
+
+        // 6. Thumb rests (pid=0) while two fingers pinch inside video (pid=1, pid=2)
+        assertTrue(filter.onEvent(down, 0, false, 1, 0).consume);
+        PortraitStreamLayout.FingerEventDecision p1 = filter.onEvent(pDown, 1, true, 2, 1);
+        assertEquals(down, p1.actionMasked);
+        assertEquals(1, p1.activePointerCount);
+        PortraitStreamLayout.FingerEventDecision p2 = filter.onEvent(pDown, 2, true, 3, 1);
+        assertEquals(pDown, p2.actionMasked);
+        assertEquals(2, p2.activePointerCount);
+
+        PortraitStreamLayout.FingerEventDecision liftP2 = filter.onEvent(pUp, 2, true, 3, 1);
+        assertEquals(pUp, liftP2.actionMasked);
+        assertEquals(2, liftP2.activePointerCount);
+
+        PortraitStreamLayout.FingerEventDecision liftP1 = filter.onEvent(pUp, 1, true, 2, 1);
+        assertEquals(up, liftP1.actionMasked);
+        assertEquals(1, liftP1.activePointerCount);
+
+        // 7. ACTION_CANCEL resets ignored pointers and passes through
+        PortraitStreamLayout.FingerEventDecision c = filter.onEvent(cancel, 0, false, 1, 1);
+        assertFalse(c.consume);
+        assertEquals(cancel, c.actionMasked);
+        assertFalse(filter.hasIgnored());
+
+        // 8. Move with only ignored pointers is dropped
+        assertTrue(filter.onEvent(down, 5, false, 1, 0).consume);
+        assertTrue(filter.onEvent(move, 5, false, 1, 1).consume);
+        filter.clear();
+        assertFalse(filter.hasIgnored());
+
+        // 9. Stale ignored pointer ID re-entering in bounds recovers cleanly
+        assertTrue(filter.onEvent(down, 7, false, 1, 0).consume);
+        PortraitStreamLayout.FingerEventDecision recovered = filter.onEvent(down, 7, true, 1, 1);
+        assertFalse(recovered.consume);
+        assertEquals(down, recovered.actionMasked);
+        assertEquals(1, recovered.activePointerCount);
+        assertFalse(filter.isIgnored(7));
+    }
 }

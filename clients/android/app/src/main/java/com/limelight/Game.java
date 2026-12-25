@@ -363,6 +363,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private boolean waitForAllFingersUp = false;
     private int activeFingerCount = 0;
     private final Set<Integer> activeNativeTouchPointers = new HashSet<>();
+    private final PortraitStreamLayout.ActivePointerTracker activePenPointers =
+            new PortraitStreamLayout.ActivePointerTracker();
+    private final PortraitStreamLayout.ActivePointerTracker activeStylusFallbackPointers =
+            new PortraitStreamLayout.ActivePointerTracker();
+    private final PortraitStreamLayout.FingerPointerFilter fingerPointerFilter =
+            new PortraitStreamLayout.FingerPointerFilter();
     private final StreamTouchGestureStateMachine touchGestureStateMachine = new StreamTouchGestureStateMachine();
     private final float[] twoFingerPanDelta = new float[2];
     private boolean nativeTouchFallbackToTrackpad = false;
@@ -2706,7 +2712,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         return new float[] { cartesianToR(contactAreaMajorCartesian), cartesianToR(contactAreaMinorCartesian) };
     }
 
-    private boolean sendPenEventForPointer(View view, MotionEvent event, byte eventType, byte toolType, int pointerIndex) {
+    private boolean sendPenEventForPointer(View view, MotionEvent event, byte eventType, byte toolType,
+                                           int pointerIndex, float[] normalizedCoords) {
         byte penButtons = 0;
         if ((event.getButtonState() & MotionEvent.BUTTON_STYLUS_PRIMARY) != 0) {
             penButtons |= MoonBridge.LI_PEN_BUTTON_PRIMARY;
@@ -2723,15 +2730,6 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
         }
 
-        float[] normalizedCoords;
-        if (currentStreamLayout.topAnchored && eventType == MoonBridge.LI_TOUCH_EVENT_DOWN) {
-            normalizedCoords = getStrictStreamViewNormalizedXY(view, event, pointerIndex);
-            if (normalizedCoords == null) {
-                return true;
-            }
-        } else {
-            normalizedCoords = getStreamViewRelativeNormalizedXY(view, event, pointerIndex);
-        }
         float[] normalizedContactArea = getStreamViewNormalizedContactArea(event, pointerIndex);
         return conn.sendPenEvent(eventType, toolType, penButtons,
                 normalizedCoords[0], normalizedCoords[1],
@@ -2760,8 +2758,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             return false;
         }
 
-        if (event.getActionMasked() == MotionEvent.ACTION_MOVE) {
-            // Move events may impact all active pointers
+        int masked = event.getActionMasked();
+        if (masked == MotionEvent.ACTION_MOVE) {
+            // Move events may impact all active tracked stylus pointers
             boolean handledStylusEvent = false;
             for (int i = 0; i < event.getPointerCount(); i++) {
                 byte toolType = convertToolTypeToStylusToolType(event, i);
@@ -2769,32 +2768,73 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     // Not a stylus pointer, so skip it
                     continue;
                 }
-                else {
-                    // This pointer is a stylus, so we'll report that we handled this event
-                    handledStylusEvent = true;
+                handledStylusEvent = true;
+                int pointerId = event.getPointerId(i);
+                if (!activePenPointers.isTracked(pointerId)) {
+                    continue;
                 }
-
-                if (!sendPenEventForPointer(view, event, eventType, toolType, i)) {
+                float[] normalizedCoords = getStreamViewRelativeNormalizedXY(view, event, i);
+                if (!sendPenEventForPointer(view, event, eventType, toolType, i, normalizedCoords)) {
                     // Pen events aren't supported by the host
+                    activePenPointers.clear();
                     return false;
                 }
             }
             return handledStylusEvent;
         }
-        else if (event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
+        else if (masked == MotionEvent.ACTION_CANCEL) {
+            boolean hadActive = activePenPointers.onCancel();
+            if (!hadActive && currentStreamLayout.topAnchored) {
+                return true;
+            }
             // Cancel impacts all active pointers
             return conn.sendPenEvent(MoonBridge.LI_TOUCH_EVENT_CANCEL_ALL, MoonBridge.LI_TOOL_TYPE_UNKNOWN, (byte)0,
                     0, 0, 0, 0, 0,
                     MoonBridge.LI_ROT_UNKNOWN, MoonBridge.LI_TILT_UNKNOWN) != MoonBridge.LI_ERR_UNSUPPORTED;
         }
-        else {
-            // Up, Down, and Hover events are specific to the action index
-            byte toolType = convertToolTypeToStylusToolType(event, event.getActionIndex());
+        else if (masked == MotionEvent.ACTION_DOWN || masked == MotionEvent.ACTION_POINTER_DOWN) {
+            int idx = event.getActionIndex();
+            byte toolType = convertToolTypeToStylusToolType(event, idx);
             if (toolType == MoonBridge.LI_TOOL_TYPE_UNKNOWN) {
-                // Not a stylus event
                 return false;
             }
-            return sendPenEventForPointer(view, event, eventType, toolType, event.getActionIndex());
+            int pointerId = event.getPointerId(idx);
+            float[] normalizedCoords = getStrictStreamViewNormalizedXY(view, event, idx);
+            if (normalizedCoords == null) {
+                activePenPointers.onDown(pointerId, false);
+                return true;
+            }
+            if (!sendPenEventForPointer(view, event, eventType, toolType, idx, normalizedCoords)) {
+                return false;
+            }
+            activePenPointers.onDown(pointerId, true);
+            return true;
+        }
+        else if (masked == MotionEvent.ACTION_UP || masked == MotionEvent.ACTION_POINTER_UP) {
+            int idx = event.getActionIndex();
+            byte toolType = convertToolTypeToStylusToolType(event, idx);
+            if (toolType == MoonBridge.LI_TOOL_TYPE_UNKNOWN) {
+                return false;
+            }
+            int pointerId = event.getPointerId(idx);
+            if (!activePenPointers.onUp(pointerId)) {
+                return true;
+            }
+            float[] normalizedCoords = getStreamViewRelativeNormalizedXY(view, event, idx);
+            return sendPenEventForPointer(view, event, eventType, toolType, idx, normalizedCoords);
+        }
+        else {
+            // Hover events: strictly filter out-of-video coordinates so taskbar/top edge never get phantom hovers
+            int idx = event.getActionIndex();
+            byte toolType = convertToolTypeToStylusToolType(event, idx);
+            if (toolType == MoonBridge.LI_TOOL_TYPE_UNKNOWN) {
+                return false;
+            }
+            float[] normalizedCoords = getStrictStreamViewNormalizedXY(view, event, idx);
+            if (normalizedCoords == null) {
+                return true;
+            }
+            return sendPenEventForPointer(view, event, eventType, toolType, idx, normalizedCoords);
         }
     }
 
@@ -2996,6 +3036,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 // Always update the position before sending any button events. If we're
                 // dealing with a stylus without hover support, our position might be
                 // significantly different than before.
+                float[] stylusFallbackLocal = null;
+                boolean isStylusFallbackEvent = false;
                 if (inputCaptureProvider.eventHasRelativeMouseAxes(event)) {
                     // Send the deltas straight from the motion event
                     short deltaX = (short)inputCaptureProvider.getRelativeAxisX(event);
@@ -3043,6 +3085,40 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     return true;
                 }
                 else if (view != null) {
+                    int actionIdx = event.getActionIndex();
+                    int actionMasked = event.getActionMasked();
+                    if (event.getPointerCount() >= 1
+                            && convertToolTypeToStylusToolType(event, actionIdx) != MoonBridge.LI_TOOL_TYPE_UNKNOWN) {
+                        isStylusFallbackEvent = true;
+                        int stylusPid = event.getPointerId(actionIdx);
+                        stylusFallbackLocal = mapToStreamViewCoordsFloat(view, event.getX(0), event.getY(0));
+                        boolean inBounds = PortraitStreamLayout.isPointInLocalVideoBounds(
+                                stylusFallbackLocal[0], stylusFallbackLocal[1],
+                                streamView.getWidth(), streamView.getHeight());
+                        if (actionMasked == MotionEvent.ACTION_DOWN) {
+                            if (!activeStylusFallbackPointers.onDown(stylusPid, inBounds)) {
+                                return true;
+                            }
+                        } else if (actionMasked == MotionEvent.ACTION_MOVE) {
+                            if (!activeStylusFallbackPointers.isTracked(stylusPid)) {
+                                return true;
+                            }
+                        } else if (actionMasked == MotionEvent.ACTION_UP) {
+                            if (!activeStylusFallbackPointers.onUp(stylusPid)) {
+                                return true;
+                            }
+                        } else if (actionMasked == MotionEvent.ACTION_CANCEL) {
+                            if (!activeStylusFallbackPointers.onCancel()) {
+                                return true;
+                            }
+                        } else if (actionMasked == MotionEvent.ACTION_HOVER_ENTER
+                                || actionMasked == MotionEvent.ACTION_HOVER_MOVE
+                                || actionMasked == MotionEvent.ACTION_HOVER_EXIT) {
+                            if (!inBounds) {
+                                return true;
+                            }
+                        }
+                    }
                     // Otherwise send absolute position based on the view for SOURCE_CLASS_POINTER
                     updateMousePosition(view, event);
                 }
@@ -3102,20 +3178,21 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     }
                 }
 
-                // Handle stylus presses
-                if (event.getPointerCount() == 1 && event.getActionIndex() == 0) {
+                // Handle stylus presses using the same video-local coordinate space as updateMousePosition()
+                if (event.getPointerCount() == 1 && event.getActionIndex() == 0
+                        && isStylusFallbackEvent && stylusFallbackLocal != null) {
                     if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
                         if (event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) {
                             lastAbsTouchDownTime = event.getEventTime();
-                            lastAbsTouchDownX = event.getX(0);
-                            lastAbsTouchDownY = event.getY(0);
+                            lastAbsTouchDownX = stylusFallbackLocal[0];
+                            lastAbsTouchDownY = stylusFallbackLocal[1];
 
                             // Stylus is left click
                             conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_LEFT);
                         } else if (event.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER) {
                             lastAbsTouchDownTime = event.getEventTime();
-                            lastAbsTouchDownX = event.getX(0);
-                            lastAbsTouchDownY = event.getY(0);
+                            lastAbsTouchDownX = stylusFallbackLocal[0];
+                            lastAbsTouchDownY = stylusFallbackLocal[1];
 
                             // Eraser is right click
                             conn.sendMouseButtonDown(MouseButtonPacket.BUTTON_RIGHT);
@@ -3124,15 +3201,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     else if (event.getActionMasked() == MotionEvent.ACTION_UP || event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
                         if (event.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS) {
                             lastAbsTouchUpTime = event.getEventTime();
-                            lastAbsTouchUpX = event.getX(0);
-                            lastAbsTouchUpY = event.getY(0);
+                            lastAbsTouchUpX = stylusFallbackLocal[0];
+                            lastAbsTouchUpY = stylusFallbackLocal[1];
 
                             // Stylus is left click
                             conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
                         } else if (event.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER) {
                             lastAbsTouchUpTime = event.getEventTime();
-                            lastAbsTouchUpX = event.getX(0);
-                            lastAbsTouchUpY = event.getY(0);
+                            lastAbsTouchUpX = stylusFallbackLocal[0];
+                            lastAbsTouchUpY = stylusFallbackLocal[1];
 
                             // Eraser is right click
                             conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_RIGHT);
@@ -3214,9 +3291,31 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     return true;
                 }
 
+                int effectiveMasked = masked;
+                int effectivePointerCount = event.getPointerCount();
+                if (!nativeTouchMode) {
+                    // Pre-filter out-of-video pointers (e.g. a thumb resting in the bottom dark area
+                    // or top safe inset) BEFORE StreamTouchGestureStateMachine sees them so they can
+                    // never hijack video taps into 2-finger pinch/pan or 3-finger gestures.
+                    float[] actionMapped = mapToStreamViewCoordsFloat(
+                            view, event.getX(actionIndex), event.getY(actionIndex));
+                    boolean actionInBounds = PortraitStreamLayout.isPointInLocalVideoBounds(
+                            actionMapped[0], actionMapped[1],
+                            streamView.getWidth(), streamView.getHeight());
+                    int ignoredInEvent = countIgnoredFingerPointers(event);
+                    PortraitStreamLayout.FingerEventDecision decision = fingerPointerFilter.onEvent(
+                            masked, actionPointerId, actionInBounds, event.getPointerCount(), ignoredInEvent);
+                    if (decision.consume) {
+                        return true;
+                    }
+                    effectiveMasked = decision.actionMasked;
+                    effectivePointerCount = decision.activePointerCount;
+                    unswallowedPointerCount = countUnswallowedActiveFingerPointers(event);
+                }
+
                 StreamTouchGestureStateMachine.StepResult step = touchGestureStateMachine.onFingerEvent(
-                        masked,
-                        event.getPointerCount(),
+                        effectiveMasked,
+                        effectivePointerCount,
                         actionPointerId,
                         event.getEventTime(),
                         isCanceledFlag,
@@ -3227,7 +3326,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         unswallowedPointerCount);
 
                 if (step.shouldCancelScaleDetector) {
-                    cancelScaleGestureDetector(masked == MotionEvent.ACTION_CANCEL ? event : null);
+                    cancelScaleGestureDetector(effectiveMasked == MotionEvent.ACTION_CANCEL ? event : null);
                 }
 
                 if (step.route == StreamTouchGestureStateMachine.Route.CANCEL_ALL) {
@@ -3253,42 +3352,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 }
 
                 if (step.route == StreamTouchGestureStateMachine.Route.TWO_FINGER_GESTURE) {
-                    if (step.shouldReanchorTwoFingerFocus) {
-                        float fx = (event.getX(0) + event.getX(1)) * 0.5f;
-                        float fy = (event.getY(0) + event.getY(1)) * 0.5f;
-                        touchGestureStateMachine.anchorTwoFingerFocus(fx, fy);
-                    }
-                    if (scaleGestureDetector != null) {
-                        scaleGestureDetector.onTouchEvent(event);
-                    }
-                    if (masked == MotionEvent.ACTION_MOVE) {
-                        float fx = (event.getX(0) + event.getX(1)) * 0.5f;
-                        float fy = (event.getY(0) + event.getY(1)) * 0.5f;
-                        if (touchGestureStateMachine.computeTwoFingerPanDelta(
-                                fx, fy, streamZoomScale, pinchTouchSlopPx, twoFingerPanDelta)) {
-                            streamPanX += twoFingerPanDelta[0];
-                            streamPanY += twoFingerPanDelta[1];
-                            applyStreamZoomAndPan();
-                        }
-                    }
+                    dispatchTwoFingerGesture(event, effectiveMasked, step.shouldReanchorTwoFingerFocus);
                     return true;
                 }
 
                 // Route.TOUCH_CONTEXT: stable pointer-ID-to-slot routing
-                switch (masked)
+                switch (effectiveMasked)
                 {
                 case MotionEvent.ACTION_POINTER_DOWN:
                 case MotionEvent.ACTION_DOWN: {
-                    float[] mappedF = mapToStreamViewCoordsFloat(
-                            view, event.getX(actionIndex), event.getY(actionIndex));
-                    if (!isEffectiveTrackpadMode()
-                            && !PortraitStreamLayout.isPointInLocalVideoBounds(
-                                    mappedF[0], mappedF[1],
-                                    streamView.getWidth(), streamView.getHeight())) {
-                        // Reject touches in the top safe-area inset or bottom dark area so
-                        // absolute/touchscreen mode never emits phantom clamped edge clicks.
-                        break;
-                    }
                     int slot = touchGestureStateMachine.allocateSlotForPointer(actionPointerId);
                     if (slot < 0) {
                         return true;
@@ -3346,7 +3418,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                             }
                         }
                     }
-                    if (masked == MotionEvent.ACTION_UP) {
+                    if (effectiveMasked == MotionEvent.ACTION_UP) {
                         touchGestureStateMachine.clearTouchSlots();
                     }
                     break;
@@ -3414,20 +3486,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     private void updateMousePosition(View touchedView, MotionEvent event) {
-        // X and Y are already relative to the provided view object
-        float eventX, eventY;
-
-        // For our StreamView itself, we can use the coordinates unmodified.
-        if (touchedView == streamView) {
-            eventX = event.getX(0);
-            eventY = event.getY(0);
-        }
-        else {
-            // For the containing background view, we must subtract the origin
-            // of the StreamView to get video-relative coordinates.
-            eventX = event.getX(0) - streamView.getX();
-            eventY = event.getY(0) - streamView.getY();
-        }
+        // Map coordinates into video-local space (handling view origin, translation, and zoom)
+        float[] mapped = mapToStreamViewCoordsFloat(touchedView, event.getX(0), event.getY(0));
+        float eventX = mapped[0];
+        float eventY = mapped[1];
 
         if (event.getPointerCount() == 1 && event.getActionIndex() == 0 &&
                 (event.getToolType(0) == MotionEvent.TOOL_TYPE_ERASER ||
@@ -5186,6 +5248,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     private void cancelAllTouches() {
         ignoredTrackpadPointers.clear();
+        fingerPointerFilter.clear();
+        activePenPointers.clear();
+        activeStylusFallbackPointers.clear();
         touchGestureStateMachine.clearTouchSlots();
         if (trackpadGestureEngine != null) {
             trackpadGestureEngine.cancel();
@@ -6309,8 +6374,120 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         resetLocalGestureState(null);
     }
 
+    private int countIgnoredFingerPointers(MotionEvent event) {
+        if (!fingerPointerFilter.hasIgnored()) {
+            return 0;
+        }
+        int count = 0;
+        for (int i = 0; i < event.getPointerCount(); i++) {
+            if (fingerPointerFilter.isIgnored(event.getPointerId(i))) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private int countUnswallowedActiveFingerPointers(MotionEvent event) {
+        if (!touchGestureStateMachine.hasSwallowedPointers() && !fingerPointerFilter.hasIgnored()) {
+            return event.getPointerCount();
+        }
+        int count = 0;
+        for (int i = 0; i < event.getPointerCount(); i++) {
+            int pid = event.getPointerId(i);
+            if (!touchGestureStateMachine.isPointerSwallowed(pid) && !fingerPointerFilter.isIgnored(pid)) {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    private void dispatchTwoFingerGesture(MotionEvent event, int effectiveMasked, boolean shouldReanchorFocus) {
+        int idx0 = -1;
+        int idx1 = -1;
+        for (int i = 0; i < event.getPointerCount(); i++) {
+            if (fingerPointerFilter.isIgnored(event.getPointerId(i))) {
+                continue;
+            }
+            if (idx0 < 0) {
+                idx0 = i;
+            } else {
+                idx1 = i;
+                break;
+            }
+        }
+        if (idx0 < 0 || idx1 < 0) {
+            return;
+        }
+
+        float fx = (event.getX(idx0) + event.getX(idx1)) * 0.5f;
+        float fy = (event.getY(idx0) + event.getY(idx1)) * 0.5f;
+        if (shouldReanchorFocus) {
+            touchGestureStateMachine.anchorTwoFingerFocus(fx, fy);
+        }
+
+        if (scaleGestureDetector != null) {
+            if (event.getPointerCount() == 2) {
+                scaleGestureDetector.onTouchEvent(event);
+            } else {
+                MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[] {
+                        new MotionEvent.PointerProperties(),
+                        new MotionEvent.PointerProperties()
+                };
+                MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[] {
+                        new MotionEvent.PointerCoords(),
+                        new MotionEvent.PointerCoords()
+                };
+                event.getPointerProperties(idx0, props[0]);
+                event.getPointerProperties(idx1, props[1]);
+                event.getPointerCoords(idx0, coords[0]);
+                event.getPointerCoords(idx1, coords[1]);
+
+                int filteredAction = effectiveMasked;
+                if (effectiveMasked == MotionEvent.ACTION_POINTER_DOWN
+                        || effectiveMasked == MotionEvent.ACTION_POINTER_UP) {
+                    int rawActionIdx = event.getActionIndex();
+                    int mappedIdx = (rawActionIdx == idx1) ? 1 : 0;
+                    filteredAction = effectiveMasked | (mappedIdx << MotionEvent.ACTION_POINTER_INDEX_SHIFT);
+                }
+
+                MotionEvent filtered = MotionEvent.obtain(
+                        event.getDownTime(),
+                        event.getEventTime(),
+                        filteredAction,
+                        2,
+                        props,
+                        coords,
+                        event.getMetaState(),
+                        event.getButtonState(),
+                        event.getXPrecision(),
+                        event.getYPrecision(),
+                        event.getDeviceId(),
+                        event.getEdgeFlags(),
+                        event.getSource(),
+                        event.getFlags());
+                try {
+                    scaleGestureDetector.onTouchEvent(filtered);
+                } finally {
+                    filtered.recycle();
+                }
+            }
+        }
+
+        if (effectiveMasked == MotionEvent.ACTION_MOVE) {
+            if (touchGestureStateMachine.computeTwoFingerPanDelta(
+                    fx, fy, streamZoomScale, pinchTouchSlopPx, twoFingerPanDelta)) {
+                streamPanX += twoFingerPanDelta[0];
+                streamPanY += twoFingerPanDelta[1];
+                applyStreamZoomAndPan();
+            }
+        }
+    }
+
     private void resetLocalGestureState(MotionEvent cancelEvent) {
         ignoredTrackpadPointers.clear();
+        fingerPointerFilter.clear();
+        activePenPointers.clear();
+        activeStylusFallbackPointers.clear();
         boolean wasTwoFinger = touchGestureStateMachine.resetAll();
         if (wasTwoFinger
                 || cancelEvent != null
