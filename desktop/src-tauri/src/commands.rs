@@ -956,6 +956,20 @@ fn open_external_url(url: &str) -> Result<(), String> {
     }
 }
 
+/// Spawns a blocking task on the current Tokio runtime if active, falling back to
+/// `tauri::async_runtime::spawn_blocking` when called synchronously from `.setup()`.
+#[cfg(any(target_os = "windows", test))]
+fn spawn_blocking_safe<F>(task: F)
+where
+    F: FnOnce() + Send + 'static,
+{
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn_blocking(task);
+    } else {
+        tauri::async_runtime::spawn_blocking(task);
+    }
+}
+
 /// Thread-safe wrapper managed by Tauri.
 pub struct SharedState {
     pub inner: Arc<Mutex<RuntimeState>>,
@@ -1227,8 +1241,8 @@ impl SharedState {
         if let Some(probe_exe) = resolve_probe_binary(res_ref) {
             let inner_ref = Arc::clone(&self.inner);
             let app_ref = Arc::clone(&self.app_handle);
-            let diag_ref = Arc::clone(&self.diagnostics);
-            tokio::task::spawn_blocking(move || {
+            let diag_ref = self.inner.lock().ok().map(|g| Arc::clone(&g.diagnostics));
+            spawn_blocking_safe(move || {
                 match crate::virtual_display::run_windows_probe(&probe_exe) {
                     Ok(probe) => {
                         let status = format_virtual_display_status("win32", None, Some(&probe));
@@ -1244,10 +1258,9 @@ impl SharedState {
                         }
                     }
                     Err(err) => {
-                        diag_ref.append(
-                            "desktop",
-                            &format!("ProbeVirtualDisplay failed: {err}"),
-                        );
+                        if let Some(diag) = diag_ref {
+                            diag.append("desktop", &format!("ProbeVirtualDisplay failed: {err}"));
+                        }
                     }
                 }
             });
@@ -3694,5 +3707,15 @@ mod tests {
         let rotated_secret = std::fs::read(data_dir.join("host").join(secret_name)).unwrap();
         assert_ne!(rotated_secret, b"legacy-oscrypt-blob");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn spawn_blocking_safe_runs_outside_tokio_runtime() {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let (tx, rx) = std::sync::mpsc::channel();
+        spawn_blocking_safe(move || {
+            tx.send(42u32).unwrap();
+        });
+        assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), 42);
     }
 }
