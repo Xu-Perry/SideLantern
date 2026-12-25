@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <format>
 #include <string>
+#include <system_error>
 #include <utility>
 
 // local includes
@@ -612,9 +613,17 @@ INSTANTIATE_TEST_SUITE_P(
  */
 TEST(ConfigLanDiscoveryTest, DefaultsEnabledAndParsesBooleanTokens) {
   const auto saved = config::sunshine.lan_discovery;
-  const auto restore = util::fail_guard([saved]() {
+  const auto saved_apps_file = config::stream.file_apps;
+  const auto apps_file = std::filesystem::temp_directory_path() / "sunshine_test_lan_discovery_apps.json";  // NOSONAR(cpp:S5443): safe for tests
+  const auto restore = util::fail_guard([saved, saved_apps_file, apps_file]() {
     config::sunshine.lan_discovery = saved;
+    config::stream.file_apps = saved_apps_file;
+    std::error_code ec;
+    std::filesystem::remove(apps_file, ec);
   });
+
+  ASSERT_EQ(file_handler::write_file(apps_file.string().c_str(), "{}"), 0);
+  config::stream.file_apps = apps_file.string();
 
   EXPECT_TRUE(config::sunshine.lan_discovery);
 
