@@ -2,12 +2,12 @@
 // Hosted installer binaries are served from Cloudflare R2 (https://dl.sidelantern.com/)
 // with GitHub Releases preserved for release notes and historical versions.
 window.SIDELANTERN_RELEASE = {
-  version: "v0.0.5-rc.7",
+  version: "v0.0.5-rc.8",
   releaseDate: "2026-12-25",
   repoUrl: "https://github.com/Xu-Perry/SideLantern",
-  releasesUrl: "https://github.com/Xu-Perry/SideLantern/releases/tag/v0.0.5-rc.7",
+  releasesUrl: "https://github.com/Xu-Perry/SideLantern/releases/tag/v0.0.5-rc.8",
   allReleasesUrl: "https://github.com/Xu-Perry/SideLantern/releases",
-  checksumsUrl: "https://dl.sidelantern.com/v0.0.5-rc.7/SHA256SUMS.txt",
+  checksumsUrl: "https://dl.sidelantern.com/v0.0.5-rc.8/SHA256SUMS.txt",
   platforms: {
     macos: {
       id: "macos",
@@ -42,10 +42,10 @@ window.SIDELANTERN_RELEASE = {
       badgeEn: "TestFlight Public Beta",
       requirementZh: "iOS / iPadOS 15.0+",
       requirementEn: "iOS / iPadOS 15.0+",
-      filename: "TestFlight · 0.0.5 (10)",
+      filename: "TestFlight · 0.0.5 (11)",
       size: "TestFlight",
       url: "https://testflight.apple.com/join/xTmRE2n1",
-      secondaryUrl: "https://dl.sidelantern.com/v0.0.5-rc.7/SideLantern-0.0.5-rc.7-ios-unsigned.ipa",
+      secondaryUrl: "https://dl.sidelantern.com/v0.0.5-rc.8/SideLantern-0.0.5-rc.8-ios-unsigned.ipa",
       secondaryLabelZh: "未签名 IPA (16.2 MB)",
       secondaryLabelEn: "Unsigned IPA (16.2 MB)",
       noteZh: "移动客户端，含触控板与远程 P2P",
@@ -58,9 +58,9 @@ window.SIDELANTERN_RELEASE = {
       badgeEn: "Signed APK",
       requirementZh: "Android 5.0+",
       requirementEn: "Android 5.0+",
-      filename: "SideLantern-0.0.5-rc.7-android.apk",
+      filename: "SideLantern-0.0.5-rc.8-android.apk",
       size: "51 MB",
-      url: "https://dl.sidelantern.com/v0.0.5-rc.7/SideLantern-0.0.5-rc.7-android.apk",
+      url: "https://dl.sidelantern.com/v0.0.5-rc.8/SideLantern-0.0.5-rc.8-android.apk",
       noteZh: "手机、平板与 Android TV 客户端",
       noteEn: "One APK for phone, tablet & TV"
     }
