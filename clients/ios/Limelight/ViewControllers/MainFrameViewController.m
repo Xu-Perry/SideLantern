@@ -50,9 +50,22 @@
 #import <sys/utsname.h>
 #endif
 
+#import "../Stream/SLVideoDecoderHelpers.h"
 #import <VideoToolbox/VideoToolbox.h>
 
 #include <Limelight.h>
+
+_Static_assert(VIDEO_FORMAT_H264 == SL_VIDEO_FORMAT_H264, "H264 mismatch");
+_Static_assert(VIDEO_FORMAT_H265 == SL_VIDEO_FORMAT_H265, "H265 mismatch");
+_Static_assert(VIDEO_FORMAT_H265_MAIN10 == SL_VIDEO_FORMAT_H265_MAIN10, "H265_MAIN10 mismatch");
+_Static_assert(VIDEO_FORMAT_AV1_MAIN8 == SL_VIDEO_FORMAT_AV1_MAIN8, "AV1_MAIN8 mismatch");
+_Static_assert(VIDEO_FORMAT_AV1_MAIN10 == SL_VIDEO_FORMAT_AV1_MAIN10, "AV1_MAIN10 mismatch");
+_Static_assert(VIDEO_FORMAT_MASK_AV1 == SL_VIDEO_FORMAT_MASK_AV1, "MASK_AV1 mismatch");
+_Static_assert(VIDEO_FORMAT_MASK_10BIT == SL_VIDEO_FORMAT_MASK_10BIT, "MASK_10BIT mismatch");
+_Static_assert(CODEC_PREF_AUTO == SLVideoCodecPrefAuto, "CODEC_PREF_AUTO mismatch");
+_Static_assert(CODEC_PREF_H264 == SLVideoCodecPrefH264, "CODEC_PREF_H264 mismatch");
+_Static_assert(CODEC_PREF_HEVC == SLVideoCodecPrefHevc, "CODEC_PREF_HEVC mismatch");
+_Static_assert(CODEC_PREF_AV1 == SLVideoCodecPrefAv1, "CODEC_PREF_AV1 mismatch");
 
 @implementation MainFrameViewController {
     NSOperationQueue* _opQueue;
@@ -1539,45 +1552,21 @@ static NSMutableSet* hostList;
     }
     
     _streamConfig.serverCodecModeSupport = app.host.serverCodecModeSupport;
-    
-    switch (streamSettings.preferredCodec) {
-        case CODEC_PREF_AV1:
+
+    bool hevcHwDecode = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC);
+    bool av1HwDecode = false;
 #if defined(__IPHONE_16_0) || defined(__TVOS_16_0)
-            if (VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1)) {
-                _streamConfig.supportedVideoFormats |= VIDEO_FORMAT_AV1_MAIN8;
-            }
+    av1HwDecode = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1);
 #endif
-            // Fall-through
-            
-        case CODEC_PREF_AUTO:
-        case CODEC_PREF_HEVC:
-            if (VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)) {
-                _streamConfig.supportedVideoFormats |= VIDEO_FORMAT_H265;
-            }
-            // Fall-through
-            
-        case CODEC_PREF_H264:
-            _streamConfig.supportedVideoFormats |= VIDEO_FORMAT_H264;
-            break;
-    }
-    
-    // HEVC is supported if the user wants it (or it's required by the chosen resolution) and the SoC supports it
-    if ((_streamConfig.width > 4096 || _streamConfig.height > 4096 || streamSettings.enableHdr) && VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)) {
-        _streamConfig.supportedVideoFormats |= VIDEO_FORMAT_H265;
-        
-        // HEVC Main10 is supported if the user wants it and the display supports it
-        if (streamSettings.enableHdr && (AVPlayer.availableHDRModes & AVPlayerHDRModeHDR10) != 0) {
-            _streamConfig.supportedVideoFormats |= VIDEO_FORMAT_H265_MAIN10;
-        }
-    }
-    
-#if defined(__IPHONE_16_0) || defined(__TVOS_16_0)
-    // Add the AV1 Main10 format if AV1 and HDR are both enabled and supported
-    if ((_streamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_AV1) && streamSettings.enableHdr &&
-        VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1) && (AVPlayer.availableHDRModes & AVPlayerHDRModeHDR10) != 0) {
-        _streamConfig.supportedVideoFormats |= VIDEO_FORMAT_AV1_MAIN10;
-    }
-#endif
+    bool displaySupportsHdr10 = (AVPlayer.availableHDRModes & AVPlayerHDRModeHDR10) != 0;
+    _streamConfig.supportedVideoFormats = SLComputeSupportedVideoFormats(
+        (int)streamSettings.preferredCodec,
+        _streamConfig.width,
+        _streamConfig.height,
+        streamSettings.enableHdr,
+        hevcHwDecode,
+        av1HwDecode,
+        displaySupportsHdr10);
 }
 
 - (void)appLongClicked:(TemporaryApp *)app view:(UIView *)view {

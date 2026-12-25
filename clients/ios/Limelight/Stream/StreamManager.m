@@ -17,6 +17,7 @@
 #import "HttpResponse.h"
 #import "HttpRequest.h"
 #import "IdManager.h"
+#import "SLVideoDecoderHelpers.h"
 #if !TARGET_OS_TV
 #import "SLNetworkRouter.h"
 #endif
@@ -24,6 +25,14 @@
 #include <math.h>
 #include <stdatomic.h>
 #include <Limelight.h>
+
+_Static_assert(VIDEO_FORMAT_H265_REXT10_444 == SL_VIDEO_FORMAT_H265_REXT10_444, "H265_REXT10_444 mismatch");
+_Static_assert(VIDEO_FORMAT_AV1_HIGH10_444 == SL_VIDEO_FORMAT_AV1_HIGH10_444, "AV1_HIGH10_444 mismatch");
+_Static_assert(VIDEO_FORMAT_MASK_10BIT == SL_VIDEO_FORMAT_MASK_10BIT, "MASK_10BIT mismatch");
+_Static_assert(SCM_HEVC_MAIN10 == SL_SCM_HEVC_MAIN10, "SCM_HEVC_MAIN10 mismatch");
+_Static_assert(SCM_AV1_MAIN10 == SL_SCM_AV1_MAIN10, "SCM_AV1_MAIN10 mismatch");
+_Static_assert(SCM_HEVC_REXT10_444 == SL_SCM_HEVC_REXT10_444, "SCM_HEVC_REXT10_444 mismatch");
+_Static_assert(SCM_AV1_HIGH10_444 == SL_SCM_AV1_HIGH10_444, "SCM_AV1_HIGH10_444 mismatch");
 
 @implementation StreamManager {
     StreamConfiguration* _config;
@@ -141,10 +150,21 @@
             }
         }
 
-        // Populate the config's version fields from serverinfo
+        // Populate the config's version and codec capability fields from fresh serverinfo
+        NSString* freshCodecSupport = [serverInfoResp getStringTag:@"ServerCodecModeSupport"];
         @synchronized(self) {
             _config.appVersion = appversion;
             _config.gfeVersion = gfeVersion;
+            if (freshCodecSupport != nil) {
+                _config.serverCodecModeSupport = [[freshCodecSupport stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] intValue];
+            }
+            if (!SLShouldRequestHdrMode(_config.supportedVideoFormats, _config.serverCodecModeSupport)) {
+                if ((_config.supportedVideoFormats & VIDEO_FORMAT_MASK_10BIT) != 0) {
+                    Log(LOG_W, @"Disabling HDR request: no common 10-bit codec between client formats (0x%x) and host flags (0x%x)",
+                        _config.supportedVideoFormats, _config.serverCodecModeSupport);
+                }
+                _config.supportedVideoFormats &= ~VIDEO_FORMAT_MASK_10BIT;
+            }
             if (_config.settingsHost != nil) {
                 [serverInfoResp populateHostPlatformAndTrackpadPreferences:_config.settingsHost];
             }

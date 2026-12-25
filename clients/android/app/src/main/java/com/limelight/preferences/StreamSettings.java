@@ -783,6 +783,33 @@ public class StreamSettings extends Activity {
                         hdrPref.setSummary("Update the firmware on your Android TV to enable HDR");
                     }
                 }
+                else {
+                    final ListPreference formatPref = (ListPreference) findPreference("video_format");
+                    final CheckBoxPreference hdrPref = (CheckBoxPreference) findPreference("checkbox_enable_hdr");
+                    if (formatPref != null && hdrPref != null) {
+                        if ("neverh265".equals(formatPref.getValue()) && hdrPref.isChecked()) {
+                            hdrPref.setChecked(false);
+                        }
+                        formatPref.setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
+                            @Override
+                            public boolean onPreferenceChange(Preference preference, Object newValue) {
+                                if ("neverh265".equals(newValue) && hdrPref.isChecked()) {
+                                    hdrPref.setChecked(false);
+                                }
+                                return true;
+                            }
+                        });
+                        hdrPref.setOnPreferenceChangeListener(new Preference.OnPreferenceChangeListener() {
+                            @Override
+                            public boolean onPreferenceChange(Preference preference, Object newValue) {
+                                if (Boolean.TRUE.equals(newValue) && "neverh265".equals(formatPref.getValue())) {
+                                    formatPref.setValue("auto");
+                                }
+                                return true;
+                            }
+                        });
+                    }
+                }
             }
 
             // Add a listener to the FPS and resolution preference
