@@ -9,6 +9,7 @@
 #import "ControllerSupport.h"
 #import "OnScreenControls.h"
 #import "Moonlight-Swift.h"
+#import "SLStreamLayoutGeometry.h"
 #import "StreamConfiguration.h"
 #import "TemporarySettings.h"
 #if !TARGET_OS_TV
@@ -37,6 +38,10 @@
 - (void)updateVideoWidth:(int)width height:(int)height;
 - (CGPoint)adjustCoordinatesForVideoArea:(CGPoint)point;
 - (CGSize)getVideoAreaSize;
+- (CGRect)getVideoAreaFrame;
+- (CGFloat)videoTopSafeAreaInset;
+- (SLStreamLayoutResult)currentVideoLayout;
+- (BOOL)isPointInVideoArea:(CGPoint)point;
 #if !TARGET_OS_TV
 - (UIView *)makeControlsSurface;
 - (void)setSeparateControlsMode:(BOOL)separate;

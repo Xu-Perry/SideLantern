@@ -71,6 +71,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     NSMutableSet *_activeTouchInput;
     NSMutableSet *_cancelledTouchInput;
     CGRect _lastTouchBounds;
+    CGFloat _lastVideoTopSafeAreaInset;
 #endif
 }
 
@@ -137,6 +138,8 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     _activeTouchInput = [NSMutableSet set];
     _cancelledTouchInput = [NSMutableSet set];
     _lastTouchBounds = self.bounds;
+    _lastVideoTopSafeAreaInset = [self videoTopSafeAreaInset];
+    self.backgroundColor = UIColor.blackColor;
     TouchMode effectiveTouchMode = (TouchMode)SLEffectiveTouchModeValueForHostPlatform(settings.touchMode, _hostPlatform, NULL);
     [self applyTouchMode:effectiveTouchMode];
 
@@ -227,6 +230,11 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 #endif
     streamAspectRatio = (float)width / height;
     [self setNeedsLayout];
+#if !TARGET_OS_TV
+    if (NSThread.isMainThread && self.videoLayoutChanged) {
+        self.videoLayoutChanged();
+    }
+#endif
 }
 
 - (void)interactionTimerExpired:(NSTimer *)timer {
@@ -425,11 +433,20 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    if (!CGRectEqualToRect(_lastTouchBounds, self.bounds)) {
+    CGFloat topInset = [self videoTopSafeAreaInset];
+    if (!CGRectEqualToRect(_lastTouchBounds, self.bounds) ||
+        fabs(topInset - _lastVideoTopSafeAreaInset) > 0.5) {
         [self cancelTouchInput];
         _lastTouchBounds = self.bounds;
+        _lastVideoTopSafeAreaInset = topInset;
     }
     if (_controlsOverlayView == nil && _separateControlsView == nil) [onScreenControls layoutControls];
+    if (self.videoLayoutChanged) self.videoLayoutChanged();
+}
+
+- (void)safeAreaInsetsDidChange {
+    [super safeAreaInsetsDidChange];
+    [self setNeedsLayout];
     if (self.videoLayoutChanged) self.videoLayoutChanged();
 }
 #endif
@@ -443,47 +460,48 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     }
 }
 
-- (CGSize) getVideoAreaSize {
-    if (self.bounds.size.width > self.bounds.size.height * streamAspectRatio) {
-        return CGSizeMake(self.bounds.size.height * streamAspectRatio, self.bounds.size.height);
-    } else {
-        return CGSizeMake(self.bounds.size.width, self.bounds.size.width / streamAspectRatio);
+- (CGFloat)videoTopSafeAreaInset {
+#if TARGET_OS_TV
+    return 0.0;
+#else
+    if ([self.superview isKindOfClass:UIScrollView.class]) {
+        return MAX(0.0, self.superview.safeAreaInsets.top);
     }
+    return MAX(0.0, self.safeAreaInsets.top);
+#endif
+}
+
+- (SLStreamLayoutResult)currentVideoLayout {
+    BOOL isTVOS = NO;
+#if TARGET_OS_TV
+    isTVOS = YES;
+#endif
+    return SLComputeStreamLayoutGeometry(self.bounds.size,
+                                         [self videoTopSafeAreaInset],
+                                         streamAspectRatio,
+                                         isTVOS);
+}
+
+- (CGRect)getVideoAreaFrame {
+    return [self currentVideoLayout].videoFrame;
+}
+
+- (BOOL)isPointInVideoArea:(CGPoint)point {
+    return SLPointIsInsideVideoFrame(point, [self getVideoAreaFrame]);
+}
+
+- (CGSize) getVideoAreaSize {
+    return [self getVideoAreaFrame].size;
 }
 
 - (CGPoint) adjustCoordinatesForVideoArea:(CGPoint)point {
-    // These are now relative to the StreamView, however we need to scale them
-    // further to make them relative to the actual video portion.
-    float x = point.x - self.bounds.origin.x;
-    float y = point.y - self.bounds.origin.y;
-    
-    // For some reason, we don't seem to always get to the bounds of the window
-    // so we'll subtract 1 pixel if we're to the left/below of the origin and
-    // and add 1 pixel if we're to the right/above. It should be imperceptible
-    // to the user but it will allow activation of gestures that require contact
-    // with the edge of the screen (like Aero Snap).
-    if (x < self.bounds.size.width / 2) {
-        x--;
-    }
-    else {
-        x++;
-    }
-    if (y < self.bounds.size.height / 2) {
-        y--;
-    }
-    else {
-        y++;
-    }
-    
-    // This logic mimics what iOS does with AVLayerVideoGravityResizeAspect
-    CGSize videoSize = [self getVideoAreaSize];
-    CGPoint videoOrigin = CGPointMake(self.bounds.size.width / 2 - videoSize.width / 2,
-                                      self.bounds.size.height / 2 - videoSize.height / 2);
-    
-    // Confine the cursor to the video region. We don't just discard events outside
-    // the region because we won't always get one exactly when the mouse leaves the region.
-    return CGPointMake(MIN(MAX(x, videoOrigin.x), videoOrigin.x + videoSize.width) - videoOrigin.x,
-                       MIN(MAX(y, videoOrigin.y), videoOrigin.y + videoSize.height) - videoOrigin.y);
+    // Convert from StreamView coordinates into video-local coordinates relative
+    // to the active videoFrame (top-anchored in portrait when wider than container,
+    // centered aspect-fit otherwise).
+    CGRect videoFrame = [self getVideoAreaFrame];
+    CGPoint relativePoint = CGPointMake(point.x - self.bounds.origin.x,
+                                        point.y - self.bounds.origin.y);
+    return SLClampPointToVideoFrame(relativePoint, videoFrame, self.bounds.size, YES);
 }
 
 #if !TARGET_OS_TV
@@ -1078,16 +1096,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
         }
     }
     
-    // This logic mimics what iOS does with AVLayerVideoGravityResizeAspect
-    CGSize videoSize;
-    CGPoint videoOrigin;
-    if (self.bounds.size.width > self.bounds.size.height * streamAspectRatio) {
-        videoSize = CGSizeMake(self.bounds.size.height * streamAspectRatio, self.bounds.size.height);
-    } else {
-        videoSize = CGSizeMake(self.bounds.size.width, self.bounds.size.width / streamAspectRatio);
-    }
-    videoOrigin = CGPointMake(self.bounds.size.width / 2 - videoSize.width / 2,
-                              self.bounds.size.height / 2 - videoSize.height / 2);
+    CGRect videoFrame = [self getVideoAreaFrame];
     
     // Move the cursor on the host if no buttons are pressed.
     // Motion with buttons pressed in handled in touchesMoved:
@@ -1096,7 +1105,7 @@ static const double X1_MOUSE_SPEED_DIVISOR = 2.5;
     }
     
     // The pointer interaction should cover the video region only
-    return [UIPointerRegion regionWithRect:CGRectMake(videoOrigin.x, videoOrigin.y, videoSize.width, videoSize.height) identifier:nil];
+    return [UIPointerRegion regionWithRect:videoFrame identifier:nil];
 }
 
 - (UIPointerStyle *)pointerInteraction:(UIPointerInteraction *)interaction styleForRegion:(UIPointerRegion *)region  API_AVAILABLE(ios(13.4)) {
