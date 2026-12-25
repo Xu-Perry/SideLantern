@@ -13,6 +13,7 @@
 @property (nonatomic, copy) void (^openAllApps)(TemporaryHost *host);
 @property (nonatomic, copy) void (^openRemoteAccess)(void);
 @property (nonatomic, copy) void (^onTapAppSettings)(void);
+@property (nonatomic, copy) void (^onTapCheckForUpdates)(void);
 @property (nonatomic, copy) BOOL (^supportsFiles)(TemporaryHost *host);
 @property (nonatomic, copy) void (^backToHosts)(void);
 @property (nonatomic, copy) void (^didManageApps)(void);
