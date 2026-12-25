@@ -12,13 +12,13 @@ use crate::cover_image::{
 };
 use crate::diagnostics_log::{build_diagnostics_summary, DiagnosticsLog, DEFAULT_MAX_LOG_BYTES};
 use crate::easytier::{resolve_easytier_binary, EasyTierController};
-use crate::engine::ensure_ports_available;
+use crate::engine::{ensure_ports_available, EngineHandle};
 use crate::gamestream_client::{
     fetch_app_list, fetch_server_info, fetch_stream_modes, pair_host, rewrite_rtsp_for_loopback,
     start_or_resume_stream_session, unpair_host, GameStreamEndpoint, LaunchOptions,
 };
 use crate::host_controller::{
-    HostController, HostOpener, HostSession, HostState, PortConflict, RecoveryState,
+    HostController, HostError, HostOpener, HostSession, HostState, PortConflict, RecoveryState,
 };
 use crate::host_port::{apply_host_port_change, HostPortHooks};
 use crate::lan_discovery::{LanDiscovery, DEFAULT_SERVICE};
@@ -39,9 +39,14 @@ use crate::sunshine_config::{
     apply_remote_only_mode_change, sync_profile_port, sync_remote_only_config, RemoteOnlyHooks,
     SyncRemoteOnlyResult,
 };
+use crate::profile::{default_secret_storage, prepare_profile, PreparedProfile, SecretStorage};
+use crate::sunshine_api::SunshineClient;
 use crate::tailscale::{is_allowed_auth_url, resolve_tsnet_binary, TailscaleController};
 use crate::update_manager::{UpdateManager, UpdateState};
-use crate::virtual_display::format_mac_status;
+use crate::virtual_display::{
+    format_mac_status, format_windows_managed_status, supported_modes, ProbeResult,
+};
+use crate::windows_service::ServiceSession;
 use crate::virtual_mic::{get_virtual_mic_status, DEFAULT_INSTALL_PATH};
 #[cfg(not(target_os = "windows"))]
 use crate::virtual_mic::{install_mac_driver, uninstall_mac_driver, SystemVirtualMicOps};
@@ -188,35 +193,465 @@ pub struct PairingPopupState {
     pub platform: String,
 }
 
+const ENGINE_STARTUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+enum ManagedEngineBackend {
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
+    Direct(EngineHandle),
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    Service(ServiceSession),
+}
+
+impl ManagedEngineBackend {
+    async fn stop(&self) -> Result<(), String> {
+        match self {
+            Self::Direct(handle) => handle.stop().await,
+            Self::Service(session) => session.stop().await,
+        }
+    }
+}
+
+struct ManagedHostSession {
+    api: Arc<SunshineClient>,
+    initial_settings: Value,
+    initial_output_id: String,
+    backend: ManagedEngineBackend,
+}
+
+impl HostSession for ManagedHostSession {
+    fn initial_settings(&self) -> Value {
+        self.initial_settings.clone()
+    }
+    fn initial_output_id(&self) -> String {
+        self.initial_output_id.clone()
+    }
+    fn get_devices(&self) -> crate::host_controller::BoxFuture<'_, Result<Vec<Value>, String>> {
+        let api = Arc::clone(&self.api);
+        Box::pin(async move { api.get_devices().await })
+    }
+    fn get_pairings(
+        &self,
+    ) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+        let api = Arc::clone(&self.api);
+        Box::pin(async move { api.get_pairings().await })
+    }
+    fn get_sessions(
+        &self,
+    ) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+        let api = Arc::clone(&self.api);
+        Box::pin(async move { api.get_sessions().await })
+    }
+    fn get_permissions(
+        &self,
+    ) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+        let api = Arc::clone(&self.api);
+        Box::pin(async move { api.get_permissions().await })
+    }
+    fn get_displays(
+        &self,
+    ) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+        let api = Arc::clone(&self.api);
+        Box::pin(async move { api.get_displays().await })
+    }
+    fn get_virtual_display(
+        &self,
+    ) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+        let api = Arc::clone(&self.api);
+        Box::pin(async move { api.get_virtual_display().await })
+    }
+    fn set_virtual_display(
+        &self,
+        payload: Value,
+    ) -> crate::host_controller::BoxFuture<'_, Result<Value, String>> {
+        let api = Arc::clone(&self.api);
+        Box::pin(async move { api.set_virtual_display(&payload).await })
+    }
+    fn get_virtual_mic(
+        &self,
+    ) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+        let api = Arc::clone(&self.api);
+        Box::pin(async move { api.get_virtual_mic().await })
+    }
+    fn install_virtual_mic(
+        &self,
+    ) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+        let api = Arc::clone(&self.api);
+        Box::pin(async move { api.install_virtual_mic().await })
+    }
+    fn set_remote_access(
+        &self,
+        payload: Value,
+    ) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+        let api = Arc::clone(&self.api);
+        Box::pin(async move { api.set_remote_access(&payload).await })
+    }
+    fn get_applications(
+        &self,
+    ) -> crate::host_controller::BoxFuture<'_, Result<Vec<Value>, String>> {
+        let api = Arc::clone(&self.api);
+        Box::pin(async move { api.get_applications().await })
+    }
+    fn save_application(
+        &self,
+        input: Value,
+    ) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+        let api = Arc::clone(&self.api);
+        Box::pin(async move { api.save_application(&input).await })
+    }
+    fn delete_application(
+        &self,
+        input: Value,
+    ) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+        let api = Arc::clone(&self.api);
+        Box::pin(async move { api.delete_application(&input).await })
+    }
+    fn save_settings(
+        &self,
+        settings: Value,
+        output_id: Option<String>,
+    ) -> crate::host_controller::BoxFuture<'_, Result<Value, String>> {
+        let api = Arc::clone(&self.api);
+        Box::pin(async move { api.save_settings(&settings, output_id.as_deref()).await })
+    }
+    fn approve_pairing(
+        &self,
+        payload: Value,
+    ) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+        let api = Arc::clone(&self.api);
+        Box::pin(async move { api.approve_pairing(&payload).await })
+    }
+    fn cancel_pairing(
+        &self,
+        id: String,
+    ) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+        let api = Arc::clone(&self.api);
+        Box::pin(async move { api.cancel_pairing(&id).await })
+    }
+    fn unpair(&self, id: String) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+        let api = Arc::clone(&self.api);
+        Box::pin(async move { api.unpair(&id).await })
+    }
+    fn request_permission(
+        &self,
+        id: String,
+    ) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+        let api = Arc::clone(&self.api);
+        Box::pin(async move { api.request_permission(&id).await })
+    }
+    fn stop(&self) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+        Box::pin(async move { self.backend.stop().await })
+    }
+}
+
 struct DefaultHostOpener {
+    inner: Arc<Mutex<RuntimeState>>,
     resource_dir: Arc<Mutex<Option<PathBuf>>>,
+    storage: Arc<dyn SecretStorage>,
+    diagnostics: Arc<DiagnosticsLog>,
 }
 
 impl DefaultHostOpener {
-    fn resolved_sunshine_binary(&self) -> Option<PathBuf> {
+    fn prepare_launch_profile(
+        &self,
+        platform: &str,
+    ) -> Result<(PreparedProfile, u16, bool), HostError> {
+        let (data_dir, port, installed, remote_only, saved_bind) = self
+            .inner
+            .lock()
+            .map(|g| {
+                (
+                    g.data_dir.clone(),
+                    g.host_port,
+                    g.installed,
+                    resolve_remote_only_mode(Some(&g.preferences)),
+                    resolve_remote_only_previous_bind_address(Some(&g.preferences)),
+                )
+            })
+            .map_err(|_| HostError::message("Application state lock poisoned."))?;
+
         let res_dir = self.resource_dir.lock().ok().and_then(|g| g.clone());
-        resolve_sunshine_binary(res_dir.as_deref())
+        let source_dir = resolve_sunshine_source_dir(res_dir.as_deref(), platform).ok_or_else(
+            || HostError::message("未找到内置的 Sunshine 串流引擎目录，请重新安装或构建 SideLantern。"),
+        )?;
+
+        let target_dir = data_dir.join("host");
+        std::fs::create_dir_all(&target_dir)
+            .map_err(|e| HostError::message(format!("无法创建主机配置目录：{e}")))?;
+        let profile = prepare_profile(
+            &source_dir,
+            &target_dir,
+            port,
+            self.storage.as_ref(),
+            installed,
+            platform,
+        )
+        .map_err(HostError::message)?;
+
+        let sync = sync_remote_only_config(&profile.config, remote_only, &saved_bind)
+            .map_err(HostError::message)?;
+        if remote_only && !sync.previous_bind_address.is_empty() && saved_bind.is_empty() {
+            if let Ok(mut g) = self.inner.lock() {
+                let _ = g.apply_preferences_patch(PreferencesPatch {
+                    remote_only_previous_bind_address: Some(sync.previous_bind_address),
+                    ..Default::default()
+                });
+            }
+        }
+        Ok((profile, port, installed))
     }
+}
+
+async fn probe_sunshine_ready(
+    profile: &PreparedProfile,
+    management_port: u16,
+) -> Result<(Arc<SunshineClient>, (Value, String)), String> {
+    let cert_pem = std::fs::read(&profile.certificate)
+        .map_err(|e| format!("Waiting for Sunshine certificate: {e}"))?;
+    let api = Arc::new(SunshineClient::new(
+        management_port,
+        &profile.username,
+        &profile.password,
+        &cert_pem,
+    )?);
+    api.ping().await?;
+    let settings = api.get_settings().await?;
+    let output_id = api.get_output().await.unwrap_or_default();
+    Ok((api, (settings, output_id)))
 }
 
 impl HostOpener for DefaultHostOpener {
     fn open(
         &self,
-    ) -> crate::host_controller::BoxFuture<'_, Result<Arc<dyn HostSession>, crate::host_controller::HostError>>
-    {
-        let resolved = self.resolved_sunshine_binary();
+    ) -> crate::host_controller::BoxFuture<'_, Result<Arc<dyn HostSession>, HostError>> {
+        let platform = node_platform_name();
+        let prepared = self.prepare_launch_profile(platform);
+        let diagnostics = Arc::clone(&self.diagnostics);
         Box::pin(async move {
-            match resolved {
-                Some(path) => Err(crate::host_controller::HostError::message(format!(
-                    "Bundled Sunshine engine located at {}, full managed session launch arrives in Phase 2.3.",
-                    path.display()
-                ))),
-                None => Err(crate::host_controller::HostError::message(
-                    "Sunshine engine runtime path is not yet configured in this standalone dev build.",
-                )),
+            let (profile, port, _installed) = prepared?;
+            let mgmt_port = port.saturating_add(1);
+            diagnostics.append(
+                "desktop",
+                &format!("starting Sunshine engine (platform={platform}, port={port})"),
+            );
+
+            #[cfg(target_os = "windows")]
+            {
+                let service = crate::windows_service::launch_service_engine(
+                    port,
+                    ENGINE_STARTUP_TIMEOUT,
+                )
+                .await
+                .map_err(|err| HostError {
+                    message: err.message,
+                    code: Some(err.code),
+                    service_error_code: err.service_error_code,
+                    port_conflict: None,
+                    non_recoverable: false,
+                })?;
+
+                let deadline = tokio::time::Instant::now() + ENGINE_STARTUP_TIMEOUT;
+                let mut last_err = String::new();
+                while tokio::time::Instant::now() < deadline {
+                    match probe_sunshine_ready(&profile, mgmt_port).await {
+                        Ok((api, (initial_settings, initial_output_id))) => {
+                            return Ok(Arc::new(ManagedHostSession {
+                                api,
+                                initial_settings,
+                                initial_output_id,
+                                backend: ManagedEngineBackend::Service(service),
+                            }) as Arc<dyn HostSession>);
+                        }
+                        Err(err) => {
+                            last_err = err;
+                            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                        }
+                    }
+                }
+                let _ = service.stop().await;
+                return Err(HostError::message(if last_err.is_empty() {
+                    "串流引擎未就绪。请查看引擎日志。".to_owned()
+                } else {
+                    format!("串流引擎未就绪。请查看引擎日志。（{last_err}）")
+                }));
+            }
+
+            #[cfg(not(target_os = "windows"))]
+            {
+                if let Err(err) = ensure_ports_available(port) {
+                    return Err(HostError {
+                        message: err.message,
+                        code: Some(err.code),
+                        service_error_code: None,
+                        port_conflict: Some(PortConflict {
+                            port: err.conflict_port,
+                            protocol: err.conflict_protocol,
+                            base_port: err.conflict_base_port,
+                            system_code: err.system_code,
+                        }),
+                        non_recoverable: true,
+                    });
+                }
+
+                let engine = crate::engine::launch_engine(&profile, port, platform, None)
+                    .map_err(HostError::message)?;
+                match crate::engine::wait_for_engine(&engine, ENGINE_STARTUP_TIMEOUT, || {
+                    probe_sunshine_ready(&profile, mgmt_port)
+                })
+                .await
+                {
+                    Ok((api, (initial_settings, initial_output_id))) => Ok(Arc::new(
+                        ManagedHostSession {
+                            api,
+                            initial_settings,
+                            initial_output_id,
+                            backend: ManagedEngineBackend::Direct(engine),
+                        },
+                    ) as Arc<dyn HostSession>),
+                    Err(err) => {
+                        let _ = engine.stop().await;
+                        Err(HostError::message(err))
+                    }
+                }
             }
         })
     }
+}
+
+/// Resolves the Sunshine engine source directory suitable for [`prepare_profile`].
+pub fn resolve_sunshine_source_dir(resource_dir: Option<&Path>, platform: &str) -> Option<PathBuf> {
+    let is_windows = platform == "win32";
+    let is_valid = |dir: &Path| -> bool {
+        if is_windows {
+            dir.join("sunshine.exe").is_file() && dir.join("assets").join("apps.json").is_file()
+        } else {
+            (dir.join("MacOS").join("Sunshine").is_file()
+                && dir.join("Resources").join("assets").is_dir())
+                || (dir.join("Contents").join("MacOS").join("Sunshine").is_file()
+                    && dir.join("Contents").join("Resources").join("assets").is_dir())
+                || (dir.join("sunshine").is_file() && dir.join("assets").is_dir())
+        }
+    };
+    let mut candidates = Vec::new();
+    if let Some(res) = resource_dir {
+        for root in resource_roots_for_platform(res, is_windows) {
+            candidates.push(root.join("engine"));
+            candidates.push(root);
+        }
+    }
+    if let Ok(env_path) = std::env::var("SIDELANTERN_SUNSHINE_BIN") {
+        let bin = PathBuf::from(env_path.trim());
+        if !bin.as_os_str().is_empty() {
+            for ancestor in bin.ancestors().skip(1).take(3) {
+                candidates.push(ancestor.to_path_buf());
+            }
+        }
+    }
+    candidates.into_iter().find(|p| is_valid(p))
+}
+
+/// Resolves `ProbeVirtualDisplay.exe` from Tauri resources on Windows or env override.
+pub fn resolve_probe_binary(resource_dir: Option<&Path>) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(res) = resource_dir {
+        for root in resource_roots_for_platform(res, true) {
+            candidates.push(root.join("ProbeVirtualDisplay.exe"));
+        }
+    }
+    if let Ok(env_path) = std::env::var("SIDELANTERN_PROBE_BIN") {
+        if !env_path.trim().is_empty() {
+            candidates.push(PathBuf::from(env_path));
+        }
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// Formats virtual display status for the active platform (`darwin` or `win32`).
+pub fn format_virtual_display_status(
+    platform: &str,
+    managed: Option<&Value>,
+    probe_result: Option<&ProbeResult>,
+) -> Value {
+    if platform == "win32" {
+        if let Some(m) = managed {
+            return format_windows_managed_status(m);
+        }
+        if let Some(probe) = probe_result {
+            let outputs: Vec<Value> = probe
+                .outputs
+                .iter()
+                .map(|o| {
+                    let modes = supported_modes(&o.modes);
+                    let mut entry = json!({
+                        "windowsName": o.windows_name,
+                        "displayName": o.windows_name,
+                        "modes": modes,
+                    });
+                    if let Some(ref m) = o.mode {
+                        entry
+                            .as_object_mut()
+                            .unwrap()
+                            .insert("mode".to_owned(), serde_json::to_value(m).unwrap_or(Value::Null));
+                    }
+                    entry
+                })
+                .collect();
+            let modes = probe
+                .outputs
+                .first()
+                .map(|o| supported_modes(&o.modes))
+                .unwrap_or_default();
+            return json!({
+                "available": false,
+                "controllable": false,
+                "detected": probe.detected,
+                "enabled": !outputs.is_empty(),
+                "modes": modes,
+                "outputs": outputs,
+                "reason": if probe.detected {
+                    "驱动已安装。支持无线副屏的客户端连接时会尝试自动启用虚拟屏。如果驱动尚未提供虚拟屏，请在驱动控制面板中启用一个。"
+                } else {
+                    "未检测到 MttVDD 虚拟显示驱动。"
+                }
+            });
+        }
+        return format_windows_managed_status(&json!({
+            "available": false,
+            "detected": false,
+        }));
+    }
+    format_mac_status(managed)
+}
+
+/// Determines whether the executable is running inside an installed/packaged layout.
+pub fn detect_is_packaged_at(exe_path: &Path, is_release_build: bool, platform: &str) -> bool {
+    if !is_release_build {
+        return false;
+    }
+    match platform {
+        "darwin" => exe_path
+            .parent()
+            .and_then(|macos| macos.file_name().zip(macos.parent()))
+            .and_then(|(macos_name, contents)| (macos_name == "MacOS").then_some(contents))
+            .and_then(|contents| contents.file_name().zip(contents.parent()))
+            .is_some_and(|(contents_name, app)| {
+                contents_name == "Contents"
+                    && app.extension().and_then(|e| e.to_str()) == Some("app")
+            }),
+        "win32" => exe_path.parent().is_some_and(|dir| {
+            let resources = dir.join("resources");
+            resources.is_dir()
+                && (resources.join("SideLanternService.exe").is_file()
+                    || resources.join("engine").join("sunshine.exe").is_file())
+        }),
+        _ => false,
+    }
+}
+
+/// Detects whether the current running binary is packaged/installed.
+pub fn is_packaged() -> bool {
+    std::env::current_exe().ok().is_some_and(|exe| {
+        detect_is_packaged_at(&exe, cfg!(not(debug_assertions)), node_platform_name())
+    })
 }
 
 /// Returns candidate resource roots for `resource_dir`.
@@ -300,7 +735,7 @@ impl RuntimeState {
         let _ = client_store.load();
         let diagnostics = Arc::new(DiagnosticsLog::new(&data_dir, DEFAULT_MAX_LOG_BYTES));
         let host_port = resolve_active_host_port(installed, Some(&preferences), None);
-        let display = format_mac_status(None);
+        let display = format_virtual_display_status(node_platform_name(), None, None);
         let virtual_mic = get_virtual_mic_status(
             node_platform_name(),
             None,
@@ -647,7 +1082,10 @@ impl SharedState {
         let resource_dir: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
         let host = Arc::new(HostController::new(
             Arc::new(DefaultHostOpener {
+                inner: Arc::clone(&inner),
                 resource_dir: Arc::clone(&resource_dir),
+                storage: Arc::from(default_secret_storage()),
+                diagnostics: Arc::clone(&diagnostics),
             }),
             Arc::new(move |host_state| {
                 let (popup_enabled, language, popup_val) = if let Ok(mut g) = inner_host.lock() {
@@ -784,6 +1222,35 @@ impl SharedState {
                 Path::new(DEFAULT_INSTALL_PATH),
                 needs_reboot,
             );
+        }
+        #[cfg(target_os = "windows")]
+        if let Some(probe_exe) = resolve_probe_binary(res_ref) {
+            let inner_ref = Arc::clone(&self.inner);
+            let app_ref = Arc::clone(&self.app_handle);
+            let diag_ref = Arc::clone(&self.diagnostics);
+            tokio::task::spawn_blocking(move || {
+                match crate::virtual_display::run_windows_probe(&probe_exe) {
+                    Ok(probe) => {
+                        let status = format_virtual_display_status("win32", None, Some(&probe));
+                        if let Ok(mut g) = inner_ref.lock() {
+                            if g.host_state.phase != "running" {
+                                g.display = status;
+                            }
+                        }
+                        if let Some(app) = app_ref.lock().ok().and_then(|g| g.clone()) {
+                            if let Some(st) = app.try_state::<SharedState>() {
+                                let _ = app.emit(EVENT_STATE, &st.build_snapshot());
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        diag_ref.append(
+                            "desktop",
+                            &format!("ProbeVirtualDisplay failed: {err}"),
+                        );
+                    }
+                }
+            });
         }
     }
 
@@ -1141,7 +1608,7 @@ impl RemoteOnlyHooks for AppRemoteOnlyHooks {
 impl Default for SharedState {
     fn default() -> Self {
         let data_dir = default_user_data_dir();
-        Self::new(data_dir, "zh-CN", false)
+        Self::new(data_dir, "zh-CN", is_packaged())
     }
 }
 
@@ -1423,7 +1890,7 @@ pub async fn apply_virtual_display(
     let updated = state.host.set_virtual_display(payload).await?;
     {
         let mut guard = lock_state(&state)?;
-        guard.display = format_mac_status(Some(&updated));
+        guard.display = format_virtual_display_status(node_platform_name(), Some(&updated), None);
     }
     let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
@@ -3075,5 +3542,157 @@ mod tests {
         assert_eq!(win_roots, vec![base.join("resources"), base.to_path_buf()]);
         let mac_roots = resource_roots_for_platform(base, false);
         assert_eq!(mac_roots, vec![base.to_path_buf()]);
+    }
+
+    #[test]
+    fn detects_packaged_mode_and_defaults_to_47989_when_installed() {
+        let mac_exe = Path::new("/Applications/SideLantern.app/Contents/MacOS/SideLantern");
+        assert!(detect_is_packaged_at(mac_exe, true, "darwin"));
+        assert!(!detect_is_packaged_at(mac_exe, false, "darwin"));
+        assert!(!detect_is_packaged_at(
+            Path::new("/repo/desktop/src-tauri/target/release/side-lantern"),
+            true,
+            "darwin"
+        ));
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let win_dir = std::env::temp_dir().join(format!("sl-win-pkg-test-{nanos}"));
+        let win_res = win_dir.join("resources");
+        std::fs::create_dir_all(win_res.join("engine")).unwrap();
+        let win_exe = win_dir.join("SideLantern.exe");
+        std::fs::write(&win_exe, b"pe").unwrap();
+        assert!(!detect_is_packaged_at(&win_exe, true, "win32"));
+        std::fs::write(win_res.join("engine").join("sunshine.exe"), b"sun").unwrap();
+        assert!(detect_is_packaged_at(&win_exe, true, "win32"));
+        assert!(!detect_is_packaged_at(&win_exe, false, "win32"));
+        assert!(!detect_is_packaged_at(&win_exe, true, "linux"));
+
+        let installed_state = RuntimeState::new(win_dir.join("data-inst"), "en", true);
+        assert!(installed_state.installed);
+        assert_eq!(installed_state.host_port, 47989);
+        assert_eq!(installed_state.snapshot().management_port, 47990);
+
+        let dev_state = RuntimeState::new(win_dir.join("data-dev"), "en", false);
+        assert!(!dev_state.installed);
+        assert_eq!(dev_state.host_port, 48989);
+        let _ = std::fs::remove_dir_all(&win_dir);
+    }
+
+    #[test]
+    fn resolves_probe_binary_and_formats_virtual_display_per_platform() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("sl-probe-test-{nanos}"));
+        let nested = base.join("resources");
+        std::fs::create_dir_all(&nested).unwrap();
+        let root_probe = base.join("ProbeVirtualDisplay.exe");
+        let nested_probe = nested.join("ProbeVirtualDisplay.exe");
+        std::fs::write(&root_probe, b"root").unwrap();
+        assert_eq!(resolve_probe_binary(Some(&base)), Some(root_probe.clone()));
+        std::fs::write(&nested_probe, b"nested").unwrap();
+        assert_eq!(resolve_probe_binary(Some(&base)), Some(nested_probe));
+
+        let probe = ProbeResult {
+            detected: true,
+            outputs: vec![crate::virtual_display::ProbeOutput {
+                windows_name: r"\\.\DISPLAY2".to_owned(),
+                mode: Some(crate::virtual_display::DisplayMode {
+                    width: 1920,
+                    height: 1080,
+                    refresh_rate: 60,
+                }),
+                modes: vec![crate::virtual_display::DisplayMode {
+                    width: 1920,
+                    height: 1080,
+                    refresh_rate: 60,
+                }],
+            }],
+        };
+        let win_probe_status = format_virtual_display_status("win32", None, Some(&probe));
+        assert_eq!(win_probe_status["detected"], true);
+        assert_eq!(win_probe_status["enabled"], true);
+        assert_eq!(win_probe_status["controllable"], false);
+        assert_eq!(win_probe_status["outputs"][0]["windowsName"], r"\\.\DISPLAY2");
+
+        let win_absent = format_virtual_display_status("win32", None, None);
+        assert_eq!(win_absent["available"], false);
+        assert_eq!(win_absent["detected"], false);
+
+        let mac_default = format_virtual_display_status("darwin", None, None);
+        assert_eq!(mac_default["available"], false);
+        assert!(mac_default["reason"].as_str().unwrap_or("").contains("macOS"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn default_host_opener_prepares_profile_rotates_secret_and_errors_when_missing() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("sl-opener-test-{nanos}"));
+        let data_dir = dir.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let shared = SharedState::new(data_dir.clone(), "en", true);
+
+        let opener = DefaultHostOpener {
+            inner: Arc::clone(&shared.inner),
+            resource_dir: Arc::clone(&shared.resource_dir),
+            storage: Arc::new(crate::profile::MacLocalSecretStorage),
+            diagnostics: Arc::new(DiagnosticsLog::new(&data_dir, DEFAULT_MAX_LOG_BYTES)),
+        };
+
+        // Missing source directory fails cleanly without panicking.
+        let err = opener.open().await.err().unwrap();
+        assert!(!err.message.is_empty());
+
+        // Set up a valid staged engine layout and legacy undecryptable secret + preserved files.
+        let res_dir = dir.join("Resources");
+        let engine_dir = res_dir.join("engine");
+        if cfg!(target_os = "windows") {
+            std::fs::create_dir_all(engine_dir.join("assets")).unwrap();
+            std::fs::write(engine_dir.join("sunshine.exe"), b"stub").unwrap();
+            std::fs::write(engine_dir.join("assets").join("apps.json"), b"{\"apps\":[]}").unwrap();
+        } else {
+            std::fs::create_dir_all(engine_dir.join("MacOS")).unwrap();
+            std::fs::create_dir_all(engine_dir.join("Resources").join("assets")).unwrap();
+            std::fs::write(engine_dir.join("MacOS").join("Sunshine"), b"stub").unwrap();
+            std::fs::write(
+                engine_dir.join("Resources").join("assets").join("apps.json"),
+                b"{\"apps\":[]}",
+            )
+            .unwrap();
+        }
+        *shared.resource_dir.lock().unwrap() = Some(res_dir.clone());
+        let host_cfg = data_dir.join("host").join("config");
+        std::fs::create_dir_all(&host_cfg).unwrap();
+        std::fs::write(host_cfg.join("apps.json"), b"{\"apps\":[{\"name\":\"Keep\"}]}").unwrap();
+        std::fs::write(host_cfg.join("sunshine_state.json"), b"{\"root\":{\"uniqueid\":\"abc\"}}").unwrap();
+        let secret_name = if cfg!(target_os = "windows") {
+            "management.dpapi"
+        } else {
+            "management.secret"
+        };
+        std::fs::write(data_dir.join("host").join(secret_name), b"legacy-oscrypt-blob").unwrap();
+
+        let (profile, port, installed) = opener
+            .prepare_launch_profile(node_platform_name())
+            .unwrap();
+        assert!(installed);
+        assert_eq!(port, 47989);
+        assert!(profile.credentials.is_file());
+        let preserved_apps = std::fs::read_to_string(host_cfg.join("apps.json")).unwrap();
+        assert!(preserved_apps.contains("Keep"));
+        let preserved_state =
+            std::fs::read_to_string(host_cfg.join("sunshine_state.json")).unwrap();
+        assert!(preserved_state.contains("abc"));
+        let rotated_secret = std::fs::read(data_dir.join("host").join(secret_name)).unwrap();
+        assert_ne!(rotated_secret, b"legacy-oscrypt-blob");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

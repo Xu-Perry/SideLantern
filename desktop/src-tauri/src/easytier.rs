@@ -1306,7 +1306,7 @@ impl EasyTierController {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn set_backoff_for_test(&self, initial_ms: u64, max_ms: u64) {
         if let Ok(mut g) = self.backoff_initial_ms.lock() {
             *g = initial_ms;

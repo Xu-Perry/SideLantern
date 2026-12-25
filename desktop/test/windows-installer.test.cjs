@@ -298,7 +298,10 @@ test('NSIS installer cleans stale Electron artifacts on upgrade without touching
     assert.ok(macro[0].includes(relic), `Missing legacy Electron cleanup entry: ${relic}`);
   }
   assert.doesNotMatch(macro[0], /apps\.json|sunshine_state\.json|preferences\.json|APPDATA/);
-  assert.match(nsi, /\$\{If\} \$IsUpgrade == "1"[\s\S]*?!insertmacro CleanLegacyElectronFiles/);
+  const setupInstallIdx = nsi.indexOf('"$INSTDIR\\resources\\SetupSupport.exe" install');
+  const cleanupCallIdx = nsi.indexOf('!insertmacro CleanLegacyElectronFiles');
+  assert.ok(setupInstallIdx > 0 && cleanupCallIdx > setupInstallIdx, 'CleanLegacyElectronFiles must run after SetupSupport install succeeds');
+  assert.match(nsi, /SetupSupport\.exe" install[\s\S]*?\$\{If\} \$IsUpgrade == "1"\s*!insertmacro CleanLegacyElectronFiles/);
 });
 
 test('NSIS installer checks WebView2 Evergreen Runtime safely in silent and interactive modes', () => {

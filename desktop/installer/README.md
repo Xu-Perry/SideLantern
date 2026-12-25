@@ -1,26 +1,25 @@
 # SideLantern Windows installer
 
-The installer stages an AMD64 Electron distribution and a Sunshine engine into
-a new directory chosen during Setup. The default is `%ProgramFiles%\SideLantern`.
+The installer stages the compiled AMD64 Tauri v2 `SideLantern.exe` binary
+and a Sunshine engine into a new directory chosen during Setup. The default is
+`%ProgramFiles%\SideLantern`.
 Use a Windows build of this fork for the release
 candidate. A copy of upstream Sunshine is useful for verifying the package
 layout and lacks the fork's live session and display endpoints.
-The Electron interface uses the engine's local management API. The installer
+The Tauri v2 WebView2 interface uses the engine's local management API. The installer
 packages the engine's capture resources and default app entries.
 
 ## Build
 
 Build on Windows x64 with the .NET Framework compiler available. Supply the
-portable Electron version pinned in [package.json](../package.json), the
+compiled Tauri v2 release binary (`desktop/src-tauri/target/x86_64-pc-windows-msvc/release/side-lantern.exe`), the
 engine installation staging directory containing `sunshine.exe` and
 `assets\apps.json`, and the NSIS compiler path. By default the script builds
 the service from [desktop/native/service](../native/service). Supply
 [rcedit 2.0.0](https://github.com/electron/rcedit/releases/tag/v2.0.0) to embed
 the SideLantern icon and version metadata (`ProductName`, `FileDescription`,
-`CompanyName`, `OriginalFilename`) in the Electron executable. The stock
-Electron executable is Authenticode-signed by GitHub, Inc.; rcedit rebuilds
-the resource section without preserving that signature, and this repository
-has no Windows code-signing step, so the staged `SideLantern.exe` has no valid
+`CompanyName`, `OriginalFilename`) in `SideLantern.exe`. Because this repository
+has no Windows code-signing step, the staged `SideLantern.exe` has no valid
 Authenticode publisher.
 Windows Firewall alerts read the executable's `FileDescription` and
 `CompanyName`, so they show SideLantern as both the app and publisher. If
@@ -28,7 +27,7 @@ release signing is added later, sign after rcedit.
 
 ```powershell
 .\desktop\installer\build.ps1 `
-    -ElectronDirectory E:\tools\electron-win32-x64 `
+    -TauriExecutable E:\build\side-lantern.exe `
     -EngineDirectory E:\build\sunshine-stage `
     -Makensis E:\tools\nsis\makensis.exe `
     -ResourceEditor E:\tools\rcedit-x64.exe `

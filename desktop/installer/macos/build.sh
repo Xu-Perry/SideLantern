@@ -117,7 +117,7 @@ echo "Staging SideLantern.app ($VERSION, Tauri v2)..."
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources"
 cp "$TAURI_BIN" "$APP_BUNDLE/Contents/MacOS/SideLantern"
 chmod +x "$APP_BUNDLE/Contents/MacOS/SideLantern"
-strip -x "$APP_BUNDLE/Contents/MacOS/SideLantern" 2>/dev/null || true
+strip -x "$APP_BUNDLE/Contents/MacOS/SideLantern"
 
 if [[ -f "$DESKTOP_DIR/assets/app-icon.png" || -f "$DESKTOP_DIR/assets/app.ico" ]]; then
   echo "Generating SideLantern.icns..."
@@ -857,17 +857,23 @@ if [[ -f "$DRIVER_DEST/Contents/MacOS/SideLanternMic" ]]; then
   minos_check_list+=("$DRIVER_DEST/Contents/MacOS/SideLanternMic")
 fi
 
+minos_failures=0
 for binary in "${minos_check_list[@]}"; do
   [[ -e "$binary" ]] || continue
   while IFS=$'\t' read -r slice_label binary_minos; do
     [[ -z "$slice_label" && -z "$binary_minos" ]] && continue
     if [[ "$binary_minos" =~ ^[0-9]+(\.[0-9]+){0,2}$ && "$MACOSX_DEPLOYMENT_TARGET" =~ ^[0-9]+(\.[0-9]+){0,2}$ ]]; then
       if version_gt "$binary_minos" "$MACOSX_DEPLOYMENT_TARGET"; then
-        echo "Warning: $slice_label targets macOS $binary_minos (exceeds MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET)" >&2
+        echo "Error: $slice_label targets macOS $binary_minos (exceeds MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET)" >&2
+        minos_failures=$((minos_failures + 1))
       fi
     fi
   done < <(extract_macho_minos_slices "$binary")
 done
+if (( minos_failures > 0 )); then
+  echo "Error: $minos_failures Mach-O slice(s) exceeded MACOSX_DEPLOYMENT_TARGET=$MACOSX_DEPLOYMENT_TARGET." >&2
+  exit 1
+fi
 
 echo "Writing Info.plist metadata..."
 PLIST="$APP_BUNDLE/Contents/Info.plist"

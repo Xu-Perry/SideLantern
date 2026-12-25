@@ -187,7 +187,6 @@ Section "SideLantern host" HostComponent
       SetErrorLevel 1
       Abort "The existing SideLantern installation could not be prepared for update. See the Setup detail log."
     ${EndIf}
-    !insertmacro CleanLegacyElectronFiles
   ${Else}
     nsExec::ExecToLog '"$SetupHelper" create-dir "$INSTDIR"'
     Pop $0
@@ -214,6 +213,10 @@ Section "SideLantern host" HostComponent
     Abort "Setup could not roll back all components. Run SideLantern Uninstall before retrying."
   ${ElseIf} $0 != 0
     Goto installFailed
+  ${EndIf}
+
+  ${If} $IsUpgrade == "1"
+    !insertmacro CleanLegacyElectronFiles
   ${EndIf}
 
   CreateDirectory "$SMPROGRAMS\SideLantern"

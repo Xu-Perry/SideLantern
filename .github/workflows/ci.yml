@@ -216,11 +216,19 @@ jobs:
           rustc --version
           cargo --version
 
-      - name: Cache Tauri v2 Cargo Dependencies
+      - name: Cache Tauri v2 Cargo Dependencies (macOS)
+        if: runner.os == 'macOS'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri
-          shared-key: tauri-${{ runner.os }}-${{ runner.arch }}
+          shared-key: macos-15-tauri-minos-15.0
+          cache-on-failure: false
+
+      - name: Cache Tauri v2 Cargo Dependencies (Windows)
+        if: runner.os == 'Windows'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
           cache-on-failure: false
 
       - name: Test and Build Tauri v2 Desktop (macOS)
@@ -229,8 +237,8 @@ jobs:
           MACOSX_DEPLOYMENT_TARGET: '15.0'
         run: |
           set -euo pipefail
-          cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --lib --tests
-          cargo build --locked --release --manifest-path desktop/src-tauri/Cargo.toml
+          cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --lib --tests --target aarch64-apple-darwin
+          cargo build --locked --release --manifest-path desktop/src-tauri/Cargo.toml --target aarch64-apple-darwin
 
       - name: Test and Build Tauri v2 Desktop (Windows)
         if: runner.os == 'Windows'
@@ -238,8 +246,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --lib --tests
-          cargo build --locked --release --manifest-path desktop/src-tauri/Cargo.toml
+          cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --lib --tests --target x86_64-pc-windows-msvc
+          cargo build --locked --release --manifest-path desktop/src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
 
   go-tests:
     name: Go (tsnet & tsnet-mobile) Tests

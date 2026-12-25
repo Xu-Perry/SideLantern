@@ -412,8 +412,19 @@ Active Connections
         assert!(args.iter().any(|a| a == "port=48989"));
 
         // Smoke-test engine handle lifecycle using `wait_for_engine` with an immediate probe.
-        let child = Command::new("/bin/sh")
-            .args(["-c", "echo engine-ready; sleep 5"])
+        #[cfg(not(target_os = "windows"))]
+        let mut cmd = {
+            let mut c = Command::new("/bin/sh");
+            c.args(["-c", "echo engine-ready; sleep 5"]);
+            c
+        };
+        #[cfg(target_os = "windows")]
+        let mut cmd = {
+            let mut c = Command::new("cmd.exe");
+            c.args(["/C", "echo engine-ready & ping -n 6 127.0.0.1 >nul"]);
+            c
+        };
+        let child = cmd
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
