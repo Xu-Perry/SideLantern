@@ -658,8 +658,10 @@ static UISegmentedControl *MakeDarkSegmentedControl(NSArray<NSString *> *items, 
     BOOL hevcSupported = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC);
     NSArray<NSDictionary *> *presets = @[
         @{@"w": @640,   @"h": @360,   @"label": @"360p (640 × 360)", @"enabled": @YES},
+        @{@"w": @854,   @"h": @480,   @"label": @"480p (854 × 480)", @"enabled": @YES},
         @{@"w": @1280,  @"h": @720,   @"label": @"720p (1280 × 720)", @"enabled": @YES},
         @{@"w": @1920,  @"h": @1080,  @"label": @"1080p (1920 × 1080)", @"enabled": @YES},
+        @{@"w": @2560,  @"h": @1440,  @"label": @"1440p (2560 × 1440)", @"enabled": @YES},
         @{@"w": @3840,  @"h": @2160,  @"label": @"4K (3840 × 2160)", @"enabled": @(hevcSupported)},
         @{@"w": @(safeW), @"h": @(safeH), @"label": [NSString stringWithFormat:@"%@ (%ld × %ld)", CardLocalized(@"settings.safe_area"), (long)safeW, (long)safeH], @"enabled": @YES},
         @{@"w": @(fullW), @"h": @(fullH), @"label": [NSString stringWithFormat:@"%@ (%ld × %ld)", CardLocalized(@"settings.fullscreen"), (long)fullW, (long)fullH], @"enabled": @YES},
@@ -694,24 +696,39 @@ static UISegmentedControl *MakeDarkSegmentedControl(NSArray<NSString *> *items, 
         [menuActions addObject:action];
     }
 
-    if (!matchedPreset && current.width > 0 && current.height > 0) {
-        NSString *customLabel = [NSString stringWithFormat:@"%@ (%ld × %ld)", CardLocalized(@"settings.custom"), (long)current.width, (long)current.height];
+    BOOL isCustomActive = (!matchedPreset && current.width > 0 && current.height > 0);
+    NSString *customLabel = isCustomActive
+        ? [NSString stringWithFormat:@"%@ (%ld × %ld)", CardLocalized(@"settings.custom"), (long)current.width, (long)current.height]
+        : CardLocalized(@"settings.custom");
+    if (isCustomActive) {
         selectedTitle = customLabel;
-        UIAction *customAction = [UIAction actionWithTitle:customLabel image:nil identifier:nil handler:^(__kindof UIAction * _Nonnull act) {
-            (void)act;
-        }];
-        customAction.state = UIMenuElementStateOn;
-        [menuActions addObject:customAction];
     }
+    UIAction *customAction = [UIAction actionWithTitle:[customLabel stringByAppendingString:@"…"]
+                                                 image:[UIImage systemImageNamed:@"slider.horizontal.3"]
+                                            identifier:@"display-card-resolution-custom"
+                                               handler:^(__kindof UIAction * _Nonnull act) {
+        (void)act;
+        [weakSelf handleCustomResolutionActionTapped];
+    }];
+    customAction.state = isCustomActive ? UIMenuElementStateOn : UIMenuElementStateOff;
+    [menuActions addObject:customAction];
 
     UIButtonConfiguration *resCfg = _resolutionPickerButton.configuration;
     resCfg.title = selectedTitle;
+    resCfg.baseForegroundColor = isCustomActive ? CardEmerald() : UIColor.whiteColor;
     resCfg.titleTextAttributesTransformer = ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *attrs) {
         NSMutableDictionary *updated = [attrs mutableCopy];
-        updated[NSFontAttributeName] = [UIFont systemFontOfSize:14.5 weight:UIFontWeightMedium];
+        updated[NSFontAttributeName] = [UIFont systemFontOfSize:14.5 weight:isCustomActive ? UIFontWeightSemibold : UIFontWeightMedium];
         return updated;
     };
     _resolutionPickerButton.configuration = resCfg;
+    _resolutionPickerButton.layer.borderWidth = isCustomActive ? 1.0 : 0.5;
+    _resolutionPickerButton.layer.borderColor = (isCustomActive
+        ? [CardEmerald() colorWithAlphaComponent:0.65]
+        : [UIColor colorWithWhite:1.0 alpha:0.15]).CGColor;
+    _resolutionPickerButton.backgroundColor = isCustomActive
+        ? [CardEmerald() colorWithAlphaComponent:0.12]
+        : [UIColor colorWithWhite:1.0 alpha:0.08];
     _resolutionPickerButton.menu = [UIMenu menuWithTitle:CardLocalized(@"settings.resolution") children:menuActions];
     _resolutionPickerButton.enabled = interactive;
     _resolutionPickerButton.alpha = interactive ? 1.0 : 0.50;
@@ -744,6 +761,15 @@ static UISegmentedControl *MakeDarkSegmentedControl(NSArray<NSString *> *items, 
     _bitrateValueLabel.text = [NSString stringWithFormat:@"%.1f Mbps", (double)_displayedBitrateKbps / 1000.0];
     _bitrateSlider.enabled = interactive;
     _bitrateSlider.alpha = interactive ? 1.0 : 0.50;
+}
+
+- (void)handleCustomResolutionActionTapped {
+    if (!_manualVideoAvailable || _manualVideoUpdating) return;
+    ManualVideoSettings *current = [self effectiveDisplayedVideoSettings];
+    [_selectionHaptic selectionChanged];
+    if (self.onCustomResolutionRequested != nil) {
+        self.onCustomResolutionRequested(current.width, current.height);
+    }
 }
 
 - (void)commitResolutionWidth:(NSInteger)width height:(NSInteger)height {
