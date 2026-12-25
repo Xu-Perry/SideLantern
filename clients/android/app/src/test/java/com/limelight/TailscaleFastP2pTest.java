@@ -101,7 +101,7 @@ public class TailscaleFastP2pTest {
         assertEquals(CardBadgeKind.OPTIMIZING_DIRECT, TailscaleFastP2pHelper.resolveCardBadge(
                 true, false, false, TailscaleState.HostRoute.TAILSCALE_RELAY, true));
 
-        // Online relay after 2s grace expires -> plain "Online · Relay (Limited)"
+        // Online relay after 2s grace expires -> plain "Online · Relay"
         assertEquals(CardBadgeKind.ONLINE_RELAY_LIMITED, TailscaleFastP2pHelper.resolveCardBadge(
                 true, false, false, TailscaleState.HostRoute.TAILSCALE_RELAY, false));
 

@@ -17,10 +17,10 @@
 "status.online_lan" = "Online · LAN";
 "status.online_p2p" = "Online · Direct";
 "status.online_optimizing_direct" = "Optimizing direct link...";
-"status.online_relay_limited" = "Online · Relay (Limited)";
+"status.online_relay_limited" = "Online · Relay";
 "status.online_derp" = "Online · DERP Relay";
 "status.online_derp_region" = "Online · DERP (%@)";
-"status.online_wan" = "Online · WAN";
+"status.online_wan" = "Online · Remote";
 "paired" = "Paired";
 "pair_device" = "Tap to pair";
 "settings" = "Stream settings";
