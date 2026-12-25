@@ -962,11 +962,10 @@ impl EasyTierRuntimeRefs {
         ));
 
         let mut cmd = Command::new(&bin);
+        crate::platform_windows::hide_tokio_window(&mut cmd);
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(target_os = "windows")]
-        cmd.creation_flags(0x0800_0000);
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("无法启动 EasyTier 组件：{e}"))?;

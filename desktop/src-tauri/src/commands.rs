@@ -355,16 +355,29 @@ impl DefaultHostOpener {
         &self,
         platform: &str,
     ) -> Result<(PreparedProfile, u16, bool), HostError> {
-        let (data_dir, port, installed, remote_only, saved_bind) = self
+        let (data_dir, port, installed, remote_only, saved_bind, has_pending_remote_only) = self
             .inner
             .lock()
             .map(|g| {
+                let (remote_only, saved_bind, is_pending) = match g.pending_remote_only.as_ref() {
+                    Some((_, pending)) => (
+                        pending.enabled,
+                        pending.restore_bind_address.clone(),
+                        true,
+                    ),
+                    None => (
+                        resolve_remote_only_mode(Some(&g.preferences)),
+                        resolve_remote_only_previous_bind_address(Some(&g.preferences)),
+                        false,
+                    ),
+                };
                 (
                     g.data_dir.clone(),
                     g.host_port,
                     g.installed,
-                    resolve_remote_only_mode(Some(&g.preferences)),
-                    resolve_remote_only_previous_bind_address(Some(&g.preferences)),
+                    remote_only,
+                    saved_bind,
+                    is_pending,
                 )
             })
             .map_err(|_| HostError::message("Application state lock poisoned."))?;
@@ -389,7 +402,11 @@ impl DefaultHostOpener {
 
         let sync = sync_remote_only_config(&profile.config, remote_only, &saved_bind)
             .map_err(HostError::message)?;
-        if remote_only && !sync.previous_bind_address.is_empty() && saved_bind.is_empty() {
+        if !has_pending_remote_only
+            && remote_only
+            && !sync.previous_bind_address.is_empty()
+            && saved_bind.is_empty()
+        {
             if let Ok(mut g) = self.inner.lock() {
                 let _ = g.apply_preferences_patch(PreferencesPatch {
                     remote_only_previous_bind_address: Some(sync.previous_bind_address),
@@ -401,18 +418,35 @@ impl DefaultHostOpener {
     }
 }
 
+#[cfg(not(target_os = "windows"))]
 async fn probe_sunshine_ready(
     profile: &PreparedProfile,
     management_port: u16,
 ) -> Result<(Arc<SunshineClient>, (Value, String)), String> {
+    let mut cached_client = None;
+    probe_sunshine_ready_cached(profile, management_port, &mut cached_client).await
+}
+
+async fn probe_sunshine_ready_cached(
+    profile: &PreparedProfile,
+    management_port: u16,
+    cached_client: &mut Option<(Vec<u8>, Arc<SunshineClient>)>,
+) -> Result<(Arc<SunshineClient>, (Value, String)), String> {
     let cert_pem = std::fs::read(&profile.certificate)
         .map_err(|e| format!("Waiting for Sunshine certificate: {e}"))?;
-    let api = Arc::new(SunshineClient::new(
-        management_port,
-        &profile.username,
-        &profile.password,
-        &cert_pem,
-    )?);
+    let api = match cached_client.as_ref() {
+        Some((cached_pem, client)) if *cached_pem == cert_pem => Arc::clone(client),
+        _ => {
+            let fresh = Arc::new(SunshineClient::new(
+                management_port,
+                &profile.username,
+                &profile.password,
+                &cert_pem,
+            )?);
+            *cached_client = Some((cert_pem, Arc::clone(&fresh)));
+            fresh
+        }
+    };
     api.ping().await?;
     let settings = api.get_settings().await?;
     let output_id = api.get_output().await.unwrap_or_default();
@@ -451,8 +485,10 @@ impl HostOpener for DefaultHostOpener {
 
                 let deadline = tokio::time::Instant::now() + ENGINE_STARTUP_TIMEOUT;
                 let mut last_err = String::new();
+                let mut cached_client = None;
                 while tokio::time::Instant::now() < deadline {
-                    match probe_sunshine_ready(&profile, mgmt_port).await {
+                    match probe_sunshine_ready_cached(&profile, mgmt_port, &mut cached_client).await
+                    {
                         Ok((api, (initial_settings, initial_output_id))) => {
                             return Ok(Arc::new(ManagedHostSession {
                                 api,
@@ -463,7 +499,7 @@ impl HostOpener for DefaultHostOpener {
                         }
                         Err(err) => {
                             last_err = err;
-                            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+                            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
                         }
                     }
                 }
@@ -702,11 +738,20 @@ pub struct ActiveRemoteSession {
     pub provider_id: String,
 }
 
+/// Effective remote-only mode override active while an atomic toggle restarts the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingRemoteOnlyConfig {
+    pub enabled: bool,
+    pub restore_bind_address: String,
+}
+
 /// In-memory + persisted core runtime state held inside Tauri managed state.
 pub struct RuntimeState {
     pub data_dir: PathBuf,
     pub preferences_store: PreferencesStore,
     pub preferences: Preferences,
+    pub pending_remote_only: Option<(u64, PendingRemoteOnlyConfig)>,
+    pub pending_remote_only_seq: u64,
     pub client_store: ClientStore,
     pub client_identity: Option<ClientIdentity>,
     pub diagnostics: Arc<DiagnosticsLog>,
@@ -763,6 +808,8 @@ impl RuntimeState {
             data_dir,
             preferences_store,
             preferences,
+            pending_remote_only: None,
+            pending_remote_only_seq: 0,
             client_store,
             client_identity: None,
             diagnostics,
@@ -792,6 +839,31 @@ impl RuntimeState {
             remote_devices_override: None,
             update_override: None,
             active_remote_session: None,
+        }
+    }
+
+    fn next_pending_remote_only_token(&mut self) -> u64 {
+        self.pending_remote_only_seq = self.pending_remote_only_seq.wrapping_add(1);
+        self.pending_remote_only_seq
+    }
+
+    fn set_pending_remote_only(&mut self, token: u64, enabled: bool, restore_bind_address: &str) {
+        self.pending_remote_only = Some((
+            token,
+            PendingRemoteOnlyConfig {
+                enabled,
+                restore_bind_address: restore_bind_address.to_owned(),
+            },
+        ));
+    }
+
+    fn clear_pending_remote_only(&mut self, token: u64) {
+        if self
+            .pending_remote_only
+            .as_ref()
+            .is_some_and(|(active_token, _)| *active_token == token)
+        {
+            self.pending_remote_only = None;
         }
     }
 
@@ -943,8 +1015,9 @@ fn open_external_url(url: &str) -> Result<(), String> {
     }
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
+        let mut cmd = std::process::Command::new("cmd");
+        crate::platform_windows::hide_std_window(&mut cmd);
+        cmd.args(["/C", "start", "", url])
             .spawn()
             .map_err(|e| e.to_string())?;
         return Ok(());
@@ -1577,6 +1650,39 @@ impl SharedState {
         Ok(self.build_snapshot())
     }
 
+    /// Toggles Host remote-only mode atomically, syncing `sunshine.conf`, restarting the host
+    /// engine with the effective pending target, updating EasyTier UPnP, and persisting preferences.
+    pub async fn set_remote_only_mode_core(&self, enabled: bool) -> Result<AppState, String> {
+        let (current_enabled, saved_bind, language, conf_path, pending_token) = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| "Application state lock poisoned.".to_owned())?;
+            (
+                resolve_remote_only_mode(Some(&guard.preferences)),
+                resolve_remote_only_previous_bind_address(Some(&guard.preferences)),
+                guard.preferences.language.clone(),
+                guard.sunshine_config_path(),
+                guard.next_pending_remote_only_token(),
+            )
+        };
+        let initial_phase = self.host.get_state().await.phase;
+        let player_active = self.player.is_player_active().await;
+        let hooks = AppRemoteOnlyHooks {
+            inner: Arc::clone(&self.inner),
+            host: Arc::clone(&self.host),
+            network_router: Arc::clone(&self.network_router),
+            conf_path,
+            initial_phase,
+            player_active,
+            language,
+            pending_token,
+        };
+        apply_remote_only_mode_change(&hooks, enabled, current_enabled, &saved_bind).await?;
+        drop(hooks);
+        Ok(self.build_snapshot())
+    }
+
     #[cfg(test)]
     fn new_with_opener_for_test(
         data_dir: PathBuf,
@@ -1727,6 +1833,15 @@ struct AppRemoteOnlyHooks {
     initial_phase: String,
     player_active: bool,
     language: String,
+    pending_token: u64,
+}
+
+impl Drop for AppRemoteOnlyHooks {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.clear_pending_remote_only(self.pending_token);
+        }
+    }
 }
 
 impl RemoteOnlyHooks for AppRemoteOnlyHooks {
@@ -1759,6 +1874,16 @@ impl RemoteOnlyHooks for AppRemoteOnlyHooks {
         restore_bind_address: &str,
     ) -> Result<SyncRemoteOnlyResult, String> {
         sync_remote_only_config(&self.conf_path, enabled, restore_bind_address)
+    }
+    fn set_pending_mode(&self, enabled: bool, restore_bind_address: &str) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.set_pending_remote_only(self.pending_token, enabled, restore_bind_address);
+        }
+    }
+    fn clear_pending_mode(&self) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.clear_pending_remote_only(self.pending_token);
+        }
     }
     async fn stop_host(&self) -> Result<(), String> {
         let st = self.host.stop().await?;
@@ -2069,28 +2194,7 @@ pub async fn set_remote_only_mode(
         Some(Value::Object(map)) => map.get("enabled").and_then(Value::as_bool).unwrap_or(false),
         _ => false,
     };
-    let (current_enabled, saved_bind, language, conf_path) = {
-        let guard = lock_state(&state)?;
-        (
-            resolve_remote_only_mode(Some(&guard.preferences)),
-            resolve_remote_only_previous_bind_address(Some(&guard.preferences)),
-            guard.preferences.language.clone(),
-            guard.sunshine_config_path(),
-        )
-    };
-    let initial_phase = state.host.get_state().await.phase;
-    let player_active = state.player.is_player_active().await;
-    let hooks = AppRemoteOnlyHooks {
-        inner: Arc::clone(&state.inner),
-        host: Arc::clone(&state.host),
-        network_router: Arc::clone(&state.network_router),
-        conf_path,
-        initial_phase,
-        player_active,
-        language,
-    };
-    apply_remote_only_mode_change(&hooks, enabled, current_enabled, &saved_bind).await?;
-    let snapshot = state.build_snapshot();
+    let snapshot = state.set_remote_only_mode_core(enabled).await?;
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -4161,6 +4265,377 @@ mod tests {
         assert_eq!(shared_off.host.get_state().await.phase, "stopped");
         assert!(!shared_off.network_router.tailscale.get_state().hosting_enabled);
         assert!(!shared_off.network_router.easytier.get_state().hosting_enabled);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    struct PrepareProfileTestOpener {
+        opener: Arc<DefaultHostOpener>,
+        launch_confs: Arc<Mutex<Vec<String>>>,
+        fail_next_start: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl HostOpener for PrepareProfileTestOpener {
+        fn open(
+            &self,
+        ) -> crate::host_controller::BoxFuture<'_, Result<Arc<dyn HostSession>, HostError>>
+        {
+            let opener = Arc::clone(&self.opener);
+            let launch_confs = Arc::clone(&self.launch_confs);
+            let fail_next_start = Arc::clone(&self.fail_next_start);
+            Box::pin(async move {
+                let (profile, _port, _installed) = opener
+                    .prepare_launch_profile(node_platform_name())?;
+                let content = std::fs::read_to_string(&profile.config).unwrap_or_default();
+                launch_confs.lock().unwrap().push(content);
+                if fail_next_start.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                    return Err(HostError::message("simulated start failure"));
+                }
+                Ok(Arc::new(StubStartupSession {
+                    stopped: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    remote_access_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                }) as Arc<dyn HostSession>)
+            })
+        }
+    }
+
+    fn setup_staged_engine(root: &Path) -> PathBuf {
+        let res_dir = root.join("Resources");
+        let engine_dir = res_dir.join("engine");
+        if cfg!(target_os = "windows") {
+            std::fs::create_dir_all(engine_dir.join("assets")).unwrap();
+            std::fs::write(engine_dir.join("sunshine.exe"), b"stub").unwrap();
+            std::fs::write(engine_dir.join("assets").join("apps.json"), b"{\"apps\":[]}").unwrap();
+        } else {
+            std::fs::create_dir_all(engine_dir.join("MacOS")).unwrap();
+            std::fs::create_dir_all(engine_dir.join("Resources").join("assets")).unwrap();
+            std::fs::write(engine_dir.join("MacOS").join("Sunshine"), b"stub").unwrap();
+            std::fs::write(
+                engine_dir.join("Resources").join("assets").join("apps.json"),
+                b"{\"apps\":[]}",
+            )
+            .unwrap();
+        }
+        res_dir
+    }
+
+    fn setup_shared_with_prepare_opener(
+        base: &Path,
+        initial_conf: &str,
+    ) -> (
+        SharedState,
+        PathBuf,
+        Arc<Mutex<Vec<String>>>,
+        Arc<std::sync::atomic::AtomicBool>,
+    ) {
+        let data_dir = base.join("data");
+        let conf_path = data_dir.join("host").join("config").join("sunshine.conf");
+        std::fs::create_dir_all(conf_path.parent().unwrap()).unwrap();
+        std::fs::write(&conf_path, initial_conf).unwrap();
+        let res_dir = setup_staged_engine(base);
+        let launch_confs = Arc::new(Mutex::new(Vec::new()));
+        let fail_next_start = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let mut shared = SharedState::new(data_dir.clone(), "en", true);
+        *shared.resource_dir.lock().unwrap() = Some(res_dir);
+        let default_opener = Arc::new(DefaultHostOpener {
+            inner: Arc::clone(&shared.inner),
+            resource_dir: Arc::clone(&shared.resource_dir),
+            storage: Arc::new(crate::profile::MacLocalSecretStorage),
+            diagnostics: Arc::new(DiagnosticsLog::new(&data_dir, DEFAULT_MAX_LOG_BYTES)),
+        });
+        let test_opener = Arc::new(PrepareProfileTestOpener {
+            opener: default_opener,
+            launch_confs: Arc::clone(&launch_confs),
+            fail_next_start: Arc::clone(&fail_next_start),
+        });
+        let inner_host = Arc::clone(&shared.inner);
+        let diag_host = shared
+            .inner
+            .lock()
+            .map(|g| Arc::clone(&g.diagnostics))
+            .unwrap();
+        shared.host = Arc::new(HostController::new(
+            test_opener,
+            Arc::new(move |host_state| {
+                if let Ok(mut g) = inner_host.lock() {
+                    g.host_state = host_state.clone();
+                }
+            }),
+            Arc::new(move |line| diag_host.append("desktop", line)),
+        ));
+        (shared, conf_path, launch_confs, fail_next_start)
+    }
+
+    #[tokio::test]
+    async fn live_remote_only_toggles_do_not_revert_sunshine_conf_during_restart() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("sl-ro-live-{nanos}"));
+        let (shared, conf_path, launch_confs, _fail_start) =
+            setup_shared_with_prepare_opener(&base, "port = 47989\nlan_discovery = enabled\n");
+
+        // Start running in remoteOnlyMode = false.
+        shared.host.start().await.unwrap();
+        let initial_launch = launch_confs.lock().unwrap().last().unwrap().clone();
+        assert!(!initial_launch.contains("bind_address = 127.0.0.1"));
+        assert!(initial_launch.contains("lan_discovery = enabled"));
+
+        // Toggle false -> true while running: launch config MUST stay locked to loopback.
+        let on_state = shared.set_remote_only_mode_core(true).await.unwrap();
+        assert!(on_state.remote_only_mode);
+        let on_launch = launch_confs.lock().unwrap().last().unwrap().clone();
+        assert!(on_launch.contains("bind_address = 127.0.0.1"));
+        assert!(on_launch.contains("lan_discovery = disabled"));
+        let on_disk = std::fs::read_to_string(&conf_path).unwrap();
+        assert!(on_disk.contains("bind_address = 127.0.0.1"));
+        assert!(on_disk.contains("lan_discovery = disabled"));
+        assert!(shared.inner.lock().unwrap().pending_remote_only.is_none());
+        let prefs_on = shared.inner.lock().unwrap().preferences_store.load();
+        assert!(prefs_on.remote_only_mode);
+
+        // Toggle true -> false while running (FUXI case, no custom bind address):
+        // launch config MUST remove loopback bind_address and re-enable lan_discovery.
+        let off_state = shared.set_remote_only_mode_core(false).await.unwrap();
+        assert!(!off_state.remote_only_mode);
+        let off_launch = launch_confs.lock().unwrap().last().unwrap().clone();
+        assert!(!off_launch.contains("bind_address = 127.0.0.1"));
+        assert!(off_launch.contains("lan_discovery = enabled"));
+        let off_disk = std::fs::read_to_string(&conf_path).unwrap();
+        assert!(!off_disk.contains("bind_address = 127.0.0.1"));
+        assert!(off_disk.contains("lan_discovery = enabled"));
+        assert!(shared.inner.lock().unwrap().pending_remote_only.is_none());
+        let prefs_off = shared.inner.lock().unwrap().preferences_store.load();
+        assert!(!prefs_off.remote_only_mode);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn live_remote_only_toggle_restores_custom_bind_address_and_clears_saved_value() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("sl-ro-custom-{nanos}"));
+        let (shared, conf_path, launch_confs, _fail_start) = setup_shared_with_prepare_opener(
+            &base,
+            "port = 47989\nbind_address = 192.168.1.9\nlan_discovery = enabled\n",
+        );
+
+        shared.host.start().await.unwrap();
+
+        let on_state = shared.set_remote_only_mode_core(true).await.unwrap();
+        assert!(on_state.remote_only_mode);
+        assert_eq!(
+            on_state.preferences.remote_only_previous_bind_address.as_deref(),
+            Some("192.168.1.9")
+        );
+        let on_launch = launch_confs.lock().unwrap().last().unwrap().clone();
+        assert!(on_launch.contains("bind_address = 127.0.0.1"));
+        assert!(on_launch.contains("lan_discovery = disabled"));
+
+        let off_state = shared.set_remote_only_mode_core(false).await.unwrap();
+        assert!(!off_state.remote_only_mode);
+        assert!(off_state.preferences.remote_only_previous_bind_address.is_none());
+        let off_launch = launch_confs.lock().unwrap().last().unwrap().clone();
+        assert!(off_launch.contains("bind_address = 192.168.1.9"));
+        assert!(!off_launch.contains("bind_address = 127.0.0.1"));
+        assert!(off_launch.contains("lan_discovery = enabled"));
+        let off_disk = std::fs::read_to_string(&conf_path).unwrap();
+        assert!(off_disk.contains("bind_address = 192.168.1.9"));
+        assert!(off_disk.contains("lan_discovery = enabled"));
+        assert!(shared.inner.lock().unwrap().pending_remote_only.is_none());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn live_remote_only_toggle_rolls_back_config_and_prefs_on_start_failure() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("sl-ro-start-fail-{nanos}"));
+        let (shared, conf_path, launch_confs, fail_next_start) = setup_shared_with_prepare_opener(
+            &base,
+            "port = 47989\nbind_address = 192.168.1.9\nlan_discovery = enabled\n",
+        );
+
+        shared.host.start().await.unwrap();
+        launch_confs.lock().unwrap().clear();
+
+        // Fail the toggle's first start_host(); rollback must restore custom bind and restart.
+        fail_next_start.store(true, std::sync::atomic::Ordering::SeqCst);
+        let err = shared.set_remote_only_mode_core(true).await.unwrap_err();
+        assert!(err.contains("simulated start failure"));
+
+        let launches = launch_confs.lock().unwrap().clone();
+        assert_eq!(launches.len(), 2);
+        // Attempt launched with target mode (loopback + disabled).
+        assert!(launches[0].contains("bind_address = 127.0.0.1"));
+        assert!(launches[0].contains("lan_discovery = disabled"));
+        // Rollback launched with restored previous mode (custom bind + enabled).
+        assert!(launches[1].contains("bind_address = 192.168.1.9"));
+        assert!(launches[1].contains("lan_discovery = enabled"));
+
+        let disk_conf = std::fs::read_to_string(&conf_path).unwrap();
+        assert!(disk_conf.contains("bind_address = 192.168.1.9"));
+        assert!(disk_conf.contains("lan_discovery = enabled"));
+        let g = shared.inner.lock().unwrap();
+        assert!(!resolve_remote_only_mode(Some(&g.preferences)));
+        assert!(g.preferences.remote_only_previous_bind_address.is_none());
+        assert!(g.pending_remote_only.is_none());
+        assert!(!g.preferences_store.load().remote_only_mode);
+        drop(g);
+        assert_eq!(shared.host.get_state().await.phase, "running");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn live_remote_only_toggle_rolls_back_config_and_prefs_on_persist_failure() {
+        struct FailingPersistHooks(AppRemoteOnlyHooks);
+
+        impl RemoteOnlyHooks for FailingPersistHooks {
+            fn host_phase(&self) -> String {
+                self.0.host_phase()
+            }
+            fn is_player_active(&self) -> bool {
+                self.0.is_player_active()
+            }
+            fn will_restart_easytier(&self, enabled: bool) -> bool {
+                self.0.will_restart_easytier(enabled)
+            }
+            async fn refresh_active_session_count(&self) -> Result<usize, String> {
+                self.0.refresh_active_session_count().await
+            }
+            async fn sync_config_mode(
+                &self,
+                enabled: bool,
+                restore_bind_address: &str,
+            ) -> Result<SyncRemoteOnlyResult, String> {
+                self.0.sync_config_mode(enabled, restore_bind_address).await
+            }
+            fn set_pending_mode(&self, enabled: bool, restore_bind_address: &str) {
+                self.0.set_pending_mode(enabled, restore_bind_address);
+            }
+            fn clear_pending_mode(&self) {
+                self.0.clear_pending_mode();
+            }
+            async fn stop_host(&self) -> Result<(), String> {
+                self.0.stop_host().await
+            }
+            async fn start_host(&self) -> Result<(), String> {
+                self.0.start_host().await
+            }
+            async fn update_easytier_disable_upnp(&self, enabled: bool) -> Result<(), String> {
+                self.0.update_easytier_disable_upnp(enabled).await
+            }
+            async fn sync_remote_access(&self) -> Result<(), String> {
+                self.0.sync_remote_access().await
+            }
+            async fn refresh_display(&self, force: bool) -> Result<(), String> {
+                self.0.refresh_display(force).await
+            }
+            async fn persist_mode(&self, _enabled: bool, _prev: &str) -> Result<(), String> {
+                Err("simulated persist failure".to_owned())
+            }
+            fn translate(&self, key: &str) -> String {
+                self.0.translate(key)
+            }
+        }
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("sl-ro-persist-fail-{nanos}"));
+        let (shared, conf_path, launch_confs, _fail_start) = setup_shared_with_prepare_opener(
+            &base,
+            "port = 47989\nbind_address = 127.0.0.1\nlan_discovery = disabled\n",
+        );
+        shared
+            .inner
+            .lock()
+            .unwrap()
+            .apply_preferences_patch(PreferencesPatch {
+                remote_only_mode: Some(true),
+                remote_only_previous_bind_address: Some("10.0.0.8".to_owned()),
+                ..Default::default()
+            })
+            .unwrap();
+
+        shared.host.start().await.unwrap();
+        launch_confs.lock().unwrap().clear();
+
+        let pending_token = shared.inner.lock().unwrap().next_pending_remote_only_token();
+        let hooks = FailingPersistHooks(AppRemoteOnlyHooks {
+            inner: Arc::clone(&shared.inner),
+            host: Arc::clone(&shared.host),
+            network_router: Arc::clone(&shared.network_router),
+            conf_path: conf_path.clone(),
+            initial_phase: "running".to_owned(),
+            player_active: false,
+            language: "en".to_owned(),
+            pending_token,
+        });
+        let err = apply_remote_only_mode_change(&hooks, false, true, "10.0.0.8")
+            .await
+            .unwrap_err();
+        assert_eq!(err, "simulated persist failure");
+        drop(hooks);
+
+        let launches = launch_confs.lock().unwrap().clone();
+        assert_eq!(launches.len(), 2);
+        // Attempt launched with target mode (custom bind restored + enabled).
+        assert!(launches[0].contains("bind_address = 10.0.0.8"));
+        assert!(launches[0].contains("lan_discovery = enabled"));
+        // Rollback launched with previous mode (loopback + disabled).
+        assert!(launches[1].contains("bind_address = 127.0.0.1"));
+        assert!(launches[1].contains("lan_discovery = disabled"));
+
+        let disk_conf = std::fs::read_to_string(&conf_path).unwrap();
+        assert!(disk_conf.contains("bind_address = 127.0.0.1"));
+        assert!(disk_conf.contains("lan_discovery = disabled"));
+        let g = shared.inner.lock().unwrap();
+        assert!(resolve_remote_only_mode(Some(&g.preferences)));
+        assert_eq!(
+            g.preferences.remote_only_previous_bind_address.as_deref(),
+            Some("10.0.0.8")
+        );
+        assert!(g.pending_remote_only.is_none());
+        let persisted = g.preferences_store.load();
+        assert!(persisted.remote_only_mode);
+        assert_eq!(
+            persisted.remote_only_previous_bind_address.as_deref(),
+            Some("10.0.0.8")
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn normal_startup_self_heals_stale_loopback_sunshine_conf_when_remote_only_is_false() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("sl-ro-heal-{nanos}"));
+        let (shared, conf_path, launch_confs, _fail_start) = setup_shared_with_prepare_opener(
+            &base,
+            "port = 47989\nbind_address = 127.0.0.1\nlan_discovery = disabled\n",
+        );
+
+        // Persisted preference is remoteOnlyMode = false, while sunshine.conf is stuck on loopback.
+        shared.host.start().await.unwrap();
+        let healed_launch = launch_confs.lock().unwrap().last().unwrap().clone();
+        assert!(!healed_launch.contains("bind_address = 127.0.0.1"));
+        assert!(healed_launch.contains("lan_discovery = enabled"));
+        let healed_disk = std::fs::read_to_string(&conf_path).unwrap();
+        assert!(!healed_disk.contains("bind_address = 127.0.0.1"));
+        assert!(healed_disk.contains("lan_discovery = enabled"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

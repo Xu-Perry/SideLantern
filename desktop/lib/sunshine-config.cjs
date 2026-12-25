@@ -1,9 +1,33 @@
 const { randomBytes } = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const {
+  resolveRemoteOnlyMode,
+  resolveRemoteOnlyPreviousBindAddress
+} = require('./preferences.cjs');
 
 const LOOPBACK_BIND_ADDRESS = '127.0.0.1';
 const DIRECTIVE_PATTERN = /^[ \t]*([A-Za-z0-9_]+)[ \t]*=(.*)$/;
+
+/**
+ * Returns the effective remote-only config to apply when launching Sunshine.
+ * During an in-flight toggle restart or rollback, `pendingRemoteOnly` overrides
+ * stale persisted `preferences` until commit or cleanup completes.
+ */
+function resolveEffectiveRemoteOnlyConfig(preferences = null, pendingRemoteOnly = null) {
+  if (pendingRemoteOnly && typeof pendingRemoteOnly.enabled === 'boolean') {
+    return {
+      enabled: pendingRemoteOnly.enabled,
+      restoreBindAddress: typeof pendingRemoteOnly.restoreBindAddress === 'string'
+        ? pendingRemoteOnly.restoreBindAddress.trim()
+        : ''
+    };
+  }
+  return {
+    enabled: resolveRemoteOnlyMode(preferences),
+    restoreBindAddress: resolveRemoteOnlyPreviousBindAddress(preferences)
+  };
+}
 
 function stripInlineComment(rawValue) {
   const hashIndex = rawValue.indexOf('#');
@@ -146,6 +170,7 @@ async function applyRemoteOnlyModeChange({
   willRestartEasyTier = () => false,
   persistMode,
   syncConfigMode,
+  onPendingModeChange = () => {},
   updateEasyTierDisableUpnp = async () => {},
   syncRemoteAccess = async () => {},
   refreshDisplay = async () => {},
@@ -182,16 +207,18 @@ async function applyRemoteOnlyModeChange({
 
   let syncResult = null;
   let configSynced = false;
+  let pendingActive = false;
   let hostStopped = false;
   let hostRestarted = false;
   let easyTierUpdated = false;
   let previousBindToPersist = normalizedSavedBind;
 
   try {
-    syncResult = await syncConfigMode(next, {
-      restoreBindAddress: next ? '' : normalizedSavedBind
-    });
+    const restoreBindAddress = next ? '' : normalizedSavedBind;
+    syncResult = await syncConfigMode(next, { restoreBindAddress });
     configSynced = true;
+    onPendingModeChange({ enabled: next, restoreBindAddress });
+    pendingActive = true;
     previousBindToPersist = next
       ? (syncResult?.previousBindAddress || normalizedSavedBind || '')
       : '';
@@ -216,6 +243,8 @@ async function applyRemoteOnlyModeChange({
       ? (syncResult?.previousBindAddress || normalizedSavedBind || '')
       : '';
     if (configSynced) {
+      onPendingModeChange({ enabled: previousEnabled, restoreBindAddress: rollbackRestoreBind });
+      pendingActive = true;
       await syncConfigMode(previousEnabled, {
         restoreBindAddress: rollbackRestoreBind
       }).catch(() => {});
@@ -236,6 +265,10 @@ async function applyRemoteOnlyModeChange({
       }
     }
     throw error;
+  } finally {
+    if (pendingActive) {
+      onPendingModeChange(null);
+    }
   }
 }
 
@@ -243,5 +276,6 @@ module.exports = {
   LOOPBACK_BIND_ADDRESS,
   applyRemoteOnlyModeChange,
   parseSunshineDirective,
+  resolveEffectiveRemoteOnlyConfig,
   syncRemoteOnlyConfig
 };

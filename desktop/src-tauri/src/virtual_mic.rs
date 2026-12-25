@@ -256,7 +256,9 @@ pub fn probe_windows_steam_endpoints() -> bool {
     let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
     let ps_exe = format!(r"{sys_root}\System32\WindowsPowerShell\v1.0\powershell.exe");
     let script = "@(Get-PnpDevice -Class AudioEndpoint -Status OK -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -like '*Steam Streaming*' }).Count";
-    let output = std::process::Command::new(&ps_exe)
+    let mut cmd = std::process::Command::new(&ps_exe);
+    crate::platform_windows::hide_std_window(&mut cmd);
+    let output = cmd
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .output();
     match output {
@@ -401,7 +403,9 @@ pub fn install_windows_steam_driver(inf_path: &str) -> Result<bool, String> {
          if (-not $p) {{ throw 'Failed to start pnputil.exe'; }} \
          Write-Output ('PNPUTIL_EXIT=' + $p.ExitCode)"
     );
-    let output = std::process::Command::new(ps)
+    let mut cmd = std::process::Command::new(ps);
+    crate::platform_windows::hide_std_window(&mut cmd);
+    let output = cmd
         .args(["-NoProfile", "-NonInteractive", "-Command", &script])
         .output()
         .map_err(|e| format!("安装 Steam 虚拟麦克风驱动失败：{e}"))?;

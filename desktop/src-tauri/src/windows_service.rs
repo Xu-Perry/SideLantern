@@ -265,15 +265,17 @@ where
     })
 }
 
-/// Starts `SideLanternService` via `sc.exe` on Windows.
+/// Starts `SideLanternService` via `sc.exe` on Windows without flashing a console window.
 #[cfg(target_os = "windows")]
 pub async fn start_windows_service() -> Result<(), String> {
     let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
     let sc = format!(r"{sys_root}\System32\sc.exe");
-    let status = tokio::process::Command::new(sc)
-        .args(["start", SERVICE_NAME])
-        .output()
+    let mut cmd = tokio::process::Command::new(sc);
+    crate::platform_windows::hide_tokio_window(&mut cmd);
+    cmd.args(["start", SERVICE_NAME]);
+    let status = tokio::time::timeout(Duration::from_secs(10), cmd.output())
         .await
+        .map_err(|_| "Timed out starting the SideLantern service.".to_owned())?
         .map_err(|e| format!("Unable to start the SideLantern service ({e})."))?;
     if status.status.success() {
         return Ok(());
@@ -327,9 +329,9 @@ pub async fn launch_service_engine(
                 }
                 if now >= retry_start_at {
                     let _ = start_windows_service().await;
-                    retry_start_at = tokio::time::Instant::now() + Duration::from_millis(250);
+                    retry_start_at = tokio::time::Instant::now() + Duration::from_millis(500);
                 } else {
-                    tokio::time::sleep(Duration::from_millis(125)).await;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
                 }
             }
         }

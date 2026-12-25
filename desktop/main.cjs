@@ -34,6 +34,7 @@ const {
 } = require('./lib/preferences.cjs');
 const {
   applyRemoteOnlyModeChange,
+  resolveEffectiveRemoteOnlyConfig,
   syncRemoteOnlyConfig
 } = require('./lib/sunshine-config.cjs');
 const { createPairingPromptController } = require('./lib/pairing-prompt-controller.cjs');
@@ -69,6 +70,7 @@ const convertCoverImage = isMac
   : createWindowsPngConverter({execFile: execFileAsync});
 let preferences = defaultPreferences;
 let preferencesWrite = Promise.resolve();
+let pendingRemoteOnlyConfig = null;
 let window;
 let windowLoading;
 let pairingPopupWindow;
@@ -583,9 +585,10 @@ async function openPrivateHost() {
   if (!source) throw new Error('请将 SIDELANTERN_ENGINE_DIR 指向用于测试的 Sunshine 程序目录。');
   await ensureEncryption();
   const profile = await prepareProfile({source, target: privateHost, port: hostPort, storage, installed});
-  if (resolveRemoteOnlyMode(preferences)) {
-    await syncRemoteOnlyConfig(profile.config, true);
-  }
+  const effectiveRemoteOnly = resolveEffectiveRemoteOnlyConfig(preferences, pendingRemoteOnlyConfig);
+  await syncRemoteOnlyConfig(profile.config, effectiveRemoteOnly.enabled, {
+    restoreBindAddress: effectiveRemoteOnly.restoreBindAddress
+  });
   await ensurePortsAvailable(hostPort);
   if (!isMac && !installed) {
     const helperSource = path.join(__dirname, 'native', 'ShutdownHost.cs');
@@ -788,6 +791,7 @@ const setRemoteOnlyMode = createSerializedRunner(async (enabled) => {
       return saveJob;
     },
     syncConfigMode: (next, options) => syncRemoteOnlyConfig(path.join(privateHost, 'config', 'sunshine.conf'), next, options),
+    onPendingModeChange: pending => { pendingRemoteOnlyConfig = pending; },
     updateEasyTierDisableUpnp: next => easytierProvider.setDisableUpnp(next),
     syncRemoteAccess: syncRemoteAccessToEngine,
     refreshDisplay,

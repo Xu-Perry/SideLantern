@@ -198,6 +198,7 @@ pub fn launch_engine(
     console_log_max_bytes: Option<u64>,
 ) -> Result<EngineHandle, String> {
     let mut cmd = Command::new(&profile.executable);
+    crate::platform_windows::hide_tokio_window(&mut cmd);
     cmd.args(engine_arguments(profile, port, platform))
         .current_dir(&profile.working_directory)
         .stdin(Stdio::null())
@@ -276,7 +277,9 @@ pub fn launch_engine(
                 }
                 #[cfg(windows)]
                 if let (Some(helper), Some(pid)) = (termination_helper.as_ref(), child_pid) {
-                    let _ = std::process::Command::new(helper)
+                    let mut helper_cmd = std::process::Command::new(helper);
+                    crate::platform_windows::hide_std_window(&mut helper_cmd);
+                    let _ = helper_cmd
                         .args([pid.to_string(), executable.display().to_string()])
                         .status();
                 }
@@ -421,6 +424,7 @@ Active Connections
         #[cfg(target_os = "windows")]
         let mut cmd = {
             let mut c = Command::new("cmd.exe");
+            crate::platform_windows::hide_tokio_window(&mut c);
             c.args(["/C", "echo engine-ready & ping -n 6 127.0.0.1 >nul"]);
             c
         };
