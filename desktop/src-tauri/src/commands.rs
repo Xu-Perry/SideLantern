@@ -179,6 +179,8 @@ pub struct AppState {
     pub management_port: u16,
     pub version: String,
     pub update: UpdateState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending_pairing_prompt: Option<Value>,
 }
 
 /// Snapshot returned to the pairing popup (`window.sideLanternPairing.getState`).
@@ -765,6 +767,7 @@ pub struct RuntimeState {
     pub last_copied_text: Option<String>,
     pub focus_pairing_id: Option<String>,
     pub focus_nonce: u64,
+    pub pending_main_pairing_prompt: Option<Value>,
     pub installed: bool,
     pub remote_access_json: Value,
     pub easytier_json: Value,
@@ -824,6 +827,7 @@ impl RuntimeState {
             last_copied_text: None,
             focus_pairing_id: None,
             focus_nonce: 0,
+            pending_main_pairing_prompt: None,
             installed,
             remote_access_json: json!({
                 "available": false,
@@ -943,6 +947,7 @@ impl RuntimeState {
             management_port: self.host_port.saturating_add(1),
             version: env!("CARGO_PKG_VERSION").to_owned(),
             update: self.update_override.clone().unwrap_or_default(),
+            pending_pairing_prompt: None,
         }
     }
 
@@ -1281,7 +1286,12 @@ impl SharedState {
                             pm.sync(host_state, focused, popup_enabled, open, current_timestamp_ms())
                         })
                         .unwrap_or_default();
-                    let popup_val = apply_focus_and_snapshot_popup(&inner_host, &actions);
+                    let main_window_existed = app.get_webview_window(crate::tray::MAIN_WINDOW_LABEL).is_some();
+                    let popup_val = apply_focus_and_snapshot_popup(
+                        &inner_host,
+                        &actions,
+                        !main_window_existed,
+                    );
                     if !actions.is_empty() {
                         execute_prompt_actions(
                             &app,
@@ -1764,7 +1774,12 @@ impl SharedState {
         if actions.is_empty() {
             return;
         }
-        let popup_val = apply_focus_and_snapshot_popup(&self.inner, &actions);
+        let main_window_existed = app.get_webview_window(crate::tray::MAIN_WINDOW_LABEL).is_some();
+        let popup_val = apply_focus_and_snapshot_popup(
+            &self.inner,
+            &actions,
+            !main_window_existed,
+        );
         execute_prompt_actions(
             app,
             actions,
@@ -2070,20 +2085,27 @@ fn format_action_err(
 fn apply_focus_and_snapshot_popup(
     inner: &Arc<Mutex<RuntimeState>>,
     actions: &[PromptAction],
+    main_window_recreating: bool,
 ) -> Value {
-    let mut requested_focus: Option<String> = None;
+    let mut requested_popup_focus: Option<String> = None;
+    let mut requested_main_prompt: Option<Option<String>> = None;
     for action in actions {
-        if let PromptAction::OpenPopup {
-            focus_pairing_id, ..
-        } = action
-        {
-            requested_focus = Some(focus_pairing_id.clone());
+        match action {
+            PromptAction::OpenPopup {
+                focus_pairing_id, ..
+            } => {
+                requested_popup_focus = Some(focus_pairing_id.clone());
+            }
+            PromptAction::OpenMainWindowPairing { pairing_id } => {
+                requested_main_prompt = Some(pairing_id.clone());
+            }
+            _ => {}
         }
     }
     let Ok(mut g) = inner.lock() else {
         return json!({});
     };
-    if let Some(focus_id) = requested_focus {
+    if let Some(focus_id) = requested_popup_focus {
         g.focus_pairing_id = if focus_id.is_empty() {
             None
         } else {
@@ -2091,7 +2113,34 @@ fn apply_focus_and_snapshot_popup(
         };
         g.focus_nonce = g.focus_nonce.wrapping_add(1);
     }
+    if let Some(pairing_id_opt) = requested_main_prompt {
+        let effective_id = pairing_id_opt
+            .filter(|id| !id.is_empty())
+            .or_else(|| {
+                g.host_state
+                    .pairings
+                    .first()
+                    .and_then(|p| p.get("id"))
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            });
+        g.focus_pairing_id = effective_id.clone();
+        g.focus_nonce = g.focus_nonce.wrapping_add(1);
+        if main_window_recreating {
+            g.pending_main_pairing_prompt = Some(json!({
+                "pairingId": effective_id,
+                "forceFocus": true
+            }));
+        }
+    }
     serde_json::to_value(g.pairing_snapshot()).unwrap_or_else(|_| json!({}))
+}
+
+fn take_pending_main_pairing_prompt(inner: &Arc<Mutex<RuntimeState>>) -> Option<Value> {
+    inner
+        .lock()
+        .ok()
+        .and_then(|mut g| g.pending_main_pairing_prompt.take())
 }
 
 #[tauri::command]
@@ -2099,7 +2148,9 @@ pub async fn get_state(state: State<'_, SharedState>) -> Result<AppState, String
     if state.host.get_state().await.phase == "running" {
         let _ = state.host.refresh().await;
     }
-    Ok(state.build_snapshot())
+    let mut snapshot = state.build_snapshot();
+    snapshot.pending_pairing_prompt = take_pending_main_pairing_prompt(&state.inner);
+    Ok(snapshot)
 }
 
 #[tauri::command]
@@ -4799,7 +4850,7 @@ mod tests {
             focus_pairing_id: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb".to_owned(),
             steal_focus: true,
         }];
-        let snap1 = apply_focus_and_snapshot_popup(&inner, &actions);
+        let snap1 = apply_focus_and_snapshot_popup(&inner, &actions, false);
         assert_eq!(
             snap1.get("focusPairingId").and_then(Value::as_str),
             Some("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
@@ -4807,7 +4858,7 @@ mod tests {
         assert_eq!(snap1.get("focusNonce").and_then(Value::as_u64), Some(1));
 
         // Second OpenPopup increments nonce again.
-        let snap2 = apply_focus_and_snapshot_popup(&inner, &actions);
+        let snap2 = apply_focus_and_snapshot_popup(&inner, &actions, false);
         assert_eq!(snap2.get("focusNonce").and_then(Value::as_u64), Some(2));
 
         // Removing the focused pairing falls back cleanly to the remaining first item.
@@ -4822,6 +4873,44 @@ mod tests {
                 Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
             );
         }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn open_main_window_pairing_queues_handoff_when_recreating_window() {
+        let (base, mut rt) = temp_runtime("pairing-main-recreate");
+        let p1 = json!({ "id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "iPad" });
+        rt.host_state.phase = "running".to_owned();
+        rt.host_state.pairings = vec![p1];
+        let inner = Arc::new(Mutex::new(rt));
+
+        // Main window closed to tray -> recreating queues pending prompt + bumps focusNonce.
+        let recreate_actions = vec![PromptAction::OpenMainWindowPairing {
+            pairing_id: Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned()),
+        }];
+        let snap = apply_focus_and_snapshot_popup(&inner, &recreate_actions, true);
+        assert_eq!(
+            snap.get("focusPairingId").and_then(Value::as_str),
+            Some("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        );
+        assert_eq!(snap.get("focusNonce").and_then(Value::as_u64), Some(1));
+
+        // Freshly recreated main window's initial get_state() receives and clears the handoff once.
+        let first_handoff = take_pending_main_pairing_prompt(&inner);
+        assert_eq!(
+            first_handoff,
+            Some(json!({
+                "pairingId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "forceFocus": true
+            }))
+        );
+        assert_eq!(take_pending_main_pairing_prompt(&inner), None);
+
+        // Already-open main window emits directly without queuing a stale handoff.
+        let snap2 = apply_focus_and_snapshot_popup(&inner, &recreate_actions, false);
+        assert_eq!(snap2.get("focusNonce").and_then(Value::as_u64), Some(2));
+        assert_eq!(take_pending_main_pairing_prompt(&inner), None);
 
         let _ = std::fs::remove_dir_all(&base);
     }

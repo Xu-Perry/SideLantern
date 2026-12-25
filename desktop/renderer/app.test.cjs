@@ -2782,3 +2782,24 @@ test('remote-only mode toggle sits beneath host control, hides LAN IP, and shows
   assert.equal(renderer.element('remote-only-warning').hidden, true);
   assert.equal(renderer.element('summary-remote-only-warning').hidden, true);
 });
+
+test('getState pendingPairingPrompt opens pair-dialog deterministically on recreated main window', async () => {
+  const targetId = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa';
+  const renderer = mount({
+    phase: 'running',
+    error: null,
+    legacyPairing: false,
+    settings: { encoder: 'auto', hevc: 'auto', av1: 'auto', audio: true },
+    outputId: '',
+    platform: 'darwin',
+    preferences: { theme: 'system', launchAtLogin: false, language: 'zh-CN', pairingPopupEnabled: false },
+    devices: [],
+    pairings: [{ id: targetId, name: 'Perry iPad', address: '192.168.1.44', expiresInMs: 60000 }],
+    sessions: [],
+    remoteDevices: [],
+    pendingPairingPrompt: { pairingId: targetId, forceFocus: true }
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(renderer.element('pair-dialog').open, true);
+  assert.equal(renderer.element('pair-name').value, 'Perry iPad');
+});

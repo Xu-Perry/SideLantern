@@ -190,9 +190,26 @@ fn now_ms() -> u64 {
 struct Inner {
     state: HostState,
     current: Option<Arc<dyn HostSession>>,
+    session_gen: u64,
+    mutation_gen: u64,
     desired_running: bool,
     recovery_attempts: usize,
     backoff_schedule: Vec<u64>,
+}
+
+struct InFlightGuard {
+    slot: Arc<std::sync::Mutex<Option<(u64, u64)>>>,
+    key: (u64, u64),
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.slot.lock() {
+            if *guard == Some(self.key) {
+                *guard = None;
+            }
+        }
+    }
 }
 
 /// Thread-safe Sunshine host lifecycle controller with serialized operations and recovery state.
@@ -200,6 +217,8 @@ pub struct HostController {
     opener: Arc<dyn HostOpener>,
     inner: Mutex<Inner>,
     op_lock: Mutex<()>,
+    active_full_refresh: Arc<std::sync::Mutex<Option<(u64, u64)>>>,
+    active_pairings_refresh: Arc<std::sync::Mutex<Option<(u64, u64)>>>,
     on_change: Arc<dyn Fn(&HostState) + Send + Sync>,
     on_log: Arc<dyn Fn(&str) + Send + Sync>,
 }
@@ -216,11 +235,15 @@ impl HostController {
             inner: Mutex::new(Inner {
                 state: HostState::default(),
                 current: None,
+                session_gen: 0,
+                mutation_gen: 0,
                 desired_running: false,
                 recovery_attempts: 0,
                 backoff_schedule: DEFAULT_RECOVERY_DELAYS_MS.to_vec(),
             }),
             op_lock: Mutex::new(()),
+            active_full_refresh: Arc::new(std::sync::Mutex::new(None)),
+            active_pairings_refresh: Arc::new(std::sync::Mutex::new(None)),
             on_change,
             on_log,
         }
@@ -240,6 +263,8 @@ impl HostController {
     pub async fn record_unexpected_failure(&self, error: &HostError, reason: &str) -> HostState {
         let mut inner = self.inner.lock().await;
         inner.current = None;
+        inner.session_gen = inner.session_gen.wrapping_add(1);
+        inner.mutation_gen = inner.mutation_gen.wrapping_add(1);
         // Clear stale runtime state so UI/quit-guard never see dead pairings/sessions after a crash.
         inner.state.pairings.clear();
         inner.state.sessions = None;
@@ -340,6 +365,8 @@ impl HostController {
                     inner.state.settings = session.initial_settings();
                     inner.state.output_id = session.initial_output_id();
                     inner.current = Some(session);
+                    inner.session_gen = inner.session_gen.wrapping_add(1);
+                    inner.mutation_gen = inner.mutation_gen.wrapping_add(1);
                     inner.state.clone()
                 };
                 self.emit_state(&snap).await;
@@ -371,6 +398,8 @@ impl HostController {
             inner.recovery_attempts = 0;
             let sess = inner.current.clone();
             if sess.is_some() {
+                inner.session_gen = inner.session_gen.wrapping_add(1);
+                inner.mutation_gen = inner.mutation_gen.wrapping_add(1);
                 inner.state.phase = "stopping".to_owned();
                 inner.state.error = None;
                 inner.state.port_conflict = None;
@@ -406,6 +435,8 @@ impl HostController {
         let snap = {
             let mut inner = self.inner.lock().await;
             inner.current = None;
+            inner.session_gen = inner.session_gen.wrapping_add(1);
+            inner.mutation_gen = inner.mutation_gen.wrapping_add(1);
             inner.state.phase = "stopped".to_owned();
             inner.state.error = None;
             inner.state.port_conflict = None;
@@ -440,16 +471,40 @@ impl HostController {
     }
 
     /// Refreshes devices, pairings, active sessions, and permissions from the running engine.
+    ///
+    /// Coalesces overlapping full refreshes for the same `(session_gen, mutation_gen)` and
+    /// discards stale results if the session changed or a pairing/client mutation completed
+    /// while the HTTP calls were in flight (mirroring `desktop/lib/host-controller.cjs`).
     pub async fn refresh(&self) -> Result<HostState, String> {
-        let session = {
+        let (session, start_session_gen, start_mutation_gen, fallback_state) = {
             let inner = self.inner.lock().await;
             if inner.state.phase != "running" {
                 return Ok(inner.state.clone());
             }
-            inner.current.clone()
+            (
+                inner.current.clone(),
+                inner.session_gen,
+                inner.mutation_gen,
+                inner.state.clone(),
+            )
         };
         let Some(sess) = session else {
-            return Ok(self.get_state().await);
+            return Ok(fallback_state);
+        };
+        let key = (start_session_gen, start_mutation_gen);
+        let _in_flight_guard = {
+            let mut slot = self
+                .active_full_refresh
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if *slot == Some(key) {
+                return Ok(fallback_state);
+            }
+            *slot = Some(key);
+            InFlightGuard {
+                slot: Arc::clone(&self.active_full_refresh),
+                key,
+            }
         };
 
         let (dev_res, pair_res, sess_res, perm_res) = tokio::join!(
@@ -461,7 +516,10 @@ impl HostController {
         let (snap, changed) = {
             let mut inner = self.inner.lock().await;
             let prev = inner.state.clone();
-            if inner.state.phase == "running" {
+            if inner.state.phase == "running"
+                && inner.session_gen == start_session_gen
+                && inner.mutation_gen == start_mutation_gen
+            {
                 match (dev_res, pair_res, sess_res) {
                     (Ok(devices), Ok(pairings), Ok(sessions)) => {
                         inner.state.devices = devices;
@@ -488,17 +546,51 @@ impl HostController {
     }
 
     /// Quietly refreshes pending pairing requests (used for tray/popup polling).
+    ///
+    /// Skips when a full `refresh()` or another `refresh_pairings()` is already in flight for
+    /// the same `(session_gen, mutation_gen)`, and discards stale results superseded by a
+    /// session restart/stop or pairing mutation.
     pub async fn refresh_pairings(&self) -> HostState {
-        let session = {
+        let (session, start_session_gen, start_mutation_gen, fallback_state) = {
             let inner = self.inner.lock().await;
             if inner.state.phase != "running" {
                 return inner.state.clone();
             }
-            inner.current.clone()
+            (
+                inner.current.clone(),
+                inner.session_gen,
+                inner.mutation_gen,
+                inner.state.clone(),
+            )
         };
         let Some(sess) = session else {
-            return self.get_state().await;
+            return fallback_state;
         };
+        let key = (start_session_gen, start_mutation_gen);
+        {
+            let full_slot = self
+                .active_full_refresh
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if *full_slot == Some(key) {
+                return fallback_state;
+            }
+        }
+        let _in_flight_guard = {
+            let mut slot = self
+                .active_pairings_refresh
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if *slot == Some(key) {
+                return fallback_state;
+            }
+            *slot = Some(key);
+            InFlightGuard {
+                slot: Arc::clone(&self.active_pairings_refresh),
+                key,
+            }
+        };
+
         if let Ok(requests) = sess.get_pairings().await {
             let sessions = if requests.as_ref().is_some_and(|r| !r.is_empty()) {
                 sess.get_sessions().await.ok()
@@ -508,7 +600,10 @@ impl HostController {
             let (snap, changed) = {
                 let mut inner = self.inner.lock().await;
                 let prev = inner.state.clone();
-                if inner.state.phase == "running" {
+                if inner.state.phase == "running"
+                    && inner.session_gen == start_session_gen
+                    && inner.mutation_gen == start_mutation_gen
+                {
                     inner.state.legacy_pairing = requests.is_none();
                     inner.state.pairings = requests.unwrap_or_default();
                     if let Some(s) = sessions {
@@ -526,15 +621,27 @@ impl HostController {
         self.get_state().await
     }
 
-    async fn require_session(&self) -> Result<Arc<dyn HostSession>, String> {
+    async fn require_session_with_gen(&self) -> Result<(Arc<dyn HostSession>, u64), String> {
         let inner = self.inner.lock().await;
         if inner.state.phase != "running" {
             return Err("请先启动串流主机。".to_owned());
         }
-        inner
+        let sess = inner
             .current
             .clone()
-            .ok_or_else(|| "请先启动串流主机。".to_owned())
+            .ok_or_else(|| "请先启动串流主机。".to_owned())?;
+        Ok((sess, inner.session_gen))
+    }
+
+    async fn bump_mutation_if_session(&self, session_gen: u64) {
+        let mut inner = self.inner.lock().await;
+        if inner.session_gen == session_gen && inner.state.phase == "running" {
+            inner.mutation_gen = inner.mutation_gen.wrapping_add(1);
+        }
+    }
+
+    async fn require_session(&self) -> Result<Arc<dyn HostSession>, String> {
+        self.require_session_with_gen().await.map(|(sess, _)| sess)
     }
 
     /// Saves host stream settings and restarts the engine (guards display switching while streaming).
@@ -571,25 +678,33 @@ impl HostController {
 
     pub async fn approve_pairing(&self, payload: Value) -> Result<HostState, String> {
         let _guard = self.op_lock.lock().await;
-        self.require_session().await?.approve_pairing(payload).await?;
+        let (sess, session_gen) = self.require_session_with_gen().await?;
+        sess.approve_pairing(payload).await?;
+        self.bump_mutation_if_session(session_gen).await;
         self.refresh().await
     }
 
     pub async fn cancel_pairing(&self, id: String) -> Result<HostState, String> {
         let _guard = self.op_lock.lock().await;
-        self.require_session().await?.cancel_pairing(id).await?;
+        let (sess, session_gen) = self.require_session_with_gen().await?;
+        sess.cancel_pairing(id).await?;
+        self.bump_mutation_if_session(session_gen).await;
         self.refresh().await
     }
 
     pub async fn unpair(&self, id: String) -> Result<HostState, String> {
         let _guard = self.op_lock.lock().await;
-        self.require_session().await?.unpair(id).await?;
+        let (sess, session_gen) = self.require_session_with_gen().await?;
+        sess.unpair(id).await?;
+        self.bump_mutation_if_session(session_gen).await;
         self.refresh().await
     }
 
     pub async fn request_permission(&self, id: String) -> Result<HostState, String> {
         let _guard = self.op_lock.lock().await;
-        self.require_session().await?.request_permission(id).await?;
+        let (sess, session_gen) = self.require_session_with_gen().await?;
+        sess.request_permission(id).await?;
+        self.bump_mutation_if_session(session_gen).await;
         self.refresh().await
     }
 
@@ -939,5 +1054,231 @@ mod tests {
         // Repeating the identical pairing state does NOT emit again.
         controller.refresh_pairings().await;
         assert_eq!(emits.load(Ordering::Relaxed), after_start_emits + 1);
+    }
+
+    #[tokio::test]
+    async fn stale_refresh_pairings_does_not_resurrect_after_approve_cancel_or_restart() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::sync::Notify;
+
+        struct GateState {
+            arm_slow: bool,
+            stale_pairings: Vec<Value>,
+            live_pairings: Vec<Value>,
+        }
+
+        struct GatedSession {
+            gate: Arc<Mutex<GateState>>,
+            started: Arc<Notify>,
+            release: Arc<Notify>,
+            calls: Arc<AtomicUsize>,
+        }
+
+        impl HostSession for GatedSession {
+            fn initial_settings(&self) -> Value {
+                default_host_settings()
+            }
+            fn initial_output_id(&self) -> String {
+                String::new()
+            }
+            fn get_devices(&self) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+                Box::pin(async { Ok(vec![]) })
+            }
+            fn get_pairings(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async move {
+                    self.calls.fetch_add(1, Ordering::Relaxed);
+                    let maybe_stale = {
+                        let mut g = self.gate.lock().await;
+                        if g.arm_slow {
+                            g.arm_slow = false;
+                            Some(g.stale_pairings.clone())
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(stale) = maybe_stale {
+                        self.started.notify_waiters();
+                        self.release.notified().await;
+                        return Ok(Some(stale));
+                    }
+                    let live = self.gate.lock().await.live_pairings.clone();
+                    Ok(Some(live))
+                })
+            }
+            fn get_sessions(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(Some(vec![])) })
+            }
+            fn get_permissions(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(Some(vec![])) })
+            }
+            fn get_displays(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(Some(vec![])) })
+            }
+            fn get_virtual_display(&self) -> BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn set_virtual_display(&self, _p: Value) -> BoxFuture<'_, Result<Value, String>> {
+                Box::pin(async { Ok(json!({})) })
+            }
+            fn get_virtual_mic(&self) -> BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn install_virtual_mic(&self) -> BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn set_remote_access(&self, _p: Value) -> BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn get_applications(&self) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+                Box::pin(async { Ok(vec![]) })
+            }
+            fn save_application(&self, _i: Value) -> BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn delete_application(&self, _i: Value) -> BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn save_settings(
+                &self,
+                _s: Value,
+                _o: Option<String>,
+            ) -> BoxFuture<'_, Result<Value, String>> {
+                Box::pin(async { Ok(default_host_settings()) })
+            }
+            fn approve_pairing(&self, _p: Value) -> BoxFuture<'_, Result<(), String>> {
+                Box::pin(async move {
+                    self.gate.lock().await.live_pairings.clear();
+                    Ok(())
+                })
+            }
+            fn cancel_pairing(&self, _id: String) -> BoxFuture<'_, Result<(), String>> {
+                Box::pin(async move {
+                    self.gate.lock().await.live_pairings.clear();
+                    Ok(())
+                })
+            }
+            fn unpair(&self, _id: String) -> BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn request_permission(&self, _id: String) -> BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn stop(&self) -> BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        struct GatedOpener {
+            gate: Arc<Mutex<GateState>>,
+            started: Arc<Notify>,
+            release: Arc<Notify>,
+            calls: Arc<AtomicUsize>,
+        }
+        impl HostOpener for GatedOpener {
+            fn open(&self) -> BoxFuture<'_, Result<Arc<dyn HostSession>, HostError>> {
+                let sess = Arc::new(GatedSession {
+                    gate: Arc::clone(&self.gate),
+                    started: Arc::clone(&self.started),
+                    release: Arc::clone(&self.release),
+                    calls: Arc::clone(&self.calls),
+                });
+                Box::pin(async move { Ok(sess as Arc<dyn HostSession>) })
+            }
+        }
+
+        let p1 = json!({ "id": "11111111111111111111111111111111", "name": "iPad" });
+        let gate = Arc::new(Mutex::new(GateState {
+            arm_slow: false,
+            stale_pairings: vec![p1.clone()],
+            live_pairings: vec![p1.clone()],
+        }));
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let controller = Arc::new(HostController::new(
+            Arc::new(GatedOpener {
+                gate: Arc::clone(&gate),
+                started: Arc::clone(&started),
+                release: Arc::clone(&release),
+                calls: Arc::clone(&calls),
+            }),
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        ));
+
+        controller.start().await.unwrap();
+        assert_eq!(controller.get_state().await.pairings.len(), 1);
+
+        // Case 1: Slow refresh_pairings() finishes after approve_pairing() -> must NOT resurrect p1.
+        // Also verifies a concurrent refresh_pairings() call coalesces without a second get_pairings().
+        gate.lock().await.arm_slow = true;
+        let calls_before_poll = calls.load(Ordering::Relaxed);
+        let c1 = Arc::clone(&controller);
+        let slow_poll = tokio::spawn(async move { c1.refresh_pairings().await });
+        started.notified().await;
+        controller.refresh_pairings().await;
+        assert_eq!(calls.load(Ordering::Relaxed), calls_before_poll + 1);
+        controller
+            .approve_pairing(json!({
+                "id": "11111111111111111111111111111111",
+                "pin": "1234",
+                "name": "iPad"
+            }))
+            .await
+            .unwrap();
+        assert!(controller.get_state().await.pairings.is_empty());
+        release.notify_waiters();
+        let _ = slow_poll.await.unwrap();
+        assert!(
+            controller.get_state().await.pairings.is_empty(),
+            "stale refresh_pairings must not resurrect approved pairing"
+        );
+
+        // Case 2: Slow refresh_pairings() finishes after cancel_pairing() -> must NOT resurrect p2.
+        let p2 = json!({ "id": "22222222222222222222222222222222", "name": "Phone" });
+        {
+            let mut g = gate.lock().await;
+            g.live_pairings = vec![p2.clone()];
+            g.stale_pairings = vec![p2.clone()];
+            g.arm_slow = false;
+        }
+        controller.refresh().await.unwrap();
+        assert_eq!(controller.get_state().await.pairings.len(), 1);
+        gate.lock().await.arm_slow = true;
+        let c2 = Arc::clone(&controller);
+        let slow_cancel = tokio::spawn(async move { c2.refresh_pairings().await });
+        started.notified().await;
+        controller
+            .cancel_pairing("22222222222222222222222222222222".to_owned())
+            .await
+            .unwrap();
+        assert!(controller.get_state().await.pairings.is_empty());
+        release.notify_waiters();
+        let _ = slow_cancel.await.unwrap();
+        assert!(
+            controller.get_state().await.pairings.is_empty(),
+            "stale refresh_pairings must not resurrect canceled pairing"
+        );
+
+        // Case 3: Slow refresh_pairings() from old session finishes after restart() -> must NOT resurrect p3.
+        let p3 = json!({ "id": "33333333333333333333333333333333", "name": "Laptop" });
+        {
+            let mut g = gate.lock().await;
+            g.live_pairings = vec![p3.clone()];
+            g.stale_pairings = vec![p3.clone()];
+            g.arm_slow = true;
+        }
+        let c3 = Arc::clone(&controller);
+        let slow_restart = tokio::spawn(async move { c3.refresh_pairings().await });
+        started.notified().await;
+        gate.lock().await.live_pairings.clear();
+        controller.restart().await.unwrap();
+        assert!(controller.get_state().await.pairings.is_empty());
+        release.notify_waiters();
+        let _ = slow_restart.await.unwrap();
+        assert!(
+            controller.get_state().await.pairings.is_empty(),
+            "stale refresh_pairings from old session must not overwrite restarted session"
+        );
     }
 }

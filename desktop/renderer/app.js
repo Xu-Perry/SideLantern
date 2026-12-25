@@ -1943,6 +1943,12 @@ function receiveState(next) {
   const phaseChanged = state?.phase !== next.phase;
   state = next;
   if (next.update) updateState = next.update;
+  if (next.pendingPairingPrompt && typeof next.pendingPairingPrompt === 'object') {
+    pendingPairingPrompt = {
+      pairingId: next.pendingPairingPrompt.pairingId || null,
+      forceFocus: Boolean(next.pendingPairingPrompt.forceFocus)
+    };
+  }
   pairingsSyncedAt = Date.now();
   const activeIds = new Set((next.phase === 'running' && Array.isArray(next.pairings) ? next.pairings : []).map(p => p.id));
   for (const id of [...failedPairingIds]) {

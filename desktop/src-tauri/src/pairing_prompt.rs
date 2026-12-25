@@ -622,11 +622,14 @@ pub fn execute_prompt_actions(
                 );
             }
             PromptAction::OpenMainWindowPairing { pairing_id } => {
+                let existed = app.get_webview_window(MAIN_WINDOW_LABEL).is_some();
                 let _ = crate::tray::show_main_window(app);
-                let _ = app.emit(
-                    EVENT_OPEN_PAIRING_PROMPT,
-                    json!({ "pairingId": pairing_id, "forceFocus": true }),
-                );
+                if existed {
+                    let _ = app.emit(
+                        EVENT_OPEN_PAIRING_PROMPT,
+                        json!({ "pairingId": pairing_id, "forceFocus": true }),
+                    );
+                }
             }
             PromptAction::RequestAttention { popup_open } => {
                 request_os_attention(app, !popup_open);
