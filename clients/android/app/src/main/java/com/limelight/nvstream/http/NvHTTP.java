@@ -1121,7 +1121,7 @@ public class NvHTTP {
                 .append("&additionalStates=1&sops=").append(enableSops ? 1 : 0)
                 .append("&rikey=").append(bytesToHex(context.riKey.getEncoded()))
                 .append("&rikeyid=").append(context.riKeyId)
-                .append(!enableHdr ? "" : "&hdrMode=1&clientHdrCapVersion=0&clientHdrCapSupportedFlagsInUint32=0&clientHdrCapMetaDataId=NV_STATIC_METADATA_TYPE_1&clientHdrCapDisplayData=0x0x0x0x0x0x0x0x0x0x0")
+                .append(!com.limelight.nvstream.NvConnection.shouldSendHdrModeQuery(enableHdr, context.streamConfig.getSupportedVideoFormats()) ? "" : "&hdrMode=1&clientHdrCapVersion=0&clientHdrCapSupportedFlagsInUint32=0&clientHdrCapMetaDataId=NV_STATIC_METADATA_TYPE_1&clientHdrCapDisplayData=0x0x0x0x0x0x0x0x0x0x0")
                 .append("&localAudioPlayMode=").append(context.streamConfig.getPlayLocalAudio() ? 1 : 0)
                 .append("&surroundAudioInfo=").append(context.streamConfig.getAudioConfiguration().getSurroundAudioInfo())
                 .append("&remoteControllersBitmap=").append(context.streamConfig.getAttachedGamepadMask())

@@ -13,6 +13,7 @@
 #import "SettingsChoiceView.h"
 #import "SLClipboardSyncManager.h"
 #import "SLTrackpadEngine.h"
+#import "../Stream/SLVideoDecoderHelpers.h"
 
 #import <VideoToolbox/VideoToolbox.h>
 #import <AVFoundation/AVFoundation.h>
@@ -53,6 +54,7 @@
     NSMapTable<UIStackView *, UIControl *> *_rowControls;
     NSArray<UIStackView *> *_visibleSettingRows;
     UISwitch *_clipboardSyncSwitch;
+    NSArray<NSNumber *> *_codecSegmentValues;
     UIButton *_sendClipboardButton;
 #if !TARGET_OS_TV
     UIControl *_sendClipboardPasteControl;
@@ -419,45 +421,46 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
         }
     }
 
-    // Disable codec selector segments for unsupported codecs
+    // Disable codec selector segments for unsupported codecs and track logical values safely
+    BOOL av1Supported = NO;
 #if defined(__IPHONE_16_0) || defined(__TVOS_16_0)
-    if (!VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1))
+    av1Supported = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1);
 #endif
-    {
+    BOOL hevcSupported = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC);
+    BOOL displaySupportsHdr10 = (AVPlayer.availableHDRModes & AVPlayerHDRModeHDR10) != 0;
+
+    if (!av1Supported) {
         [self.codecSelector removeSegmentAtIndex:2 animated:NO];
     }
-    if (!VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC)) {
+    if (!hevcSupported) {
         [self.codecSelector removeSegmentAtIndex:1 animated:NO];
 
         // Only enable the 4K option for "recent" devices. We'll judge that by whether
         // they support HEVC decoding (A9 or later).
         [self.resolutionSelector setEnabled:NO forSegmentAtIndex:3];
     }
-    switch (currentSettings.preferredCodec) {
-        case CODEC_PREF_AUTO:
-            [self.codecSelector setSelectedSegmentIndex:self.codecSelector.numberOfSegments - 1];
-            break;
-            
-        case CODEC_PREF_AV1:
-            [self.codecSelector setSelectedSegmentIndex:2];
-            break;
-            
-        case CODEC_PREF_HEVC:
-            [self.codecSelector setSelectedSegmentIndex:1];
-            break;
-            
-        case CODEC_PREF_H264:
-            [self.codecSelector setSelectedSegmentIndex:0];
-            break;
+    NSMutableArray<NSNumber *> *codecValues = [NSMutableArray arrayWithObject:@(CODEC_PREF_H264)];
+    if (hevcSupported) {
+        [codecValues addObject:@(CODEC_PREF_HEVC)];
     }
-    
-    if (!VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) || !(AVPlayer.availableHDRModes & AVPlayerHDRModeHDR10)) {
+    if (av1Supported) {
+        [codecValues addObject:@(CODEC_PREF_AV1)];
+    }
+    [codecValues addObject:@(CODEC_PREF_AUTO)];
+    _codecSegmentValues = [codecValues copy];
+
+    int initialCodec = (int)currentSettings.preferredCodec;
+    bool initialHdr = currentSettings.enableHdr;
+    SLReconcileCodecAndHdr(&initialCodec, &initialHdr, hevcSupported, av1Supported, displaySupportsHdr10, true);
+    [self.codecSelector setSelectedSegmentIndex:[self segmentIndexForCodecPreference:(uint32_t)initialCodec]];
+
+    if (!hevcSupported || !displaySupportsHdr10) {
         [self.hdrSelector removeAllSegments];
         [self.hdrSelector insertSegmentWithTitle:@"Unsupported on this device" atIndex:0 animated:NO];
         [self.hdrSelector setEnabled:NO];
     }
     else {
-        [self.hdrSelector setSelectedSegmentIndex:currentSettings.enableHdr ? 1 : 0];
+        [self.hdrSelector setSelectedSegmentIndex:initialHdr ? 1 : 0];
     }
     
     if ([self hidesNativeTouchMode]) {
@@ -966,6 +969,8 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
         _pendingResolutionCommit = NO;
     } else if (source == self.framerateSelector) {
         _pendingFrameRateCommit = NO;
+    } else if (source == self.hdrSelector || source == self.codecSelector) {
+        [self reconcileCodecAndHdrControlsWithHdrChanged:(source == self.hdrSelector)];
     }
     ManualVideoFields fields = source == self.resolutionSelector ? ManualVideoResolution :
         source == self.framerateSelector ? ManualVideoFrameRate : source == self.bitrateSlider ? ManualVideoBitrate : 0;
@@ -2264,26 +2269,44 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
     return fps > 0 ? fps : 60;
 }
 
+- (NSInteger)segmentIndexForCodecPreference:(uint32_t)preferredCodec {
+    NSUInteger idx = [_codecSegmentValues indexOfObject:@(preferredCodec)];
+    if (idx != NSNotFound && idx < (NSUInteger)self.codecSelector.numberOfSegments) {
+        return (NSInteger)idx;
+    }
+    return MAX((NSInteger)0, self.codecSelector.numberOfSegments - 1);
+}
+
+- (void)reconcileCodecAndHdrControlsWithHdrChanged:(BOOL)hdrChanged {
+    BOOL av1Supported = NO;
+#if defined(__IPHONE_16_0) || defined(__TVOS_16_0)
+    av1Supported = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1);
+#endif
+    BOOL hevcSupported = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC);
+    BOOL displaySupportsHdr10 = (AVPlayer.availableHDRModes & AVPlayerHDRModeHDR10) != 0;
+
+    int codec = (int)[self getChosenCodecPreference];
+    bool hdr = self.hdrSelector.enabled && self.hdrSelector.selectedSegmentIndex == 1;
+    int oldCodec = codec;
+    bool oldHdr = hdr;
+    SLReconcileCodecAndHdr(&codec, &hdr, hevcSupported, av1Supported, displaySupportsHdr10, hdrChanged);
+    if (codec != oldCodec) {
+        [self.codecSelector setSelectedSegmentIndex:[self segmentIndexForCodecPreference:(uint32_t)codec]];
+    }
+    if (self.hdrSelector.enabled && hdr != oldHdr) {
+        [self.hdrSelector setSelectedSegmentIndex:hdr ? 1 : 0];
+    }
+    if (codec != oldCodec || hdr != oldHdr) {
+        [self refreshSettingsChoices];
+    }
+}
+
 - (uint32_t) getChosenCodecPreference {
-    // Auto is always the last segment
-    if (self.codecSelector.selectedSegmentIndex == self.codecSelector.numberOfSegments - 1) {
-        return CODEC_PREF_AUTO;
+    NSInteger index = self.codecSelector.selectedSegmentIndex;
+    if (index >= 0 && index < (NSInteger)_codecSegmentValues.count) {
+        return [_codecSegmentValues[(NSUInteger)index] unsignedIntValue];
     }
-    else {
-        switch (self.codecSelector.selectedSegmentIndex) {
-            case 0:
-                return CODEC_PREF_H264;
-                
-            case 1:
-                return CODEC_PREF_HEVC;
-                
-            case 2:
-                return CODEC_PREF_AV1;
-                
-            default:
-                abort();
-        }
-    }
+    return CODEC_PREF_AUTO;
 }
 
 - (NSInteger) getChosenStreamHeight {
@@ -2351,13 +2374,25 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
     BOOL multiController = [self.multiControllerSelector selectedSegmentIndex] == 1;
     BOOL swapABXYButtons = [self.swapABXYButtonsSelector selectedSegmentIndex] == 1;
     BOOL audioOnPC = [self.audioOnPCSelector selectedSegmentIndex] == 1;
-    uint32_t preferredCodec = [self getChosenCodecPreference];
+    BOOL av1Supported = NO;
+#if defined(__IPHONE_16_0) || defined(__TVOS_16_0)
+    av1Supported = VTIsHardwareDecodeSupported(kCMVideoCodecType_AV1);
+#endif
+    int reconciledCodec = (int)[self getChosenCodecPreference];
+    bool reconciledHdr = self.hdrSelector.enabled && [self.hdrSelector selectedSegmentIndex] == 1;
+    SLReconcileCodecAndHdr(&reconciledCodec,
+                           &reconciledHdr,
+                           VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC),
+                           av1Supported,
+                           (AVPlayer.availableHDRModes & AVPlayerHDRModeHDR10) != 0,
+                           false);
+    uint32_t preferredCodec = (uint32_t)reconciledCodec;
     BOOL btMouseSupport = [self.btMouseSelector selectedSegmentIndex] == 1;
     BOOL useFramePacing = [self.framePacingSelector selectedSegmentIndex] == 1;
     TouchMode touchMode = [self selectedTouchMode];
     BOOL absoluteTouchMode = (touchMode == TouchModeAbsolute);
     BOOL statsOverlay = [self.statsOverlaySelector selectedSegmentIndex] == 1;
-    BOOL enableHdr = [self.hdrSelector selectedSegmentIndex] == 1;
+    BOOL enableHdr = reconciledHdr;
     [dataMan saveTouchMode:touchMode];
     [dataMan saveRemoteBitrate:_remoteBitrate];
     [dataMan saveSettingsWithBitrate:bitrate

@@ -12,6 +12,7 @@
 #import "CryptoManager.h"
 #import "TemporaryApp.h"
 #import "ServerInfoResponse.h"
+#import "../Stream/SLVideoDecoderHelpers.h"
 #if !TARGET_OS_TV
 #import "SLNetworkRouter.h"
 #import "TailscaleState.h"
@@ -21,6 +22,8 @@
 #include <string.h>
 
 #include <Limelight.h>
+
+_Static_assert(VIDEO_FORMAT_MASK_10BIT == SL_VIDEO_FORMAT_MASK_10BIT, "MASK_10BIT mismatch");
 
 #define SHORT_TIMEOUT_SEC 2
 #define NORMAL_TIMEOUT_SEC 5
@@ -493,7 +496,7 @@
                            config.width, config.height, fps,
                            config.optimizeGameSettings ? 1 : 0,
                            [Utils bytesToHex:config.riKey], config.riKeyId,
-                           (config.supportedVideoFormats & VIDEO_FORMAT_MASK_10BIT) ? @"&hdrMode=1&clientHdrCapVersion=0&clientHdrCapSupportedFlagsInUint32=0&clientHdrCapMetaDataId=NV_STATIC_METADATA_TYPE_1&clientHdrCapDisplayData=0x0x0x0x0x0x0x0x0x0x0": @"",
+                           SLShouldRequestHdrMode(config.supportedVideoFormats, config.serverCodecModeSupport) ? @"&hdrMode=1&clientHdrCapVersion=0&clientHdrCapSupportedFlagsInUint32=0&clientHdrCapMetaDataId=NV_STATIC_METADATA_TYPE_1&clientHdrCapDisplayData=0x0x0x0x0x0x0x0x0x0x0": @"",
                            config.playAudioOnPC ? 1 : 0,
                            SURROUNDAUDIOINFO_FROM_AUDIO_CONFIGURATION(config.audioConfiguration),
                            config.gamepadMask, config.gamepadMask,

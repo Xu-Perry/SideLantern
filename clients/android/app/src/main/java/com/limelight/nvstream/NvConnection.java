@@ -317,6 +317,34 @@ public class NvConnection {
         }
     }
 
+    private static final int SCM_HEVC_MAIN10 = 0x200;
+    private static final int SCM_AV1_MAIN10 = 0x20000;
+
+    /**
+     * Returns whether HDR should be requested for a stream launch based on the
+     * intersection of client 10-bit formats and host codec capability flags.
+     */
+    public static boolean shouldEnableHdr(int supportedVideoFormats, int serverCodecModeSupport) {
+        if ((supportedVideoFormats & MoonBridge.VIDEO_FORMAT_MASK_10BIT) == 0) {
+            return false;
+        }
+        if (serverCodecModeSupport == 0) {
+            return true;
+        }
+        boolean hevc10 = (supportedVideoFormats & MoonBridge.VIDEO_FORMAT_H265_MAIN10) != 0 &&
+                (serverCodecModeSupport & SCM_HEVC_MAIN10) != 0;
+        boolean av110 = (supportedVideoFormats & MoonBridge.VIDEO_FORMAT_AV1_MAIN10) != 0 &&
+                (serverCodecModeSupport & SCM_AV1_MAIN10) != 0;
+        return hevc10 || av110;
+    }
+
+    /**
+     * Guards launch/resume HTTP requests so hdrMode=1 is never sent without a 10-bit format.
+     */
+    public static boolean shouldSendHdrModeQuery(boolean enableHdr, int supportedVideoFormats) {
+        return enableHdr && (supportedVideoFormats & MoonBridge.VIDEO_FORMAT_MASK_10BIT) != 0;
+    }
+
     static boolean usesProviderOverlayTransport(NetworkRouter router,
                                                 ComputerDetails.AddressTuple serverAddress) {
         return router != null && serverAddress != null
@@ -497,10 +525,10 @@ public class NvConnection {
 
         context.serverCodecModeSupport = (int)h.getServerCodecModeSupport(serverInfo);
 
-        context.negotiatedHdr = (context.streamConfig.getSupportedVideoFormats() & MoonBridge.VIDEO_FORMAT_MASK_10BIT) != 0;
-        if ((context.serverCodecModeSupport & 0x20200) == 0 && context.negotiatedHdr) {
+        boolean clientSupportsHdr10 = (context.streamConfig.getSupportedVideoFormats() & MoonBridge.VIDEO_FORMAT_MASK_10BIT) != 0;
+        context.negotiatedHdr = shouldEnableHdr(context.streamConfig.getSupportedVideoFormats(), context.serverCodecModeSupport);
+        if (clientSupportsHdr10 && !context.negotiatedHdr) {
             context.connListener.displayTransientMessage("Your PC GPU does not support streaming HDR. The stream will be SDR.");
-            context.negotiatedHdr = false;
         }
         
         //

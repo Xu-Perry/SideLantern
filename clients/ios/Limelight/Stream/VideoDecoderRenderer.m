@@ -12,6 +12,9 @@
 #import "SLVideoDecoderHelpers.h"
 #import "StreamView.h"
 
+_Static_assert(VIDEO_FORMAT_MASK_H265 == SL_VIDEO_FORMAT_MASK_H265, "MASK_H265 mismatch");
+_Static_assert(VIDEO_FORMAT_MASK_10BIT == SL_VIDEO_FORMAT_MASK_10BIT, "MASK_10BIT mismatch");
+
 #include <libavcodec/avcodec.h>
 #include <libavcodec/cbs.h>
 #include <libavcodec/cbs_av1.h>
@@ -726,9 +729,19 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
             NSMutableDictionary* videoFormatParams = [[NSMutableDictionary alloc] init];
 
             os_unfair_lock_lock(&_hdrLock);
+            BOOL localHdrEnabled = _hdrModeEnabled;
             NSData *localCll = contentLightLevelInfo;
             NSData *localMdcv = masteringDisplayColorVolume;
             os_unfair_lock_unlock(&_hdrLock);
+
+            if (SLVideoShouldApplyHevcHdrColorExtensions(videoFormat, localHdrEnabled)) {
+                videoFormatParams[(__bridge NSString*)kCMFormatDescriptionExtension_ColorPrimaries] =
+                    (__bridge NSString*)kCMFormatDescriptionColorPrimaries_ITU_R_2020;
+                videoFormatParams[(__bridge NSString*)kCMFormatDescriptionExtension_TransferFunction] =
+                    (__bridge NSString*)kCMFormatDescriptionTransferFunction_SMPTE_ST_2084_PQ;
+                videoFormatParams[(__bridge NSString*)kCMFormatDescriptionExtension_YCbCrMatrix] =
+                    (__bridge NSString*)kCMFormatDescriptionYCbCrMatrix_ITU_R_2020;
+            }
 
             if (localCll) {
                 [videoFormatParams setObject:localCll forKey:(__bridge NSString*)kCMFormatDescriptionExtension_ContentLightLevelInfo];
@@ -965,7 +978,7 @@ int DrSubmitDecodeUnit(PDECODE_UNIT decodeUnit);
         newMdcv = [NSData dataWithBytes:&mdcv length:sizeof(mdcv)];
     }
 
-    if (hasMetadata && hdrMetadata.maxContentLightLevel != 0 && hdrMetadata.maxFrameAverageLightLevel != 0) {
+    if (hasMetadata && SLHasContentLightLevelInfo(hdrMetadata.maxContentLightLevel, hdrMetadata.maxFrameAverageLightLevel)) {
         // This data is all in big-endian
         struct {
             uint16_t max_content_light_level;
