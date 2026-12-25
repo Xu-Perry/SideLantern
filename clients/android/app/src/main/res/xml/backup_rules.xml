@@ -4,4 +4,6 @@
     <exclude domain="sharedpref" path="."/>
     <!-- Don't back up exported diagnostic logs -->
     <exclude domain="file" path="SideLanternTransfers/diagnostics"/>
+    <!-- Don't back up downloaded APK updates -->
+    <exclude domain="file" path="SideLanternTransfers/updates"/>
 </full-backup-content>

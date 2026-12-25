@@ -36,6 +36,7 @@ import com.limelight.preferences.PreferenceConfiguration;
 import com.limelight.ui.DeviceBrowserPrefs;
 import com.limelight.ui.SideLanternTheme;
 import com.limelight.ui.TvFocusHelper;
+import com.limelight.update.UpdateUiController;
 import com.limelight.easytier.EasyTierManager;
 import com.limelight.easytier.EasyTierProvider;
 import com.limelight.easytier.EasyTierState;
@@ -114,6 +115,7 @@ public class PcView extends Activity {
     private String lastSignature;
     private String appliedLanguage;
     private int lastRenderedOrientation = Configuration.ORIENTATION_UNDEFINED;
+    private UpdateUiController updateUiController;
     private final AtomicBoolean tailscaleConnecting = new AtomicBoolean(false);
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Runnable directGraceRefreshRunnable = () -> {
@@ -228,6 +230,10 @@ public class PcView extends Activity {
         lastRenderedOrientation = getResources().getConfiguration().orientation;
         lastSignature = null;
         renderDeviceList();
+        if (updateUiController == null) {
+            updateUiController = new UpdateUiController(this);
+            updateUiController.scheduleAutoCheck();
+        }
     }
 
     @Override
@@ -316,6 +322,9 @@ public class PcView extends Activity {
     public void onDestroy() {
         super.onDestroy();
         uiHandler.removeCallbacks(directGraceRefreshRunnable);
+        if (updateUiController != null) {
+            updateUiController.onDestroy();
+        }
         if (managerBinder != null) {
             unbindService(serviceConnection);
         }
@@ -334,6 +343,9 @@ public class PcView extends Activity {
         SideLanternTheme.applySystemBarAppearance(this);
         UiHelper.showDecoderCrashDialog(this);
         inForeground = true;
+        if (updateUiController != null) {
+            updateUiController.onResume();
+        }
         TailscaleManager ts = TailscaleManager.getInstance(this);
         ts.registerLifecycleCallbacks(getApplication());
         tailscaleState = ts.getState();
@@ -389,6 +401,9 @@ public class PcView extends Activity {
         super.onPause();
         inForeground = false;
         uiHandler.removeCallbacks(directGraceRefreshRunnable);
+        if (updateUiController != null) {
+            updateUiController.onPause();
+        }
         TailscaleManager.getInstance(this).removeListener(tailscaleListener);
         EasyTierManager.getInstance(this).removeListener(easyTierListener);
         stopComputerUpdates(false);
@@ -613,6 +628,7 @@ public class PcView extends Activity {
             if (UiHelper.isTelevision(PcView.this) || !v.isInTouchMode()) {
                 String[] options = new String[]{
                         getString(R.string.sl_devices_add),
+                        getString(R.string.sl_update_check_menu),
                         getString(R.string.sl_app_settings_title)
                 };
                 new AlertDialog.Builder(PcView.this)
@@ -621,6 +637,10 @@ public class PcView extends Activity {
                             if (which == 0) {
                                 startActivity(new Intent(PcView.this, AddComputerManually.class));
                             } else if (which == 1) {
+                                if (updateUiController != null) {
+                                    updateUiController.checkManually();
+                                }
+                            } else if (which == 2) {
                                 startActivity(new Intent(PcView.this, AppSettingsActivity.class));
                             }
                         })
@@ -630,10 +650,17 @@ public class PcView extends Activity {
             }
             android.widget.PopupMenu popup = new android.widget.PopupMenu(PcView.this, v);
             popup.getMenu().add(0, 1, 0, R.string.sl_devices_add);
-            popup.getMenu().add(0, 2, 1, R.string.sl_app_settings_title);
+            popup.getMenu().add(0, 3, 1, R.string.sl_update_check_menu);
+            popup.getMenu().add(0, 2, 2, R.string.sl_app_settings_title);
             popup.setOnMenuItemClickListener(item -> {
                 if (item.getItemId() == 1) {
                     startActivity(new Intent(PcView.this, AddComputerManually.class));
+                    return true;
+                }
+                if (item.getItemId() == 3) {
+                    if (updateUiController != null) {
+                        updateUiController.checkManually();
+                    }
                     return true;
                 }
                 if (item.getItemId() == 2) {

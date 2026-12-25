@@ -263,6 +263,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public static final String EXTRA_HOST_NATURAL_SCROLL = "HostNaturalScroll";
     public static final String EXTRA_IS_REMOTE_ROUTE = "IsRemoteRoute";
 
+    private static final java.util.concurrent.atomic.AtomicInteger ACTIVE_INSTANCE_COUNT =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+
+    /**
+     * Returns {@code true} while a {@link Game} streaming activity instance is active.
+     * Used by the in-app updater to guarantee update checks and prompts never interrupt streaming.
+     */
+    public static boolean isStreamingActive() {
+        return ACTIVE_INSTANCE_COUNT.get() > 0;
+    }
+
     // SideLantern connection metadata & live controls
     private String hostAddress;
     private int hostPort;
@@ -392,6 +403,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        ACTIVE_INSTANCE_COUNT.incrementAndGet();
 
         UiHelper.setLocale(this);
         isTelevision = UiHelper.isTelevision(this);
@@ -1432,6 +1444,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     protected void onDestroy() {
+        if (ACTIVE_INSTANCE_COUNT.decrementAndGet() < 0) {
+            ACTIVE_INSTANCE_COUNT.set(0);
+        }
         if (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen()) {
             gamepadLayoutEditorOverlay.cancelAndClose();
         }

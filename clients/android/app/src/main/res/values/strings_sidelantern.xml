@@ -426,6 +426,37 @@
     <string name="sl_app_settings_commit">Commit</string>
     <string name="sl_app_settings_build_copied">Copied: %1$s</string>
 
+    <!-- In-App Updater -->
+    <string name="sl_update_check_menu">Check for Updates</string>
+    <string name="sl_update_check_summary">Check for a newer SideLantern release</string>
+    <string name="sl_update_checking">Checking for updates…</string>
+    <string name="sl_update_available_title">Update Available</string>
+    <string name="sl_update_available_header">SideLantern %1$s (%2$s)</string>
+    <string name="sl_update_available_meta">Current version: %1$s</string>
+    <string name="sl_update_now">Update Now</string>
+    <string name="sl_update_later">Later</string>
+    <string name="sl_update_ignore">Ignore this version</string>
+    <string name="sl_update_up_to_date_title">You’re Up to Date</string>
+    <string name="sl_update_up_to_date_msg">SideLantern %1$s is the latest version.</string>
+    <string name="sl_update_external_title">Update Available on Website</string>
+    <string name="sl_update_external_msg">SideLantern %1$s is available. This build cannot be updated in place (debug or root build). Please download the official APK from the website.\n\n%2$s</string>
+    <string name="sl_update_min_sdk_msg">SideLantern %1$s requires Android API %2$d or newer, which is newer than this device.</string>
+    <string name="sl_update_downloading_title">Downloading Update</string>
+    <string name="sl_update_downloading_preparing">Connecting to download server…</string>
+    <string name="sl_update_downloading_progress">%1$d%% · %2$s / %3$s</string>
+    <string name="sl_update_retry">Retry</string>
+    <string name="sl_update_open_website">Open Download Page</string>
+    <string name="sl_update_error_title">Update Failed</string>
+    <string name="sl_update_error_network">Could not check or download updates. Please check your network and try again.</string>
+    <string name="sl_update_error_verify">The downloaded installer failed integrity verification and was deleted. Please retry or download from the official page.</string>
+    <string name="sl_update_error_size">The downloaded installer size did not match and was deleted. Please retry or download from the official page.</string>
+    <string name="sl_update_permission_title">Allow Installing Updates</string>
+    <string name="sl_update_permission_msg">To install SideLantern %1$s, allow SideLantern to install unknown apps in system settings.</string>
+    <string name="sl_update_permission_open_settings">Open Settings</string>
+    <string name="sl_update_permission_unavailable">This device does not support opening the install-permission screen directly. Please download and install the APK from %1$s.</string>
+    <string name="sl_update_installer_unavailable">No app installer is available on this device. Please download and install the APK from %1$s.</string>
+    <string name="sl_update_browser_unavailable">Please open %1$s in a browser to download the update.</string>
+
     <!-- Clipboard Sync -->
     <string name="sl_settings_clipboard_sync_title">Clipboard Sync</string>
     <string name="sl_settings_clipboard_sync_summary">Automatically sync copied text between this device and the host while streaming</string>
