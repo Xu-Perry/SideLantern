@@ -22,7 +22,7 @@
     <string name="sl_status_optimizing_direct">正在优化直连…</string>
     <string name="sl_status_online_relay">在线 · 中继</string>
     <string name="sl_status_online_relay_region">在线 · DERP (%1$s)</string>
-    <string name="sl_status_online_wan">在线 · 远程</string>
+    <string name="sl_status_online_wan">在线 · 公网</string>
     <string name="sl_paired">已配对</string>
     <string name="sl_pair_device">点击配对</string>
     <string name="sl_settings">串流设置</string>

@@ -22,7 +22,7 @@
     <string name="sl_status_optimizing_direct">Optimizing direct link...</string>
     <string name="sl_status_online_relay">Online · Relay</string>
     <string name="sl_status_online_relay_region">Online · DERP (%1$s)</string>
-    <string name="sl_status_online_wan">Online · Remote</string>
+    <string name="sl_status_online_wan">Online · WAN</string>
     <string name="sl_paired">Paired</string>
     <string name="sl_pair_device">Tap to pair</string>
     <string name="sl_settings">Stream settings</string>

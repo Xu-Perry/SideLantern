@@ -20,7 +20,7 @@
 "status.online_relay_limited" = "Online · Relay";
 "status.online_derp" = "Online · DERP Relay";
 "status.online_derp_region" = "Online · DERP (%@)";
-"status.online_wan" = "Online · Remote";
+"status.online_wan" = "Online · WAN";
 "paired" = "Paired";
 "pair_device" = "Tap to pair";
 "settings" = "Stream settings";

@@ -20,7 +20,7 @@
 "status.online_relay_limited" = "在线 · 中继";
 "status.online_derp" = "在线 · DERP 中继";
 "status.online_derp_region" = "在线 · DERP (%@)";
-"status.online_wan" = "在线 · 远程";
+"status.online_wan" = "在线 · 公网";
 "paired" = "已配对";
 "pair_device" = "点击配对";
 "settings" = "串流设置";

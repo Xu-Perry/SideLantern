@@ -325,8 +325,8 @@ int main(int argc, const char *argv[]) {
             assert([zhDevices[@"status.online_optimizing_direct"] isEqualToString:@"正在优化直连…"]);
             assert([enDevices[@"status.online_relay_limited"] isEqualToString:@"Online · Relay"]);
             assert([zhDevices[@"status.online_relay_limited"] isEqualToString:@"在线 · 中继"]);
-            assert([enDevices[@"status.online_wan"] isEqualToString:@"Online · Remote"]);
-            assert([zhDevices[@"status.online_wan"] isEqualToString:@"在线 · 远程"]);
+            assert([enDevices[@"status.online_wan"] isEqualToString:@"Online · WAN"]);
+            assert([zhDevices[@"status.online_wan"] isEqualToString:@"在线 · 公网"]);
             for (NSString *key in @[@"status.online_lan", @"status.online_p2p", @"status.online_relay_limited", @"status.online_wan"]) {
                 assert(![enDevices[key] containsString:@"("] && ![enDevices[key] containsString:@")"]);
                 assert(![zhDevices[key] containsString:@"("] && ![zhDevices[key] containsString:@")"] &&
