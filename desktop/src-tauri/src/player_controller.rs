@@ -199,7 +199,7 @@ struct ActivePlayer {
 
 /// Supervises the standalone `sidelantern-player --ipc-stdio` executable.
 pub struct PlayerController {
-    binary_path: PathBuf,
+    binary_path: std::sync::Mutex<PathBuf>,
     state: Arc<Mutex<PlayerState>>,
     active: Arc<Mutex<Option<ActivePlayer>>>,
     op_lock: Mutex<()>,
@@ -217,7 +217,7 @@ impl PlayerController {
         let path = binary_path.into();
         let available = !path.as_os_str().is_empty() && path.exists();
         Self {
-            binary_path: path,
+            binary_path: std::sync::Mutex::new(path),
             state: Arc::new(Mutex::new(PlayerState::idle(available))),
             active: Arc::new(Mutex::new(None)),
             op_lock: Mutex::new(()),
@@ -226,8 +226,30 @@ impl PlayerController {
         }
     }
 
+    /// Updates the resolved player executable path (e.g. once Tauri `resource_dir` is known).
+    pub async fn set_binary_path(&self, path: impl Into<PathBuf>) {
+        let next = path.into();
+        let available = !next.as_os_str().is_empty() && next.exists();
+        if let Ok(mut guard) = self.binary_path.lock() {
+            *guard = next;
+        }
+        let mut s = self.state.lock().await;
+        s.available = available;
+        let snap = s.clone();
+        drop(s);
+        (self.on_change)(&snap);
+    }
+
+    fn current_binary_path(&self) -> PathBuf {
+        self.binary_path
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default()
+    }
+
     fn is_available(&self) -> bool {
-        !self.binary_path.as_os_str().is_empty() && self.binary_path.exists()
+        let path = self.current_binary_path();
+        !path.as_os_str().is_empty() && path.exists()
     }
 
     /// Returns a cloned snapshot of player state.
@@ -328,7 +350,7 @@ impl PlayerController {
             options.get("httpPort").and_then(Value::as_u64).unwrap_or(47989)
         ));
 
-        let mut child = Command::new(&self.binary_path)
+        let mut child = Command::new(self.current_binary_path())
             .arg("--ipc-stdio")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

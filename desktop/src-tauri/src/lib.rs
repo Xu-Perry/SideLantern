@@ -1,33 +1,47 @@
-//! Tauri v2 desktop host core control plane for SideLantern (Phase 2.1).
+//! Tauri v2 desktop host core control plane for SideLantern (Phase 2.2).
 
+pub mod client_identity;
 pub mod client_store;
+pub mod clipboard_sync;
 pub mod commands;
 pub mod cover_image;
 pub mod diagnostics_log;
+pub mod easytier;
 pub mod engine;
+pub mod gamestream_client;
 pub mod host_controller;
 pub mod host_port;
 pub mod i18n;
+pub mod lan_discovery;
+pub mod network_router;
+pub mod pairing_prompt;
 pub mod platform_macos;
 pub mod platform_windows;
 pub mod player_controller;
 pub mod preferences;
 pub mod profile;
 pub mod quit_guard;
+pub mod remote_devices;
+pub mod remote_error;
 pub mod sunshine_api;
 pub mod sunshine_config;
+pub mod tailscale;
 pub mod tray;
+pub mod update_manager;
 pub mod virtual_display;
 pub mod virtual_mic;
 pub mod windows_service;
 
 use commands::SharedState;
-use tauri::Manager;
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::{Emitter, Manager};
 
 /// Builds and runs the Tauri v2 application shell.
 ///
 /// Supports `--tray` headless startup, `--export-profile` / `--import-profile` CLI migration,
-/// tray-owned window destroy/recreate lifecycle, and macOS Dock `Reopen`.
+/// tray-owned window destroy/recreate lifecycle, isolated helper supervisors, cold-start updater
+/// checks, and macOS Dock `Reopen`.
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     if tray::requests_migration(&args) {
@@ -41,7 +55,13 @@ pub fn run() {
                 platform_windows::default_user_data_dir()
             }
         };
-        let storage = profile::default_backup_storage().expect("backup storage unavailable");
+        let storage = match profile::default_backup_storage() {
+            Ok(s) => s,
+            Err(err) => {
+                eprintln!("Backup storage unavailable: {err}");
+                std::process::exit(1);
+            }
+        };
         match profile::handle_migration_cli(&args, &data_dir.join("host"), storage.as_ref()) {
             Ok(Some(msg)) => {
                 println!("{msg}");
@@ -134,6 +154,34 @@ pub fn run() {
             tray::setup_tray(handle)?;
             if !start_in_tray {
                 tray::show_main_window(handle)?;
+            }
+
+            if let Some(state) = handle.try_state::<SharedState>() {
+                let resource_dir = handle.path().resource_dir().ok();
+                state.attach_app_handle(handle.clone(), resource_dir);
+                state.lan_discovery.start();
+                state.updater.init_cleanup();
+
+                let router = Arc::clone(&state.network_router);
+                let updater = Arc::clone(&state.updater);
+                let host = Arc::clone(&state.host);
+                let player = Arc::clone(&state.player);
+                let emit_handle = handle.clone();
+                tauri::async_runtime::spawn(async move {
+                    router.load().await;
+                    tokio::time::sleep(Duration::from_millis(update_manager::COLD_START_DELAY_MS))
+                        .await;
+                    let host_active = host
+                        .get_state()
+                        .await
+                        .sessions
+                        .is_some_and(|s| !s.is_empty());
+                    let player_active = player.is_player_active().await;
+                    let st = updater
+                        .check_for_updates(false, host_active || player_active)
+                        .await;
+                    let _ = emit_handle.emit(commands::EVENT_UPDATE_STATE, &st);
+                });
             }
             Ok(())
         })

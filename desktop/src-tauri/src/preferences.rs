@@ -330,6 +330,11 @@ pub(crate) fn write_file_atomic(path: &Path, content: &[u8]) -> Result<(), Strin
             opts.mode(0o600);
         }
         let mut file = opts.open(&tmp_path)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
+        }
         file.write_all(content)?;
         file.sync_all()?;
         Ok(())

@@ -194,7 +194,10 @@ pub fn read_settings(config: &Value) -> Value {
         .and_then(|m| m.get("max_bitrate"))
         .and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.parse().ok())))
         .unwrap_or(0.0);
-    let max_bitrate_mbps = if bitrate.fract() == 0.0 && (0.0..=MAX_BITRATE_KBPS).contains(&bitrate) {
+    let max_bitrate_mbps = if bitrate.is_finite()
+        && bitrate.fract() == 0.0
+        && (0.0..=MAX_BITRATE_KBPS).contains(&bitrate)
+    {
         bitrate / 1000.0
     } else {
         0.0
@@ -278,7 +281,12 @@ pub fn merge_settings(config: &Value, settings: &Value) -> Result<Value, String>
         .and_then(Value::as_f64)
         .ok_or_else(|| "码率必须为非负数字，最多三位小数。".to_owned())?;
     let kbps = (mbps * 1000.0).round();
-    if !mbps.is_finite() || mbps < 0.0 || kbps > MAX_BITRATE_KBPS || (kbps / 1000.0 - mbps).abs() > f64::EPSILON {
+    if !mbps.is_finite()
+        || mbps < 0.0
+        || !kbps.is_finite()
+        || kbps > MAX_BITRATE_KBPS
+        || (kbps - mbps * 1000.0).abs() > 1e-6
+    {
         return Err("码率必须为非负数字，最多三位小数。".to_owned());
     }
 

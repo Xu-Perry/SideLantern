@@ -248,7 +248,10 @@ pub fn start_app_drag(window: &tauri::WebviewWindow) -> Result<(), String> {
     let ns_window_ptr = window
         .ns_window()
         .map_err(|e| format!("Failed to access NSWindow: {e}"))?;
-    // SAFETY: Tauri provides a valid live NSWindow pointer on macOS.
+    if ns_window_ptr.is_null() {
+        return Err("NSWindow pointer is null.".to_owned());
+    }
+    // SAFETY: Tauri provides a valid live non-null NSWindow pointer on macOS.
     let ns_window: &objc2_app_kit::NSWindow =
         unsafe { &*(ns_window_ptr as *const objc2_app_kit::NSWindow) };
     let content_view: Retained<NSView> = ns_window
