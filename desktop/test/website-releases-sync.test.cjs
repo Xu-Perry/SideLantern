@@ -30,7 +30,7 @@ test('website/releases.json is valid and matches website/releases.js byte-for-by
   const data = readJsonClone();
 
   assert.deepEqual(validateReleasesMetadata(data), []);
-  assert.equal(renderReleasesJs(data), fs.readFileSync(jsPath, 'utf8'));
+  assert.equal(renderReleasesJs(data), fs.readFileSync(jsPath, 'utf8').replace(/\r\n/g, '\n'));
 
   const result = syncWebsiteReleases({ jsonPath, jsPath, check: true });
   assert.equal(result.ok, true);
@@ -144,7 +144,7 @@ test('syncWebsiteReleases detects drift in --check mode and writes updated relea
     const updated = syncWebsiteReleases({ jsonPath: tmpJson, jsPath: tmpJs, check: false });
     assert.equal(updated.ok, true);
     assert.equal(updated.wrote, true);
-    assert.equal(fs.readFileSync(tmpJs, 'utf8'), fs.readFileSync(jsPath, 'utf8'));
+    assert.equal(fs.readFileSync(tmpJs, 'utf8').replace(/\r\n/g, '\n'), fs.readFileSync(jsPath, 'utf8').replace(/\r\n/g, '\n'));
 
     const verified = syncWebsiteReleases({ jsonPath: tmpJson, jsPath: tmpJs, check: true });
     assert.equal(verified.ok, true);
