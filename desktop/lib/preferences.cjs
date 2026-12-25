@@ -80,11 +80,21 @@ function validatePreferences(value, defaultLanguage) {
     }
     result.pairingPopupEnabled = value.pairingPopupEnabled;
   }
+  if (value.remoteOnlyMode !== undefined) {
+    if (typeof value.remoteOnlyMode !== 'boolean') {
+      throw new Error('无效的应用设置。');
+    }
+    result.remoteOnlyMode = value.remoteOnlyMode;
+  }
   return result;
 }
 
 function resolvePairingPopupEnabled(preferences = null) {
   return preferences?.pairingPopupEnabled !== false;
+}
+
+function resolveRemoteOnlyMode(preferences = null) {
+  return preferences?.remoteOnlyMode === true;
 }
 
 module.exports = {
@@ -101,5 +111,6 @@ module.exports = {
   languageFromSystem: languageFromWindows,
   languageFromWindows,
   validatePreferences,
-  resolvePairingPopupEnabled
+  resolvePairingPopupEnabled,
+  resolveRemoteOnlyMode
 };

@@ -201,6 +201,23 @@ namespace net {
   int encryption_mode_for_address(boost::asio::ip::address address);
 
   /**
+   * @brief Check whether a configured bind address refers to a loopback interface.
+   * @details Recognizes `localhost` (case-insensitive), IPv4 loopback (`127.0.0.0/8`),
+   *          IPv6 loopback (`::1`), bracketed IPv6 (`[::1]`), and IPv4-mapped IPv6 loopback (`::ffff:127.x.x.x`).
+   * @param address Candidate address string, possibly empty or padded with ASCII whitespace.
+   * @return `true` when `address` represents a loopback endpoint; otherwise `false`.
+   */
+  bool is_loopback_address(std::string_view address);
+
+  /**
+   * @brief Determine whether mDNS / LAN discovery should be published for the given settings.
+   * @param lan_discovery Configured `lan_discovery` boolean flag.
+   * @param bind_address Configured bind address string.
+   * @return `true` only when `lan_discovery` is enabled and `bind_address` is not loopback.
+   */
+  bool should_publish_mdns(bool lan_discovery, std::string_view bind_address);
+
+  /**
    * @brief Returns a string for use as the instance name for mDNS.
    * @param hostname The hostname to use for instance name generation.
    * @return Hostname-based instance name or "Sunshine" if hostname is invalid.

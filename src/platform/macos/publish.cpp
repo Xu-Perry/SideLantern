@@ -9,6 +9,7 @@
 #include <dns_sd.h>
 
 // local includes
+#include "src/config.h"
 #include "src/logging.h"
 #include "src/network.h"
 #include "src/nvhttp.h"
@@ -103,6 +104,11 @@ namespace platf::publish {
    *         deconstructed, will deregister the service.
    */
   [[nodiscard]] std::unique_ptr<::platf::deinit_t> start() {
+    if (!net::should_publish_mdns(config::sunshine.lan_discovery, config::sunshine.bind_address)) {
+      BOOST_LOG(info) << "mDNS / LAN discovery disabled; skipping macOS DNS-SD registration."sv;
+      return nullptr;
+    }
+
     auto serviceRef = DNSServiceRef {};
     const auto status = DNSServiceRegister(
       &serviceRef,

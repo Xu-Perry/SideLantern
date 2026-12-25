@@ -12,6 +12,7 @@ contextBridge.exposeInMainWorld('sideLantern', {
   startAppDrag: () => ipcRenderer.send('side-lantern:startAppDrag'),
   saveSettings: value => invoke('saveSettings', value),
   setHostPort: value => invoke('setHostPort', value),
+  setRemoteOnlyMode: value => invoke('setRemoteOnlyMode', value),
   applyVirtualDisplay: value => invoke('applyVirtualDisplay', value),
   installVirtualMic: () => invoke('installVirtualMic'),
   uninstallVirtualMic: () => invoke('uninstallVirtualMic'),

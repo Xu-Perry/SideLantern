@@ -279,7 +279,8 @@ impl EasyTierHelper {
             }
         };
 
-        let config = match build_easytier_config_with_port(
+        let disable_upnp = cmd.disable_upnp.unwrap_or(false);
+        let config = match build_easytier_config_with_options(
             &network_name,
             &network_secret,
             &hostname,
@@ -288,6 +289,7 @@ impl EasyTierHelper {
             cmd.ipv4.as_deref(),
             &cmd.state_dir,
             effective_listen_port,
+            disable_upnp,
         ) {
             Ok(cfg) => cfg,
             Err(err) => {
@@ -493,7 +495,7 @@ impl EasyTierHelper {
                 *effective_listen_port = 0;
                 *listen_port_fallback = true;
                 *toctou_retried = true;
-                match build_easytier_config_with_port(
+                match build_easytier_config_with_options(
                     network_name,
                     network_secret,
                     hostname,
@@ -502,6 +504,7 @@ impl EasyTierHelper {
                     cmd.ipv4.as_deref(),
                     &cmd.state_dir,
                     0,
+                    cmd.disable_upnp.unwrap_or(false),
                 ) {
                     Ok(retry_cfg) => {
                         config = Some(retry_cfg);
@@ -1556,6 +1559,33 @@ pub fn build_easytier_config_with_port(
     state_dir: &str,
     listen_port: u16,
 ) -> Result<TomlConfig> {
+    build_easytier_config_with_options(
+        network_name,
+        network_secret,
+        hostname,
+        peers,
+        listeners,
+        static_ipv4,
+        state_dir,
+        listen_port,
+        false,
+    )
+}
+
+/// Builds a streaming-safe pure-userspace EasyTier `TomlConfig` with explicit listen port and UPnP flag.
+/// `listen_port == 0` binds OS ephemeral ports `udp://0.0.0.0:0` and `tcp://0.0.0.0:0`.
+#[allow(clippy::too_many_arguments)]
+pub fn build_easytier_config_with_options(
+    network_name: &str,
+    network_secret: &str,
+    hostname: &str,
+    peers: Option<&[String]>,
+    listeners: Option<&[String]>,
+    static_ipv4: Option<&str>,
+    state_dir: &str,
+    listen_port: u16,
+    disable_upnp: bool,
+) -> Result<TomlConfig> {
     let config = TomlConfig::default();
 
     // Persist or load stable instance UUID in stateDir when provided.
@@ -1676,7 +1706,7 @@ pub fn build_easytier_config_with_port(
     flags.disable_p2p = false;
     flags.disable_udp_hole_punching = false;
     flags.disable_tcp_hole_punching = false;
-    flags.disable_upnp = false;
+    flags.disable_upnp = disable_upnp;
     flags.multi_thread = true;
     flags.multi_thread_count = 2;
     config.set_flags(flags);
@@ -2718,5 +2748,40 @@ mod tests {
         let restarted = fb_task.await.unwrap();
         assert!(!restarted, "fallback must not resurrect a stopped instance");
         assert!(helper.instance().await.is_none());
+    }
+
+    #[test]
+    fn build_config_respects_disable_upnp_while_preserving_p2p_flags() {
+        let dir = tempfile::tempdir().unwrap();
+        let default_cfg = build_easytier_config_with_port(
+            "sl-test-upnp",
+            "sl-secret",
+            "host-sl-server",
+            Some(&["tcp://127.0.0.1:11010".to_string()]),
+            None,
+            None,
+            dir.path().to_str().unwrap(),
+            11012,
+        )
+        .unwrap();
+        assert!(!default_cfg.get_flags().disable_upnp);
+
+        let disabled_cfg = build_easytier_config_with_options(
+            "sl-test-upnp",
+            "sl-secret",
+            "host-sl-server",
+            Some(&["tcp://127.0.0.1:11010".to_string()]),
+            None,
+            None,
+            dir.path().to_str().unwrap(),
+            11012,
+            true,
+        )
+        .unwrap();
+        let flags = disabled_cfg.get_flags();
+        assert!(flags.disable_upnp);
+        assert!(!flags.disable_p2p);
+        assert!(!flags.disable_udp_hole_punching);
+        assert!(!flags.disable_tcp_hole_punching);
     }
 }

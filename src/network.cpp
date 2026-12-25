@@ -404,6 +404,45 @@ namespace net {
     return mapped_port;
   }
 
+  bool is_loopback_address(std::string_view address) {
+    const auto is_ascii_space = [](unsigned char ch) {
+      return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+    };
+    while (!address.empty() && is_ascii_space(static_cast<unsigned char>(address.front()))) {
+      address.remove_prefix(1);
+    }
+    while (!address.empty() && is_ascii_space(static_cast<unsigned char>(address.back()))) {
+      address.remove_suffix(1);
+    }
+    if (address.empty()) {
+      return false;
+    }
+
+    if (address.size() >= 2 && address.front() == '[' && address.back() == ']') {
+      address.remove_prefix(1);
+      address.remove_suffix(1);
+    }
+
+    std::string lower {address};
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char ch) {
+      return static_cast<char>(std::tolower(ch));
+    });
+    if (lower == "localhost"sv) {
+      return true;
+    }
+
+    boost::system::error_code ec;
+    const auto parsed = ip::make_address(address, ec);
+    if (ec) {
+      return false;
+    }
+    return normalize_address(parsed).is_loopback();
+  }
+
+  bool should_publish_mdns(const bool lan_discovery, const std::string_view bind_address) {
+    return lan_discovery && !is_loopback_address(bind_address);
+  }
+
   /**
    * @brief Returns a string for use as the instance name for mDNS.
    * @param hostname The hostname to use for instance name generation.

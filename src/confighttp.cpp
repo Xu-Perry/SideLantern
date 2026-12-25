@@ -3201,7 +3201,7 @@ namespace confighttp {
     const auto shutdown_event = mail::man->event<bool>(mail::shutdown);
 
     const auto port_https = net::map_port(PORT_HTTPS);
-    const auto address_family = net::af_from_enum_string(config::sunshine.address_family);
+    const auto address_family = net::get_effective_address_family(net::af_from_enum_string(config::sunshine.address_family));
 
     https_server_t server {config::nvhttp.cert, config::nvhttp.pkey};
 

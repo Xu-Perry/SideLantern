@@ -316,6 +316,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .local-name strong, .local-name small { display: block; }
 .local-name small { color: var(--muted); font-size: 12px; }
 .host-control { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 11px 0 8px; border-top: 1px solid var(--stroke); }
+.host-control-sub { padding: 8px 0; }
+.host-control-label { font-size: 12px; font-weight: 560; color: var(--muted); }
 .host-allow-inline { display: inline-flex; align-items: center; gap: 9px; }
 .switch {
   position: relative;
@@ -572,6 +574,28 @@ code { font-size: .94em; overflow-wrap: anywhere; }
   color: var(--caution);
   background: color-mix(in srgb, var(--caution) 14%, transparent);
 }
+.remote-only-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 620;
+  color: var(--green);
+  background: var(--selection);
+}
+.host-remote-only-card { margin-top: 12px; padding: 14px 18px; }
+.remote-only-warning {
+  margin-top: 10px;
+  padding: 9px 12px;
+  border: 1px solid color-mix(in srgb, var(--caution) 48%, var(--stroke));
+  border-radius: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--caution);
+  background: var(--caution-surface);
+}
+.setting-row.remote-only-row { padding: 0; border-bottom: 0; }
 .port-conflict-banner {
   margin-top: 12px;
   display: flex;

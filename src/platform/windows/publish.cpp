@@ -272,6 +272,11 @@ namespace platf::publish {
   }
 
   std::unique_ptr<::platf::deinit_t> start() {
+    if (!net::should_publish_mdns(config::sunshine.lan_discovery, config::sunshine.bind_address)) {
+      BOOST_LOG(info) << "mDNS / LAN discovery disabled; skipping Windows DNS-SD registration."sv;
+      return nullptr;
+    }
+
     HMODULE handle = LoadLibrary("dnsapi.dll");
 
     if (!handle || load_funcs(handle)) {

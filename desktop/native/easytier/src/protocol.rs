@@ -245,6 +245,8 @@ pub struct Command {
     #[serde(default)]
     pub listen_port: Option<u16>,
     #[serde(default)]
+    pub disable_upnp: Option<bool>,
+    #[serde(default)]
     pub state_dir: String,
     #[serde(default)]
     pub hostname: String,
@@ -518,6 +520,15 @@ mod tests {
         assert_eq!(parsed.listen_port, Some(12345));
         let omitted: Command = serde_json::from_str(r#"{"type":"start"}"#).unwrap();
         assert_eq!(omitted.listen_port, None);
+
+        // Command JSON supports optional camelCase disableUpnp.
+        let upnp_off: Command =
+            serde_json::from_str(r#"{"type":"start","disableUpnp":true}"#).unwrap();
+        assert_eq!(upnp_off.disable_upnp, Some(true));
+        let upnp_on: Command =
+            serde_json::from_str(r#"{"type":"start","disableUpnp":false}"#).unwrap();
+        assert_eq!(upnp_on.disable_upnp, Some(false));
+        assert_eq!(omitted.disable_upnp, None);
     }
 
     #[test]

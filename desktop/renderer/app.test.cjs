@@ -2680,3 +2680,89 @@ test('renders updater banner, sidebar dot, settings card, and platform install f
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(calls, ['check']);
 });
+
+test('remote-only mode toggle sits beneath host control, hides LAN IP, and shows overlay warning when disconnected', async () => {
+  const allowIdx = markup.indexOf('id="summary-host-switch"');
+  const summaryRemoteIdx = markup.indexOf('id="summary-remote-only-switch"');
+  assert.ok(allowIdx > 0 && summaryRemoteIdx > allowIdx, 'summary remote-only toggle must sit below allowRemoteControl');
+
+  const hostAllowIdx = markup.indexOf('id="host-allow-switch"');
+  const hostRemoteIdx = markup.indexOf('id="host-remote-only-card"');
+  const subtabsIdx = markup.indexOf('class="subtabs"');
+  assert.ok(hostAllowIdx > 0 && hostRemoteIdx > hostAllowIdx && hostRemoteIdx < subtabsIdx,
+    'host remote-only card must sit directly under host-allow-switch header and before subtabs');
+
+  const calls = [];
+  const makeState = (overrides = {}) => ({
+    phase: 'running',
+    allowRemoteControl: true,
+    remoteOnlyMode: false,
+    address: '192.168.1.42',
+    platform: 'darwin',
+    localDeviceName: 'StudioMac',
+    preferences: { theme: 'system', launchAtLogin: false, language: 'zh-CN', remoteOnlyMode: false },
+    remoteAccess: { available: true, enabled: false, phase: 'stopped', displayAddress: '' },
+    easytier: { available: true, enabled: false, phase: 'stopped', displayAddress: '' },
+    devices: [],
+    pairings: [],
+    sessions: [],
+    remoteDevices: [],
+    ...overrides
+  });
+
+  const renderer = mount(makeState(), undefined, undefined, {
+    async setRemoteOnlyMode(enabled) {
+      calls.push(enabled);
+      return makeState({
+        remoteOnlyMode: enabled,
+        preferences: { theme: 'system', launchAtLogin: false, language: 'zh-CN', remoteOnlyMode: enabled }
+      });
+    }
+  });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  // Default OFF: LAN IP visible, warning hidden, badge hidden.
+  assert.equal(renderer.element('host-address').hidden, false);
+  assert.equal(renderer.element('address-value').textContent, '192.168.1.42');
+  assert.equal(renderer.element('host-remote-only-badge').hidden, true);
+  assert.equal(renderer.element('remote-only-warning').hidden, true);
+  assert.equal(renderer.element('summary-remote-only-warning').hidden, true);
+  assert.match(renderer.element('summary-local-meta').textContent, /192\.168\.1\.42/);
+
+  // Clicking host toggle calls setRemoteOnlyMode(true).
+  await renderer.element('remote-only-switch').handlers.get('click')();
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, [true]);
+
+  // Enabled with NO overlay connected: hides LAN IP, shows badge & warning.
+  renderer.publish(makeState({
+    remoteOnlyMode: true,
+    preferences: { theme: 'system', launchAtLogin: false, language: 'zh-CN', remoteOnlyMode: true }
+  }));
+  assert.equal(renderer.element('host-address').hidden, true);
+  assert.equal(renderer.element('host-remote-only-badge').hidden, false);
+  assert.equal(renderer.element('remote-only-warning').hidden, false);
+  assert.equal(renderer.element('summary-remote-only-warning').hidden, false);
+  assert.doesNotMatch(renderer.element('summary-local-meta').textContent, /192\.168\.1\.42/);
+  assert.match(renderer.element('summary-local-meta').textContent, /局域网已隐藏/);
+
+  // Enabled with Tailscale running: warning clears.
+  renderer.publish(makeState({
+    remoteOnlyMode: true,
+    preferences: { theme: 'system', launchAtLogin: false, language: 'zh-CN', remoteOnlyMode: true },
+    remoteAccess: { available: true, enabled: true, phase: 'running', displayAddress: '100.64.0.9' }
+  }));
+  assert.equal(renderer.element('remote-only-warning').hidden, true);
+  assert.equal(renderer.element('summary-remote-only-warning').hidden, true);
+  assert.equal(renderer.element('host-remote-address').hidden, false);
+  assert.equal(renderer.element('remote-address-value').textContent, '100.64.0.9');
+
+  // Enabled with EasyTier running: warning clears.
+  renderer.publish(makeState({
+    remoteOnlyMode: true,
+    preferences: { theme: 'system', launchAtLogin: false, language: 'zh-CN', remoteOnlyMode: true },
+    easytier: { available: true, enabled: true, phase: 'running', displayAddress: '10.126.126.5' }
+  }));
+  assert.equal(renderer.element('remote-only-warning').hidden, true);
+  assert.equal(renderer.element('summary-remote-only-warning').hidden, true);
+});

@@ -168,6 +168,27 @@ let easytierListenPortDirty = false;
 let tailscaleListenPortDirty = false;
 let tailscalePortFeedback = { message: '', key: '', isError: false };
 let easytierFeedback = { key: '', text: '', isError: false };
+let remoteOnlyFeedback = { key: '', text: '', isError: false };
+
+function isRemoteOnlyEnabled(snapshot) {
+  return snapshot?.remoteOnlyMode === true || snapshot?.preferences?.remoteOnlyMode === true;
+}
+
+function isAnyOverlayReady(snapshot) {
+  const tsReady = snapshot?.remoteAccess?.enabled === true && snapshot?.remoteAccess?.phase === 'running';
+  const etReady = snapshot?.easytier?.enabled === true && snapshot?.easytier?.phase === 'running';
+  return tsReady || etReady;
+}
+
+function setRemoteOnlyFeedback(text, { key = '', isError = false } = {}) {
+  remoteOnlyFeedback = { key, text, isError };
+  const message = key ? t(key) : text;
+  const el = byId('remote-only-feedback');
+  if (!el) return;
+  el.textContent = message;
+  el.hidden = !message;
+  el.className = `inline-message${isError ? ' error' : ''}`;
+}
 
 function t(key, values) {
   return translate(language, key, values);
@@ -375,13 +396,27 @@ function renderDevicesDashboard(snapshot) {
   setText('sidebar-local-name', localName);
   setText('sidebar-local-meta', t('localMachineMeta', { os: localOs }));
   setText('summary-local-name', localName);
-  setText('summary-local-meta', snapshot.address ? `${localOs} · ${snapshot.address}` : localOs);
+  const remoteOnly = isRemoteOnlyEnabled(snapshot);
+  const overlayReady = isAnyOverlayReady(snapshot);
+  setText('summary-local-meta', remoteOnly
+    ? `${localOs} · ${t('remoteOnlyBadge')}`
+    : (snapshot.address ? `${localOs} · ${snapshot.address}` : localOs));
 
   const allowRemote = snapshot.allowRemoteControl === true || snapshot.phase === 'running';
   const summarySwitch = byId('summary-host-switch');
   if (summarySwitch) {
     summarySwitch.setAttribute('aria-checked', String(allowRemote));
     summarySwitch.disabled = busy;
+  }
+  const summaryRemoteOnlySwitch = byId('summary-remote-only-switch');
+  if (summaryRemoteOnlySwitch) {
+    summaryRemoteOnlySwitch.setAttribute('aria-checked', String(remoteOnly));
+    summaryRemoteOnlySwitch.disabled = busy || snapshot.phase === 'starting' || snapshot.phase === 'stopping';
+  }
+  const summaryRemoteOnlyWarning = byId('summary-remote-only-warning');
+  if (summaryRemoteOnlyWarning) {
+    summaryRemoteOnlyWarning.hidden = !(remoteOnly && !overlayReady);
+    summaryRemoteOnlyWarning.textContent = t('remoteOnlyNoOverlayWarning');
   }
   const summaryStatus = byId('summary-host-status');
   if (summaryStatus) {
@@ -869,15 +904,35 @@ function renderHost(snapshot) {
     portBadge.hidden = !nonDefault;
     if (nonDefault) portBadge.textContent = t('hostCustomPortBadge', { port: activePort });
   }
+  const remoteOnly = isRemoteOnlyEnabled(snapshot);
+  const overlayReady = isAnyOverlayReady(snapshot);
+  const remoteOnlyBadge = byId('host-remote-only-badge');
+  if (remoteOnlyBadge) {
+    remoteOnlyBadge.hidden = !remoteOnly;
+    remoteOnlyBadge.textContent = t('remoteOnlyBadge');
+  }
   setText('hostname', snapshot.localDeviceName || snapshot.hostname || 'SideLantern');
-  setText('address-value', snapshot.address || '');
-  byId('host-address').hidden = !snapshot.address;
+  setText('address-value', remoteOnly ? '' : (snapshot.address || ''));
+  byId('host-address').hidden = remoteOnly || !snapshot.address;
   const remoteAddress = [
     snapshot.remoteAccess?.displayAddress,
     snapshot.easytier?.displayAddress
   ].filter(Boolean).join(' · ');
   setText('remote-address-value', remoteAddress);
   byId('host-remote-address').hidden = !remoteAddress;
+  const remoteOnlySwitch = byId('remote-only-switch');
+  if (remoteOnlySwitch) {
+    remoteOnlySwitch.setAttribute('aria-checked', String(remoteOnly));
+    remoteOnlySwitch.disabled = busy || snapshot.phase === 'starting' || snapshot.phase === 'stopping';
+  }
+  const remoteOnlyWarning = byId('remote-only-warning');
+  if (remoteOnlyWarning) {
+    remoteOnlyWarning.hidden = !(remoteOnly && !overlayReady);
+    remoteOnlyWarning.textContent = t('remoteOnlyNoOverlayWarning');
+  }
+  if (remoteOnlyFeedback.key || remoteOnlyFeedback.text) {
+    setRemoteOnlyFeedback(remoteOnlyFeedback.text, { key: remoteOnlyFeedback.key, isError: remoteOnlyFeedback.isError });
+  }
   const conflict = snapshot.portConflict;
   const conflictBanner = byId('host-port-conflict');
   if (conflictBanner) {
@@ -2322,6 +2377,21 @@ byId('stop-remote-stream')?.addEventListener('click', () => {
 
 byId('summary-host-switch')?.addEventListener('click', toggleAllowRemoteControl);
 byId('host-allow-switch')?.addEventListener('click', toggleAllowRemoteControl);
+function toggleRemoteOnlyMode() {
+  if (!state || busy || !api?.setRemoteOnlyMode) return;
+  const next = !isRemoteOnlyEnabled(state);
+  setRemoteOnlyFeedback('');
+  void run(async () => {
+    const result = await api.setRemoteOnlyMode(next);
+    setRemoteOnlyFeedback('', { key: next ? 'remoteOnlySavedOn' : 'remoteOnlySavedOff', isError: false });
+    return result;
+  }, (message) => {
+    setRemoteOnlyFeedback(message, { isError: true });
+    showError(message);
+  });
+}
+byId('summary-remote-only-switch')?.addEventListener('click', toggleRemoteOnlyMode);
+byId('remote-only-switch')?.addEventListener('click', toggleRemoteOnlyMode);
 
 // EasyTier summary & host card controls
 async function copyEasyTierInviteToken(report = (msg, isError) => setEasyTierFeedback(msg, { isError })) {

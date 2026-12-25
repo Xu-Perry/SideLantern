@@ -44,6 +44,14 @@ const effectivePort = computed(() => Number(config.value?.port ?? defaultMoonlig
       <div class="form-text">{{ $t('config.bind_address_desc') }}</div>
     </div>
 
+    <!-- LAN discovery (mDNS) -->
+    <Checkbox class="mb-3"
+              id="lan_discovery"
+              locale-prefix="config"
+              v-model="config.lan_discovery"
+              default="true"
+    ></Checkbox>
+
     <!-- Port family -->
     <div class="mb-3">
       <label for="port" class="form-label">{{ $t('config.port') }}</label>

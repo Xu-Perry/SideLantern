@@ -606,3 +606,27 @@ INSTANTIATE_TEST_SUITE_P(
     StreamResolutionCapCase {100, 100, 10000, 2, true, 100, 2}
   )
 );
+
+/**
+ * @brief Verify lan_discovery defaults to true and parses disabled/enabled tokens.
+ */
+TEST(ConfigLanDiscoveryTest, DefaultsEnabledAndParsesBooleanTokens) {
+  const auto saved = config::sunshine.lan_discovery;
+  const auto restore = util::fail_guard([saved]() {
+    config::sunshine.lan_discovery = saved;
+  });
+
+  EXPECT_TRUE(config::sunshine.lan_discovery);
+
+  config::apply_config_for_test("lan_discovery = disabled\n");
+  EXPECT_FALSE(config::sunshine.lan_discovery);
+
+  config::apply_config_for_test("lan_discovery = enabled\n");
+  EXPECT_TRUE(config::sunshine.lan_discovery);
+
+  config::apply_config_for_test("lan_discovery = false\n");
+  EXPECT_FALSE(config::sunshine.lan_discovery);
+
+  config::apply_config_for_test("lan_discovery = true\n");
+  EXPECT_TRUE(config::sunshine.lan_discovery);
+}

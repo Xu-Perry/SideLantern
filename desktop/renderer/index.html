@@ -165,6 +165,11 @@
                   <strong data-i18n="allowRemoteControl">允许本机被控</strong>
                   <button type="button" class="switch" role="switch" id="summary-host-switch" aria-checked="false" aria-label="允许本机被控" data-i18n-label="allowRemoteControl"></button>
                 </div>
+                <div class="host-control host-control-sub">
+                  <span class="host-control-label" data-i18n="remoteOnlyTitle">仅允许内嵌远程访问（隐藏局域网设备）</span>
+                  <button type="button" class="switch" role="switch" id="summary-remote-only-switch" aria-checked="false" aria-label="仅允许内嵌远程访问（隐藏局域网设备）" data-i18n-label="remoteOnlyTitle"></button>
+                </div>
+                <p id="summary-remote-only-warning" class="remote-only-warning" role="status" hidden data-i18n="remoteOnlyNoOverlayWarning">已开启仅允许内嵌远程访问，但内置 Tailscale 与 EasyTier 均未启用或未连接。请先开启并连接其中一个，否则远程设备将无法访问本机。</p>
                 <p class="aside-note" id="summary-host-note" data-i18n="hostSummaryOff">关闭时其他设备无法连接本机，但你仍可主动连接其他电脑。</p>
                 <div class="port-conflict-inline" id="summary-port-conflict" hidden>
                   <p class="aside-note error-text" id="summary-port-conflict-text"></p>
@@ -297,6 +302,7 @@
               <div class="host-phase-row">
                 <div class="status-label" id="host-phase" data-phase="loading" role="status" data-i18n="loadingStatus">正在读取状态</div>
                 <span class="port-badge" id="host-port-badge" hidden></span>
+                <span class="remote-only-badge" id="host-remote-only-badge" hidden data-i18n="remoteOnlyBadge">仅内嵌远程 / 局域网已隐藏</span>
               </div>
               <h2 id="hostname">SideLantern</h2>
               <p id="host-address" class="address" hidden><span data-i18n="lanAddress">局域网地址</span><code id="address-value"></code></p>
@@ -322,6 +328,20 @@
               <button type="button" class="button primary" id="host-port-conflict-switch"></button>
               <button type="button" class="button" id="host-port-conflict-settings" data-i18n="hostPortConflictOpenSettings">前往设置修改端口</button>
             </div>
+          </section>
+
+          <section class="card host-remote-only-card" id="host-remote-only-card" aria-labelledby="remote-only-label">
+            <div class="setting-row remote-only-row">
+              <div>
+                <div class="setting-title">
+                  <span class="setting-label" id="remote-only-label" data-i18n="remoteOnlyTitle">仅允许内嵌远程访问（隐藏局域网设备）</span>
+                </div>
+                <p data-i18n="remoteOnlyDesc">开启后主机仅监听本机回环并关闭局域网广播，同局域网设备与系统版 VPN 均无法直接发现或连接，仅可通过 SideLantern 内嵌 Tailscale / EasyTier 远程访问。</p>
+              </div>
+              <button type="button" class="switch" role="switch" id="remote-only-switch" aria-checked="false" aria-labelledby="remote-only-label"></button>
+            </div>
+            <p id="remote-only-warning" class="remote-only-warning" role="status" hidden data-i18n="remoteOnlyNoOverlayWarning">已开启仅允许内嵌远程访问，但内置 Tailscale 与 EasyTier 均未启用或未连接。请先开启并连接其中一个，否则远程设备将无法访问本机。</p>
+            <p id="remote-only-feedback" class="inline-message" role="status" hidden></p>
           </section>
 
           <div class="subtabs" role="tablist" aria-label="主机设置子标签">

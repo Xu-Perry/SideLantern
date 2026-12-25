@@ -40,6 +40,7 @@
 #include "httpcommon.h"
 #include "logging.h"
 #include "main.h"
+#include "network.h"
 #include "nvhttp.h"
 #include "platform/permissions.h"
 #ifdef __APPLE__
@@ -495,6 +496,12 @@ int main(int argc, char *argv[]) {
 
   std::unique_ptr<platf::deinit_t> mDNS;
   auto sync_mDNS = std::async(std::launch::async, [&mDNS]() {
+    if (!net::should_publish_mdns(config::sunshine.lan_discovery, config::sunshine.bind_address)) {
+      BOOST_LOG(info) << "mDNS / LAN discovery disabled (lan_discovery="sv
+                      << (config::sunshine.lan_discovery ? "enabled"sv : "disabled"sv)
+                      << ", bind_address="sv << config::sunshine.bind_address << ")"sv;
+      return;
+    }
     mDNS = platf::publish::start();
   });
 
