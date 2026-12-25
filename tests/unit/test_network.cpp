@@ -357,3 +357,56 @@ TEST(NetworkEncryptionModeTest, ClassifiesDynamicEncryptedOverlayCidrsAndAddress
   config::stream.wan_encryption_mode = config::ENCRYPTION_MODE_MANDATORY;
   EXPECT_EQ(net::encryption_mode_for_address(ip::make_address("198.18.0.5")), config::ENCRYPTION_MODE_MANDATORY);
 }
+
+/**
+ * @brief Verify loopback detection handles IPv4, IPv6, bracketed, mapped, and localhost forms.
+ */
+TEST(NetworkRemoteOnlyTest, DetectsLoopbackBindAddresses) {
+  EXPECT_TRUE(net::is_loopback_address("127.0.0.1"));
+  EXPECT_TRUE(net::is_loopback_address("127.0.1.1"));
+  EXPECT_TRUE(net::is_loopback_address(" 127.255.255.254\t"));
+  EXPECT_TRUE(net::is_loopback_address("::1"));
+  EXPECT_TRUE(net::is_loopback_address("[::1]"));
+  EXPECT_TRUE(net::is_loopback_address("::ffff:127.0.0.1"));
+  EXPECT_TRUE(net::is_loopback_address("localhost"));
+  EXPECT_TRUE(net::is_loopback_address("LOCALHOST"));
+
+  EXPECT_FALSE(net::is_loopback_address(""));
+  EXPECT_FALSE(net::is_loopback_address("   "));
+  EXPECT_FALSE(net::is_loopback_address("0.0.0.0"));
+  EXPECT_FALSE(net::is_loopback_address("::"));
+  EXPECT_FALSE(net::is_loopback_address("192.168.1.10"));
+  EXPECT_FALSE(net::is_loopback_address("100.64.0.1"));
+  EXPECT_FALSE(net::is_loopback_address("not-an-address"));
+}
+
+/**
+ * @brief Verify mDNS publication is suppressed when lan_discovery is off or bind_address is loopback.
+ */
+TEST(NetworkRemoteOnlyTest, ShouldPublishMdnsRespectsFlagAndLoopbackBind) {
+  EXPECT_TRUE(net::should_publish_mdns(true, ""));
+  EXPECT_TRUE(net::should_publish_mdns(true, "0.0.0.0"));
+  EXPECT_TRUE(net::should_publish_mdns(true, "::"));
+  EXPECT_TRUE(net::should_publish_mdns(true, "192.168.1.10"));
+
+  EXPECT_FALSE(net::should_publish_mdns(false, ""));
+  EXPECT_FALSE(net::should_publish_mdns(false, "192.168.1.10"));
+  EXPECT_FALSE(net::should_publish_mdns(true, "127.0.0.1"));
+  EXPECT_FALSE(net::should_publish_mdns(true, "127.0.1.1"));
+  EXPECT_FALSE(net::should_publish_mdns(true, "::1"));
+  EXPECT_FALSE(net::should_publish_mdns(true, "localhost"));
+  EXPECT_FALSE(net::should_publish_mdns(false, "127.0.0.1"));
+}
+
+/**
+ * @brief Verify loopback bind_address narrows dual-stack address_family=both to IPv4 loopback.
+ */
+TEST_F(BindAddressTest, LoopbackIPv4NarrowsDualStackToIPv4) {
+  config::sunshine.bind_address = "127.0.0.1";
+
+  EXPECT_EQ(net::get_effective_address_family(net::af_e::BOTH), net::af_e::IPV4);
+  EXPECT_EQ(net::get_bind_address(net::get_effective_address_family(net::af_e::BOTH)), "127.0.0.1");
+
+  config::sunshine.bind_address = " 127.0.0.1\t";
+  EXPECT_EQ(net::get_effective_address_family(net::af_e::BOTH), net::af_e::IPV4);
+}

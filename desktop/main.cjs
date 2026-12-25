@@ -27,9 +27,15 @@ const {
   languageFromWindows,
   resolveActiveHostPort,
   resolvePairingPopupEnabled,
+  resolveRemoteOnlyMode,
+  resolveRemoteOnlyPreviousBindAddress,
   validateHostPort,
   validatePreferences
 } = require('./lib/preferences.cjs');
+const {
+  applyRemoteOnlyModeChange,
+  syncRemoteOnlyConfig
+} = require('./lib/sunshine-config.cjs');
 const { createPairingPromptController } = require('./lib/pairing-prompt-controller.cjs');
 const { openPermissionSettings } = require('./lib/mac-permission-settings.cjs');
 const { loadOrCreateClientIdentity } = require('./lib/client-identity.cjs');
@@ -55,7 +61,7 @@ let hostPort = resolveActiveHostPort({
 });
 const rendererFile = path.join(__dirname, 'renderer', 'index.html');
 const pairingPopupFile = path.join(__dirname, 'renderer', 'pairing-popup.html');
-const defaultPreferences = {theme: 'system', launchAtLogin: false, pairingPopupEnabled: true};
+const defaultPreferences = {theme: 'system', launchAtLogin: false, pairingPopupEnabled: true, remoteOnlyMode: false};
 const smoke = process.argv.includes('--smoke-test');
 const execFileAsync = promisify(execFile);
 const convertCoverImage = isMac
@@ -542,7 +548,8 @@ function state() {
   return {
     ...host.getState(),
     macAppPath: getMacAppBundlePath(),
-    preferences: {...preferences, pairingPopupEnabled: resolvePairingPopupEnabled(preferences)},
+    preferences: {...preferences, pairingPopupEnabled: resolvePairingPopupEnabled(preferences), remoteOnlyMode: resolveRemoteOnlyMode(preferences)},
+    remoteOnlyMode: resolveRemoteOnlyMode(preferences),
     display,
     virtualMic: virtualMic.getStatus(),
     remoteAccess: {...ts, displayAddress, providers: networkRouter.getState().providers},
@@ -576,6 +583,9 @@ async function openPrivateHost() {
   if (!source) throw new Error('请将 SIDELANTERN_ENGINE_DIR 指向用于测试的 Sunshine 程序目录。');
   await ensureEncryption();
   const profile = await prepareProfile({source, target: privateHost, port: hostPort, storage, installed});
+  if (resolveRemoteOnlyMode(preferences)) {
+    await syncRemoteOnlyConfig(profile.config, true);
+  }
   await ensurePortsAvailable(hostPort);
   if (!isMac && !installed) {
     const helperSource = path.join(__dirname, 'native', 'ShutdownHost.cs');
@@ -749,6 +759,43 @@ const setHostPort = createSerializedRunner(async (rawPort) => {
   updateTrayMenu();
   publish();
   logDesktop(`hostPort active=${hostPort}`);
+  return state();
+});
+
+const setRemoteOnlyMode = createSerializedRunner(async (enabled) => {
+  const previous = resolveRemoteOnlyMode(preferences);
+  const savedBindAddress = resolveRemoteOnlyPreviousBindAddress(preferences);
+  const phase = host.getState().phase;
+  await applyRemoteOnlyModeChange({
+    enabled,
+    currentEnabled: previous,
+    savedBindAddress,
+    host,
+    isPlayerActive,
+    willRestartEasyTier: () => {
+      const et = easytierProvider.getState();
+      return et.enabled === true && et.phase !== 'stopped' &&
+        (et.phase === 'running' || (Array.isArray(et.customPeers) && et.customPeers.length > 0));
+    },
+    persistMode: (next, { previousBindAddress = '' } = {}) => {
+      logDesktop(`remoteOnlyMode applied: ${previous} -> ${next} (phase=${phase})`);
+      const patch = {
+        remoteOnlyMode: next,
+        remoteOnlyPreviousBindAddress: next ? previousBindAddress : ''
+      };
+      const saveJob = preferencesWrite.then(() => setPreferences(patch));
+      preferencesWrite = saveJob.catch(() => {});
+      return saveJob;
+    },
+    syncConfigMode: (next, options) => syncRemoteOnlyConfig(path.join(privateHost, 'config', 'sunshine.conf'), next, options),
+    updateEasyTierDisableUpnp: next => easytierProvider.setDisableUpnp(next),
+    syncRemoteAccess: syncRemoteAccessToEngine,
+    refreshDisplay,
+    translateError: (key, values) => translate(preferences.language, key, values)
+  });
+  updateTrayMenu();
+  publish();
+  logDesktop(`remoteOnlyMode active=${resolveRemoteOnlyMode(preferences)}`);
   return state();
 });
 
@@ -1412,6 +1459,7 @@ function registerIpc() {
       return state();
     },
     setHostPort: value => setHostPort(typeof value === 'object' && value !== null ? value.port : value),
+    setRemoteOnlyMode: value => setRemoteOnlyMode(typeof value === 'object' && value !== null ? value.enabled : value),
     setPreferences: patch => {
       const job = preferencesWrite.then(() => setPreferences(patch));
       preferencesWrite = job.catch(() => {});
@@ -1897,6 +1945,7 @@ async function boot() {
     logDesktop(`client identity init failed: ${err.message}`);
   });
   if (!smoke) {
+    await easytierProvider.setDisableUpnp(resolveRemoteOnlyMode(preferences)).catch(() => {});
     await networkRouter.setHosting(clientState.allowRemoteControl, hostPort).catch(() => {});
     await networkRouter.load();
     lanDiscovery.start();

@@ -878,3 +878,45 @@ test('createEasyTierController does not mutate customListenPort when saveConfig 
   await assert.rejects(() => controller.setListenPort(16000));
   assert.equal(controller.getState().customListenPort, 15000);
 });
+
+test('createEasyTierController forwards disableUpnp on start and restarts when toggled', async (t) => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'sl-et-upnp-')));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const procs = [];
+  const controller = createEasyTierController({
+    binaryPath: '/fake/side-lantern-easytier',
+    stateDirectory: dir,
+    port: 47989,
+    hostname: 'DeskPC',
+    initialDisableUpnp: false,
+    spawn: () => {
+      const proc = createFakeProcess();
+      procs.push(proc);
+      return proc;
+    }
+  });
+  await controller.load();
+  await controller.setCustomPeers(['tcp://node.example.com:11010']);
+  await controller.setEnabled(true);
+  await nextTurn();
+  assert.equal(procs.length, 1);
+  assert.equal(procs[0].commands[0].type, 'start');
+  assert.equal(procs[0].commands[0].disableUpnp, undefined);
+
+  // Enabling disableUpnp restarts the running helper and sends disableUpnp: true.
+  await controller.setDisableUpnp(true);
+  await nextTurn();
+  assert.equal(controller.getState().disableUpnp, true);
+  assert.equal(procs.length, 2);
+  assert.equal(procs[1].commands[0].type, 'start');
+  assert.equal(procs[1].commands[0].disableUpnp, true);
+
+  // Disabling restores default (omits disableUpnp).
+  await controller.setDisableUpnp(false);
+  await nextTurn();
+  assert.equal(controller.getState().disableUpnp, false);
+  assert.equal(procs.length, 3);
+  assert.equal(procs[2].commands[0].disableUpnp, undefined);
+
+  await controller.teardown();
+});

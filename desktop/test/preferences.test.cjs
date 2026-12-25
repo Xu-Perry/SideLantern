@@ -5,6 +5,8 @@ const {
   COEXIST_HOST_PORT,
   validatePreferences,
   resolvePairingPopupEnabled,
+  resolveRemoteOnlyMode,
+  resolveRemoteOnlyPreviousBindAddress,
   validateHostPort,
   resolveActiveHostPort,
   languageFromWindows
@@ -68,4 +70,27 @@ test('validates and resolves pairingPopupEnabled with true default', () => {
   assert.equal(resolvePairingPopupEnabled(base), true);
   assert.equal(resolvePairingPopupEnabled({...base, pairingPopupEnabled: true}), true);
   assert.equal(resolvePairingPopupEnabled({...base, pairingPopupEnabled: false}), false);
+});
+
+test('validates and resolves remoteOnlyMode with false default', () => {
+  const base = {theme: 'system', launchAtLogin: false, language: 'en'};
+  assert.deepEqual(validatePreferences({...base, remoteOnlyMode: true}, 'en'), {...base, remoteOnlyMode: true});
+  assert.deepEqual(validatePreferences({...base, remoteOnlyMode: false}, 'en'), {...base, remoteOnlyMode: false});
+  assert.throws(() => validatePreferences({...base, remoteOnlyMode: 'true'}, 'en'), /设置/);
+  assert.equal(resolveRemoteOnlyMode(null), false);
+  assert.equal(resolveRemoteOnlyMode(base), false);
+  assert.equal(resolveRemoteOnlyMode({...base, remoteOnlyMode: false}), false);
+  assert.equal(resolveRemoteOnlyMode({...base, remoteOnlyMode: true}), true);
+
+  assert.deepEqual(
+    validatePreferences({...base, remoteOnlyMode: true, remoteOnlyPreviousBindAddress: ' 192.168.1.50 '}, 'en'),
+    {...base, remoteOnlyMode: true, remoteOnlyPreviousBindAddress: '192.168.1.50'}
+  );
+  assert.deepEqual(
+    validatePreferences({...base, remoteOnlyMode: false, remoteOnlyPreviousBindAddress: ''}, 'en'),
+    {...base, remoteOnlyMode: false}
+  );
+  assert.throws(() => validatePreferences({...base, remoteOnlyPreviousBindAddress: 123}, 'en'), /设置/);
+  assert.equal(resolveRemoteOnlyPreviousBindAddress(null), '');
+  assert.equal(resolveRemoteOnlyPreviousBindAddress({...base, remoteOnlyPreviousBindAddress: ' 10.0.0.5 '}), '10.0.0.5');
 });

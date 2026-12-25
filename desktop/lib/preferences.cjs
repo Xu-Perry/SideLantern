@@ -80,11 +80,36 @@ function validatePreferences(value, defaultLanguage) {
     }
     result.pairingPopupEnabled = value.pairingPopupEnabled;
   }
+  if (value.remoteOnlyMode !== undefined) {
+    if (typeof value.remoteOnlyMode !== 'boolean') {
+      throw new Error('无效的应用设置。');
+    }
+    result.remoteOnlyMode = value.remoteOnlyMode;
+  }
+  if (value.remoteOnlyPreviousBindAddress !== undefined) {
+    if (typeof value.remoteOnlyPreviousBindAddress !== 'string') {
+      throw new Error('无效的应用设置。');
+    }
+    const trimmed = value.remoteOnlyPreviousBindAddress.trim();
+    if (trimmed) {
+      result.remoteOnlyPreviousBindAddress = trimmed;
+    }
+  }
   return result;
 }
 
 function resolvePairingPopupEnabled(preferences = null) {
   return preferences?.pairingPopupEnabled !== false;
+}
+
+function resolveRemoteOnlyMode(preferences = null) {
+  return preferences?.remoteOnlyMode === true;
+}
+
+function resolveRemoteOnlyPreviousBindAddress(preferences = null) {
+  return typeof preferences?.remoteOnlyPreviousBindAddress === 'string'
+    ? preferences.remoteOnlyPreviousBindAddress.trim()
+    : '';
 }
 
 module.exports = {
@@ -101,5 +126,7 @@ module.exports = {
   languageFromSystem: languageFromWindows,
   languageFromWindows,
   validatePreferences,
-  resolvePairingPopupEnabled
+  resolvePairingPopupEnabled,
+  resolveRemoteOnlyMode,
+  resolveRemoteOnlyPreviousBindAddress
 };

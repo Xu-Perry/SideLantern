@@ -406,6 +406,10 @@ namespace upnp {
     if (!config::sunshine.flags[config::flag::UPNP]) {
       return nullptr;
     }
+    if (!net::should_publish_mdns(config::sunshine.lan_discovery, config::sunshine.bind_address)) {
+      BOOST_LOG(info) << "UPnP disabled while LAN discovery is off or bind address is loopback"sv;
+      return nullptr;
+    }
 
     return std::make_unique<deinit_t>();
   }

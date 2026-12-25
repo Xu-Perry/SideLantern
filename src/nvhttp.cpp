@@ -3129,7 +3129,7 @@ namespace nvhttp {
 
     auto port_http = net::map_port(PORT_HTTP);
     auto port_https = net::map_port(PORT_HTTPS);
-    auto address_family = net::af_from_enum_string(config::sunshine.address_family);
+    auto address_family = net::get_effective_address_family(net::af_from_enum_string(config::sunshine.address_family));
 
     bool clean_slate = config::sunshine.flags[config::flag::FRESH_STATE];
 

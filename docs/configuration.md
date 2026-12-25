@@ -1668,6 +1668,30 @@ consent prompt for directory ACLs, so the Web UI shows setup steps for correctin
     </tr>
 </table>
 
+### lan_discovery
+
+<table>
+    <tr>
+        <td>Description</td>
+        <td colspan="2">
+            Advertise this host on the local network via mDNS/Bonjour (`_nvstream._tcp`).
+            When disabled, or when `bind_address` is set to a loopback address, Sunshine skips mDNS registration and UPnP mapping.
+        </td>
+    </tr>
+    <tr>
+        <td>Default</td>
+        <td colspan="2">@code{}
+            enabled
+            @endcode</td>
+    </tr>
+    <tr>
+        <td>Example</td>
+        <td colspan="2">@code{}
+            lan_discovery = disabled
+            @endcode</td>
+    </tr>
+</table>
+
 ### port
 
 <table>

@@ -777,6 +777,11 @@ namespace platf::publish {
   };
 
   [[nodiscard]] std::unique_ptr<::platf::deinit_t> start() {
+    if (!net::should_publish_mdns(config::sunshine.lan_discovery, config::sunshine.bind_address)) {
+      BOOST_LOG(info) << "mDNS / LAN discovery disabled; skipping Avahi registration."sv;
+      return nullptr;
+    }
+
     if (avahi::init_client()) {
       return nullptr;
     }

@@ -310,8 +310,13 @@ test('validatePlatformMetadata accepts real website/releases.json and rejects ba
   const realData = JSON.parse(await fs.readFile(realPath, 'utf8'));
   const mac = validatePlatformMetadata(realData, 'macos-arm64');
   const win = validatePlatformMetadata(realData, 'windows-x64');
-  assert.equal(mac.version, '0.0.5-rc.7');
-  assert.equal(win.version, '0.0.5-rc.7');
+  const expectedTagVersion = String(realData.latestTag || '').replace(/^v/, '');
+  assert.equal(mac.version, realData.platforms['macos-arm64'].version);
+  assert.equal(win.version, realData.platforms['windows-x64'].version);
+  if (expectedTagVersion) {
+    assert.equal(mac.version, expectedTagVersion);
+    assert.equal(win.version, expectedTagVersion);
+  }
   assert.ok(mac.filename.endsWith('.dmg'));
   assert.ok(win.filename.endsWith('.exe'));
 

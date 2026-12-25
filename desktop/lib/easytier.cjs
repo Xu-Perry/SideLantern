@@ -201,6 +201,7 @@ function createEasyTierController({
   port,
   hostname = 'SideLantern',
   initialHostingEnabled,
+  initialDisableUpnp = false,
   spawn = defaultSpawn,
   onChange = () => {},
   onLog = () => {},
@@ -213,6 +214,7 @@ function createEasyTierController({
   let currentPort = Number.isInteger(port) && port >= 1029 && port <= 65514 ? port : 47989;
   let explicitHostingConfigured = typeof initialHostingEnabled === 'boolean';
   let desiredHostingEnabled = explicitHostingConfigured ? initialHostingEnabled : true;
+  let desiredDisableUpnp = Boolean(initialDisableUpnp);
   const formattedHostname = formatEasyTierHostname(hostname);
 
   let config = {
@@ -235,6 +237,7 @@ function createEasyTierController({
     available,
     enabled: false,
     hostingEnabled: desiredHostingEnabled,
+    disableUpnp: desiredDisableUpnp,
     phase: 'stopped',
     signalingConnected: false,
     ip: '',
@@ -786,6 +789,9 @@ function createEasyTierController({
     if (config.listenPort > 0) {
       startCmd.listenPort = config.listenPort;
     }
+    if (desiredDisableUpnp) {
+      startCmd.disableUpnp = true;
+    }
     sendCommand(startCmd);
   }
 
@@ -909,6 +915,17 @@ function createEasyTierController({
           payload.basePort = overrideBasePort;
         }
         sendCommand(payload);
+      }
+      return state;
+    }),
+
+    setDisableUpnp: (disableUpnp) => schedule(async () => {
+      const next = Boolean(disableUpnp);
+      const changed = next !== desiredDisableUpnp;
+      desiredDisableUpnp = next;
+      update({ disableUpnp: next });
+      if (changed && config.enabled && available && config.customPeers.length > 0 && child) {
+        await restartHelperIfEnabled();
       }
       return state;
     }),
