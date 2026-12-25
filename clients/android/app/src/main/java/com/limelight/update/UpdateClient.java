@@ -33,6 +33,7 @@ public final class UpdateClient {
     public static final int MAX_REDIRECT_HOPS = 5;
     public static final long CONNECT_TIMEOUT_SECONDS = 10L;
     public static final long READ_TIMEOUT_SECONDS = 10L;
+    public static final long METADATA_CALL_TIMEOUT_SECONDS = 15L;
     public static final long DOWNLOAD_IDLE_TIMEOUT_SECONDS = 30L;
     public static final long STALE_APK_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L;
     private static final int STREAM_BUFFER_SIZE = 16 * 1024;
@@ -90,6 +91,22 @@ public final class UpdateClient {
         }
     }
 
+    /**
+     * Checked exception thrown when a URL, redirect target, or local update path is rejected
+     * by the allowlist or path-containment rules. Using a checked {@link IOException} ensures
+     * captive-portal redirects and disallowed targets never crash callers with an uncaught
+     * {@link SecurityException}.
+     */
+    public static final class BlockedRequestException extends IOException {
+        public BlockedRequestException(String message) {
+            super(message);
+        }
+
+        public BlockedRequestException(String message, Throwable cause) {
+            super(message, cause);
+        }
+    }
+
     private final OkHttpClient metadataClient;
     private final OkHttpClient downloadClient;
 
@@ -101,12 +118,38 @@ public final class UpdateClient {
                 .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .readTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .writeTimeout(READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .callTimeout(METADATA_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .build();
+        // Reset callTimeout to 0 so large APK downloads are bounded by the 30s idle readTimeout.
         this.downloadClient = this.metadataClient.newBuilder()
                 .connectTimeout(CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .readTimeout(DOWNLOAD_IDLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
                 .writeTimeout(DOWNLOAD_IDLE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                .callTimeout(0L, TimeUnit.SECONDS)
                 .build();
+    }
+
+    /**
+     * Package-private constructor for unit testing redirect handling and fallback behavior
+     * without network access.
+     */
+    UpdateClient(OkHttpClient metadataClient, OkHttpClient downloadClient) {
+        this.metadataClient = metadataClient;
+        this.downloadClient = downloadClient;
+    }
+
+    /**
+     * Exposes the configured metadata client call timeout (in milliseconds) for verification.
+     */
+    long getMetadataCallTimeoutMillis() {
+        return metadataClient.callTimeoutMillis();
+    }
+
+    /**
+     * Exposes the configured download client call timeout (in milliseconds) for verification.
+     */
+    long getDownloadCallTimeoutMillis() {
+        return downloadClient.callTimeoutMillis();
     }
 
     /**
@@ -127,7 +170,7 @@ public final class UpdateClient {
             return fetchManifestFromUrl(UpdateManifest.PRIMARY_METADATA_URL, handle);
         } catch (CancelledException e) {
             throw e;
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (IOException | IllegalArgumentException | SecurityException e) {
             primaryError = e instanceof IOException ? (IOException) e : new IOException(e.getMessage(), e);
         }
 
@@ -139,7 +182,7 @@ public final class UpdateClient {
             return fetchManifestFromUrl(UpdateManifest.FALLBACK_METADATA_URL, handle);
         } catch (CancelledException e) {
             throw e;
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (IOException | IllegalArgumentException | SecurityException e) {
             IOException fallbackError = e instanceof IOException ? (IOException) e : new IOException(e.getMessage(), e);
             if (primaryError != null) {
                 fallbackError.addSuppressed(primaryError);
@@ -184,8 +227,14 @@ public final class UpdateClient {
         if (!updatesDir.exists() && !updatesDir.mkdirs()) {
             throw new IOException("Could not create updates directory");
         }
-        File targetFile = UpdateSecurity.resolveSafeApkFile(updatesDir, manifest.filename);
-        File partFile = UpdateSecurity.resolvePartFile(updatesDir, manifest.filename);
+        final File targetFile;
+        final File partFile;
+        try {
+            targetFile = UpdateSecurity.resolveSafeApkFile(updatesDir, manifest.filename);
+            partFile = UpdateSecurity.resolvePartFile(updatesDir, manifest.filename);
+        } catch (SecurityException e) {
+            throw new BlockedRequestException(e.getMessage(), e);
+        }
 
         IOException primaryError = null;
         try {
@@ -194,9 +243,11 @@ public final class UpdateClient {
             deleteQuietly(partFile);
             deleteQuietly(targetFile);
             throw e;
-        } catch (IOException e) {
+        } catch (IOException | SecurityException e) {
             deleteQuietly(partFile);
-            primaryError = e;
+            primaryError = e instanceof IOException
+                    ? (IOException) e
+                    : new BlockedRequestException(e.getMessage(), e);
         }
 
         if (handle != null && handle.isCancelled()) {
@@ -205,15 +256,18 @@ public final class UpdateClient {
 
         try {
             return downloadOnce(manifest.fallbackUrl, manifest, partFile, targetFile, listener, handle);
-        } catch (IOException e) {
+        } catch (IOException | SecurityException e) {
             deleteQuietly(partFile);
             if (e instanceof VerificationException) {
                 deleteQuietly(targetFile);
             }
+            IOException fallbackError = e instanceof IOException
+                    ? (IOException) e
+                    : new BlockedRequestException(e.getMessage(), e);
             if (primaryError != null) {
-                e.addSuppressed(primaryError);
+                fallbackError.addSuppressed(primaryError);
             }
-            throw e;
+            throw fallbackError;
         }
     }
 
@@ -263,7 +317,7 @@ public final class UpdateClient {
                 ? UpdateSecurity.isAllowedMetadataUrl(initialUrl)
                 : UpdateSecurity.isAllowedDownloadUrl(initialUrl);
         if (!initialAllowed) {
-            throw new SecurityException("Blocked disallowed URL: " + initialUrl);
+            throw new BlockedRequestException("Blocked disallowed URL: " + initialUrl);
         }
 
         String currentUrl = initialUrl;
@@ -301,7 +355,7 @@ public final class UpdateClient {
                 }
                 String nextUrl = UpdateSecurity.resolveAndValidateRedirect(currentUrl, location, isMetadata);
                 if (nextUrl == null) {
-                    throw new SecurityException("Blocked disallowed redirect target");
+                    throw new BlockedRequestException("Blocked disallowed redirect target");
                 }
                 currentUrl = nextUrl;
                 continue;

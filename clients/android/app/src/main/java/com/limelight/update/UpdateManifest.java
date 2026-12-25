@@ -88,7 +88,7 @@ public final class UpdateManifest {
             throw new IllegalArgumentException("Invalid releases metadata JSON: " + e.getMessage(), e);
         }
 
-        int schemaVersion = root.optInt("schemaVersion", -1);
+        int schemaVersion = requireStrictPositiveInt(root, "schemaVersion");
         if (schemaVersion != SCHEMA_VERSION) {
             throw new IllegalArgumentException("Unsupported schemaVersion: " + schemaVersion);
         }
@@ -113,16 +113,14 @@ public final class UpdateManifest {
             throw new IllegalArgumentException("Channel " + channel + " does not match version " + version);
         }
 
-        String tag = android.has("tag") && !android.isNull("tag")
-                ? requireNonEmptyString(android, "tag")
-                : "v" + version;
+        String tag = requireNonEmptyString(android, "tag");
         if (!("v" + version).equals(tag)) {
             throw new IllegalArgumentException("Tag " + tag + " does not match version " + version);
         }
 
         String publishedAt = android.optString("publishedAt", "").trim();
-        int versionCode = requirePositiveInt(android, "versionCode");
-        int minSdk = requirePositiveInt(android, "minSdk");
+        int versionCode = requireStrictPositiveInt(android, "versionCode");
+        int minSdk = requireStrictPositiveInt(android, "minSdk");
 
         String filename = requireNonEmptyString(android, "filename");
         if (!UpdateSecurity.isSafeApkFilename(filename)) {
@@ -130,12 +128,12 @@ public final class UpdateManifest {
         }
 
         String url = requireNonEmptyString(android, "url");
-        if (!UpdateSecurity.isAllowedDownloadUrl(url)) {
+        if (!UpdateSecurity.isAllowedReleaseAssetUrl(url, tag, filename)) {
             throw new IllegalArgumentException("Disallowed download url: " + url);
         }
 
         String fallbackUrl = requireNonEmptyString(android, "fallbackUrl");
-        if (!UpdateSecurity.isAllowedDownloadUrl(fallbackUrl)) {
+        if (!UpdateSecurity.isAllowedReleaseAssetUrl(fallbackUrl, tag, filename)) {
             throw new IllegalArgumentException("Disallowed fallbackUrl: " + fallbackUrl);
         }
 
@@ -144,7 +142,7 @@ public final class UpdateManifest {
             throw new IllegalArgumentException("Invalid sha256 digest");
         }
 
-        long sizeBytes = requirePositiveLong(android, "sizeBytes");
+        long sizeBytes = requireStrictPositiveLong(android, "sizeBytes");
 
         JSONObject notesObj = android.optJSONObject("notes");
         if (notesObj == null) {
@@ -278,33 +276,31 @@ public final class UpdateManifest {
         return value;
     }
 
-    private static int requirePositiveInt(JSONObject obj, String key) {
+    private static int requireStrictPositiveInt(JSONObject obj, String key) {
         if (!obj.has(key) || obj.isNull(key)) {
             throw new IllegalArgumentException("Missing field: " + key);
         }
         Object raw = obj.opt(key);
-        if (!(raw instanceof Number)) {
+        if (!(raw instanceof Integer) && !(raw instanceof Long)) {
             throw new IllegalArgumentException("Field " + key + " must be an integer");
         }
-        double d = ((Number) raw).doubleValue();
-        int value = ((Number) raw).intValue();
-        if (d != value || value <= 0) {
+        long longValue = ((Number) raw).longValue();
+        if (longValue <= 0L || longValue > Integer.MAX_VALUE) {
             throw new IllegalArgumentException("Field " + key + " must be a positive integer");
         }
-        return value;
+        return (int) longValue;
     }
 
-    private static long requirePositiveLong(JSONObject obj, String key) {
+    private static long requireStrictPositiveLong(JSONObject obj, String key) {
         if (!obj.has(key) || obj.isNull(key)) {
             throw new IllegalArgumentException("Missing field: " + key);
         }
         Object raw = obj.opt(key);
-        if (!(raw instanceof Number)) {
+        if (!(raw instanceof Integer) && !(raw instanceof Long)) {
             throw new IllegalArgumentException("Field " + key + " must be an integer");
         }
-        double d = ((Number) raw).doubleValue();
         long value = ((Number) raw).longValue();
-        if (d != value || value <= 0L) {
+        if (value <= 0L) {
             throw new IllegalArgumentException("Field " + key + " must be a positive integer");
         }
         return value;

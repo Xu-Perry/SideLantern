@@ -83,6 +83,27 @@ public class UpdateSecurityTest {
         assertFalse(UpdateSecurity.isAllowedDownloadUrl(
                 "https://dl.sidelantern.com/v0.0.5/a%2fb.apk"));
 
+        assertTrue(UpdateSecurity.isAllowedReleaseAssetUrl(
+                "https://dl.sidelantern.com/v0.0.5-rc.8/SideLantern-0.0.5-rc.8-android.apk",
+                "v0.0.5-rc.8",
+                "SideLantern-0.0.5-rc.8-android.apk"));
+        assertTrue(UpdateSecurity.isAllowedReleaseAssetUrl(
+                "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.5-rc.8/SideLantern-0.0.5-rc.8-android.apk",
+                "v0.0.5-rc.8",
+                "SideLantern-0.0.5-rc.8-android.apk"));
+        assertFalse(UpdateSecurity.isAllowedReleaseAssetUrl(
+                "https://dl.sidelantern.com/v0.0.5-rc.8/extra/SideLantern-0.0.5-rc.8-android.apk",
+                "v0.0.5-rc.8",
+                "SideLantern-0.0.5-rc.8-android.apk"));
+        assertFalse(UpdateSecurity.isAllowedReleaseAssetUrl(
+                "https://dl.sidelantern.com/v0.0.5-rc.7/SideLantern-0.0.5-rc.8-android.apk",
+                "v0.0.5-rc.8",
+                "SideLantern-0.0.5-rc.8-android.apk"));
+        assertFalse(UpdateSecurity.isAllowedReleaseAssetUrl(
+                "https://objects.githubusercontent.com/v0.0.5-rc.8/SideLantern-0.0.5-rc.8-android.apk",
+                "v0.0.5-rc.8",
+                "SideLantern-0.0.5-rc.8-android.apk"));
+
         // Valid redirects
         assertEquals(
                 "https://objects.githubusercontent.com/asset/app.apk",

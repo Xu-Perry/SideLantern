@@ -439,6 +439,7 @@
     <string name="sl_update_up_to_date_title">You’re Up to Date</string>
     <string name="sl_update_up_to_date_msg">SideLantern %1$s is the latest version.</string>
     <string name="sl_update_external_title">Update Available on Website</string>
+    <string name="sl_update_incompatible_title">Update Not Supported</string>
     <string name="sl_update_external_msg">SideLantern %1$s is available. This build cannot be updated in place (debug or root build). Please download the official APK from the website.\n\n%2$s</string>
     <string name="sl_update_min_sdk_msg">SideLantern %1$s requires Android API %2$d or newer, which is newer than this device.</string>
     <string name="sl_update_downloading_title">Downloading Update</string>

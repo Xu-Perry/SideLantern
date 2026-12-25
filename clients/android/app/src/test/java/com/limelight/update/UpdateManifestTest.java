@@ -158,6 +158,54 @@ public class UpdateManifestTest {
                 "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.5/SideLantern.apk",
                 VALID_SHA256, 100L));
 
+        // Non-integer schemaVersion (float, string, boolean, missing)
+        String baseTail = ",\"platforms\":{\"android-apk\":{"
+                + "\"version\":\"0.0.5\",\"channel\":\"stable\",\"tag\":\"v0.0.5\","
+                + "\"versionCode\":330,\"minSdk\":21,\"filename\":\"SideLantern.apk\","
+                + "\"url\":\"https://dl.sidelantern.com/v0.0.5/SideLantern.apk\","
+                + "\"fallbackUrl\":\"https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.5/SideLantern.apk\","
+                + "\"sha256\":\"" + VALID_SHA256 + "\",\"sizeBytes\":100,"
+                + "\"notes\":{\"zh\":[\"修复\"],\"en\":[\"Fix\"]}}}}";
+        expectParseFailure("{\"schemaVersion\":1.0" + baseTail);
+        expectParseFailure("{\"schemaVersion\":\"1\"" + baseTail);
+        expectParseFailure("{\"schemaVersion\":true" + baseTail);
+        expectParseFailure("{" + baseTail.substring(1));
+
+        // Missing explicit tag field
+        expectParseFailure("{\"schemaVersion\":1,\"platforms\":{\"android-apk\":{"
+                + "\"version\":\"0.0.5\",\"channel\":\"stable\","
+                + "\"versionCode\":330,\"minSdk\":21,\"filename\":\"SideLantern.apk\","
+                + "\"url\":\"https://dl.sidelantern.com/v0.0.5/SideLantern.apk\","
+                + "\"fallbackUrl\":\"https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.5/SideLantern.apk\","
+                + "\"sha256\":\"" + VALID_SHA256 + "\",\"sizeBytes\":100,"
+                + "\"notes\":{\"zh\":[\"修复\"],\"en\":[\"Fix\"]}}}}");
+
+        // URL path does not match <tag>/<filename>
+        expectParseFailure(buildSampleJson(
+                1, "0.0.5", "stable", "v0.0.5", 330, 21,
+                "SideLantern.apk",
+                "https://dl.sidelantern.com/v0.0.5/Other.apk",
+                "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.5/SideLantern.apk",
+                VALID_SHA256, 100L));
+        expectParseFailure(buildSampleJson(
+                1, "0.0.5", "stable", "v0.0.5", 330, 21,
+                "SideLantern.apk",
+                "https://dl.sidelantern.com/v0.0.4/SideLantern.apk",
+                "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.5/SideLantern.apk",
+                VALID_SHA256, 100L));
+        expectParseFailure(buildSampleJson(
+                1, "0.0.5", "stable", "v0.0.5", 330, 21,
+                "SideLantern.apk",
+                "https://dl.sidelantern.com/v0.0.5/SideLantern.apk",
+                "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.5/Other.apk",
+                VALID_SHA256, 100L));
+        expectParseFailure(buildSampleJson(
+                1, "0.0.5", "stable", "v0.0.5", 330, 21,
+                "SideLantern.apk",
+                "https://objects.githubusercontent.com/asset/SideLantern.apk",
+                "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.5/SideLantern.apk",
+                VALID_SHA256, 100L));
+
         // Missing notes / empty notes / bad JSON
         expectParseFailure("");
         expectParseFailure("{not json");

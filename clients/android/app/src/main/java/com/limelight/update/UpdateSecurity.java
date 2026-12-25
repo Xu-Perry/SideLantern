@@ -88,6 +88,29 @@ public final class UpdateSecurity {
     }
 
     /**
+     * Validates that {@code rawUrl} is an allowed download URL whose path matches the exact
+     * {@code /<tag>/<filename>} convention for {@code dl.sidelantern.com} or GitHub Releases.
+     */
+    public static boolean isAllowedReleaseAssetUrl(String rawUrl, String tag, String filename) {
+        if (!isAllowedDownloadUrl(rawUrl) || tag == null || tag.isEmpty() || !isSafeApkFilename(filename)) {
+            return false;
+        }
+        URI uri = parseStrictHttpsUri(rawUrl);
+        if (uri == null) {
+            return false;
+        }
+        String host = normalizeHost(uri.getHost());
+        String rawPath = uri.getRawPath();
+        if (HOST_DOWNLOAD_CDN.equals(host)) {
+            return ("/" + tag + "/" + filename).equals(rawPath);
+        }
+        if (HOST_GITHUB.equals(host)) {
+            return (GITHUB_DOWNLOAD_PATH_PREFIX + tag + "/" + filename).equals(rawPath);
+        }
+        return false;
+    }
+
+    /**
      * Resolves an HTTP {@code Location} header relative to {@code currentUrl} and validates
      * the resulting redirect hop against the metadata or download allowlist.
      *

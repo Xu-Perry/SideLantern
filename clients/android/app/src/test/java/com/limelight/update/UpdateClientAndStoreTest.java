@@ -12,7 +12,17 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
+
+import okhttp3.Interceptor;
+import okhttp3.MediaType;
+import okhttp3.OkHttpClient;
+import okhttp3.Protocol;
+import okhttp3.Response;
+import okhttp3.ResponseBody;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -221,6 +231,218 @@ public class UpdateClientAndStoreTest {
         assertNull(SideLanternFileProvider.resolveKnownMimeType("photo.png"));
         assertNull(SideLanternFileProvider.resolveKnownMimeType("noext"));
         assertNull(SideLanternFileProvider.resolveKnownMimeType(null));
+    }
+
+    @Test
+    public void defaultClientConfiguresExplicitMetadataCallTimeoutAndUnboundedDownloadCallTimeout() {
+        UpdateClient client = new UpdateClient();
+        assertEquals(15_000L, client.getMetadataCallTimeoutMillis());
+        assertEquals(0L, client.getDownloadCallTimeoutMillis());
+    }
+
+    @Test
+    public void executeWithValidatedRedirectsRejectsCaptivePortalAndFollowsAllowedHops() throws IOException {
+        OkHttpClient captiveClient = clientWithInterceptor(chain -> {
+            String url = chain.request().url().toString();
+            if (url.startsWith("https://dl.sidelantern.com/")) {
+                return mockRedirect(chain, 302, "https://captive.portal/login");
+            }
+            return mockResponse(chain, 200, "unexpected", "text/plain");
+        });
+
+        try {
+            UpdateClient.executeWithValidatedRedirects(
+                    captiveClient,
+                    "https://dl.sidelantern.com/v0.0.5/SideLantern.apk",
+                    false,
+                    null);
+            fail("Expected BlockedRequestException for captive-portal redirect");
+        } catch (UpdateClient.BlockedRequestException expected) {
+            // Checked IOException, not uncaught SecurityException
+        }
+
+        try {
+            UpdateClient.executeWithValidatedRedirects(
+                    captiveClient,
+                    "https://evil.example/SideLantern.apk",
+                    false,
+                    null);
+            fail("Expected BlockedRequestException for disallowed initial URL");
+        } catch (UpdateClient.BlockedRequestException expected) {
+            // Expected
+        }
+
+        // Valid GitHub Releases -> objects.githubusercontent.com redirect succeeds
+        List<String> seen = new ArrayList<>();
+        OkHttpClient validRedirectClient = clientWithInterceptor(chain -> {
+            String url = chain.request().url().toString();
+            seen.add(url);
+            if (url.startsWith("https://github.com/")) {
+                return mockRedirect(chain, 302, "https://objects.githubusercontent.com/asset/SideLantern.apk");
+            }
+            return mockResponse(chain, 200, "ok-body", "application/octet-stream");
+        });
+
+        Response okResp = UpdateClient.executeWithValidatedRedirects(
+                validRedirectClient,
+                "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.5/SideLantern.apk",
+                false,
+                null);
+        try {
+            assertEquals(200, okResp.code());
+            assertEquals("ok-body", okResp.body().string());
+        } finally {
+            okResp.close();
+        }
+        assertEquals(2, seen.size());
+
+        // Redirect loop (> 5 hops) fails cleanly with IOException
+        OkHttpClient loopClient = clientWithInterceptor(chain ->
+                mockRedirect(chain, 302, "https://objects.githubusercontent.com/hop/" + System.nanoTime()));
+        try {
+            UpdateClient.executeWithValidatedRedirects(
+                    loopClient,
+                    "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.5/SideLantern.apk",
+                    false,
+                    null);
+            fail("Expected IOException for too many redirects");
+        } catch (IOException expected) {
+            assertTrue(expected.getMessage().contains("Too many redirects"));
+        }
+    }
+
+    @Test
+    public void fetchManifestAndDownloadGracefullyFallbackOnCaptivePortalRedirect() throws Exception {
+        byte[] apkBytes = "verified-apk-bytes".getBytes(StandardCharsets.UTF_8);
+        String apkSha256 = sha256Hex(apkBytes);
+        String manifestJson = "{"
+                + "\"schemaVersion\":1,"
+                + "\"platforms\":{\"android-apk\":{"
+                + "\"version\":\"0.0.5-rc.9\","
+                + "\"channel\":\"prerelease\","
+                + "\"tag\":\"v0.0.5-rc.9\","
+                + "\"publishedAt\":\"2026-12-25T03:23:25Z\","
+                + "\"versionCode\":330,"
+                + "\"minSdk\":21,"
+                + "\"filename\":\"SideLantern-0.0.5-rc.9-android.apk\","
+                + "\"url\":\"https://dl.sidelantern.com/v0.0.5-rc.9/SideLantern-0.0.5-rc.9-android.apk\","
+                + "\"fallbackUrl\":\"https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.5-rc.9/SideLantern-0.0.5-rc.9-android.apk\","
+                + "\"sha256\":\"" + apkSha256 + "\","
+                + "\"sizeBytes\":" + apkBytes.length + ","
+                + "\"notes\":{\"zh\":[\"修复问题\"],\"en\":[\"Fixes\"]}"
+                + "}}}";
+
+        // Primary redirects to captive portal; fallback succeeds
+        OkHttpClient fallbackSuccessClient = clientWithInterceptor(chain -> {
+            String url = chain.request().url().toString();
+            if (UpdateManifest.PRIMARY_METADATA_URL.equals(url)) {
+                return mockRedirect(chain, 302, "https://captive.portal/login");
+            }
+            if (UpdateManifest.FALLBACK_METADATA_URL.equals(url)) {
+                return mockResponse(chain, 200, manifestJson, "application/json");
+            }
+            if (url.startsWith("https://dl.sidelantern.com/v0.0.5-rc.9/")) {
+                return mockRedirect(chain, 302, "https://captive.portal/login");
+            }
+            if (url.startsWith("https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.5-rc.9/")) {
+                return mockResponse(chain, 200, apkBytes, "application/vnd.android.package-archive");
+            }
+            return mockResponse(chain, 404, "not found", "text/plain");
+        });
+
+        UpdateClient client = new UpdateClient(fallbackSuccessClient, fallbackSuccessClient);
+        UpdateManifest fetched = client.fetchManifest(null);
+        assertEquals("0.0.5-rc.9", fetched.version);
+
+        File dir = tempFolder.newFolder("captive-fallback");
+        File downloaded = client.downloadAndVerify(fetched, dir, null, null);
+        assertTrue(downloaded.isFile());
+        assertEquals(apkBytes.length, downloaded.length());
+        assertFalse(new File(dir, fetched.filename + ".part").exists());
+
+        // Both primary and fallback redirect to captive portal -> checked BlockedRequestException
+        OkHttpClient allCaptiveClient = clientWithInterceptor(
+                chain -> mockRedirect(chain, 302, "https://captive.portal/login"));
+        UpdateClient blockedClient = new UpdateClient(allCaptiveClient, allCaptiveClient);
+
+        try {
+            blockedClient.fetchManifest(null);
+            fail("Expected BlockedRequestException when both metadata URLs redirect to captive portal");
+        } catch (UpdateClient.BlockedRequestException expected) {
+            assertEquals(1, expected.getSuppressed().length);
+            assertTrue(expected.getSuppressed()[0] instanceof UpdateClient.BlockedRequestException);
+        }
+
+        File dir2 = tempFolder.newFolder("captive-all-blocked");
+        try {
+            blockedClient.downloadAndVerify(fetched, dir2, null, null);
+            fail("Expected BlockedRequestException when both download URLs redirect to captive portal");
+        } catch (UpdateClient.BlockedRequestException expected) {
+            assertEquals(1, expected.getSuppressed().length);
+            assertTrue(expected.getSuppressed()[0] instanceof UpdateClient.BlockedRequestException);
+        }
+        assertFalse(new File(dir2, fetched.filename).exists());
+        assertFalse(new File(dir2, fetched.filename + ".part").exists());
+    }
+
+    @Test
+    public void downloadAndVerifyWrapsUnsafeFilenameSecurityExceptionAsCheckedException() throws IOException {
+        UpdateManifest unsafe = new UpdateManifest(
+                "0.0.5-rc.9",
+                "prerelease",
+                "v0.0.5-rc.9",
+                "2026-12-25T03:23:25Z",
+                330,
+                21,
+                "../evil.apk",
+                "https://dl.sidelantern.com/v0.0.5-rc.9/evil.apk",
+                "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.5-rc.9/evil.apk",
+                "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                10L,
+                Arrays.asList("修复"),
+                Arrays.asList("Fix"));
+        OkHttpClient dummy = clientWithInterceptor(chain -> mockResponse(chain, 500, "unused", "text/plain"));
+        UpdateClient client = new UpdateClient(dummy, dummy);
+        File dir = tempFolder.newFolder("unsafe-name");
+        try {
+            client.downloadAndVerify(unsafe, dir, null, null);
+            fail("Expected BlockedRequestException for traversal filename");
+        } catch (UpdateClient.BlockedRequestException expected) {
+            // Expected checked IOException
+        }
+    }
+
+    private static OkHttpClient clientWithInterceptor(Interceptor interceptor) {
+        return new OkHttpClient.Builder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .addInterceptor(interceptor)
+                .build();
+    }
+
+    private static Response mockRedirect(Interceptor.Chain chain, int code, String location) {
+        return new Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(code)
+                .message("Redirect")
+                .header("Location", location)
+                .body(ResponseBody.create(new byte[0], MediaType.get("text/plain")))
+                .build();
+    }
+
+    private static Response mockResponse(Interceptor.Chain chain, int code, String body, String contentType) {
+        return mockResponse(chain, code, body.getBytes(StandardCharsets.UTF_8), contentType);
+    }
+
+    private static Response mockResponse(Interceptor.Chain chain, int code, byte[] body, String contentType) {
+        return new Response.Builder()
+                .request(chain.request())
+                .protocol(Protocol.HTTP_1_1)
+                .code(code)
+                .message(code == 200 ? "OK" : "Error")
+                .body(ResponseBody.create(body, MediaType.get(contentType)))
+                .build();
     }
 
     private static void touch(File file) throws IOException {

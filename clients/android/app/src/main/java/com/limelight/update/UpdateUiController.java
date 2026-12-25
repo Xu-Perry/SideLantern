@@ -56,6 +56,8 @@ public final class UpdateUiController {
     private ProgressBar downloadProgressBar;
     private TextView downloadProgressText;
     private boolean checkingOrDownloading = false;
+    private boolean activeCheckIsManual = false;
+    private boolean activeOperationIsDownload = false;
     private File pendingInstallApk;
 
     public UpdateUiController(Activity activity) {
@@ -97,7 +99,12 @@ public final class UpdateUiController {
         }
         cancelAutoCheck();
         if (checkingOrDownloading) {
-            return;
+            if (!activeOperationIsDownload && !activeCheckIsManual) {
+                // Preempt an in-flight silent auto-check so manual result UI is shown.
+                cancelActiveOperation();
+            } else {
+                return;
+            }
         }
         startCheck(true);
     }
@@ -155,6 +162,8 @@ public final class UpdateUiController {
             return;
         }
         checkingOrDownloading = true;
+        activeCheckIsManual = manualCheck;
+        activeOperationIsDownload = false;
         final UpdateClient.CancellationHandle handle = new UpdateClient.CancellationHandle();
         activeHandle = handle;
 
@@ -169,6 +178,8 @@ public final class UpdateUiController {
                 manifest = client.fetchManifest(handle);
             } catch (IOException e) {
                 error = e;
+            } catch (RuntimeException e) {
+                error = new IOException(e.getMessage(), e);
             }
             final UpdateManifest resultManifest = manifest;
             final IOException resultError = error;
@@ -182,10 +193,13 @@ public final class UpdateUiController {
                                  UpdateClient.CancellationHandle handle,
                                  UpdateManifest manifest,
                                  IOException error) {
-        if (activeHandle == handle) {
-            activeHandle = null;
+        if (activeHandle != handle) {
+            return;
         }
+        activeHandle = null;
         checkingOrDownloading = false;
+        activeCheckIsManual = false;
+        activeOperationIsDownload = false;
         if (manualCheck) {
             dismissActiveDialog();
         }
@@ -232,7 +246,7 @@ public final class UpdateUiController {
             case UNSUPPORTED_MIN_SDK:
                 if (manualCheck) {
                     showInfoDialog(
-                            activity.getString(R.string.sl_update_up_to_date_title),
+                            activity.getString(R.string.sl_update_incompatible_title),
                             activity.getString(R.string.sl_update_min_sdk_msg, manifest.version, manifest.minSdk));
                 }
                 break;
@@ -254,6 +268,8 @@ public final class UpdateUiController {
             return;
         }
         checkingOrDownloading = true;
+        activeCheckIsManual = false;
+        activeOperationIsDownload = true;
         store.setIgnoredVersion(null);
 
         final UpdateClient.CancellationHandle handle = new UpdateClient.CancellationHandle();
@@ -269,13 +285,15 @@ public final class UpdateUiController {
                         manifest,
                         updatesDir,
                         (downloadedBytes, totalBytes) -> mainHandler.post(() -> {
-                            if (!handle.isCancelled()) {
+                            if (activeHandle == handle && !handle.isCancelled()) {
                                 updateDownloadProgress(downloadedBytes, totalBytes);
                             }
                         }),
                         handle);
             } catch (IOException e) {
                 error = e;
+            } catch (RuntimeException e) {
+                error = new IOException(e.getMessage(), e);
             }
             if (error != null && !(error instanceof UpdateClient.CancelledException)) {
                 UpdateClient.pruneUpdatesDir(updatesDir, UpdateClient.STALE_APK_MAX_AGE_MS, System.currentTimeMillis(), false);
@@ -292,10 +310,13 @@ public final class UpdateUiController {
                                     UpdateClient.CancellationHandle handle,
                                     File apkFile,
                                     IOException error) {
-        if (activeHandle == handle) {
-            activeHandle = null;
+        if (activeHandle != handle) {
+            return;
         }
+        activeHandle = null;
         checkingOrDownloading = false;
+        activeCheckIsManual = false;
+        activeOperationIsDownload = false;
         dismissActiveDialog();
 
         if (handle.isCancelled() || error instanceof UpdateClient.CancelledException || !canPresentUi()) {
@@ -639,6 +660,8 @@ public final class UpdateUiController {
             activeHandle = null;
         }
         checkingOrDownloading = false;
+        activeCheckIsManual = false;
+        activeOperationIsDownload = false;
     }
 
     private void dismissActiveDialog() {
