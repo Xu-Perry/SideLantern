@@ -52,16 +52,34 @@ pub fn apply_activation_policy(app: &AppHandle, show_dock_icon: bool) {
 /// Returns the current language preference for tray menu labels.
 fn current_language(app: &AppHandle) -> String {
     app.try_state::<SharedState>()
-        .and_then(|state| state.0.lock().ok().map(|guard| guard.preferences.language.clone()))
+        .and_then(|state| {
+            state
+                .inner
+                .lock()
+                .ok()
+                .map(|guard| guard.preferences.language.clone())
+        })
         .unwrap_or_else(|| "zh-CN".to_owned())
 }
 
 /// Creates the system tray icon and localized context menu.
 pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let language = current_language(app);
-    let open_item = MenuItem::with_id(app, MENU_OPEN_ID, i18n::translate(&language, "trayOpen"), true, None::<&str>)?;
+    let open_item = MenuItem::with_id(
+        app,
+        MENU_OPEN_ID,
+        i18n::translate(&language, "trayOpen"),
+        true,
+        None::<&str>,
+    )?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let exit_item = MenuItem::with_id(app, MENU_EXIT_ID, i18n::translate(&language, "trayExit"), true, None::<&str>)?;
+    let exit_item = MenuItem::with_id(
+        app,
+        MENU_EXIT_ID,
+        i18n::translate(&language, "trayExit"),
+        true,
+        None::<&str>,
+    )?;
     let menu = Menu::with_items(app, &[&open_item, &separator, &exit_item])?;
 
     let icon = Image::from_bytes(TRAY_ICON_BYTES)?;
@@ -124,6 +142,14 @@ pub fn on_main_window_destroyed(app: &AppHandle) {
     apply_activation_policy(app, false);
 }
 
+/// Destroys the main window on minimize/close to release WebView memory while keeping tray alive.
+pub fn destroy_main_window_to_tray(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let _ = window.destroy();
+    }
+    on_main_window_destroyed(app);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -131,10 +157,22 @@ mod tests {
     #[test]
     fn detects_tray_and_migration_flags() {
         assert!(!should_start_in_tray(&["side-lantern".to_owned()]));
-        assert!(should_start_in_tray(&["side-lantern".to_owned(), "--tray".to_owned()]));
+        assert!(should_start_in_tray(&[
+            "side-lantern".to_owned(),
+            "--tray".to_owned()
+        ]));
 
-        assert!(!requests_migration(&["side-lantern".to_owned(), "--tray".to_owned()]));
-        assert!(requests_migration(&["side-lantern".to_owned(), "--export-profile".to_owned()]));
-        assert!(requests_migration(&["side-lantern".to_owned(), "--import-profile".to_owned()]));
+        assert!(!requests_migration(&[
+            "side-lantern".to_owned(),
+            "--tray".to_owned()
+        ]));
+        assert!(requests_migration(&[
+            "side-lantern".to_owned(),
+            "--export-profile".to_owned()
+        ]));
+        assert!(requests_migration(&[
+            "side-lantern".to_owned(),
+            "--import-profile".to_owned()
+        ]));
     }
 }

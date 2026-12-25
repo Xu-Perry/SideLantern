@@ -255,6 +255,20 @@ test('tauri-bridge event subscriptions forward payloads and clean up synchronous
     [{ event: 'side-lantern-pairing:state', eventId: 999 }]
   );
   assert.equal(deferredReceived.length, 0);
+
+  // Failed plugin:event|listen must unregister the local callback instead of leaking it.
+  const failingMock = createTauriMock({ windowLabel: 'main' });
+  const baseInvoke = failingMock.internals.invoke;
+  failingMock.internals.invoke = (cmd, args) => {
+    if (cmd === 'plugin:event|listen') return Promise.reject(new Error('denied'));
+    return baseInvoke(cmd, args);
+  };
+  const failingWin = runBridge({ internals: failingMock.internals, windowLabel: 'main' });
+  const unlistenFailed = failingWin.sideLantern.onState(() => {});
+  await flush();
+  assert.equal(failingMock.unregistered.length, 1);
+  assert.equal(failingMock.callbacks.size, 0);
+  unlistenFailed();
 });
 
 test('i18n-strings.json stays in exact parity with desktop/renderer/i18n.js', () => {

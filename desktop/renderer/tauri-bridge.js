@@ -47,7 +47,10 @@
         return;
       }
       eventId = id;
-    }).catch(() => {});
+    }).catch(() => {
+      disposed = true;
+      unregisterLocalCallback();
+    });
 
     return () => {
       if (disposed) return;
