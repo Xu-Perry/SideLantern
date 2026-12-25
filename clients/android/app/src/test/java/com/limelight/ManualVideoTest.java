@@ -34,6 +34,59 @@ public class ManualVideoTest {
     }
 
     @Test
+    public void resolutionValidationMatchesProtocolBounds() {
+        assertTrue(ManualVideoSettings.isValid(64, 64));
+        assertTrue(ManualVideoSettings.isValid(256, 256));
+        assertTrue(ManualVideoSettings.isValid(1920, 1080));
+        assertTrue(ManualVideoSettings.isValid(7680, 4320));
+        assertTrue(ManualVideoSettings.isValid(4320, 7680));
+
+        assertFalse(ManualVideoSettings.isValid(62, 64));
+        assertFalse(ManualVideoSettings.isValid(64, 62));
+        assertFalse(ManualVideoSettings.isValid(0, 0));
+        assertFalse(ManualVideoSettings.isValid(-1920, 1080));
+        assertFalse(ManualVideoSettings.isValid(1921, 1080));
+        assertFalse(ManualVideoSettings.isValid(1920, 1081));
+        assertFalse(ManualVideoSettings.isValid(321, 241));
+        assertFalse(ManualVideoSettings.isValid(7682, 1080));
+        assertFalse(ManualVideoSettings.isValid(1920, 7682));
+        assertFalse(ManualVideoSettings.isValid(7680, 4322));
+        assertFalse(ManualVideoSettings.isValid(7680, 7680));
+    }
+
+    @Test
+    public void parseCustomResolutionHandlesValidAndInvalidInputs() {
+        int[] valid = ManualVideoSettings.parseCustomResolution(" 2560 ", " 1600 ");
+        assertNotNull(valid);
+        assertEquals(2560, valid[0]);
+        assertEquals(1600, valid[1]);
+
+        int[] minValid = ManualVideoSettings.parseCustomResolution("64", "64");
+        assertNotNull(minValid);
+        assertEquals(64, minValid[0]);
+        assertEquals(64, minValid[1]);
+
+        int[] maxValid = ManualVideoSettings.parseCustomResolution("7680", "4320");
+        assertNotNull(maxValid);
+        assertEquals(7680, maxValid[0]);
+        assertEquals(4320, maxValid[1]);
+
+        assertNull(ManualVideoSettings.parseCustomResolution(null, "1080"));
+        assertNull(ManualVideoSettings.parseCustomResolution("1920", null));
+        assertNull(ManualVideoSettings.parseCustomResolution("", "1080"));
+        assertNull(ManualVideoSettings.parseCustomResolution("1920", "   "));
+        assertNull(ManualVideoSettings.parseCustomResolution("abc", "1080"));
+        assertNull(ManualVideoSettings.parseCustomResolution("1920.0", "1080"));
+        assertNull(ManualVideoSettings.parseCustomResolution("-1920", "1080"));
+        assertNull(ManualVideoSettings.parseCustomResolution("+1920", "1080"));
+        assertNull(ManualVideoSettings.parseCustomResolution("99999999999999", "1080"));
+        assertNull(ManualVideoSettings.parseCustomResolution("1921", "1080"));
+        assertNull(ManualVideoSettings.parseCustomResolution("1920", "1081"));
+        assertNull(ManualVideoSettings.parseCustomResolution("62", "1080"));
+        assertNull(ManualVideoSettings.parseCustomResolution("7680", "4322"));
+    }
+
+    @Test
     public void bitrateBudgetLearnsFecOverheadAndConvertsAccurately() {
         // 80 Mbps budget with 20% FEC, stereo 96 kbps/ch = 192 kbps audio, 500 kbps transport:
         // video = int(80000 / (100/80)) = 64000; -192 = 63808; -500 = 63308

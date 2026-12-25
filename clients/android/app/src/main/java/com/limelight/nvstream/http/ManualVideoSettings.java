@@ -38,11 +38,48 @@ public final class ManualVideoSettings {
         this.bitrate = bitrate;
     }
 
-    public boolean isValid() {
+    /**
+     * Validates a manual video resolution against protocol bounds, evenness, and 8K pixel area limits.
+     *
+     * @param width Target width in pixels.
+     * @param height Target height in pixels.
+     * @return True when the resolution is supported for manual video updates.
+     */
+    public static boolean isValid(int width, int height) {
         return width >= 64 && width <= 7680
                 && height >= 64 && height <= 7680
                 && (width % 2 == 0) && (height % 2 == 0)
-                && ((long) width * (long) height) <= (7680L * 4320L)
+                && ((long) width * (long) height) <= (7680L * 4320L);
+    }
+
+    /**
+     * Parses and validates custom resolution text input.
+     *
+     * @param widthText Raw width text entered by the user.
+     * @param heightText Raw height text entered by the user.
+     * @return A two-element {@code [width, height]} array when valid, or {@code null} otherwise.
+     */
+    public static int[] parseCustomResolution(CharSequence widthText, CharSequence heightText) {
+        if (widthText == null || heightText == null) {
+            return null;
+        }
+        Long width = parseUnsignedInt(widthText.toString().trim());
+        Long height = parseUnsignedInt(heightText.toString().trim());
+        if (width == null || height == null || width > Integer.MAX_VALUE || height > Integer.MAX_VALUE) {
+            return null;
+        }
+        int w = width.intValue();
+        int h = height.intValue();
+        return isValid(w, h) ? new int[]{w, h} : null;
+    }
+
+    /**
+     * Validates the full manual video configuration.
+     *
+     * @return True when resolution, frame rate, and bitrate are all within supported limits.
+     */
+    public boolean isValid() {
+        return isValid(width, height)
                 && frameRate >= 1 && frameRate <= 240
                 && bitrate >= 500 && bitrate <= 250000;
     }
