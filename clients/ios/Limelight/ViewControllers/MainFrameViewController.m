@@ -1399,7 +1399,7 @@ static NSMutableSet* hostList;
     NSInteger maxLaunchDim = VTIsHardwareDecodeSupported(kCMVideoCodecType_HEVC) ? 7680 : 4096;
     if (ManualVideoNormalizeResolution(_streamConfig.width,
                                        _streamConfig.height,
-                                       256,
+                                       kManualVideoMinDimension,
                                        maxLaunchDim,
                                        NO,
                                        &normalizedLaunchW,

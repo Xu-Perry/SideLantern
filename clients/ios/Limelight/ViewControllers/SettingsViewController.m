@@ -376,7 +376,7 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
     NSInteger normalizedSavedW = 0, normalizedSavedH = 0;
     if (ManualVideoNormalizeResolution(savedWidth,
                                        savedHeight,
-                                       256,
+                                       kManualVideoMinDimension,
                                        [self maxSupportedResolutionDimension],
                                        NO,
                                        &normalizedSavedW,
@@ -2077,8 +2077,9 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
 
 - (void) promptCustomResolutionDialogWithWidthText:(NSString *)widthText heightText:(NSString *)heightText {
     _editingCustomResolution = YES;
+    NSInteger maxDim = [self maxSupportedResolutionDimension];
     UIAlertController *alertController = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"settings.custom_res.title", @"StreamTarget", nil)
-                                                                             message:NSLocalizedStringFromTable(@"settings.custom_res.prompt_message", @"StreamTarget", nil)
+                                                                             message:ManualVideoResolutionPromptMessageForMaxDimension(maxDim)
                                                                       preferredStyle:UIAlertControllerStyleAlert];
 
     [alertController addTextFieldWithConfigurationHandler:^(UITextField *textField) {
@@ -2100,24 +2101,24 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
     }];
 
     __weak typeof(self) weakSelf = self;
+    __weak UIAlertController *weakAlert = alertController;
     [alertController addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"settings.custom_res.ok", @"StreamTarget", nil)
                                                         style:UIAlertActionStyleDefault
                                                       handler:^(UIAlertAction *action) {
         (void)action;
         SettingsViewController *strongSelf = weakSelf;
-        if (!strongSelf) return;
+        UIAlertController *strongAlert = weakAlert;
+        if (!strongSelf || !strongAlert) return;
 
-        NSArray<UITextField *> *textfields = alertController.textFields;
+        NSArray<UITextField *> *textfields = strongAlert.textFields;
         NSString *enteredWidth = textfields.count > 0 ? textfields[0].text : @"";
         NSString *enteredHeight = textfields.count > 1 ? textfields[1].text : @"";
 
         NSInteger width = 0;
         NSInteger height = 0;
-        ManualVideoResolutionValidationResult validation = ManualVideoValidateResolutionStrings(enteredWidth, enteredHeight, &width, &height);
-        NSString *errorMessage = ManualVideoResolutionValidationMessage(validation);
-        if (validation == ManualVideoResolutionValid && MAX(width, height) > [strongSelf maxSupportedResolutionDimension]) {
-            errorMessage = NSLocalizedStringFromTable(@"settings.custom_res.invalid_range", @"StreamTarget", nil);
-        }
+        ManualVideoResolutionValidationResult validation =
+            ManualVideoValidateResolutionStringsWithMax(enteredWidth, enteredHeight, maxDim, &width, &height);
+        NSString *errorMessage = ManualVideoResolutionValidationMessageForMaxDimension(validation, maxDim);
 
         if (errorMessage != nil) {
             UIAlertController *errorAlert = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"settings.custom_res.invalid_title", @"StreamTarget", nil)

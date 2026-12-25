@@ -281,6 +281,33 @@ static void CheckCustomResolutionValidation(void) {
     assert(ManualVideoResolutionValidationMessage(ManualVideoResolutionOutOfRange).length > 0);
     assert(ManualVideoResolutionValidationMessage(ManualVideoResolutionNotEven).length > 0);
     assert(ManualVideoResolutionValidationMessage(ManualVideoResolutionExceedsMaxArea).length > 0);
+    assert(ManualVideoResolutionValidationMessageForMaxDimension(ManualVideoResolutionValid, 4096) == nil);
+    assert(ManualVideoResolutionValidationMessageForMaxDimension(ManualVideoResolutionOutOfRange, 4096).length > 0);
+    assert(ManualVideoResolutionPromptMessageForMaxDimension(4096).length > 0);
+    assert(ManualVideoResolutionPromptMessageForMaxDimension(7680).length > 0);
+
+    // Dynamic maxDimension validation (e.g., non-HEVC 4096 cap) and cap clamping.
+    assert(ManualVideoValidateResolutionDimensionsWithMax(4096, 2160, 4096) == ManualVideoResolutionValid);
+    assert(ManualVideoValidateResolutionDimensionsWithMax(4098, 2160, 4096) == ManualVideoResolutionOutOfRange);
+    assert(ManualVideoValidateResolutionDimensionsWithMax(7680, 4320, 4096) == ManualVideoResolutionOutOfRange);
+    assert(ManualVideoValidateResolutionDimensionsWithMax(64, 64, 4096) == ManualVideoResolutionValid);
+    assert(ManualVideoValidateResolutionStringsWithMax(@"4096", @"2160", 4096, &w, &h) == ManualVideoResolutionValid);
+    assert(w == 4096 && h == 2160);
+    assert(ManualVideoValidateResolutionStringsWithMax(@"4098", @"2160", 4096, &w, &h) == ManualVideoResolutionOutOfRange);
+    assert(w == 0 && h == 0);
+    assert(ManualVideoValidateResolutionStringsWithMax(@"99999999999999", @"1080", 4096, &w, &h) == ManualVideoResolutionOutOfRange);
+    assert(ManualVideoValidateResolutionDimensionsWithMax(64, 64, 32) == ManualVideoResolutionValid);
+    assert(ManualVideoValidateResolutionDimensionsWithMax(66, 64, 32) == ManualVideoResolutionOutOfRange);
+    assert(ManualVideoValidateResolutionDimensionsWithMax(7680, 4320, 0) == ManualVideoResolutionValid);
+    assert(ManualVideoValidateResolutionDimensionsWithMax(7680, 4320, 99999) == ManualVideoResolutionValid);
+    assert(ManualVideoValidateResolutionDimensionsWithMax(7682, 4320, 99999) == ManualVideoResolutionOutOfRange);
+
+    // Normalizing saved custom resolutions with kManualVideoMinDimension preserves [64, 254].
+    NSInteger nw = 0, nh = 0;
+    assert(ManualVideoNormalizeResolution(128, 64, kManualVideoMinDimension, 4096, NO, &nw, &nh));
+    assert(nw == 128 && nh == 64);
+    assert(ManualVideoNormalizeResolution(254, 144, kManualVideoMinDimension, 4096, NO, &nw, &nh));
+    assert(nw == 254 && nh == 144);
 }
 
 int main(void) {

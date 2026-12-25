@@ -5,19 +5,25 @@ const NSInteger kManualVideoMinDimension = 64;
 const NSInteger kManualVideoMaxDimension = 7680;
 const long long kManualVideoMaxPixels = 7680LL * 4320LL;
 
-static BOOL ManualVideoParseDigitString(NSString *raw, NSInteger *outValue) {
+static NSInteger ManualVideoEffectiveMaxDimension(NSInteger maxDimension) {
+    if (maxDimension <= 0) return kManualVideoMaxDimension;
+    return MAX(kManualVideoMinDimension, MIN(kManualVideoMaxDimension, maxDimension));
+}
+
+static BOOL ManualVideoParseDigitStringWithMax(NSString *raw, NSInteger maxDimension, NSInteger *outValue) {
     if (outValue) *outValue = 0;
     if (raw == nil) return NO;
     NSString *trimmed = [raw stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (trimmed.length == 0) return NO;
 
+    NSInteger effectiveMax = ManualVideoEffectiveMaxDimension(maxDimension);
     unsigned long long value = 0;
-    unsigned long long overflowSentinel = (unsigned long long)kManualVideoMaxDimension + 1ULL;
+    unsigned long long overflowSentinel = (unsigned long long)effectiveMax + 1ULL;
     for (NSUInteger i = 0; i < trimmed.length; i++) {
         unichar ch = [trimmed characterAtIndex:i];
         if (ch < '0' || ch > '9') return NO;
-        // Saturate past kManualVideoMaxDimension to prevent overflow while still reporting OutOfRange.
-        if (value <= (unsigned long long)kManualVideoMaxDimension) {
+        // Saturate past effectiveMax to prevent overflow while still reporting OutOfRange.
+        if (value <= (unsigned long long)effectiveMax) {
             value = value * 10ULL + (unsigned long long)(ch - '0');
         }
     }
@@ -28,8 +34,15 @@ static BOOL ManualVideoParseDigitString(NSString *raw, NSInteger *outValue) {
 }
 
 ManualVideoResolutionValidationResult ManualVideoValidateResolutionDimensions(NSInteger width, NSInteger height) {
-    if (width < kManualVideoMinDimension || width > kManualVideoMaxDimension ||
-        height < kManualVideoMinDimension || height > kManualVideoMaxDimension) {
+    return ManualVideoValidateResolutionDimensionsWithMax(width, height, kManualVideoMaxDimension);
+}
+
+ManualVideoResolutionValidationResult ManualVideoValidateResolutionDimensionsWithMax(NSInteger width,
+                                                                                       NSInteger height,
+                                                                                       NSInteger maxDimension) {
+    NSInteger effectiveMax = ManualVideoEffectiveMaxDimension(maxDimension);
+    if (width < kManualVideoMinDimension || width > effectiveMax ||
+        height < kManualVideoMinDimension || height > effectiveMax) {
         return ManualVideoResolutionOutOfRange;
     }
     if ((width % 2) != 0 || (height % 2) != 0) {
@@ -45,17 +58,26 @@ ManualVideoResolutionValidationResult ManualVideoValidateResolutionStrings(NSStr
                                                                            NSString *heightText,
                                                                            NSInteger *outWidth,
                                                                            NSInteger *outHeight) {
+    return ManualVideoValidateResolutionStringsWithMax(widthText, heightText, kManualVideoMaxDimension, outWidth, outHeight);
+}
+
+ManualVideoResolutionValidationResult ManualVideoValidateResolutionStringsWithMax(NSString *widthText,
+                                                                                    NSString *heightText,
+                                                                                    NSInteger maxDimension,
+                                                                                    NSInteger *outWidth,
+                                                                                    NSInteger *outHeight) {
     if (outWidth) *outWidth = 0;
     if (outHeight) *outHeight = 0;
 
+    NSInteger effectiveMax = ManualVideoEffectiveMaxDimension(maxDimension);
     NSInteger width = 0;
     NSInteger height = 0;
-    if (!ManualVideoParseDigitString(widthText, &width) ||
-        !ManualVideoParseDigitString(heightText, &height)) {
+    if (!ManualVideoParseDigitStringWithMax(widthText, effectiveMax, &width) ||
+        !ManualVideoParseDigitStringWithMax(heightText, effectiveMax, &height)) {
         return ManualVideoResolutionInvalidFormat;
     }
 
-    ManualVideoResolutionValidationResult result = ManualVideoValidateResolutionDimensions(width, height);
+    ManualVideoResolutionValidationResult result = ManualVideoValidateResolutionDimensionsWithMax(width, height, effectiveMax);
     if (result != ManualVideoResolutionValid) {
         return result;
     }
@@ -66,6 +88,12 @@ ManualVideoResolutionValidationResult ManualVideoValidateResolutionStrings(NSStr
 }
 
 NSString *ManualVideoResolutionValidationMessage(ManualVideoResolutionValidationResult result) {
+    return ManualVideoResolutionValidationMessageForMaxDimension(result, kManualVideoMaxDimension);
+}
+
+NSString *ManualVideoResolutionValidationMessageForMaxDimension(ManualVideoResolutionValidationResult result,
+                                                                NSInteger maxDimension) {
+    NSInteger effectiveMax = ManualVideoEffectiveMaxDimension(maxDimension);
     NSString *key = nil;
     switch (result) {
         case ManualVideoResolutionValid:
@@ -74,8 +102,8 @@ NSString *ManualVideoResolutionValidationMessage(ManualVideoResolutionValidation
             key = @"settings.custom_res.invalid_format";
             break;
         case ManualVideoResolutionOutOfRange:
-            key = @"settings.custom_res.invalid_range";
-            break;
+            return [NSString stringWithFormat:NSLocalizedStringFromTable(@"settings.custom_res.invalid_range", @"StreamTarget", nil),
+                    (long)kManualVideoMinDimension, (long)effectiveMax];
         case ManualVideoResolutionNotEven:
             key = @"settings.custom_res.invalid_even";
             break;
@@ -84,6 +112,15 @@ NSString *ManualVideoResolutionValidationMessage(ManualVideoResolutionValidation
             break;
     }
     return NSLocalizedStringFromTable(key, @"StreamTarget", nil);
+}
+
+NSString *ManualVideoResolutionPromptMessageForMaxDimension(NSInteger maxDimension) {
+    NSInteger effectiveMax = ManualVideoEffectiveMaxDimension(maxDimension);
+    NSString *key = effectiveMax >= kManualVideoMaxDimension
+        ? @"settings.custom_res.prompt_message"
+        : @"settings.custom_res.prompt_message_limited";
+    return [NSString stringWithFormat:NSLocalizedStringFromTable(key, @"StreamTarget", nil),
+            (long)kManualVideoMinDimension, (long)effectiveMax];
 }
 
 @implementation ManualVideoSettings
