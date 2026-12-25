@@ -1,9 +1,18 @@
 #import "SLAppSettingsViewController.h"
 #import "SLDiagnosticsLog.h"
 #import "SLLanguageManager.h"
+#import "SLUpdateChecker.h"
 
 static NSString *ASLocalized(NSString *key) {
     return NSLocalizedStringFromTable(key, @"Devices", nil);
+}
+
+static NSString * _Nullable ASActiveNotesLanguageCode(void) {
+    NSString *selected = SLLanguageManager.sharedManager.selectedLanguageCode;
+    if (selected.length == 0 || [selected isEqualToString:SLLanguageCodeSystem]) {
+        return NSLocale.preferredLanguages.firstObject;
+    }
+    return selected;
 }
 
 typedef NS_ENUM(NSInteger, SLAppSettingsSection) {
@@ -20,12 +29,14 @@ typedef NS_ENUM(NSInteger, SLAppSettingsAboutRow) {
     SLAppSettingsAboutRowApp = 0,
     SLAppSettingsAboutRowVersion = 1,
     SLAppSettingsAboutRowCommit = 2,
+    SLAppSettingsAboutRowCheckForUpdates = 3,
 };
 
 @implementation SLAppSettingsViewController {
     NSString *_copiedFeedbackText;
     NSUInteger _copiedFeedbackGeneration;
     BOOL _isExportingLogs;
+    BOOL _isCheckingForUpdates;
 }
 
 - (instancetype)init {
@@ -161,6 +172,38 @@ typedef NS_ENUM(NSInteger, SLAppSettingsAboutRow) {
     }];
 }
 
+- (void)checkForUpdatesFromIndexPath:(NSIndexPath *)indexPath {
+    if (_isCheckingForUpdates) {
+        return;
+    }
+    _isCheckingForUpdates = YES;
+    [self.tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+
+    __weak typeof(self) weakSelf = self;
+    [[SLUpdateChecker sharedChecker] checkForUpdatesWithManual:YES completion:^(SLUpdateCheckResult *result) {
+        SLAppSettingsViewController *strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            return;
+        }
+        strongSelf->_isCheckingForUpdates = NO;
+        if (strongSelf.isViewLoaded &&
+            indexPath.section < strongSelf.tableView.numberOfSections &&
+            indexPath.row < [strongSelf.tableView numberOfRowsInSection:indexPath.section]) {
+            [strongSelf.tableView reloadRowsAtIndexPaths:@[indexPath] withRowAnimation:UITableViewRowAnimationNone];
+        }
+        if (strongSelf.viewIfLoaded.window == nil ||
+            strongSelf.isBeingDismissed ||
+            strongSelf.navigationController.isBeingDismissed ||
+            strongSelf.presentedViewController != nil) {
+            return;
+        }
+        [[SLUpdateChecker sharedChecker] presentAlertForResult:result
+                                                        manual:YES
+                                              onViewController:strongSelf
+                                                  languageCode:ASActiveNotesLanguageCode()];
+    }];
+}
+
 #pragma mark - UITableViewDataSource
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -198,7 +241,7 @@ typedef NS_ENUM(NSInteger, SLAppSettingsAboutRow) {
         case SLAppSettingsSectionDiagnostics:
             return 1;
         case SLAppSettingsSectionAbout:
-            return 3;
+            return 4;
     }
     return 0;
 }
@@ -283,6 +326,24 @@ typedef NS_ENUM(NSInteger, SLAppSettingsAboutRow) {
             cell.accessibilityIdentifier = @"app-settings-about-commit";
             break;
         }
+        case SLAppSettingsAboutRowCheckForUpdates: {
+            cell.imageView.image = [UIImage systemImageNamed:@"arrow.triangle.2.circlepath"];
+            cell.textLabel.text = ASLocalized(@"update.check");
+            cell.accessibilityIdentifier = @"app-settings-check-updates";
+            if (_isCheckingForUpdates) {
+                cell.detailTextLabel.text = ASLocalized(@"update.checking");
+                UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+                [spinner startAnimating];
+                cell.accessoryView = spinner;
+                cell.selectionStyle = UITableViewCellSelectionStyleNone;
+            } else {
+                cell.detailTextLabel.text = nil;
+                cell.accessoryView = nil;
+                cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+                cell.selectionStyle = UITableViewCellSelectionStyleDefault;
+            }
+            break;
+        }
     }
     return cell;
 }
@@ -309,6 +370,8 @@ typedef NS_ENUM(NSInteger, SLAppSettingsAboutRow) {
     if (indexPath.section == SLAppSettingsSectionAbout) {
         if (indexPath.row == SLAppSettingsAboutRowVersion || indexPath.row == SLAppSettingsAboutRowCommit) {
             [self copyBuildInfo];
+        } else if (indexPath.row == SLAppSettingsAboutRowCheckForUpdates) {
+            [self checkForUpdatesFromIndexPath:indexPath];
         }
     }
 }

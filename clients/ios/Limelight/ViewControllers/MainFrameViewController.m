@@ -35,6 +35,7 @@
 #import "SLEasyTierViewController.h"
 #import "SLAppSettingsViewController.h"
 #import "SLLanguageManager.h"
+#import "SLUpdateChecker.h"
 #import "StreamModesResponse.h"
 #import "ManualVideoSettings.h"
 #import "SideLanternNavigationController.h"
@@ -78,6 +79,7 @@
     TailscalePhase _lastTailscalePhase;
     SLEasyTierPhase _lastEasyTierPhase;
     BOOL _lastEasyTierConnected;
+    BOOL _didScheduleSilentUpdateCheck;
 #endif
 #if TARGET_OS_TV
     UITapGestureRecognizer* _menuRecognizer;
@@ -223,6 +225,76 @@ static NSMutableSet* hostList;
         }
     }
     [presenter presentViewController:navigation animated:YES completion:nil];
+}
+
+- (NSString * _Nullable)activeUpdateNotesLanguageCode {
+    NSString *selected = SLLanguageManager.sharedManager.selectedLanguageCode;
+    if (selected.length == 0 || [selected isEqualToString:SLLanguageCodeSystem]) {
+        return NSLocale.preferredLanguages.firstObject;
+    }
+    return selected;
+}
+
+- (BOOL)canPresentUpdatePrompt {
+    if (_background || _hostClickOperationInProgress || [_loadingFrame isShown]) {
+        return NO;
+    }
+    if ([UIApplication sharedApplication].applicationState != UIApplicationStateActive) {
+        return NO;
+    }
+    if (self.viewIfLoaded.window == nil ||
+        self.navigationController.topViewController != self ||
+        self.presentedViewController != nil ||
+        self.view.window.rootViewController.presentedViewController != nil) {
+        return NO;
+    }
+    UIViewController *active = [self activeViewController];
+    if (active == nil || [active isKindOfClass:[StreamFrameViewController class]] || active.presentedViewController != nil) {
+        return NO;
+    }
+    return YES;
+}
+
+- (void)scheduleSilentUpdateCheckIfNeeded {
+    if (_didScheduleSilentUpdateCheck || ![SLUpdateChecker isSupportedPlatform]) {
+        return;
+    }
+    _didScheduleSilentUpdateCheck = YES;
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(SLUpdateColdStartDelaySeconds * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        MainFrameViewController *strongSelf = weakSelf;
+        if (strongSelf == nil || ![strongSelf canPresentUpdatePrompt]) {
+            return;
+        }
+        [[SLUpdateChecker sharedChecker] checkForUpdatesWithManual:NO completion:^(SLUpdateCheckResult *result) {
+            MainFrameViewController *innerSelf = weakSelf;
+            if (innerSelf == nil || ![innerSelf canPresentUpdatePrompt]) {
+                return;
+            }
+            [[SLUpdateChecker sharedChecker] presentAlertForResult:result
+                                                            manual:NO
+                                                  onViewController:innerSelf
+                                                      languageCode:[innerSelf activeUpdateNotesLanguageCode]];
+        }];
+    });
+}
+
+- (void)checkForUpdatesManually {
+    if (![self canPresentUpdatePrompt]) {
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    [[SLUpdateChecker sharedChecker] checkForUpdatesWithManual:YES completion:^(SLUpdateCheckResult *result) {
+        MainFrameViewController *strongSelf = weakSelf;
+        if (strongSelf == nil || ![strongSelf canPresentUpdatePrompt]) {
+            return;
+        }
+        [[SLUpdateChecker sharedChecker] presentAlertForResult:result
+                                                        manual:YES
+                                              onViewController:strongSelf
+                                                  languageCode:[strongSelf activeUpdateNotesLanguageCode]];
+    }];
 }
 
 - (void)connectToEasyTierPeer:(SLEasyTierPeer *)peer loopbackAddress:(NSString *)loopbackAddress {
@@ -471,6 +543,7 @@ static NSMutableSet* hostList;
     };
     _deviceBrowser.openRemoteAccess = ^{ [weakSelf openRemoteAccess]; };
     _deviceBrowser.onTapAppSettings = ^{ [weakSelf openAppSettings]; };
+    _deviceBrowser.onTapCheckForUpdates = ^{ [weakSelf checkForUpdatesManually]; };
     _deviceBrowser.backToHosts = ^{ [weakSelf showHostSelectionView]; };
     [SLNetworkRouter.sharedRouter registerProvider:SLTailscaleProvider.sharedProvider];
     [SLNetworkRouter.sharedRouter registerProvider:SLEasyTierProvider.sharedProvider];
@@ -2212,6 +2285,7 @@ static NSMutableSet* hostList;
                                              selector: @selector(handleLanguageDidChange)
                                                  name: SLLanguageDidChangeNotification
                                                object: nil];
+    [self scheduleSilentUpdateCheckIfNeeded];
 #endif
 }
 

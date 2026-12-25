@@ -347,6 +347,13 @@ static NSString *DBStatusTextForHost(TemporaryHost *host, BOOL detailed) {
         (void)action;
         [weakSelf.owner.hostDelegate addHostClicked];
     }];
+    UIAction *checkUpdatesAction = [UIAction actionWithTitle:DBText(@"update.check")
+                                                       image:[UIImage systemImageNamed:@"arrow.triangle.2.circlepath"]
+                                                  identifier:nil
+                                                     handler:^(__kindof UIAction * _Nonnull action) {
+        (void)action;
+        if (weakSelf.owner.onTapCheckForUpdates) weakSelf.owner.onTapCheckForUpdates();
+    }];
     UIAction *settingsAction = [UIAction actionWithTitle:DBText(@"app_settings.title")
                                                    image:[UIImage systemImageNamed:@"gearshape"]
                                               identifier:nil
@@ -359,7 +366,7 @@ static NSString *DBStatusTextForHost(TemporaryHost *host, BOOL detailed) {
     moreBtn.tintColor = UIColor.labelColor;
     moreBtn.accessibilityLabel = DBText(@"more");
     moreBtn.accessibilityIdentifier = @"device-more-button";
-    moreBtn.menu = [UIMenu menuWithTitle:@"" children:@[addAction, settingsAction]];
+    moreBtn.menu = [UIMenu menuWithTitle:@"" children:@[addAction, checkUpdatesAction, settingsAction]];
     moreBtn.showsMenuAsPrimaryAction = YES;
     [moreBtn setContentHuggingPriority:UILayoutPriorityRequired forAxis:UILayoutConstraintAxisHorizontal];
     [moreBtn.widthAnchor constraintEqualToConstant:iconSide].active = YES;
