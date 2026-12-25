@@ -1,0 +1,30 @@
+[package]
+name = "side-lantern-desktop"
+version = "0.0.5-rc.9"
+edition = "2021"
+description = "Tauri v2 desktop host scaffold for SideLantern"
+publish = false
+
+[lib]
+name = "side_lantern_desktop"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[[bin]]
+name = "side-lantern"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-single-instance = "2"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = "s"
+strip = true
+panic = "abort"

@@ -1,0 +1,2374 @@
+{
+  "navigation": [
+    "Main navigation",
+    "主导航"
+  ],
+  "workspaceHeading": [
+    "Workspace",
+    "工作台"
+  ],
+  "remoteDevices": [
+    "Remote devices",
+    "远程设备"
+  ],
+  "remoteDevicesIntro": [
+    "Connect to another Mac or Windows computer and stream its desktop or apps.",
+    "连接另一台 Mac 或 Windows，直接进入它的桌面或应用。"
+  ],
+  "thisHost": [
+    "Host settings",
+    "主机设置"
+  ],
+  "thisHostIntro": [
+    "Control whether other devices can connect to this computer and manage host services.",
+    "控制哪些设备可以连接这台电脑，并管理主机服务与虚拟显示器。"
+  ],
+  "clientSettings": [
+    "Client settings",
+    "客户端设置"
+  ],
+  "clientSettingsIntro": [
+    "Applies to streams initiated from this computer. Does not change remote host encoding settings.",
+    "仅用于这台电脑发起的串流，不会修改远端主机的编码设置。"
+  ],
+  "hostTabOverview": [
+    "Status & Pairing",
+    "状态与配对"
+  ],
+  "hostTabApps": [
+    "Streaming apps",
+    "串流应用"
+  ],
+  "hostTabDisplay": [
+    "Virtual display",
+    "虚拟显示器"
+  ],
+  "hostTabSettings": [
+    "Engine settings",
+    "引擎设置"
+  ],
+  "localMachineMeta": [
+    "This device · {os}",
+    "本机 · {os}"
+  ],
+  "refreshDevices": [
+    "Refresh",
+    "刷新"
+  ],
+  "addDevice": [
+    "Add device",
+    "添加设备"
+  ],
+  "recentConnection": [
+    "Recent connection",
+    "最近连接"
+  ],
+  "noRecentDevice": [
+    "No recent connection",
+    "暂无最近连接"
+  ],
+  "noRecentDeviceHelp": [
+    "Pair and connect to a Mac or Windows device on LAN or Tailscale.",
+    "在局域网或 Tailscale 中选择另一台 Mac 或 Windows 发起连接。"
+  ],
+  "enterDesktop": [
+    "Open desktop",
+    "进入桌面"
+  ],
+  "chooseAppAndScreen": [
+    "Apps & Display",
+    "选择应用与屏幕"
+  ],
+  "deviceList": [
+    "Devices",
+    "设备列表"
+  ],
+  "deviceCountUnit": [
+    "{count} devices",
+    "{count} 台"
+  ],
+  "searchDevices": [
+    "Search devices",
+    "搜索设备"
+  ],
+  "filterAll": [
+    "All",
+    "全部"
+  ],
+  "filterLan": [
+    "LAN",
+    "局域网"
+  ],
+  "filterEasyTier": [
+    "EasyTier",
+    "EasyTier"
+  ],
+  "filterTailscale": [
+    "Tailscale",
+    "Tailscale"
+  ],
+  "filterManual": [
+    "Manual",
+    "手动添加"
+  ],
+  "noMatchingDevices": [
+    "No matching remote devices found. Add a host manually or enable EasyTier / Tailscale.",
+    "暂无匹配的远程设备。可手动添加主机或开启 EasyTier / Tailscale。"
+  ],
+  "routeLan": [
+    "LAN",
+    "局域网"
+  ],
+  "routeTailscale": [
+    "Tailscale",
+    "Tailscale"
+  ],
+  "routeEasyTier": [
+    "EasyTier",
+    "EasyTier"
+  ],
+  "routeEasyTierDirect": [
+    "EasyTier Direct",
+    "EasyTier 直连"
+  ],
+  "routeEasyTierDirectRtt": [
+    "EasyTier Direct · {rtt}ms",
+    "EasyTier 直连 · {rtt}ms"
+  ],
+  "routeEasyTierRelay": [
+    "EasyTier Relay",
+    "EasyTier 中转"
+  ],
+  "routeEasyTierRelayRtt": [
+    "EasyTier Relay · {rtt}ms",
+    "EasyTier 中转 · {rtt}ms"
+  ],
+  "routeManual": [
+    "Manual",
+    "手动添加"
+  ],
+  "routeDirect": [
+    "Direct",
+    "直连"
+  ],
+  "routeDirectIpv4": [
+    "Direct (IPv4)",
+    "直连 (IPv4)"
+  ],
+  "routeDirectIpv6": [
+    "Direct (IPv6)",
+    "直连 (IPv6)"
+  ],
+  "routeRelay": [
+    "DERP Relay",
+    "DERP 中继"
+  ],
+  "deviceOnline": [
+    "Online",
+    "在线"
+  ],
+  "deviceOffline": [
+    "Offline",
+    "离线"
+  ],
+  "deviceUnpaired": [
+    "Not paired",
+    "未配对"
+  ],
+  "devicePairedTag": [
+    "Paired",
+    "已配对"
+  ],
+  "actionConnect": [
+    "Connect",
+    "连接"
+  ],
+  "actionPair": [
+    "Pair",
+    "配对"
+  ],
+  "actionApps": [
+    "Apps",
+    "应用"
+  ],
+  "actionUnavailable": [
+    "Unavailable",
+    "不可用"
+  ],
+  "actionRemove": [
+    "Remove",
+    "移除"
+  ],
+  "removeHostTitle": [
+    "Remove this remote device?",
+    "移除这台远程设备？"
+  ],
+  "removeHostDetail": [
+    "“{device}” will be removed from your saved devices list.",
+    "「{device}」将从已保存的远程设备列表中移除。"
+  ],
+  "unpairRemoteTitle": [
+    "Unpair from this remote host?",
+    "取消与远端主机的配对？"
+  ],
+  "unpairRemoteDetail": [
+    "You will need to enter a PIN again before connecting to “{device}”.",
+    "取消后再次连接「{device}」需要重新输入配对码。"
+  ],
+  "thisHostCardTitle": [
+    "Remote control",
+    "本机被控"
+  ],
+  "allowRemoteControl": [
+    "Allow remote control",
+    "允许本机被控"
+  ],
+  "hostStatusOn": [
+    "Host on",
+    "可被控"
+  ],
+  "hostStatusOff": [
+    "Host off",
+    "已关闭"
+  ],
+  "hostSummaryOn": [
+    "Other devices can connect to this computer. First-time clients must pair.",
+    "其他设备可以连接本机，首次连接需完成配对。"
+  ],
+  "hostSummaryOff": [
+    "Other devices cannot connect to this computer, but you can still connect outward.",
+    "关闭时其他设备无法连接本机，但你仍可主动连接其他电脑。"
+  ],
+  "hostTrayNotice": [
+    "Closing the window keeps SideLantern running in the tray while remote control is enabled.",
+    "开启本机被控后，关闭窗口会驻留托盘以保持随时可连。"
+  ],
+  "hostMigratedNotice": [
+    "Migrated your previous SideLantern host settings and kept remote control enabled.",
+    "已从原有主机配置自动迁移并保持允许本机被控。"
+  ],
+  "manageThisHost": [
+    "Manage host settings",
+    "管理主机设置"
+  ],
+  "backToDevices": [
+    "Back to remote devices",
+    "返回远程设备"
+  ],
+  "tailscaleCardTitle": [
+    "Tailscale",
+    "Tailscale"
+  ],
+  "tailscaleCardHelp": [
+    "Optional cross-network access. LAN streaming works even when off.",
+    "可选的跨网连接。关闭后仍可通过局域网串流。"
+  ],
+  "tailscaleNotAvailable": [
+    "Built-in Tailscale is unavailable in this environment.",
+    "当前环境未包含内置 Tailscale 组件。"
+  ],
+  "tailscaleToggleLabel": [
+    "Enable built-in Tailscale",
+    "开启内置 Tailscale"
+  ],
+  "tailscaleWgPortLabel": [
+    "P2P port: UDP {port}",
+    "P2P 端口：UDP {port}"
+  ],
+  "tailscaleWgPortFallbackLabel": [
+    "P2P port: UDP {port} (fallback)",
+    "P2P 端口：UDP {port}（临时端口）"
+  ],
+  "tailscaleWgPortFallbackUnknown": [
+    "P2P port: temporary (fallback)",
+    "P2P 端口：临时端口"
+  ],
+  "tailscalePortConfigSummary": [
+    "Listen port settings",
+    "监听端口设置"
+  ],
+  "tailscaleListenPortPlaceholder": [
+    "41642 (default)",
+    "41642（默认）"
+  ],
+  "tailscaleListenPortHint": [
+    "Leave blank for default UDP 41642. Automatically falls back if busy.",
+    "留空使用默认 UDP 41642（冲突时自动切换为临时端口）。"
+  ],
+  "easytierListenPortLabel": [
+    "P2P port: UDP/TCP {port}",
+    "P2P 端口：UDP/TCP {port}"
+  ],
+  "easytierListenPortFallbackLabel": [
+    "P2P port: UDP/TCP {port} (fallback)",
+    "P2P 端口：UDP/TCP {port}（临时端口）"
+  ],
+  "easytierListenPortFallbackUnknown": [
+    "P2P port: temporary (fallback)",
+    "P2P 端口：临时端口"
+  ],
+  "easytierListenPortPlaceholder": [
+    "11012 (default)",
+    "11012（默认）"
+  ],
+  "easytierListenPortHint": [
+    "Leave blank for default UDP/TCP 11012. Automatically falls back if busy.",
+    "留空使用默认 UDP/TCP 11012（冲突时自动切换为临时端口）。"
+  ],
+  "meshPortFallbackNotice": [
+    "The configured port was already in use; switched to a temporary port automatically.",
+    "默认或指定端口已被占用，已自动切换为临时端口。"
+  ],
+  "meshListenPortHeading": [
+    "Custom listen port",
+    "自定义监听端口"
+  ],
+  "meshListenPortSave": [
+    "Apply",
+    "应用"
+  ],
+  "meshListenPortInvalid": [
+    "Enter an integer port between 1024 and 65535, or leave blank for default.",
+    "请输入 1024–65535 之间的整数端口，或留空使用默认端口。"
+  ],
+  "meshListenPortSaved": [
+    "Listen port saved (applies on next start).",
+    "监听端口已保存（下次启动生效）。"
+  ],
+  "meshListenPortSavedRestarting": [
+    "Listen port saved and reconnecting.",
+    "监听端口已保存并重新连接。"
+  ],
+  "meshListenPortReset": [
+    "Reset to default listen port (applies on next start).",
+    "已恢复默认监听端口（下次启动生效）。"
+  ],
+  "meshListenPortResetRestarting": [
+    "Reset to default listen port and reconnecting.",
+    "已恢复默认监听端口并重新连接。"
+  ],
+  "easytierCardTitle": [
+    "EasyTier (BYO Node)",
+    "自带节点直连（EasyTier）"
+  ],
+  "easytierHostTitle": [
+    "EasyTier (BYO Node)",
+    "自带节点直连（EasyTier）"
+  ],
+  "easytierCardHelp": [
+    "No account needed. Enter your own node (VPS, public IP, or IPv6) for P2P hole punching; invite tokens include node addresses.",
+    "免注册账号，填写自有节点（轻量云 / 公网 IP / IPv6）即可跨网 P2P 打洞；复制口令会自动附带节点地址。"
+  ],
+  "easytierNotAvailable": [
+    "Built-in EasyTier is unavailable in this environment.",
+    "当前环境未包含内置 EasyTier 组件。"
+  ],
+  "easytierToggleLabel": [
+    "Enable EasyTier (BYO Node)",
+    "开启自带节点直连（EasyTier）"
+  ],
+  "easytierEnable": [
+    "Enable EasyTier",
+    "开启 EasyTier"
+  ],
+  "easytierDisable": [
+    "Disable EasyTier",
+    "关闭 EasyTier"
+  ],
+  "easytierPhaseStopped": [
+    "Off",
+    "未开启"
+  ],
+  "easytierPhaseStarting": [
+    "Connecting to node…",
+    "连接节点中…"
+  ],
+  "easytierPhaseUnreachable": [
+    "Node Unreachable",
+    "未连上节点"
+  ],
+  "easytierPhaseRunning": [
+    "Connected",
+    "已连接"
+  ],
+  "easytierPhaseError": [
+    "Error",
+    "连接异常"
+  ],
+  "easytierPeerCount": [
+    "{count} peer(s) online",
+    "{count} 台在线"
+  ],
+  "easytierConfigureSummary": [
+    "Configure nodes & invite token",
+    "展开配置（节点与口令）"
+  ],
+  "easytierInviteHeading": [
+    "Network Invite Token",
+    "组网口令（跨网互联）"
+  ],
+  "easytierCopyInvite": [
+    "Copy Invite Token",
+    "复制组网口令"
+  ],
+  "easytierInviteCopied": [
+    "Invite token copied to clipboard.",
+    "已复制组网口令到剪贴板。"
+  ],
+  "easytierRegenerate": [
+    "Regenerate",
+    "重新生成"
+  ],
+  "easytierRegenerateTitle": [
+    "Regenerate EasyTier network credentials?",
+    "重新生成 EasyTier 组网口令？"
+  ],
+  "easytierRegenerateDetail": [
+    "Existing invite tokens will stop working until other devices join with the new token.",
+    "重新生成后，旧口令将失效，其他设备需要使用新口令重新加入。"
+  ],
+  "easytierRegenerated": [
+    "New network credentials generated.",
+    "已重新生成组网口令。"
+  ],
+  "easytierJoinHeading": [
+    "Join Existing Network",
+    "加入已有网络"
+  ],
+  "easytierInvitePlaceholder": [
+    "Paste sl-et://v1/... token from another device",
+    "粘贴其他设备的 sl-et://v1/... 口令"
+  ],
+  "easytierImportInvite": [
+    "Join",
+    "粘贴加入"
+  ],
+  "easytierImportSuccess": [
+    "Joined network. Connecting to node…",
+    "已加入该网络，正在连接节点…"
+  ],
+  "easytierNodesHeading": [
+    "Node Address",
+    "节点地址"
+  ],
+  "easytierNodesPlaceholder": [
+    "e.g. tcp://your-node.com:11010 or tcp://[240e:...]:11010",
+    "例如 tcp://your-node.com:11010 或 tcp://[240e:...]:11010"
+  ],
+  "easytierSaveAndConnect": [
+    "Save & Connect",
+    "保存并连接"
+  ],
+  "easytierSavePeers": [
+    "Save Nodes",
+    "保存节点"
+  ],
+  "easytierPeersSaved": [
+    "Node addresses saved.",
+    "节点地址已保存。"
+  ],
+  "easytierPeersSavedConnecting": [
+    "Nodes saved. Connecting…",
+    "节点已保存，正在连接…"
+  ],
+  "easytierPeersCleared": [
+    "Nodes cleared and EasyTier stopped.",
+    "已清空节点并停止 EasyTier。"
+  ],
+  "easytierNodeRequiredPrompt": [
+    "Enter at least one node address above (e.g. tcp://your-node.com:11010) before enabling.",
+    "请先在上方填写至少一个节点地址（如 tcp://your-node.com:11010），再开启连接。"
+  ],
+  "easytierHostNodeRequiredPrompt": [
+    "Configure a node address in the Remote Devices EasyTier card first.",
+    "请先在「远程设备」的 EasyTier 卡片中填写至少一个节点地址。"
+  ],
+  "easytierModeDirect": [
+    "Direct · {target}",
+    "直连 · {target}"
+  ],
+  "easytierModeRelay": [
+    "Relay · {target}",
+    "中转 · {target}"
+  ],
+  "easytierModeIdle": [
+    "Connected to node · {target}",
+    "已连上节点 · {target}"
+  ],
+  "firstPairFootnote": [
+    "First-time connections require pairing. Compatible with both SideLantern and upstream Sunshine hosts.",
+    "首次连接需要配对。同时兼容 SideLantern 与原版 Sunshine 主机。"
+  ],
+  "addDeviceTitle": [
+    "Add remote device",
+    "添加远程设备"
+  ],
+  "addDeviceDesc": [
+    "Enter the remote host name, IP address or hostname, and optional custom GameStream port.",
+    "输入远端主机的名称、IP 地址或主机名，以及可选的自定义端口。"
+  ],
+  "addDeviceName": [
+    "Device name",
+    "设备名称"
+  ],
+  "addDeviceNamePlaceholder": [
+    "e.g. Office PC",
+    "例如：办公室 PC"
+  ],
+  "addDeviceAddress": [
+    "IP address or hostname",
+    "IP 地址或主机名"
+  ],
+  "addDeviceAddressPlaceholder": [
+    "e.g. 192.168.1.42 or 100.64.0.27",
+    "例如：192.168.1.42 或 100.64.0.27"
+  ],
+  "addDevicePort": [
+    "Port",
+    "端口"
+  ],
+  "addDeviceSubmit": [
+    "Add device",
+    "添加到列表"
+  ],
+  "clientPairTitle": [
+    "Pair with {device}",
+    "配对 {device}"
+  ],
+  "clientPairDesc": [
+    "Enter this four-digit PIN on the remote host under “Host settings → Pairing requests” (or Sunshine Web UI).",
+    "请在远端主机的「主机设置 → 配对请求」（或 Sunshine 网页端）中输入以下四位配对码。"
+  ],
+  "clientPairWaiting": [
+    "Waiting for approval on the remote host…",
+    "正在等待远端主机确认配对…"
+  ],
+  "clientPairCancel": [
+    "Cancel pairing",
+    "取消配对"
+  ],
+  "launchStreamTitle": [
+    "Connect to {device}",
+    "连接到 {device}"
+  ],
+  "launchStreamLoading": [
+    "Loading apps and display modes from remote host…",
+    "正在读取远端主机的应用与显示模式…"
+  ],
+  "launchStreamAppLabel": [
+    "Application",
+    "串流应用"
+  ],
+  "launchStreamModeLabel": [
+    "Display mode",
+    "显示模式"
+  ],
+  "launchStreamStart": [
+    "Start stream",
+    "开始串流"
+  ],
+  "displayModePrimary": [
+    "Primary display",
+    "主显示器"
+  ],
+  "displayModeSecondary": [
+    "Secondary display only",
+    "仅显示副屏（熄灭主屏）"
+  ],
+  "displayModeExtend": [
+    "Virtual extended display",
+    "无线扩展副屏"
+  ],
+  "displayModeFallbackNote": [
+    "Upstream Sunshine host detected — using primary display mode.",
+    "检测到原版 Sunshine 主机，将使用主显示器模式。"
+  ],
+  "displayModeNoneAvailable": [
+    "No display modes are currently available on the remote host.",
+    "远端主机当前没有可用的显示模式。"
+  ],
+  "playerConnecting": [
+    "Connecting to {target}…",
+    "正在连接 {target}…"
+  ],
+  "playerStreaming": [
+    "Streaming {target}",
+    "正在串流 {target}"
+  ],
+  "playerStop": [
+    "Disconnect",
+    "断开串流"
+  ],
+  "playerBinaryMissing": [
+    "Native player (sidelantern-player) is not installed yet. Control-plane pairing and launch succeeded.",
+    "原生播放器（sidelantern-player）尚未安装或构建。"
+  ],
+  "relayBitrateCappedNotice": [
+    "Using relay connection — session bitrate was lowered to keep streaming smooth.",
+    "当前网络走中继，已自动降低本次码率以保障流畅。"
+  ],
+  "relayActiveNotice": [
+    "Using relay connection — video quality and latency may be limited.",
+    "当前网络走中继，画质与延迟可能受限。"
+  ],
+  "clientResolution": [
+    "Resolution",
+    "分辨率"
+  ],
+  "clientResolutionHelp": [
+    "Requested stream resolution. Limited by remote display and encoder.",
+    "请求远端输出的串流分辨率，受远端显示器和编码能力限制。"
+  ],
+  "clientResolutionCustom": [
+    "Custom",
+    "自定义"
+  ],
+  "clientResolutionWidth": [
+    "Custom width",
+    "自定义宽度"
+  ],
+  "clientResolutionHeight": [
+    "Custom height",
+    "自定义高度"
+  ],
+  "clientResolutionApply": [
+    "Apply",
+    "应用"
+  ],
+  "clientResolutionMatchScreen": [
+    "Match this screen",
+    "填入本机屏幕"
+  ],
+  "clientResolutionOddError": [
+    "Video encoders require even width and height.",
+    "视频编码器要求分辨率的宽和高必须为偶数。"
+  ],
+  "clientResolutionRangeError": [
+    "Resolution must be within 640–7680 × 360–4320.",
+    "分辨率需在 640–7680 × 360–4320 范围内。"
+  ],
+  "clientResolutionTip": [
+    "Match your local display or preferred aspect ratio. 4K needs roughly 3–4× more bitrate than 1080p; custom width and height must be even numbers.",
+    "建议匹配本机屏幕或常用比例；4K 所需码率约为 1080p 的 3–4 倍，自定义宽高必须为偶数（如 2560×1600）。"
+  ],
+  "clientFps": [
+    "Frame rate",
+    "帧率"
+  ],
+  "clientFpsHelp": [
+    "Higher frame rates require a more stable network link.",
+    "更高的帧率需要更稳定的网络连接。"
+  ],
+  "clientFpsTip": [
+    "60 FPS balances sharpness and smoothness; 120 FPS lowers input latency but doubles encoding and network load. Prefer 60 FPS over remote Tailscale links.",
+    "60 FPS 兼顾画质与流畅度；120 FPS 更跟手但编码与网络压力翻倍，远程 Tailscale 打洞串流推荐优先使用 60 FPS。"
+  ],
+  "clientBitrate": [
+    "LAN bitrate",
+    "局域网码率"
+  ],
+  "clientBitrateHelp": [
+    "Video bitrate requested on direct local network (LAN) connections (2–150 Mbps).",
+    "局域网（LAN）直连时请求的视频码率（2–150 Mbps）。"
+  ],
+  "clientBitrateTip": [
+    "Used automatically for LAN and manual local hosts. Gigabit Ethernet or Wi-Fi 6 can sustain 50–150 Mbps (80–120 Mbps recommended for 4K HDR).",
+    "同网段局域网（LAN）直连时自动生效。千兆有线或 Wi-Fi 6/7 局域网推荐 50–150 Mbps（4K HDR 建议 80–120 Mbps）。"
+  ],
+  "clientRemoteBitrate": [
+    "Remote (Tailscale) bitrate",
+    "远程（Tailscale）码率"
+  ],
+  "clientRemoteBitrateHelp": [
+    "Video bitrate automatically applied when connecting over Tailscale (2–150 Mbps).",
+    "通过 Tailscale 跨公网连接时自动生效的视频码率（2–150 Mbps）。"
+  ],
+  "clientRemoteBitrateTip": [
+    "Limited by the remote host’s broadband upload speed. Accounting for ~20% FEC + WireGuard overhead, set this to ~70% of host upload (e.g., 30–35 Mbps for a 50 Mbps upload line).",
+    "通过 Tailscale 跨公网打洞连接时自动切换。受主机家庭宽带上行限制，叠加 ~20% FEC 与 WireGuard 封装开销后，建议设为主机实测上行带宽的 70% 左右（如 50M 上行设 30–35 Mbps）。"
+  ],
+  "clientCodec": [
+    "Preferred codec",
+    "解码格式"
+  ],
+  "clientCodecHelp": [
+    "Automatic chooses the best hardware-accelerated codec supported by both sides.",
+    "自动模式会优先选择双方均支持的硬件编解码格式。"
+  ],
+  "clientCodecTip": [
+    "Automatic picks the best mutually supported hardware codec. Compression efficiency: AV1 > HEVC > H.264. Switch to HEVC if an older GPU lacks AV1 hardware decode.",
+    "自动模式会优先选择双方均支持的硬件编解码格式。同等码率下画质：AV1 > HEVC > H.264；若老设备无 AV1 硬解可手动选 HEVC。"
+  ],
+  "clientCodecAuto": [
+    "Automatic",
+    "自动"
+  ],
+  "clientHdr": [
+    "Enable HDR (HDR10)",
+    "启用 HDR (HDR10)"
+  ],
+  "clientHdrHelp": [
+    "Stream in 10-bit HDR10. Requires HDR support on both the remote host and this display, with Automatic, HEVC, or AV1 codec.",
+    "请求 10-bit HDR10 串流。需要远端主机与本机显示器支持 HDR，并使用 HEVC 或 AV1（或自动）解码格式。"
+  ],
+  "clientHdrTip": [
+    "Enables 10-bit Rec.2020 PQ output for richer highlights and shadows. Requires Windows/macOS HDR enabled on the host, an HDR/EDR local display, and HEVC or AV1.",
+    "开启 10-bit Rec.2020 PQ 色域输出，暗部与高光层次更丰富。需远端系统开启 HDR、本机屏幕支持 HDR/EDR，且仅 HEVC / AV1 支持。"
+  ],
+  "clientDisplayMode": [
+    "Default display mode",
+    "默认显示模式"
+  ],
+  "clientDisplayModeHelp": [
+    "Display target requested when connecting to SideLantern hosts.",
+    "连接 SideLantern 主机时默认请求的屏幕模式。"
+  ],
+  "clientDisplayModeTip": [
+    "Primary mirrors the remote main monitor; Wireless extended display creates a dedicated virtual monitor on the host so this machine works like a second screen.",
+    "主显示器直接镜像远端主屏；无线扩展副屏会在远端主机创建独立虚拟屏，把当前电脑当作第二块扩展显示器使用。"
+  ],
+  "clientCaptureKeys": [
+    "Capture system shortcuts",
+    "捕获系统快捷键"
+  ],
+  "clientCaptureKeysHelp": [
+    "Forward capturable OS shortcuts (Alt+Tab / Cmd+Tab) to the remote computer.",
+    "让串流窗口将可捕获的系统快捷键发送给远端电脑。"
+  ],
+  "clientCaptureKeysTip": [
+    "Sends OS shortcuts like Alt+Tab / Win / Cmd to the remote computer when focused. You can always press Ctrl+Alt+Shift+Q to quit or Ctrl+Alt+Shift+Z to release mouse capture.",
+    "开启后会将 Alt+Tab、Win/Cmd 等系统组合键发送到远端电脑。任何时候都可按 Ctrl+Alt+Shift+Q 退出串流，或按 Ctrl+Alt+Shift+Z 释放鼠标。"
+  ],
+  "clientClipboardSync": [
+    "Bidirectional clipboard sync",
+    "双向剪贴板同步"
+  ],
+  "clientClipboardSyncHelp": [
+    "Automatically sync copied UTF-8 text between this device and the remote host while streaming (live-toggleable mid-stream).",
+    "串流时在本机与远端主机之间自动同步复制的文本（支持串流中实时开关）。"
+  ],
+  "clientClipboardSyncTip": [
+    "Syncs newly copied plain text (up to 1 MiB) over the paired HTTPS channel while streaming. Pre-existing clipboards are never overwritten on connect, and password-manager concealed entries are skipped.",
+    "串流时通过已配对加密 HTTPS 通道双向同步新复制的纯文本（最大 1 MiB）。连接瞬间不会覆盖双方原有剪贴板，并自动跳过密码管理器的隐藏敏感内容。"
+  ],
+  "clientMicMode": [
+    "Microphone forwarding",
+    "麦克风转发"
+  ],
+  "clientMicModeHelp": [
+    "Choose when this device forwards microphone audio to SideLantern hosts (press Ctrl+Alt+Shift+M during a stream to mute or toggle).",
+    "选择本机向 SideLantern 主机转发麦克风音频的触发方式（串流中可按 Ctrl+Alt+Shift+M 快捷静音或切换）。"
+  ],
+  "clientMicModeTip": [
+    "Auto mode opens your local mic only when a host app (such as Orca voice input) starts recording, and ducks playback by -15 dB while speaking to avoid speaker echo.",
+    "“按主机需求自动开启”仅在远端应用（如 Orca 语音输入）开始录音时才开启本机麦克风，并在收音期间自动将播放音量降低 15 dB 以避免扬声器回声。"
+  ],
+  "clientMicModeAuto": [
+    "Auto on host demand",
+    "按主机需求自动开启"
+  ],
+  "clientMicModeManual": [
+    "Manual toggle",
+    "手动开关"
+  ],
+  "clientMicModeOff": [
+    "Off",
+    "关闭"
+  ],
+  "clientMouseMode": [
+    "Mouse mode",
+    "鼠标模式"
+  ],
+  "clientMouseModeHelp": [
+    "Relative works best for games; absolute aligns with desktop cursor.",
+    "相对模式适合游戏与全屏操作，绝对模式贴合桌面指针。"
+  ],
+  "clientMouseModeTip": [
+    "Absolute maps your local cursor 1:1 onto the remote desktop for natural office work; Relative locks the cursor and sends raw deltas for FPS/3D games.",
+    "绝对模式与本机鼠标 1:1 对应，办公与切窗口更自然；相对模式锁定光标并发送原始位移，适合 FPS/3D 游戏。"
+  ],
+  "mouseModeRelative": [
+    "Relative",
+    "相对模式"
+  ],
+  "mouseModeAbsolute": [
+    "Absolute",
+    "绝对模式"
+  ],
+  "clientWindowMode": [
+    "Window mode",
+    "窗口模式"
+  ],
+  "clientWindowModeHelp": [
+    "Choose whether streams open in a window or fullscreen.",
+    "选择原生串流窗口的默认显示方式。"
+  ],
+  "clientWindowModeTip": [
+    "Windowed makes switching between local and remote apps easy; Fullscreen gives an unobstructed view. Press Ctrl+Alt+Shift+F anytime during streaming to toggle.",
+    "窗口化方便在本机与远端应用间自由切换；全屏模式视野更沉浸。串流中随时可按 Ctrl+Alt+Shift+F 一键切换。"
+  ],
+  "windowModeWindowed": [
+    "Windowed",
+    "窗口化"
+  ],
+  "windowModeFullscreen": [
+    "Fullscreen",
+    "全屏"
+  ],
+  "clientHostAudio": [
+    "Play audio on remote host",
+    "在远端主机同时播放声音"
+  ],
+  "clientHostAudioHelp": [
+    "Keep sound playing on the remote computer while streaming.",
+    "串流时仍在远端电脑本机保留声音输出。"
+  ],
+  "clientHostAudioTip": [
+    "By default the remote host is muted while streaming so audio plays only on this computer. Enable this to output audio on both machines simultaneously.",
+    "默认串流时远端主机自动静音、仅在本机出声；开启后远端主机的扬声器也会同步播放声音。"
+  ],
+  "clientStatsOverlay": [
+    "Performance overlay",
+    "性能浮层"
+  ],
+  "clientStatsOverlayHelp": [
+    "Show resolution, FPS, decoder, bitrate, and latency on the stream window (also toggleable via Ctrl+Alt+Shift+S).",
+    "在串流画面左上角显示分辨率、帧率、解码器、码率与延迟（串流中也可按 Ctrl+Alt+Shift+S 开关）。"
+  ],
+  "clientStatsOverlayTip": [
+    "Displays live resolution, FPS, queue depth, codec (HW/SW), bitrate, RTT ± jitter, frame loss %, RTP/FEC packet rates, and Host/Decode/Render latencies. Highlights amber on packet loss or stalls.",
+    "实时展示分辨率、FPS、帧队列、编解码（HW/SW）、实时码率、RTT ± 抖动、丢帧率、RTP/FEC 包速率以及 Host/解码/渲染耗时；丢包或卡顿时自动高亮预警（串流中按 Ctrl+Alt+Shift+S 开关）。"
+  ],
+  "clientSettingsSaved": [
+    "Client settings saved.",
+    "客户端设置已保存。"
+  ],
+  "streamingHost": [
+    "Streaming host",
+    "串流主机"
+  ],
+  "streamingApps": [
+    "Streaming apps",
+    "串流应用"
+  ],
+  "streamingAppsIntro": [
+    "Manage the apps clients see when connecting to this host.",
+    "管理客户端连接此主机时看到的应用。"
+  ],
+  "refreshApps": [
+    "Refresh list",
+    "刷新列表"
+  ],
+  "addStreamApp": [
+    "Add app",
+    "新增应用"
+  ],
+  "editStreamApp": [
+    "Edit app",
+    "编辑应用"
+  ],
+  "editApp": [
+    "Edit",
+    "编辑"
+  ],
+  "deleteApp": [
+    "Delete",
+    "删除"
+  ],
+  "deleteStreamAppTitle": [
+    "Delete this streaming app?",
+    "删除这个串流应用？"
+  ],
+  "deleteStreamAppDetail": [
+    "“{app}” will be removed from the host app list.",
+    "「{app}」会从主机应用列表中移除。"
+  ],
+  "startServiceToReadApps": [
+    "Enable remote control and start the host service to manage streaming apps.",
+    "开启本机被控并启动服务后可管理串流应用。"
+  ],
+  "loadingApps": [
+    "Loading streaming apps.",
+    "正在读取串流应用。"
+  ],
+  "noStreamApps": [
+    "No streaming apps yet.",
+    "暂无串流应用。"
+  ],
+  "streamAppName": [
+    "App name",
+    "应用名称"
+  ],
+  "streamAppCommand": [
+    "Launch command",
+    "启动命令"
+  ],
+  "streamAppCommandHelp": [
+    "Leave blank to stream without launching an app.",
+    "留空时无需启动应用即可串流。"
+  ],
+  "streamAppDirectory": [
+    "Working directory",
+    "工作目录"
+  ],
+  "streamAppImage": [
+    "Cover image path",
+    "封面路径"
+  ],
+  "chooseImage": [
+    "Choose image…",
+    "选择图片…"
+  ],
+  "saveStreamApp": [
+    "Save app",
+    "保存应用"
+  ],
+  "noLaunchCommand": [
+    "No launch command",
+    "未设置启动命令"
+  ],
+  "streamingSettings": [
+    "Host encoding settings",
+    "主机编码设置"
+  ],
+  "virtualDisplay": [
+    "Virtual display",
+    "虚拟显示器"
+  ],
+  "appSettings": [
+    "App settings",
+    "应用设置"
+  ],
+  "close": [
+    "Close",
+    "关闭"
+  ],
+  "cancel": [
+    "Cancel",
+    "取消"
+  ],
+  "refresh": [
+    "Refresh status",
+    "刷新状态"
+  ],
+  "loadingStatus": [
+    "Loading status",
+    "正在读取状态"
+  ],
+  "lanAddress": [
+    "LAN address",
+    "局域网地址"
+  ],
+  "remoteAddress": [
+    "Remote address",
+    "远程地址"
+  ],
+  "remoteAccessTitle": [
+    "Remote access (Built-in Tailscale)",
+    "远程访问（内置 Tailscale）"
+  ],
+  "remoteAccessHelp": [
+    "No separate Tailscale app needed. Exposes only SideLantern streaming ports and keeps the management port local-only.",
+    "无需安装独立 Tailscale 客户端，仅暴露 SideLantern 串流端口，不开放管理端口。"
+  ],
+  "remoteAccessEnable": [
+    "Enable Tailscale",
+    "开启 Tailscale"
+  ],
+  "remoteAccessDisable": [
+    "Disable Tailscale",
+    "关闭 Tailscale"
+  ],
+  "remoteAccessSignIn": [
+    "Sign in via Browser",
+    "浏览器登录 Tailscale"
+  ],
+  "remoteAccessSignOut": [
+    "Sign Out",
+    "退出账号"
+  ],
+  "remoteAccessLogoutTitle": [
+    "Sign out of Tailscale?",
+    "退出 Tailscale 账号？"
+  ],
+  "remoteAccessLogoutDetail": [
+    "Remote Tailscale connections will disconnect until you sign in again.",
+    "退出后 Tailscale 远程连接将断开，重新登录前无法跨网访问。"
+  ],
+  "copyRemoteAddress": [
+    "Copy Remote Address",
+    "复制远程地址"
+  ],
+  "remoteAccessCopied": [
+    "Remote address copied.",
+    "已复制远程地址。"
+  ],
+  "remoteAccessStopped": [
+    "Disabled",
+    "未启用"
+  ],
+  "remoteAccessStarting": [
+    "Starting...",
+    "正在连接"
+  ],
+  "remoteAccessNeedsLogin": [
+    "Sign in required",
+    "等待登录"
+  ],
+  "remoteAccessNeedsApproval": [
+    "Machine approval required",
+    "等待管理员审批"
+  ],
+  "remoteAccessRunning": [
+    "Connected",
+    "已接入 Tailnet"
+  ],
+  "remoteAccessError": [
+    "Error",
+    "异常"
+  ],
+  "remoteAccessModeDirect": [
+    "Direct · {target}",
+    "直连 · {target}"
+  ],
+  "remoteAccessModeDirectIpv4": [
+    "Direct (IPv4) · {target}",
+    "直连 (IPv4) · {target}"
+  ],
+  "remoteAccessModeDirectIpv6": [
+    "Direct (IPv6) · {target}",
+    "直连 (IPv6) · {target}"
+  ],
+  "remoteAccessModeRelay": [
+    "DERP relay · {target}",
+    "DERP 中继 · {target}"
+  ],
+  "remoteAccessModeIdle": [
+    "Ready · {target}",
+    "就绪 · {target}"
+  ],
+  "remoteAccessNeedsLoginHelp": [
+    "Complete official Tailscale login in your browser to receive a 100.x remote IP.",
+    "请在弹出的官方 Tailscale 页面完成登录授权，以获取 100.x 远程地址。"
+  ],
+  "remoteAccessNeedsApprovalHelp": [
+    "Approve this machine in the Tailscale admin console before connecting.",
+    "请在 Tailscale 控制台批准此设备接入。"
+  ],
+  "startService": [
+    "Start service",
+    "启动服务"
+  ],
+  "stopService": [
+    "Stop service",
+    "停止服务"
+  ],
+  "serviceStopped": [
+    "Service stopped",
+    "服务已停止"
+  ],
+  "serviceStarting": [
+    "Starting",
+    "正在启动"
+  ],
+  "serviceRunning": [
+    "Service running",
+    "服务运行中"
+  ],
+  "serviceStopping": [
+    "Stopping",
+    "正在停止"
+  ],
+  "serviceError": [
+    "Service error",
+    "服务异常"
+  ],
+  "statusUnknown": [
+    "Unknown status",
+    "状态未知"
+  ],
+  "streaming": [
+    "Streaming",
+    "正在串流"
+  ],
+  "pairingRequests": [
+    "Pairing requests",
+    "配对请求"
+  ],
+  "enterMoonlightPin": [
+    "Enter Moonlight PIN",
+    "输入 Moonlight PIN"
+  ],
+  "startPairing": [
+    "Select this host in SideLantern or Moonlight to start pairing.",
+    "在另一台 SideLantern 或 Moonlight 中选择此主机，发起配对。"
+  ],
+  "startServiceToPair": [
+    "Enable remote control to accept pairing requests.",
+    "开启本机被控并启动服务后可配对设备。"
+  ],
+  "legacyPairHelp": [
+    "Start pairing in Moonlight, then enter the PIN shown on the client.",
+    "在客户端发起配对后，点击右侧按钮填写显示的 PIN。"
+  ],
+  "moonlightDevice": [
+    "Moonlight device",
+    "Moonlight 设备"
+  ],
+  "enterPin": [
+    "Enter PIN",
+    "输入 PIN"
+  ],
+  "cancelRequest": [
+    "Cancel request",
+    "取消请求"
+  ],
+  "activeStreams": [
+    "Active streams",
+    "当前串流"
+  ],
+  "loadingConnections": [
+    "Loading connections.",
+    "正在读取连接状态。"
+  ],
+  "noLiveSessionSupport": [
+    "This engine does not report live connections.",
+    "当前引擎无法读取当前连接。"
+  ],
+  "waitingForMoonlight": [
+    "Waiting for a client to connect.",
+    "等待客户端连接。"
+  ],
+  "pairedDevices": [
+    "Paired devices",
+    "已配对设备"
+  ],
+  "loadingDevices": [
+    "Loading paired devices.",
+    "正在读取配对记录。"
+  ],
+  "cachedDevices": [
+    "Service stopped. Showing the last known paired devices.",
+    "服务已停止。显示最近读取的配对记录。"
+  ],
+  "noDevices": [
+    "No paired devices yet.",
+    "暂无已配对设备。"
+  ],
+  "startServiceToReadDevices": [
+    "Start the service to read paired devices.",
+    "启动服务后可读取配对记录。"
+  ],
+  "deviceStreaming": [
+    "Streaming",
+    "串流中"
+  ],
+  "deviceDisabled": [
+    "Disabled",
+    "已禁用"
+  ],
+  "devicePaired": [
+    "Paired",
+    "已配对"
+  ],
+  "unpair": [
+    "Unpair",
+    "解除配对"
+  ],
+  "unpairTitle": [
+    "Unpair this device?",
+    "解除设备配对？"
+  ],
+  "unpairDetail": [
+    "{device} will need to pair again before it can connect.",
+    "「{device}」需要再次配对才能连接。"
+  ],
+  "streamingSource": [
+    "Streaming source",
+    "串流来源"
+  ],
+  "hostSourceTip": [
+    "Choose whether incoming streams capture the primary monitor or the extended virtual display. Switching takes effect on the next connection and requires no active stream.",
+    "选择客户端连接时捕获主显示器还是虚拟副屏。切换将在下次连接时生效，需在无活跃串流时修改。"
+  ],
+  "defaultSource": [
+    "The primary display is the default source.",
+    "主显示器为默认来源。"
+  ],
+  "primaryDisplay": [
+    "Primary display",
+    "主显示器"
+  ],
+  "virtualMonitor": [
+    "Virtual display",
+    "虚拟副屏"
+  ],
+  "configuredDisplay": [
+    "Configured display",
+    "已配置的显示器"
+  ],
+  "sourceNextConnection": [
+    "The selected display will be used for the next connection.",
+    "切换后，下次连接将使用所选显示器。"
+  ],
+  "sourceAfterStream": [
+    "Change the source after the stream ends.",
+    "可在串流结束后切换来源。"
+  ],
+  "encoder": [
+    "Encoder",
+    "编码器"
+  ],
+  "encoderHelp": [
+    "Automatically selects an available encoder.",
+    "自动选择可用的编码器。"
+  ],
+  "encoderTip": [
+    "Auto picks the best available hardware GPU encoder (VideoToolbox on macOS, NVENC/Quick Sync/AMF on Windows). Software encoding uses the CPU and is only recommended as a fallback.",
+    "自动模式会优先选择可用的显卡硬件编码器（macOS 为 VideoToolbox，Windows 为 NVENC/Quick Sync/AMF）。软件编码消耗 CPU 较高，仅建议在硬件编码异常时作为备用。"
+  ],
+  "encodingQualityPreset": [
+    "Encoding quality preset",
+    "编码画质预设"
+  ],
+  "encodingQualityPresetTip": [
+    "Controls how aggressively the GPU encoder compresses each frame. Low Latency minimizes GPU overhead for competitive play, while High Quality spends more GPU effort for sharper video at lower bitrates.",
+    "调节显卡编码器在延迟与压缩画质之间的权衡：极速低延迟开销最小适合竞技游戏；均衡兼顾流畅与清晰；高画质压缩适合中高端显卡在低码率远程场景下提升细节。"
+  ],
+  "encodingQualityPresetAuto": [
+    "Auto (Recommended)",
+    "自动（推荐）"
+  ],
+  "encodingQualityPresetAutoDesc": [
+    "Automatically matches image quality and latency to your GPU and network.",
+    "按显卡性能与网络场景自动匹配最优画质与延迟。"
+  ],
+  "encodingQualityPresetLowLatency": [
+    "Low Latency",
+    "极速低延迟"
+  ],
+  "encodingQualityPresetLowLatencyDesc": [
+    "Lowest encoding overhead, ideal for older GPUs or competitive games.",
+    "最低编码开销，适合旧显卡或竞技游戏。"
+  ],
+  "encodingQualityPresetBalanced": [
+    "Balanced",
+    "均衡"
+  ],
+  "encodingQualityPresetBalancedDesc": [
+    "Balances low latency with sharper video at medium and low bitrates.",
+    "兼顾低延迟与中低码率清晰度。"
+  ],
+  "encodingQualityPresetHighQuality": [
+    "High Quality",
+    "高画质压缩"
+  ],
+  "encodingQualityPresetHighQualityDesc": [
+    "Best for mid-to-high-end GPUs to noticeably improve clarity on lower remote bitrates.",
+    "适合中高端显卡，低码率公网下显著提升清晰度。"
+  ],
+  "adaptiveStreaming": [
+    "Adaptive streaming",
+    "自适应串流"
+  ],
+  "adaptiveStreamingHelp": [
+    "Automatically adapts error correction and bitrate to network conditions.",
+    "根据网络波动自动调节纠错与码率。"
+  ],
+  "adaptiveStreamingTip": [
+    "Dynamically adjusts forward error correction (FEC) and video bitrate when packet loss or jitter occurs, reducing stutter and freezes over Wi-Fi or remote Tailscale links.",
+    "检测到网络丢包或抖动时动态调整前向纠错（FEC）比例和输出码率，显著减少 Wi-Fi 或公网远程串流时的卡顿与花屏。"
+  ],
+  "clipboardSync": [
+    "Bidirectional clipboard sync",
+    "双向剪贴板同步"
+  ],
+  "clipboardSyncHelp": [
+    "Automatically sync clipboard text between this host and connected clients during active streams.",
+    "串流时在主机与已连接客户端之间自动同步剪贴板文本。"
+  ],
+  "clipboardSyncTip": [
+    "Allows only the currently streaming paired client to read and write UTF-8 clipboard text over mTLS HTTPS. Disabling immediately blocks all clipboard access without reading the OS pasteboard, and password-manager concealed items are always skipped.",
+    "仅允许当前正在串流的已配对客户端通过 mTLS HTTPS 双向同步 UTF-8 剪贴板文本。关闭后会立即拒绝所有剪贴板请求且不访问系统剪贴板，密码管理器标记的敏感条目也会始终被跳过。"
+  ],
+  "micForwarding": [
+    "Microphone forwarding",
+    "麦克风转发"
+  ],
+  "micForwardingHelp": [
+    "Allow the actively streaming client to forward microphone audio to this host.",
+    "串流时允许已连接的客户端将麦克风音频转发到本机。"
+  ],
+  "micForwardingTip": [
+    "Receives 48 kHz mono Opus microphone audio from the active paired client over mTLS WSS and injects it into the virtual microphone. Disabling immediately closes active mic streams without touching audio devices.",
+    "通过已配对的 mTLS WSS 接收客户端 48 kHz 单声道 Opus 语音并注入虚拟麦克风。关闭后会立即断开活跃麦克风通道且不切换系统录音设备。"
+  ],
+  "virtualMicTitle": [
+    "SideLantern Virtual Mic",
+    "SideLantern 虚拟麦克风"
+  ],
+  "virtualMicInstalled": [
+    "Installed",
+    "已安装"
+  ],
+  "virtualMicNotInstalled": [
+    "Not Installed",
+    "未安装"
+  ],
+  "virtualMicBundleMissing": [
+    "Driver bundle missing",
+    "缺少驱动包"
+  ],
+  "virtualMicHelp": [
+    "macOS input-only virtual microphone driver for forwarding client voice to host apps (e.g. Orca). Host apps still need macOS System Settings → Privacy & Security → Microphone permission on first use.",
+    "macOS 纯输入虚拟麦克风驱动，用于将客户端人声注入本机应用（如 Orca）。本机应用首次录音时仍需在“系统设置 → 隐私与安全性 → 麦克风”中授权。"
+  ],
+  "virtualMicInstall": [
+    "Install Virtual Mic",
+    "安装虚拟麦克风"
+  ],
+  "virtualMicUninstall": [
+    "Uninstall Virtual Mic",
+    "卸载虚拟麦克风"
+  ],
+  "virtualMicInstalling": [
+    "Installing…",
+    "正在安装…"
+  ],
+  "virtualMicUninstalling": [
+    "Uninstalling…",
+    "正在卸载…"
+  ],
+  "virtualMicInstalledFeedback": [
+    "SideLantern Virtual Mic installed and CoreAudio restarted.",
+    "已安装 SideLantern 虚拟麦克风并刷新 CoreAudio。"
+  ],
+  "virtualMicInstalledNeedsRebootFeedback": [
+    "SideLantern Virtual Mic installed. Please log out or restart your Mac for it to take effect.",
+    "已安装 SideLantern 虚拟麦克风，请注销或重启 Mac 后生效。"
+  ],
+  "virtualMicUninstalledFeedback": [
+    "SideLantern Virtual Mic uninstalled.",
+    "已卸载 SideLantern 虚拟麦克风。"
+  ],
+  "virtualMicUninstalledNeedsRebootFeedback": [
+    "SideLantern Virtual Mic uninstalled. Please log out or restart your Mac for the change to take full effect.",
+    "已卸载 SideLantern 虚拟麦克风，请注销或重启 Mac 后完全生效。"
+  ],
+  "winVirtualMicTitle": [
+    "Steam Virtual Microphone",
+    "Steam 虚拟麦克风"
+  ],
+  "winVirtualMicReady": [
+    "Steam Virtual Microphone ready",
+    "Steam 虚拟麦克风已就绪"
+  ],
+  "winVirtualMicNeedsDriver": [
+    "Driver not registered",
+    "驱动未注册"
+  ],
+  "winVirtualMicUnsupportedBadge": [
+    "Unsupported",
+    "暂不支持"
+  ],
+  "winVirtualMicReadyHelp": [
+    "Reuses Steam Streaming Microphone for client-to-host voice forwarding with automatic capture-demand detection.",
+    "已复用 Steam 虚拟麦克风接收客户端人声，并支持本机录音自动触发。"
+  ],
+  "winVirtualMicNeedsDriverHelp": [
+    "Steam is installed, but the Steam Streaming Microphone audio endpoints are not registered yet. Click install to register the local Steam driver.",
+    "已检测到 Steam，但尚未注册 Steam Streaming Microphone 音频设备。点击安装即可注册本机 Steam 驱动。"
+  ],
+  "winVirtualMicNoSteamHelp": [
+    "Unsupported: Windows host microphone forwarding currently requires Steam to be installed.",
+    "暂不支持：Windows 主机麦克风转发目前仅支持已安装 Steam 的电脑。"
+  ],
+  "winVirtualMicInstall": [
+    "Install Steam Mic Driver",
+    "安装 Steam 虚拟麦克风"
+  ],
+  "winVirtualMicInstalling": [
+    "Installing Steam Mic Driver…",
+    "正在安装 Steam 虚拟麦克风…"
+  ],
+  "winVirtualMicInstalledFeedback": [
+    "Steam Virtual Microphone driver registered and ready.",
+    "Steam 虚拟麦克风驱动已注册并就绪。"
+  ],
+  "winVirtualMicInstalledNeedsRebootFeedback": [
+    "Steam Virtual Microphone driver installed. Please restart Windows for it to take effect.",
+    "已安装 Steam 虚拟麦克风驱动，请重启电脑后生效。"
+  ],
+  "automatic": [
+    "Automatic",
+    "自动"
+  ],
+  "softwareEncoding": [
+    "Software encoding",
+    "软件编码"
+  ],
+  "bitrateLimit": [
+    "Bitrate limit",
+    "码率上限"
+  ],
+  "bitrateHelp": [
+    "Set to 0 to use the bitrate requested by the client.",
+    "填 0 时采用客户端请求的码率。"
+  ],
+  "bitrateTip": [
+    "Caps the maximum video bitrate this host will send regardless of what clients request. Useful when sharing limited upload bandwidth; leave at 0 to let each client choose.",
+    "限制本机输出的视频码率上限，即使客户端请求更高码率也不会超过此值。适合上行带宽受限的场景；填 0 表示不限制，完全按客户端设置输出。"
+  ],
+  "videoFormat": [
+    "Video formats",
+    "视频格式"
+  ],
+  "videoFormatHelp": [
+    "Automatic mode advertises formats supported by the encoder.",
+    "自动模式根据编码器能力提供支持。"
+  ],
+  "videoFormatTip": [
+    "HEVC (H.265) and AV1 deliver noticeably better image quality than H.264 at the same bitrate and are required for HDR10. Disable a codec only if a specific client has decoding glitches.",
+    "HEVC (H.265) 和 AV1 在同等码率下画质明显优于 H.264，且为 HDR10 所需格式。仅在特定客户端出现解码异常时建议禁用对应格式。"
+  ],
+  "disabled": [
+    "Disabled",
+    "禁用"
+  ],
+  "hostAudio": [
+    "Stream host audio",
+    "传输主机声音"
+  ],
+  "hostAudioHelp": [
+    "Stream host system audio to the client.",
+    "串流时将主机音频传输到客户端。"
+  ],
+  "enabled": [
+    "Enabled",
+    "启用"
+  ],
+  "saveAndApply": [
+    "Save and apply",
+    "保存并应用"
+  ],
+  "startServiceForSettings": [
+    "Start the service to view and change host encoding settings.",
+    "启动服务后可读取和修改主机编码设置。"
+  ],
+  "settingsDirty": [
+    "You have unsaved changes.",
+    "有未保存的修改。"
+  ],
+  "settingsApplyOnSave": [
+    "Saving applies the settings to the host.",
+    "保存后将应用到主机。"
+  ],
+  "settingsApplied": [
+    "Engine settings applied.",
+    "引擎设置已应用。"
+  ],
+  "probingDisplay": [
+    "Detecting virtual display",
+    "正在检测虚拟显示器"
+  ],
+  "displayExtended": [
+    "Virtual display is extended",
+    "虚拟副屏已扩展"
+  ],
+  "displayDriverDetected": [
+    "Virtual display driver detected",
+    "已检测到虚拟显示驱动"
+  ],
+  "displayUnavailable": [
+    "Virtual display is unavailable",
+    "虚拟副屏暂不可用"
+  ],
+  "displayWaiting": [
+    "Waiting for Windows display status.",
+    "等待 Windows 显示状态。"
+  ],
+  "displayProbeError": [
+    "Could not read the Windows virtual display status.",
+    "无法读取 Windows 虚拟显示器状态。"
+  ],
+  "displayDriverMissing": [
+    "The MttVDD virtual display driver was not found.",
+    "未检测到 MttVDD 虚拟显示驱动。"
+  ],
+  "sharedDisplayExtended": [
+    "A shared virtual display was detected. Use Windows Settings or the driver control panel to turn it on or off and change its mode.",
+    "已检测到共享虚拟显示器。请在 Windows 或驱动控制面板中启停和修改模式。"
+  ],
+  "sharedDisplayDriverDetected": [
+    "The driver is installed. Compatible clients try to activate the virtual screen when you connect. If the driver has no virtual screen, enable one in its control panel.",
+    "驱动已安装。支持无线副屏的客户端连接时会尝试自动启用虚拟屏。如果驱动尚未提供虚拟屏，请在驱动控制面板中启用一个。"
+  ],
+  "macVirtualDisplayPending": [
+    "macOS virtual display will be enabled in a future update.",
+    "macOS 虚拟显示器将在后续版本启用。"
+  ],
+  "macVirtualDisplayStartService": [
+    "Start the streaming service to manage the macOS virtual display.",
+    "启动服务后可管理 macOS 虚拟显示器。"
+  ],
+  "macVirtualDisplayUnsupported": [
+    "macOS virtual display is not supported on this system.",
+    "当前系统环境不支持 macOS 虚拟显示器。"
+  ],
+  "macVirtualDisplayEnabled": [
+    "The SideLantern virtual display is active and ready for streaming.",
+    "SideLantern 虚拟副屏已启用，可在串流设置或支持无线副屏的客户端中选择。"
+  ],
+  "macVirtualDisplayReady": [
+    "The macOS virtual display is ready. Enable it here or let compatible clients activate it on demand.",
+    "macOS 虚拟显示器已就绪，可在此手动启用，或由支持无线副屏的客户端按需自动启用。"
+  ],
+  "winVirtualDisplayReady": [
+    "The Windows virtual display is ready. Enable it here or let compatible clients activate it on demand.",
+    "Windows 虚拟显示器已就绪，可在此手动启用，或由支持无线副屏的客户端按需自动启用。"
+  ],
+  "winVirtualDisplayStartService": [
+    "MttVDD virtual display driver detected. Start the service to enable, disable, or change its resolution here.",
+    "已检测到 MttVDD 虚拟显示驱动，启动服务后可在此启停和调整分辨率。"
+  ],
+  "winVirtualDisplayMultiple": [
+    "Multiple MttVDD virtual displays were detected. Manage them in Windows Display Settings or the driver control panel.",
+    "检测到多个 MttVDD 虚拟显示器，请在 Windows 显示设置或驱动控制面板中管理。"
+  ],
+  "winVirtualDisplayPrimaryOrSole": [
+    "The virtual display is currently the primary or only active display and cannot be disabled here.",
+    "虚拟显示器当前为主显示器或唯一活动屏幕，无法在此直接关闭。"
+  ],
+  "winVirtualDisplayMirrored": [
+    "The virtual display is currently mirrored with another display. Switch it to extended mode in Windows Display Settings to manage it here.",
+    "虚拟显示器当前处于复制/镜像模式，请在 Windows 显示设置中切换为扩展模式后再管理。"
+  ],
+  "virtualDisplayPower": [
+    "Virtual display",
+    "虚拟副屏开关"
+  ],
+  "virtualDisplayPowerHelp": [
+    "Enable an extended virtual screen for Moonlight or wireless second-screen clients.",
+    "启用后可作为主机扩展屏使用，支持普通 Moonlight 与无线副屏。"
+  ],
+  "enableVirtualDisplay": [
+    "Enable virtual display",
+    "启用虚拟副屏"
+  ],
+  "disableVirtualDisplay": [
+    "Disable virtual display",
+    "关闭虚拟副屏"
+  ],
+  "disableDisplayTitle": [
+    "Disable the virtual display?",
+    "关闭虚拟副屏？"
+  ],
+  "disableDisplayDetail": [
+    "Streams using the virtual display may be interrupted.",
+    "正在使用虚拟副屏的连接可能会中断。"
+  ],
+  "virtualDisplayResolution": [
+    "Resolution & refresh rate",
+    "分辨率与刷新率"
+  ],
+  "virtualDisplayResolutionHelp": [
+    "Choose the desktop mode used by the extended virtual display.",
+    "选择扩展屏的桌面分辨率和刷新率。"
+  ],
+  "virtualDisplaySyncResolution": [
+    "Sync virtual display with stream resolution",
+    "同步虚拟屏与编码分辨率"
+  ],
+  "virtualDisplaySyncResolutionHelp": [
+    "When enabled, starting a stream or changing resolution/FPS mid-stream also updates the virtual display. When disabled, only the stream encoder resolution changes.",
+    "开启后，启动串流或串流中热切分辨率/帧率时，虚拟显示器将同步切换；关闭后仅修改编码分辨率，不改变虚拟显示器分辨率。"
+  ],
+  "applyDisplayMode": [
+    "Apply mode",
+    "应用模式"
+  ],
+  "systemPermissions": [
+    "System permissions",
+    "系统权限"
+  ],
+  "systemPermissionsHelp": [
+    "Grant Screen Recording and Accessibility so remote clients can view your screen, hear audio, and control keyboard/mouse.",
+    "开启录屏与辅助功能权限后，远端客户端即可正常观看画面、收听系统声音并操作键鼠。"
+  ],
+  "permissionScreenRecording": [
+    "Screen & System Audio Recording",
+    "录屏与系统录音"
+  ],
+  "permissionInput": [
+    "Accessibility (Keyboard & Mouse)",
+    "辅助功能（键鼠控制）"
+  ],
+  "permissionSystemAudio": [
+    "System Audio Capture",
+    "系统音频采集"
+  ],
+  "permissionLocalNetwork": [
+    "Local Network Access",
+    "本地网络发现"
+  ],
+  "permissionMicrophone": [
+    "Microphone",
+    "麦克风"
+  ],
+  "permissionNotifications": [
+    "Notifications",
+    "通知"
+  ],
+  "permissionGranted": [
+    "Granted",
+    "已授权"
+  ],
+  "permissionDenied": [
+    "Not granted",
+    "未授权"
+  ],
+  "permissionRestartRequired": [
+    "Granted — restart engine to apply",
+    "已授权，重启引擎后生效"
+  ],
+  "permissionNotDetermined": [
+    "Not requested",
+    "待授权"
+  ],
+  "permissionOnUse": [
+    "Requested on first stream",
+    "首次使用时触发"
+  ],
+  "permissionNotVerified": [
+    "Optional · verified on use",
+    "可选 · 使用时生效"
+  ],
+  "permissionNotRequired": [
+    "Not required on this macOS version",
+    "此系统版本无需设置"
+  ],
+  "permissionGuideOpen": [
+    "Permission setup",
+    "权限引导"
+  ],
+  "permissionGuideTitle": [
+    "macOS permission setup",
+    "macOS 权限引导"
+  ],
+  "permissionGuideIntro": [
+    "Grant the two core permissions below so remote clients can view your screen, hear Mac audio, and control keyboard & mouse.",
+    "开启以下两项核心权限后，远端客户端即可正常观看画面、收听系统声音并远程操作键鼠。"
+  ],
+  "permissionGuideScreen": [
+    "Streams your Mac display and system audio (does not record your microphone).",
+    "用于向远端传输 Mac 画面与系统声音（不会录制麦克风）。"
+  ],
+  "permissionGuideInput": [
+    "Lets remote clients control this Mac with keyboard and mouse.",
+    "用于通过远端键盘和鼠标操作这台 Mac。"
+  ],
+  "permissionGuideAudio": [
+    "Send the sound playing on this Mac. This does not record your microphone.",
+    "将 Mac 正在播放的系统声音传给远端（不会录制麦克风）。"
+  ],
+  "permissionGuideNetwork": [
+    "Optional. Lets devices on the same LAN discover this Mac automatically; you can still connect manually by IP.",
+    "可选。让同一局域网里的设备自动发现此 Mac；未开启时也可手动输入地址连接。"
+  ],
+  "permissionGuideOptionalHeading": [
+    "Optional",
+    "可选项"
+  ],
+  "permissionGuideTroubleshooting": [
+    "Can’t find SideLantern in System Settings?",
+    "在系统设置列表中找不到 SideLantern？"
+  ],
+  "permissionGuideRestartNote": [
+    "Core permissions are granted. Restart the streaming engine once to apply them.",
+    "核心权限已开启，重启一次串流引擎即可生效。"
+  ],
+  "permissionGuideAllReady": [
+    "Core permissions are ready.",
+    "核心权限已就绪。"
+  ],
+  "permissionGuideLater": [
+    "Do this later",
+    "稍后再说"
+  ],
+  "permissionGuideFinish": [
+    "Done",
+    "完成"
+  ],
+  "permissionReadySummary": [
+    "System permissions are ready.",
+    "系统权限已就绪"
+  ],
+  "permissionManage": [
+    "Manage permissions",
+    "查看权限"
+  ],
+  "permissionGrantNow": [
+    "Grant access",
+    "去授权"
+  ],
+  "permissionManualPath": [
+    "Open System Settings → Privacy & Security → {permission}, then enable SideLantern.",
+    "请打开「系统设置 → 隐私与安全性 → {permission}」，并勾选当前使用的 SideLantern。"
+  ],
+  "permissionRequestFailed": [
+    "Could not request access. Try opening System Settings instead.",
+    "无法拉起系统授权提示，请点击「前往设置」手动开启。"
+  ],
+  "permissionGuideSaveFailed": [
+    "Could not save permission setup progress. Try again.",
+    "无法保存权限引导状态，请重试。"
+  ],
+  "permissionRestartBusy": [
+    "End the current stream before restarting the engine.",
+    "请先结束当前串流，再重启串流引擎。"
+  ],
+  "permissionRestartCheck": [
+    "Could not confirm that the engine is idle. Try again before restarting.",
+    "无法确认当前是否空闲，请稍后重试重启引擎。"
+  ],
+  "requestPermission": [
+    "Grant access",
+    "去授权"
+  ],
+  "openSettings": [
+    "Open Settings",
+    "前往设置"
+  ],
+  "permissionDragTileLabel": [
+    "Drag SideLantern.app into System Settings permission list",
+    "拖动 SideLantern.app 到系统设置权限列表"
+  ],
+  "permissionDragHint": [
+    "Drag this icon into the System Settings list, or reveal it in Finder.",
+    "按住此图标可直接拖入「系统设置」权限列表，或点击下方按钮在访达中显示。"
+  ],
+  "revealInFinder": [
+    "Reveal in Finder",
+    "在访达中显示"
+  ],
+  "restartEngineToApply": [
+    "Restart Engine to Apply",
+    "重启引擎使授权生效"
+  ],
+  "theme": [
+    "Theme",
+    "主题"
+  ],
+  "language": [
+    "Language",
+    "语言"
+  ],
+  "appliesImmediately": [
+    "Changes take effect immediately.",
+    "切换立即生效。"
+  ],
+  "systemTheme": [
+    "Follow system",
+    "跟随系统"
+  ],
+  "lightTheme": [
+    "Light",
+    "浅色"
+  ],
+  "darkTheme": [
+    "Dark",
+    "深色"
+  ],
+  "launchAtLogin": [
+    "Launch at Windows sign-in",
+    "登录 Windows 时启动"
+  ],
+  "launchAtLoginMac": [
+    "Launch at macOS sign-in",
+    "登录 macOS 时启动"
+  ],
+  "launchAtLoginHelp": [
+    "Start in the tray after sign-in.",
+    "登录后在托盘启动。"
+  ],
+  "logs": [
+    "Logs",
+    "日志"
+  ],
+  "viewLogs": [
+    "View logs",
+    "查看日志"
+  ],
+  "openLogs": [
+    "Open log folder",
+    "打开日志目录"
+  ],
+  "logsTitle": [
+    "Diagnostic logs",
+    "诊断日志"
+  ],
+  "logsSourceFilter": [
+    "Filter log source",
+    "筛选日志来源"
+  ],
+  "logsSourceAll": [
+    "All",
+    "全部"
+  ],
+  "logsSourceDesktop": [
+    "App",
+    "应用"
+  ],
+  "logsSourcePlayer": [
+    "Player",
+    "播放器"
+  ],
+  "logsSourceTsnet": [
+    "Tailscale",
+    "Tailscale"
+  ],
+  "logsSourceEasyTier": [
+    "EasyTier",
+    "EasyTier"
+  ],
+  "logsSourceSunshine": [
+    "Host engine",
+    "主机引擎"
+  ],
+  "logsRefresh": [
+    "Refresh",
+    "刷新"
+  ],
+  "logsCopy": [
+    "Copy",
+    "复制日志"
+  ],
+  "logsExport": [
+    "Export report",
+    "导出诊断报告"
+  ],
+  "logsExportTitle": [
+    "Export SideLantern diagnostic report",
+    "导出 SideLantern 诊断报告"
+  ],
+  "logsOpenFolder": [
+    "Open folder",
+    "打开目录"
+  ],
+  "logsEmpty": [
+    "No log entries yet.",
+    "暂无日志记录。"
+  ],
+  "logsLoading": [
+    "Loading logs…",
+    "正在读取日志…"
+  ],
+  "logsCopied": [
+    "Logs copied to clipboard.",
+    "日志已复制到剪贴板。"
+  ],
+  "logsExported": [
+    "Diagnostic report exported.",
+    "诊断报告已导出。"
+  ],
+  "version": [
+    "SideLantern version",
+    "SideLantern 版本"
+  ],
+  "versionLoading": [
+    "Loading",
+    "读取中"
+  ],
+  "versionUnknown": [
+    "Unknown",
+    "未知"
+  ],
+  "moonlightPairing": [
+    "Device pairing",
+    "设备配对"
+  ],
+  "deviceName": [
+    "Device name",
+    "设备名称"
+  ],
+  "pairingCode": [
+    "Four-digit PIN",
+    "四位配对码"
+  ],
+  "back": [
+    "Back",
+    "返回"
+  ],
+  "confirmPairing": [
+    "Confirm pairing",
+    "确认配对"
+  ],
+  "localPairDetail": [
+    "Enter the four-digit PIN shown on the client.",
+    "输入客户端显示的四位配对码。"
+  ],
+  "remotePairDetail": [
+    "Enter the four-digit PIN shown on the client at {address}.",
+    "输入客户端 {address} 显示的四位配对码。"
+  ],
+  "invalidPairing": [
+    "Enter a device name and a four-digit PIN.",
+    "请填写设备名称和四位数字 PIN。"
+  ],
+  "stopServiceTitle": [
+    "Stop the streaming service?",
+    "停止串流服务？"
+  ],
+  "stopServiceDetail": [
+    "Stopping the service disconnects active streams.",
+    "停止服务会断开正在串流的设备。"
+  ],
+  "applySettingsTitle": [
+    "Apply engine settings?",
+    "应用引擎设置？"
+  ],
+  "applySettingsDetail": [
+    "Applying settings may restart the streaming service and disconnect active streams.",
+    "应用设置可能重启串流服务。正在进行的连接会断开。"
+  ],
+  "connectionFailed": [
+    "Connection failed",
+    "连接失败"
+  ],
+  "desktopProcessError": [
+    "Could not connect to the SideLantern desktop process. Reopen the app.",
+    "无法连接 SideLantern 桌面进程。请重新打开应用。"
+  ],
+  "trayOpen": [
+    "Open SideLantern",
+    "打开 SideLantern"
+  ],
+  "trayExit": [
+    "Exit and stop streaming",
+    "退出并停止串流"
+  ],
+  "hostPortTitle": [
+    "Engine port",
+    "引擎端口"
+  ],
+  "hostPortTip": [
+    "Default 47989 matches standard Moonlight/Sunshine. Change it (e.g., 48989) to run SideLantern side-by-side with upstream Sunshine or other forks without port conflicts.",
+    "默认 47989 兼容原版 Moonlight/Sunshine。如需与原版 Sunshine 或其他分支共存，可改为 48989 等端口以避免冲突。"
+  ],
+  "hostPortRange": [
+    "Port range: {start}–{end} (management port {mgmt} is local-only).",
+    "占用端口范围：{start}–{end}（管理端口 {mgmt} 仅本机可访问）。"
+  ],
+  "hostPortRangeInvalid": [
+    "Enter an integer port between 1029 and 65514.",
+    "请输入 1029 到 65514 之间的整数端口。"
+  ],
+  "hostPortReservedDiscovery": [
+    "Ports 47959, 47980, and 47985 collide with the reserved remote discovery port ({port}). Choose another port.",
+    "端口 47959、47980 和 47985 会与远程发现保留端口（{port}）冲突，请选择其他端口。"
+  ],
+  "hostPortPresetCoexist": [
+    "Use 48989 (Coexist)",
+    "设为 48989（共存）"
+  ],
+  "hostPortResetDefault": [
+    "Reset to 47989",
+    "恢复默认 47989"
+  ],
+  "hostPortApplyRestart": [
+    "Apply & restart",
+    "应用并重启"
+  ],
+  "hostPortApplyStart": [
+    "Apply & start",
+    "应用并启动"
+  ],
+  "hostPortSave": [
+    "Save port",
+    "保存端口"
+  ],
+  "hostPortSaving": [
+    "Applying port change…",
+    "正在应用端口设置…"
+  ],
+  "hostPortSaved": [
+    "Host port saved ({port}).",
+    "主机端口已更新为 {port}。"
+  ],
+  "hostPortActiveStreamGuard": [
+    "End active streams before changing the host port.",
+    "请先结束当前串流，再修改主机端口。"
+  ],
+  "hostPortChangeBusy": [
+    "End active streams before changing the host port.",
+    "请先结束当前串流，再修改主机端口。"
+  ],
+  "hostPortChangeCheck": [
+    "Could not verify active streams. Stop the service or retry before changing the port.",
+    "无法确认当前是否有活跃串流，请稍后再试或先停止服务。"
+  ],
+  "hostPortChangeTransition": [
+    "Host service is starting or stopping. Please wait a moment.",
+    "主机服务正在启动或停止中，请稍候再试。"
+  ],
+  "hostPortConflictTitle": [
+    "Port {port}/{protocol} is already in use",
+    "端口 {port}/{protocol} 已被占用"
+  ],
+  "hostPortConflictDetail": [
+    "Another Sunshine or streaming host may already be using port {basePort}. Switch SideLantern to port {suggested} to run side-by-side.",
+    "可能有原版 Sunshine 或其他串流服务正在占用端口 {basePort}。可将 SideLantern 切换至端口 {suggested} 实现共存。"
+  ],
+  "hostPortConflictSwitch": [
+    "Switch to {port} & retry",
+    "切换到 {port} 并重试"
+  ],
+  "hostPortConflictOpenSettings": [
+    "Change port in Engine settings",
+    "前往引擎设置修改端口"
+  ],
+  "hostCustomPortBadge": [
+    "Port {port}",
+    "端口 {port}"
+  ],
+  "remoteOnlyTitle": [
+    "Remote-only mode (hide from LAN)",
+    "仅允许内嵌远程访问（隐藏局域网设备）"
+  ],
+  "remoteOnlyDesc": [
+    "When enabled, the host binds strictly to loopback (127.0.0.1) and disables LAN discovery. LAN devices and system VPNs cannot discover or connect directly—only SideLantern built-in Tailscale / EasyTier can reach this host.",
+    "开启后主机仅监听本机回环并关闭局域网广播，同局域网设备与系统版 VPN 均无法直接发现或连接，仅可通过 SideLantern 内嵌 Tailscale / EasyTier 远程访问。"
+  ],
+  "remoteOnlyBadge": [
+    "Remote-only · Hidden from LAN",
+    "仅内嵌远程 / 局域网已隐藏"
+  ],
+  "remoteOnlyNoOverlayWarning": [
+    "Remote-only mode is enabled, but neither built-in Tailscale nor EasyTier is enabled and connected. Turn on one of them so remote devices can reach this host.",
+    "已开启仅允许内嵌远程访问，但内置 Tailscale 与 EasyTier 均未启用或未连接。请先开启并连接其中一个，否则远程设备将无法访问本机。"
+  ],
+  "remoteOnlySavedOn": [
+    "Remote-only mode enabled (hidden from LAN).",
+    "已开启仅允许内嵌远程访问（局域网已隐藏）。"
+  ],
+  "remoteOnlySavedOff": [
+    "Remote-only mode disabled (LAN access restored).",
+    "已关闭仅允许内嵌远程访问（已恢复局域网访问）。"
+  ],
+  "remoteOnlyChangeBusy": [
+    "End active streams before changing remote-only mode.",
+    "请先结束当前串流，再切换仅内嵌远程访问模式。"
+  ],
+  "remoteOnlyClientStreamBusy": [
+    "End the active remote stream before changing remote-only mode while EasyTier is running.",
+    "EasyTier 正在运行中，请先结束当前发起的远程串流，再切换仅内嵌远程访问模式。"
+  ],
+  "remoteOnlyChangeCheck": [
+    "Could not verify active streams. Stop the service or retry before changing remote-only mode.",
+    "无法确认当前是否有活跃串流，请稍后再试或先停止服务。"
+  ],
+  "remoteOnlyChangeTransition": [
+    "Host service is starting or stopping. Please wait a moment.",
+    "主机服务正在启动或停止中，请稍候再试。"
+  ],
+  "pairingPopupTitle": [
+    "Pairing request",
+    "配对请求"
+  ],
+  "pairingPopupHeading": [
+    "Incoming pairing request",
+    "收到配对请求"
+  ],
+  "pairingPopupLater": [
+    "Later",
+    "稍后处理"
+  ],
+  "pairingPopupReject": [
+    "Reject",
+    "拒绝"
+  ],
+  "pairingPopupPair": [
+    "Pair",
+    "确认配对"
+  ],
+  "pairingPopupVerifying": [
+    "Verifying PIN…",
+    "正在验证 PIN…"
+  ],
+  "pairingPopupSuccess": [
+    "Paired successfully.",
+    "配对成功。"
+  ],
+  "pairingPopupWrongPin": [
+    "PIN did not match or timed out. Please start pairing again on the client.",
+    "PIN 不匹配或配对超时，请在客户端重新发起配对。"
+  ],
+  "pairingPopupExpired": [
+    "This pairing request expired or was already handled.",
+    "该配对请求已过期或已被处理。"
+  ],
+  "pairingPopupPinPlaceholder": [
+    "4-digit PIN",
+    "4 位配对码"
+  ],
+  "pairingPopupQueue": [
+    "{current} / {total}",
+    "{current} / {total}"
+  ],
+  "pairingPopupPrev": [
+    "Previous request",
+    "上一条请求"
+  ],
+  "pairingPopupNext": [
+    "Next request",
+    "下一条请求"
+  ],
+  "pairingSourceTailscale": [
+    "Tailscale Remote",
+    "Tailscale 远程"
+  ],
+  "pairingSourceProvider": [
+    "{provider} Remote",
+    "{provider} 远程"
+  ],
+  "pairingSourceOverlay": [
+    "Mesh Remote",
+    "组网远程"
+  ],
+  "pairingSourceLan": [
+    "LAN · {address}",
+    "局域网 · {address}"
+  ],
+  "pairingSourceLocal": [
+    "Local network",
+    "本地网络"
+  ],
+  "pairingRemaining": [
+    "Expires in {time}",
+    "剩余 {time}"
+  ],
+  "pairingNotificationTitle": [
+    "SideLantern Pairing Request",
+    "SideLantern 配对请求"
+  ],
+  "pairingNotificationBody": [
+    "{device} ({source}) wants to pair. Click to enter PIN.",
+    "{device}（{source}）请求配对，点击输入 PIN。"
+  ],
+  "pairingNotificationBodyMultiple": [
+    "{device} and {count} pending pairing requests. Click to review.",
+    "{device} 等 {count} 个待处理配对请求，点击查看。"
+  ],
+  "trayPairingTooltip": [
+    "SideLantern · {count} pairing request(s)",
+    "SideLantern · {count} 个待处理配对请求"
+  ],
+  "trayPairingItem": [
+    "Pair: {device} ({source})",
+    "配对请求：{device}（{source}）"
+  ],
+  "pairingPopupSettingTitle": [
+    "Pairing request prompt",
+    "配对请求弹窗"
+  ],
+  "pairingPopupSettingHelp": [
+    "Show a compact always-on-top window on incoming pairing requests.",
+    "作为主机收到配对请求时弹出置顶小窗。"
+  ],
+  "pairingPopupSettingTip": [
+    "When enabled, a compact always-on-top PIN window appears even when SideLantern is minimized to the tray. When off, only system notifications and tray alerts are used.",
+    "开启后，即使 SideLantern 最小化到托盘也会弹出紧凑置顶配对小窗；关闭后仅通过系统通知与托盘提醒。"
+  ],
+  "quitActiveStreamTitle": [
+    "Quit SideLantern?",
+    "退出 SideLantern？"
+  ],
+  "quitActiveStreamMessageOne": [
+    "1 remote viewer is currently streaming from this computer.",
+    "当前有 1 台远程设备正在串流此电脑。"
+  ],
+  "quitActiveStreamMessageMany": [
+    "{count} remote viewers are currently streaming from this computer.",
+    "当前有 {count} 台远程设备正在串流此电脑。"
+  ],
+  "quitActiveStreamDetail": [
+    "Quitting will immediately disconnect active remote viewers and stop host discovery until SideLantern is launched again.",
+    "现在退出将立即断开远程连接，并停止主机发现，直到重新打开 SideLantern。"
+  ],
+  "quitKeepRunning": [
+    "Keep Running",
+    "保持运行"
+  ],
+  "quitAnyway": [
+    "Quit Anyway",
+    "仍然退出"
+  ],
+  "remoteErrorConnectionFailed": [
+    "Could not connect to “{host}”. The remote host may be offline or SideLantern may have exited.",
+    "无法连接到「{host}」，对方可能已离线或 SideLantern 已退出。"
+  ],
+  "remoteErrorConnectionFailedGeneric": [
+    "Could not connect to the remote host. It may be offline or SideLantern may have exited.",
+    "无法连接到远程主机，对方可能已离线或 SideLantern 已退出。"
+  ],
+  "remoteErrorTimeout": [
+    "Connection to “{host}” timed out. Check that the remote host is online and reachable.",
+    "连接「{host}」超时，请确认远端主机在线且网络可达。"
+  ],
+  "remoteErrorTimeoutGeneric": [
+    "Connection to the remote host timed out. Check that it is online and reachable.",
+    "连接远程主机超时，请确认远端主机在线且网络可达。"
+  ],
+  "remoteErrorUnreachable": [
+    "Cannot reach “{host}” on the current network. Check your network or Tailscale connection.",
+    "当前网络无法访问「{host}」，请检查网络连接或 Tailscale 状态。"
+  ],
+  "remoteErrorUnreachableGeneric": [
+    "Cannot reach the remote host on the current network. Check your network or Tailscale connection.",
+    "当前网络无法访问远程主机，请检查网络连接或 Tailscale 状态。"
+  ],
+  "remoteErrorFallbackHost": [
+    "remote host",
+    "远程主机"
+  ],
+  "updateCardTitle": [
+    "About & Updates",
+    "关于与更新"
+  ],
+  "updateCheckNow": [
+    "Check for Updates",
+    "检查更新"
+  ],
+  "updateChecking": [
+    "Checking for updates…",
+    "正在检查更新…"
+  ],
+  "updateUpToDate": [
+    "You are up to date.",
+    "当前已是最新版本。"
+  ],
+  "updateAvailable": [
+    "Update available: v{version}",
+    "发现新版本：v{version}"
+  ],
+  "updateBannerTitle": [
+    "SideLantern v{version} is available",
+    "SideLantern v{version} 已发布"
+  ],
+  "updateBannerDetail": [
+    "Open Settings to review release notes and update.",
+    "前往应用设置查看更新内容并下载安装。"
+  ],
+  "updateBannerReadyDetail": [
+    "Verified and ready to install.",
+    "已完成校验，可以立即安装。"
+  ],
+  "updateViewAction": [
+    "View & Update",
+    "查看并更新"
+  ],
+  "updateNotesHeading": [
+    "What's new in v{version}",
+    "v{version} 更新内容"
+  ],
+  "updateDownload": [
+    "Download Update",
+    "下载更新"
+  ],
+  "updateDownloading": [
+    "Downloading v{version}…",
+    "正在下载 v{version}…"
+  ],
+  "updateProgressText": [
+    "{percent}% · {received} / {total} MB",
+    "{percent}% · {received} / {total} MB"
+  ],
+  "updateVerifying": [
+    "Verifying file integrity (SHA-256)…",
+    "正在校验安装包完整性（SHA-256）…"
+  ],
+  "updateCancelDownload": [
+    "Cancel",
+    "取消下载"
+  ],
+  "updateReadyWindows": [
+    "v{version} is verified and ready to install.",
+    "v{version} 已下载并校验通过，可以安装。"
+  ],
+  "updateReadyMac": [
+    "v{version} is verified and ready to open.",
+    "v{version} 已下载并校验通过，可以打开安装包。"
+  ],
+  "updateInstallRestart": [
+    "Install & Restart",
+    "安装并重启"
+  ],
+  "updateOpenDmg": [
+    "Open Installer (.dmg)",
+    "打开安装包（.dmg）"
+  ],
+  "updateOpenDmgAgain": [
+    "Open Installer Again",
+    "重新打开安装包"
+  ],
+  "updateInstalling": [
+    "Launching installer and closing SideLantern…",
+    "正在启动安装包并退出 SideLantern…"
+  ],
+  "updateMacDragGuide": [
+    "The installer image is mounted in Finder. Drag SideLantern to Applications to replace the old version, then reopen it.",
+    "安装包已在访达中打开，请将 SideLantern 拖入“应用程序”以替换旧版本，然后重新打开应用。"
+  ],
+  "updateQuitApp": [
+    "Quit SideLantern",
+    "退出 SideLantern"
+  ],
+  "updateIgnoreVersion": [
+    "Ignore this version",
+    "忽略此版本"
+  ],
+  "updateRetry": [
+    "Retry",
+    "重试"
+  ],
+  "updateOpenWebsite": [
+    "Open Download Page",
+    "打开官方下载页"
+  ],
+  "updateUnsupported": [
+    "Automatic updates are not supported on this platform/architecture.",
+    "当前系统或架构暂不支持应用内更新。"
+  ],
+  "updateOsUnsupported": [
+    "v{version} requires OS {minOs} or newer.",
+    "v{version} 需要系统版本 {minOs} 或更高。"
+  ],
+  "updateStreamActiveWarning": [
+    "Streaming is currently active. Please end your active stream before installing the update.",
+    "当前正在进行串流，请先结束串流后再安装更新并重启。"
+  ],
+  "updateDevModeNote": [
+    "Installer launch is disabled in unpackaged development builds.",
+    "当前为开发运行环境，不会自动启动安装包。"
+  ],
+  "updateErrorSha256": [
+    "Verification failed (SHA-256 mismatch). The corrupted file was deleted.",
+    "校验失败（SHA-256 不匹配），损坏文件已自动删除。"
+  ],
+  "updateErrorSize": [
+    "Download size mismatch. The incomplete file was deleted.",
+    "文件大小校验失败，不完整文件已自动删除。"
+  ],
+  "updateErrorTimeout": [
+    "Update request timed out. Please retry or open the download page.",
+    "更新请求超时，请重试或前往官方下载页。"
+  ],
+  "updateErrorBlocked": [
+    "Update URL was blocked by security checks.",
+    "更新地址未通过安全校验，已阻止下载。"
+  ],
+  "updateErrorGeneric": [
+    "Update failed: {message}",
+    "更新失败：{message}"
+  ]
+}

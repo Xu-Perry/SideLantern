@@ -1,6 +1,9 @@
 'use strict';
 
 (() => {
+  // Canonical dictionary lives in i18n-strings.json (shared with desktop/src-tauri/src/i18n.rs).
+  // Kept inline here so browser <script>, Electron CJS, and vm tests run with zero fetch() or CSP changes.
+  // Parity is enforced by desktop/test/tauri-bridge.test.cjs.
   const messages = {
     navigation: ['Main navigation', '主导航'],
     workspaceHeading: ['Workspace', '工作台'],

@@ -1,0 +1,10 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Minimal capabilities for SideLantern main window and pairing popup",
+  "windows": ["main", "pairing-popup"],
+  "permissions": [
+    "core:default",
+    "core:event:default"
+  ]
+}
