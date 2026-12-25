@@ -5,8 +5,15 @@
 
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::{oneshot, Mutex};
+
+/// Maximum bytes accepted for a single protocol line from `SideLanternService`.
+pub const MAX_LINE_BYTES: usize = 8192;
+/// Windows error code for `ERROR_FILE_NOT_FOUND`.
+pub const WIN_ERROR_FILE_NOT_FOUND: i32 = 2;
+/// Windows error code for `ERROR_PIPE_BUSY`.
+pub const WIN_ERROR_PIPE_BUSY: i32 = 231;
 
 /// Named pipe exposed by `SideLanternService.exe`.
 pub const PIPE_NAME: &str = r"\\.\pipe\SideLantern.Host.v1";
@@ -78,6 +85,80 @@ fn parse_numeric_suffix(line: &str, prefix: &str) -> Option<u32> {
     rest.parse::<u32>().ok()
 }
 
+/// Returns `true` when a pipe open error is transient and worth retrying.
+pub fn is_transient_pipe_error(err: &std::io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        std::io::ErrorKind::NotFound
+            | std::io::ErrorKind::ConnectionRefused
+            | std::io::ErrorKind::WouldBlock
+            | std::io::ErrorKind::TimedOut
+            | std::io::ErrorKind::Interrupted
+    ) {
+        return true;
+    }
+    matches!(
+        err.raw_os_error(),
+        Some(WIN_ERROR_FILE_NOT_FOUND) | Some(WIN_ERROR_PIPE_BUSY)
+    )
+}
+
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, ServiceError> {
+    let mut bytes = Vec::with_capacity(64);
+    loop {
+        let available = reader.fill_buf().await.map_err(|_| ServiceError {
+            code: ERR_DISCONNECTED.to_owned(),
+            service_error_code: None,
+            message: "SideLantern service disconnected.".to_owned(),
+        })?;
+        if available.is_empty() {
+            return if bytes.is_empty() {
+                Ok(None)
+            } else {
+                let text = String::from_utf8(bytes).map_err(|_| ServiceError {
+                    code: ERR_PROTOCOL.to_owned(),
+                    service_error_code: None,
+                    message: "The SideLantern service returned an invalid response.".to_owned(),
+                })?;
+                Ok(Some(text))
+            };
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if bytes.len() + take > max_bytes {
+                reader.consume(take);
+                return Err(ServiceError {
+                    code: ERR_PROTOCOL.to_owned(),
+                    service_error_code: None,
+                    message: "The SideLantern service returned an oversized response.".to_owned(),
+                });
+            }
+            bytes.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            let text = String::from_utf8(bytes).map_err(|_| ServiceError {
+                code: ERR_PROTOCOL.to_owned(),
+                service_error_code: None,
+                message: "The SideLantern service returned an invalid response.".to_owned(),
+            })?;
+            return Ok(Some(text));
+        }
+        let len = available.len();
+        if bytes.len() + len > max_bytes {
+            reader.consume(len);
+            return Err(ServiceError {
+                code: ERR_PROTOCOL.to_owned(),
+                service_error_code: None,
+                message: "The SideLantern service returned an oversized response.".to_owned(),
+            });
+        }
+        bytes.extend_from_slice(available);
+        reader.consume(len);
+    }
+}
+
 /// Runs the `OPEN <port>` / `READY` / `STOP` / `EXIT <code>` handshake on `stream`.
 pub async fn start_session<S>(
     stream: S,
@@ -100,16 +181,17 @@ where
         })?;
     let _ = writer.flush().await;
 
-    let mut line = String::new();
-    let read_res = tokio::time::timeout(startup_timeout, lines.read_line(&mut line)).await;
+    let read_res =
+        tokio::time::timeout(startup_timeout, read_bounded_line(&mut lines, MAX_LINE_BYTES)).await;
     match read_res {
-        Ok(Ok(0)) | Ok(Err(_)) => {
+        Ok(Ok(None)) => {
             return Err(ServiceError {
                 code: ERR_DISCONNECTED.to_owned(),
                 service_error_code: None,
                 message: "SideLantern service disconnected during startup.".to_owned(),
             });
         }
+        Ok(Err(err)) => return Err(err),
         Err(_) => {
             return Err(ServiceError {
                 code: ERR_DISCONNECTED.to_owned(),
@@ -117,7 +199,7 @@ where
                 message: "Timed out starting the SideLantern engine.".to_owned(),
             });
         }
-        Ok(Ok(_)) => {
+        Ok(Ok(Some(line))) => {
             let trimmed = line.trim_end_matches(['\r', '\n']);
             if trimmed != "READY" {
                 if let Some(code) = parse_numeric_suffix(trimmed, "ERROR ") {
@@ -143,10 +225,8 @@ where
 
     tokio::spawn(async move {
         let mut stop_rx = stop_rx;
-        let mut buf = String::new();
         let mut stop_sent = false;
         let result = loop {
-            buf.clear();
             tokio::select! {
                 _ = &mut stop_rx, if !stop_sent => {
                     stop_sent = true;
@@ -155,10 +235,11 @@ where
                     }
                     let _ = writer.flush().await;
                 }
-                read = lines.read_line(&mut buf) => {
+                read = read_bounded_line(&mut lines, MAX_LINE_BYTES) => {
                     match read {
-                        Ok(0) | Err(_) => break Err(ERR_DISCONNECTED.to_owned()),
-                        Ok(_) => {
+                        Ok(None) => break Err(ERR_DISCONNECTED.to_owned()),
+                        Err(err) => break Err(err.code),
+                        Ok(Some(buf)) => {
                             let trimmed = buf.trim_end_matches(['\r', '\n']);
                             if let Some(code) = parse_numeric_suffix(trimmed, "EXIT ") {
                                 break Ok(code);
@@ -236,7 +317,14 @@ pub async fn launch_service_engine(
                 let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
                 return start_session(client, port, remaining.max(Duration::from_millis(1))).await;
             }
-            Err(_) => {
+            Err(err) => {
+                if !is_transient_pipe_error(&err) {
+                    return Err(ServiceError {
+                        code: ERR_DISCONNECTED.to_owned(),
+                        service_error_code: err.raw_os_error().map(|c| c as u32),
+                        message: format!("Unable to open SideLantern service pipe: {err}"),
+                    });
+                }
                 if now >= retry_start_at {
                     let _ = start_windows_service().await;
                     retry_start_at = tokio::time::Instant::now() + Duration::from_millis(250);
@@ -323,5 +411,45 @@ mod tests {
             .err()
             .unwrap();
         assert_eq!(err.code, ERR_PROTOCOL);
+    }
+
+    #[tokio::test]
+    async fn rejects_oversized_line_without_unbounded_buffering() {
+        let (client, server) = tokio::io::duplex(32 * 1024);
+        tokio::spawn(async move {
+            let (reader, mut writer) = tokio::io::split(server);
+            let mut lines = BufReader::new(reader);
+            let mut req = String::new();
+            lines.read_line(&mut req).await.unwrap();
+            let junk = vec![b'A'; MAX_LINE_BYTES + 256];
+            let _ = writer.write_all(&junk).await;
+            let _ = writer.write_all(b"\n").await;
+        });
+
+        let err = start_session(client, 47989, Duration::from_secs(2))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err.code, ERR_PROTOCOL);
+        assert!(err.message.contains("oversized"));
+    }
+
+    #[test]
+    fn classifies_transient_vs_fatal_pipe_errors() {
+        assert!(is_transient_pipe_error(&std::io::Error::from(
+            std::io::ErrorKind::NotFound
+        )));
+        assert!(is_transient_pipe_error(&std::io::Error::from(
+            std::io::ErrorKind::ConnectionRefused
+        )));
+        assert!(is_transient_pipe_error(&std::io::Error::from_raw_os_error(
+            WIN_ERROR_PIPE_BUSY
+        )));
+        assert!(!is_transient_pipe_error(&std::io::Error::from(
+            std::io::ErrorKind::PermissionDenied
+        )));
+        assert!(!is_transient_pipe_error(&std::io::Error::from(
+            std::io::ErrorKind::InvalidData
+        )));
     }
 }

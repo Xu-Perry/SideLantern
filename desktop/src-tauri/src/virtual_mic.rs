@@ -6,6 +6,10 @@
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+pub const DEFAULT_WAIT_TIMEOUT_MS: u64 = 10_000;
+pub const DEFAULT_POLL_INTERVAL_MS: u64 = 400;
 
 pub const HAL_PLUGIN_DIR: &str = "/Library/Audio/Plug-Ins/HAL";
 pub const DRIVER_NAME: &str = "SideLanternMic.driver";
@@ -170,10 +174,19 @@ pub fn resolve_bundled_driver_path(resources_path: Option<&Path>, repo_root: &Pa
     })
 }
 
-/// Trait abstracting privileged execution and audio probing for testability.
+/// Trait abstracting privileged execution, `coreaudiod` PID, and audio probing for testability.
 pub trait VirtualMicOps: Send + Sync {
     fn run_privileged_mac_shell(&self, shell_script: &str) -> Result<String, String>;
+    fn get_coreaudio_pid(&self) -> Option<String> {
+        Some("1".to_owned())
+    }
+    fn query_device_present(&self) -> Option<bool> {
+        Some(self.is_device_present())
+    }
     fn is_device_present(&self) -> bool;
+    fn sleep(&self, duration: Duration) {
+        std::thread::sleep(duration);
+    }
 }
 
 /// Returns a synchronous status snapshot for the virtual microphone subsystem.
@@ -263,56 +276,198 @@ impl VirtualMicOps for SystemVirtualMicOps {
         }
     }
 
-    fn is_device_present(&self) -> bool {
+    fn get_coreaudio_pid(&self) -> Option<String> {
         #[cfg(target_os = "macos")]
         {
-            let Ok(output) = std::process::Command::new("/usr/sbin/system_profiler")
+            let output = std::process::Command::new("/usr/bin/pgrep")
+                .args(["-x", "coreaudiod"])
+                .output()
+                .ok()?;
+            let pid = String::from_utf8_lossy(&output.stdout)
+                .split_whitespace()
+                .next()?
+                .to_owned();
+            (!pid.is_empty()).then_some(pid)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            None
+        }
+    }
+
+    fn query_device_present(&self) -> Option<bool> {
+        #[cfg(target_os = "macos")]
+        {
+            let output = std::process::Command::new("/usr/sbin/system_profiler")
                 .args(["SPAudioDataType", "-json"])
                 .output()
-            else {
-                return false;
-            };
-            let Ok(parsed) = serde_json::from_slice::<Value>(&output.stdout) else {
-                return false;
-            };
+                .ok()?;
+            let parsed = serde_json::from_slice::<Value>(&output.stdout).ok()?;
             let mut names = Vec::new();
             if let Some(root) = parsed.get("SPAudioDataType") {
                 extract_audio_device_names(root, &mut names);
             }
-            names.iter().any(|n| n == DEVICE_NAME)
+            Some(names.iter().any(|n| n == DEVICE_NAME))
         }
         #[cfg(not(target_os = "macos"))]
         {
-            false
+            Some(false)
         }
+    }
+
+    fn is_device_present(&self) -> bool {
+        self.query_device_present().unwrap_or(false)
     }
 }
 
-/// Installs `SideLanternMic.driver` on macOS using `ops`.
+/// Polls until `coreaudiod` restarts (new PID) and reports `expected_present`, or times out.
+pub fn wait_for_coreaudio_state(
+    ops: &dyn VirtualMicOps,
+    expected_present: bool,
+    previous_pid: Option<&str>,
+    wait_timeout: Duration,
+    poll_interval: Duration,
+) -> bool {
+    let deadline = Instant::now() + wait_timeout;
+    let poll = poll_interval.max(Duration::from_millis(1));
+    loop {
+        if let Some(current_pid) = ops.get_coreaudio_pid() {
+            let restarted = previous_pid.map_or(true, |prev| prev != current_pid);
+            if restarted && ops.query_device_present() == Some(expected_present) {
+                return true;
+            }
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        let remaining = deadline.saturating_duration_since(now);
+        ops.sleep(poll.min(remaining));
+    }
+}
+
+/// Validates a Windows Steam Streaming Microphone INF path before elevated `pnputil` execution.
+pub fn validate_win_steam_inf_path(inf_path: &str) -> Result<String, String> {
+    let normalized = inf_path.trim().replace('/', "\\").trim_end_matches('\\').to_owned();
+    let suffix = format!("\\{}", WIN_STEAM_MIC_INF_NAME.to_ascii_lowercase());
+    if normalized.is_empty()
+        || normalized.contains(['"', '\r', '\n'])
+        || !normalized.to_ascii_lowercase().ends_with(&suffix)
+    {
+        return Err("无效的 Steam 虚拟麦克风驱动路径。".to_owned());
+    }
+    Ok(normalized)
+}
+
+/// Installs the Steam Streaming Microphone INF on Windows via elevated `pnputil.exe`.
+#[cfg(target_os = "windows")]
+pub fn install_windows_steam_driver(inf_path: &str) -> Result<bool, String> {
+    let validated = validate_win_steam_inf_path(inf_path)?;
+    let escaped = validated.replace('\'', "''");
+    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+    let ps = format!(r"{sys_root}\System32\WindowsPowerShell\v1.0\powershell.exe");
+    let script = format!(
+        "$p = Start-Process -FilePath 'pnputil.exe' -ArgumentList ('/add-driver \"' + '{escaped}' + '\" /install') -Verb RunAs -Wait -WindowStyle Hidden -PassThru; \
+         if (-not $p) {{ throw 'Failed to start pnputil.exe'; }} \
+         Write-Output ('PNPUTIL_EXIT=' + $p.ExitCode)"
+    );
+    let output = std::process::Command::new(ps)
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .map_err(|e| format!("安装 Steam 虚拟麦克风驱动失败：{e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let Some(marker) = stdout.lines().find_map(|l| l.strip_prefix("PNPUTIL_EXIT=")) else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if stderr.to_ascii_lowercase().contains("cancel") || stderr.contains("1223") {
+            return Err("已取消管理员授权，未安装虚拟麦克风驱动。".to_owned());
+        }
+        return Err("未能获取驱动安装退出状态，请确认管理员授权后重试。".to_owned());
+    };
+    match marker.trim().parse::<i32>() {
+        Ok(0) => Ok(false),
+        Ok(3010) => Ok(true),
+        Ok(code) => Err(format!("安装 Steam 虚拟麦克风驱动失败（pnputil 退出码 {code}）。")),
+        Err(_) => Err("未能获取驱动安装退出状态，请确认管理员授权后重试。".to_owned()),
+    }
+}
+
+/// Installs `SideLanternMic.driver` on macOS using `ops` and polls `coreaudiod` until ready.
+pub fn install_mac_driver_with_polling(
+    bundled_path: &Path,
+    install_path: &Path,
+    ops: &dyn VirtualMicOps,
+    wait_timeout: Duration,
+    poll_interval: Duration,
+) -> Result<(bool, bool), String> {
+    let previous_pid = ops.get_coreaudio_pid();
+    let cmd = build_mac_install_command(bundled_path, install_path);
+    let stdout = ops.run_privileged_mac_shell(&cmd)?;
+    let restarted = stdout.contains(COREAUDIOD_RESTARTED_MARKER)
+        && !stdout.contains(COREAUDIOD_RESTART_FAILED_MARKER);
+    if !restarted {
+        return Ok((false, false));
+    }
+    let ready = wait_for_coreaudio_state(
+        ops,
+        true,
+        previous_pid.as_deref(),
+        wait_timeout,
+        poll_interval,
+    );
+    Ok((true, ready))
+}
+
+/// Installs `SideLanternMic.driver` on macOS with default polling parameters.
 pub fn install_mac_driver(
     bundled_path: &Path,
     install_path: &Path,
     ops: &dyn VirtualMicOps,
 ) -> Result<(bool, bool), String> {
-    let cmd = build_mac_install_command(bundled_path, install_path);
-    let stdout = ops.run_privileged_mac_shell(&cmd)?;
-    let restarted = stdout.contains(COREAUDIOD_RESTARTED_MARKER)
-        && !stdout.contains(COREAUDIOD_RESTART_FAILED_MARKER);
-    let ready = restarted && ops.is_device_present();
-    Ok((restarted, ready))
+    install_mac_driver_with_polling(
+        bundled_path,
+        install_path,
+        ops,
+        Duration::from_millis(DEFAULT_WAIT_TIMEOUT_MS),
+        Duration::from_millis(DEFAULT_POLL_INTERVAL_MS),
+    )
 }
 
-/// Uninstalls `SideLanternMic.driver` on macOS using `ops`.
-pub fn uninstall_mac_driver(
+/// Uninstalls `SideLanternMic.driver` on macOS using `ops` and polls `coreaudiod` until removed.
+pub fn uninstall_mac_driver_with_polling(
     install_path: &Path,
     ops: &dyn VirtualMicOps,
+    wait_timeout: Duration,
+    poll_interval: Duration,
 ) -> Result<(bool, bool), String> {
+    let previous_pid = ops.get_coreaudio_pid();
     let cmd = build_mac_uninstall_command(install_path);
     let stdout = ops.run_privileged_mac_shell(&cmd)?;
     let restarted = stdout.contains(COREAUDIOD_RESTARTED_MARKER)
         && !stdout.contains(COREAUDIOD_RESTART_FAILED_MARKER);
-    let removed = restarted && !ops.is_device_present();
-    Ok((restarted, removed))
+    if !restarted {
+        return Ok((false, false));
+    }
+    let removed = wait_for_coreaudio_state(
+        ops,
+        false,
+        previous_pid.as_deref(),
+        wait_timeout,
+        poll_interval,
+    );
+    Ok((true, removed))
+}
+
+/// Uninstalls `SideLanternMic.driver` on macOS with default polling parameters.
+pub fn uninstall_mac_driver(
+    install_path: &Path,
+    ops: &dyn VirtualMicOps,
+) -> Result<(bool, bool), String> {
+    uninstall_mac_driver_with_polling(
+        install_path,
+        ops,
+        Duration::from_millis(DEFAULT_WAIT_TIMEOUT_MS),
+        Duration::from_millis(DEFAULT_POLL_INTERVAL_MS),
+    )
 }
 
 #[cfg(test)]
@@ -321,16 +476,44 @@ mod tests {
 
     struct FakeOps {
         stdout: String,
-        present: bool,
+        pids: std::sync::Mutex<Vec<Option<String>>>,
+        present_seq: std::sync::Mutex<Vec<Option<bool>>>,
+    }
+
+    impl FakeOps {
+        fn simple(stdout: String, present: bool) -> Self {
+            Self {
+                stdout,
+                pids: std::sync::Mutex::new(vec![Some("100".to_owned()), Some("200".to_owned())]),
+                present_seq: std::sync::Mutex::new(vec![Some(present)]),
+            }
+        }
     }
 
     impl VirtualMicOps for FakeOps {
         fn run_privileged_mac_shell(&self, _shell_script: &str) -> Result<String, String> {
             Ok(self.stdout.clone())
         }
-        fn is_device_present(&self) -> bool {
-            self.present
+        fn get_coreaudio_pid(&self) -> Option<String> {
+            let mut g = self.pids.lock().unwrap();
+            if g.len() > 1 {
+                g.remove(0)
+            } else {
+                g.first().cloned().flatten()
+            }
         }
+        fn query_device_present(&self) -> Option<bool> {
+            let mut g = self.present_seq.lock().unwrap();
+            if g.len() > 1 {
+                g.remove(0)
+            } else {
+                g.first().copied().flatten()
+            }
+        }
+        fn is_device_present(&self) -> bool {
+            self.query_device_present().unwrap_or(false)
+        }
+        fn sleep(&self, _duration: Duration) {}
     }
 
     #[test]
@@ -363,26 +546,74 @@ mod tests {
         );
         assert_eq!(list.len(), 2);
         assert!(list[0].ends_with(r"drivers\Windows10\x64\SteamStreamingMicrophone.inf"));
+        assert!(validate_win_steam_inf_path(&list[0]).is_ok());
+        assert!(validate_win_steam_inf_path(r#"C:\bad"path\SteamStreamingMicrophone.inf"#).is_err());
+        assert!(validate_win_steam_inf_path(r"C:\foo\other.inf").is_err());
     }
 
     #[test]
-    fn installs_and_uninstalls_with_marker_checks() {
-        let ok_ops = FakeOps {
-            stdout: format!("{COREAUDIOD_RESTARTED_MARKER}\n"),
-            present: true,
-        };
+    fn installs_and_uninstalls_with_marker_checks_and_coreaudio_polling() {
+        let ok_ops = FakeOps::simple(format!("{COREAUDIOD_RESTARTED_MARKER}\n"), true);
         assert_eq!(
-            install_mac_driver(Path::new("/tmp/src.driver"), Path::new(DEFAULT_INSTALL_PATH), &ok_ops).unwrap(),
+            install_mac_driver_with_polling(
+                Path::new("/tmp/src.driver"),
+                Path::new(DEFAULT_INSTALL_PATH),
+                &ok_ops,
+                Duration::from_millis(20),
+                Duration::from_millis(1),
+            )
+            .unwrap(),
             (true, true)
         );
 
-        let fail_ops = FakeOps {
-            stdout: format!("{COREAUDIOD_RESTART_FAILED_MARKER}\n"),
-            present: false,
+        let delayed_ops = FakeOps {
+            stdout: format!("{COREAUDIOD_RESTARTED_MARKER}\n"),
+            pids: std::sync::Mutex::new(vec![
+                Some("100".to_owned()),
+                Some("100".to_owned()),
+                Some("200".to_owned()),
+            ]),
+            present_seq: std::sync::Mutex::new(vec![Some(false), Some(true)]),
         };
         assert_eq!(
-            uninstall_mac_driver(Path::new(DEFAULT_INSTALL_PATH), &fail_ops).unwrap(),
+            install_mac_driver_with_polling(
+                Path::new("/tmp/src.driver"),
+                Path::new(DEFAULT_INSTALL_PATH),
+                &delayed_ops,
+                Duration::from_millis(50),
+                Duration::from_millis(1),
+            )
+            .unwrap(),
+            (true, true)
+        );
+
+        let fail_ops = FakeOps::simple(format!("{COREAUDIOD_RESTART_FAILED_MARKER}\n"), false);
+        assert_eq!(
+            uninstall_mac_driver_with_polling(
+                Path::new(DEFAULT_INSTALL_PATH),
+                &fail_ops,
+                Duration::from_millis(20),
+                Duration::from_millis(1),
+            )
+            .unwrap(),
             (false, false)
+        );
+
+        let stuck_ops = FakeOps {
+            stdout: format!("{COREAUDIOD_RESTARTED_MARKER}\n"),
+            pids: std::sync::Mutex::new(vec![Some("100".to_owned())]),
+            present_seq: std::sync::Mutex::new(vec![Some(false)]),
+        };
+        assert_eq!(
+            install_mac_driver_with_polling(
+                Path::new("/tmp/src.driver"),
+                Path::new(DEFAULT_INSTALL_PATH),
+                &stuck_ops,
+                Duration::from_millis(5),
+                Duration::from_millis(1),
+            )
+            .unwrap(),
+            (true, false)
         );
     }
 }

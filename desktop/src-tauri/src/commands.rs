@@ -12,14 +12,21 @@ use crate::cover_image::{
 use crate::diagnostics_log::{
     build_diagnostics_summary, DiagnosticsLog, DEFAULT_MAX_LOG_BYTES,
 };
-use crate::host_controller::{HostController, HostOpener, HostSession, HostState};
+use crate::engine::ensure_ports_available;
+use crate::host_controller::{
+    HostController, HostOpener, HostSession, HostState, PortConflict, RecoveryState,
+};
+use crate::host_port::{apply_host_port_change, HostPortHooks};
 use crate::player_controller::{PlayerController, PlayerState};
 use crate::preferences::{
     merge_and_validate_patch, resolve_active_host_port, resolve_remote_only_mode,
-    resolve_remote_only_previous_bind_address, validate_host_port_value, Preferences,
-    PreferencesPatch, PreferencesStore, DEFAULT_HOST_PORT,
+    resolve_remote_only_previous_bind_address, Preferences, PreferencesPatch, PreferencesStore,
+    DEFAULT_HOST_PORT,
 };
-use crate::sunshine_config::sync_remote_only_config;
+use crate::sunshine_config::{
+    apply_remote_only_mode_change, sync_profile_port, sync_remote_only_config, RemoteOnlyHooks,
+    SyncRemoteOnlyResult,
+};
 use crate::virtual_display::format_mac_status;
 use crate::virtual_mic::{
     get_virtual_mic_status, install_mac_driver, uninstall_mac_driver, SystemVirtualMicOps,
@@ -30,8 +37,9 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 
 /// Event emitted to the main window when full application state changes.
 pub const EVENT_STATE: &str = "side-lantern:state";
@@ -129,18 +137,26 @@ impl Default for UpdateState {
         Self {
             phase: "idle".to_owned(),
             current_version: env!("CARGO_PKG_VERSION").to_owned(),
-            supported: true,
+            supported: false,
             banner_dismissed: false,
         }
     }
 }
 
 /// Snapshot returned to the main window (`window.sideLantern.getState`).
+///
+/// Mirrors Electron's `...host.getState()` spread merged with desktop state.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppState {
     pub phase: String,
     pub error: Option<String>,
+    pub port_conflict: Option<PortConflict>,
+    pub recovery: Option<RecoveryState>,
+    pub legacy_pairing: bool,
+    pub settings: Value,
+    pub output_id: String,
+    pub permissions: Option<Vec<Value>>,
     pub mac_app_path: String,
     pub preferences: Preferences,
     pub remote_only_mode: bool,
@@ -154,7 +170,7 @@ pub struct AppState {
     pub recent_host_id: Option<String>,
     pub remote_devices: Vec<Value>,
     pub pairings: Vec<Value>,
-    pub sessions: Vec<Value>,
+    pub sessions: Option<Vec<Value>>,
     pub devices: Vec<Value>,
     pub player: PlayerState,
     pub platform: String,
@@ -283,9 +299,21 @@ impl RuntimeState {
         let client_settings =
             serde_json::to_value(&client_state.stream_settings).unwrap_or_else(|_| json!({}));
 
+        let permissions = self
+            .host_state
+            .permissions
+            .clone()
+            .or_else(platform_macos::local_permissions_snapshot);
+
         AppState {
             phase: self.host_state.phase.clone(),
             error: self.host_state.error.clone(),
+            port_conflict: self.host_state.port_conflict.clone(),
+            recovery: self.host_state.recovery.clone(),
+            legacy_pairing: self.host_state.legacy_pairing,
+            settings: self.host_state.settings.clone(),
+            output_id: self.host_state.output_id.clone(),
+            permissions,
             mac_app_path: platform_macos::get_mac_app_bundle_path(),
             preferences: self.preferences.clone(),
             remote_only_mode: resolve_remote_only_mode(Some(&self.preferences)),
@@ -310,7 +338,7 @@ impl RuntimeState {
             recent_host_id: client_state.recent_host_id,
             remote_devices,
             pairings: self.host_state.pairings.clone(),
-            sessions: self.host_state.sessions.clone().unwrap_or_default(),
+            sessions: self.host_state.sessions.clone(),
             devices: self.host_state.devices.clone(),
             player: self.player_state.clone(),
             platform: node_platform_name().to_owned(),
@@ -376,9 +404,10 @@ impl RuntimeState {
 
 /// Thread-safe wrapper managed by Tauri.
 pub struct SharedState {
-    pub inner: Mutex<RuntimeState>,
+    pub inner: Arc<Mutex<RuntimeState>>,
     pub host: Arc<HostController>,
     pub player: Arc<PlayerController>,
+    pub quit_in_progress: AtomicBool,
 }
 
 impl SharedState {
@@ -398,10 +427,174 @@ impl SharedState {
             Arc::new(move |line| diagnostics_player.append("player", line)),
         ));
         Self {
-            inner: Mutex::new(runtime),
+            inner: Arc::new(Mutex::new(runtime)),
             host,
             player,
+            quit_in_progress: AtomicBool::new(false),
         }
+    }
+}
+
+struct AppHostPortHooks {
+    inner: Arc<Mutex<RuntimeState>>,
+    host: Arc<HostController>,
+    conf_path: PathBuf,
+    initial_phase: String,
+    language: String,
+}
+
+impl HostPortHooks for AppHostPortHooks {
+    fn host_phase(&self) -> String {
+        self.initial_phase.clone()
+    }
+    async fn refresh_active_session_count(&self) -> Result<usize, String> {
+        let refreshed = self.host.refresh().await?;
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Application state lock poisoned.".to_owned())?;
+        guard.host_state = refreshed.clone();
+        refreshed
+            .sessions
+            .map(|list| list.len())
+            .ok_or_else(|| self.translate("hostPortChangeCheck"))
+    }
+    async fn ensure_ports_available(&self, port: u16) -> Result<(), String> {
+        tokio::task::spawn_blocking(move || ensure_ports_available(port).map_err(|e| e.to_string()))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+    async fn persist_port(&self, port: u16) -> Result<(), String> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Application state lock poisoned.".to_owned())?;
+        guard
+            .apply_preferences_patch(PreferencesPatch {
+                host_port: Some(port),
+                ..Default::default()
+            })
+            .map(|_| ())
+    }
+    fn on_applied(&self, port: u16) {
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.host_port = port;
+        }
+    }
+    async fn sync_config_port(&self, port: u16) -> Result<(), String> {
+        if !self.conf_path.exists() {
+            return Ok(());
+        }
+        sync_profile_port(&self.conf_path, port).map(|_| ())
+    }
+    async fn update_tailscale_hosting(&self, _allow: bool, _port: u16) -> Result<(), String> {
+        Ok(())
+    }
+    async fn stop_host(&self) -> Result<(), String> {
+        let st = self.host.stop().await?;
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.host_state = st;
+        }
+        Ok(())
+    }
+    async fn start_host(&self) -> Result<(), String> {
+        let st = self.host.start().await?;
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.host_state = st;
+        }
+        Ok(())
+    }
+    async fn sync_remote_access(&self) -> Result<(), String> {
+        Ok(())
+    }
+    async fn refresh_display(&self, _force: bool) -> Result<(), String> {
+        Ok(())
+    }
+    fn translate(&self, key: &str) -> String {
+        i18n::translate(&self.language, key).to_owned()
+    }
+}
+
+struct AppRemoteOnlyHooks {
+    inner: Arc<Mutex<RuntimeState>>,
+    host: Arc<HostController>,
+    conf_path: PathBuf,
+    initial_phase: String,
+    player_active: bool,
+    language: String,
+}
+
+impl RemoteOnlyHooks for AppRemoteOnlyHooks {
+    fn host_phase(&self) -> String {
+        self.initial_phase.clone()
+    }
+    fn is_player_active(&self) -> bool {
+        self.player_active
+    }
+    fn will_restart_easytier(&self, _enabled: bool) -> bool {
+        false
+    }
+    async fn refresh_active_session_count(&self) -> Result<usize, String> {
+        let refreshed = self.host.refresh().await?;
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Application state lock poisoned.".to_owned())?;
+        guard.host_state = refreshed.clone();
+        refreshed
+            .sessions
+            .map(|list| list.len())
+            .ok_or_else(|| self.translate("remoteOnlyChangeCheck"))
+    }
+    async fn sync_config_mode(
+        &self,
+        enabled: bool,
+        restore_bind_address: &str,
+    ) -> Result<SyncRemoteOnlyResult, String> {
+        sync_remote_only_config(&self.conf_path, enabled, restore_bind_address)
+    }
+    async fn stop_host(&self) -> Result<(), String> {
+        let st = self.host.stop().await?;
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.host_state = st;
+        }
+        Ok(())
+    }
+    async fn start_host(&self) -> Result<(), String> {
+        let st = self.host.start().await?;
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.host_state = st;
+        }
+        Ok(())
+    }
+    async fn update_easytier_disable_upnp(&self, _enabled: bool) -> Result<(), String> {
+        Ok(())
+    }
+    async fn sync_remote_access(&self) -> Result<(), String> {
+        Ok(())
+    }
+    async fn refresh_display(&self, _force: bool) -> Result<(), String> {
+        Ok(())
+    }
+    async fn persist_mode(
+        &self,
+        enabled: bool,
+        previous_bind_address: &str,
+    ) -> Result<(), String> {
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Application state lock poisoned.".to_owned())?;
+        guard
+            .apply_preferences_patch(PreferencesPatch {
+                remote_only_mode: Some(enabled),
+                remote_only_previous_bind_address: Some(previous_bind_address.to_owned()),
+                ..Default::default()
+            })
+            .map(|_| ())
+    }
+    fn translate(&self, key: &str) -> String {
+        i18n::translate(&self.language, key).to_owned()
     }
 }
 
@@ -586,7 +779,7 @@ pub async fn save_settings(
 }
 
 #[tauri::command]
-pub fn set_host_port(
+pub async fn set_host_port(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
     value: Option<Value>,
@@ -596,25 +789,40 @@ pub fn set_host_port(
         Some(v) => v.clone(),
         None => Value::Null,
     };
-    let snapshot = {
-        let mut guard = lock_state(&state)?;
-        let next_port =
-            validate_host_port_value(&raw, guard.installed, &guard.preferences.language)?;
-        let conf_path = guard.sunshine_config_path();
-        if conf_path.exists() {
-            let _ = crate::sunshine_config::sync_profile_port(&conf_path, next_port);
-        }
-        guard.apply_preferences_patch(PreferencesPatch {
-            host_port: Some(next_port),
-            ..Default::default()
-        })?
+    let (current_port, installed, allow_remote_control, language, conf_path) = {
+        let guard = lock_state(&state)?;
+        (
+            guard.host_port,
+            guard.installed,
+            guard.client_store.get_state().allow_remote_control,
+            guard.preferences.language.clone(),
+            guard.sunshine_config_path(),
+        )
     };
+    let initial_phase = state.host.get_state().await.phase;
+    let hooks = AppHostPortHooks {
+        inner: Arc::clone(&state.inner),
+        host: Arc::clone(&state.host),
+        conf_path,
+        initial_phase,
+        language: language.clone(),
+    };
+    apply_host_port_change(
+        &hooks,
+        &raw,
+        current_port,
+        installed,
+        allow_remote_control,
+        &language,
+    )
+    .await?;
+    let snapshot = lock_state(&state)?.snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
 
 #[tauri::command]
-pub fn set_remote_only_mode(
+pub async fn set_remote_only_mode(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
     value: Option<Value>,
@@ -624,27 +832,27 @@ pub fn set_remote_only_mode(
         Some(Value::Object(map)) => map.get("enabled").and_then(Value::as_bool).unwrap_or(false),
         _ => false,
     };
-    let snapshot = {
-        let mut guard = lock_state(&state)?;
-        let saved_bind = resolve_remote_only_previous_bind_address(Some(&guard.preferences));
-        let restore = if enabled { "" } else { saved_bind.as_str() };
-        let conf_path = guard.sunshine_config_path();
-        let sync_res = sync_remote_only_config(&conf_path, enabled, restore)?;
-        let prev_to_save = if enabled {
-            if !sync_res.previous_bind_address.is_empty() {
-                sync_res.previous_bind_address
-            } else {
-                saved_bind
-            }
-        } else {
-            String::new()
-        };
-        guard.apply_preferences_patch(PreferencesPatch {
-            remote_only_mode: Some(enabled),
-            remote_only_previous_bind_address: Some(prev_to_save),
-            ..Default::default()
-        })?
+    let (current_enabled, saved_bind, language, conf_path) = {
+        let guard = lock_state(&state)?;
+        (
+            resolve_remote_only_mode(Some(&guard.preferences)),
+            resolve_remote_only_previous_bind_address(Some(&guard.preferences)),
+            guard.preferences.language.clone(),
+            guard.sunshine_config_path(),
+        )
     };
+    let initial_phase = state.host.get_state().await.phase;
+    let player_active = state.player.is_player_active().await;
+    let hooks = AppRemoteOnlyHooks {
+        inner: Arc::clone(&state.inner),
+        host: Arc::clone(&state.host),
+        conf_path,
+        initial_phase,
+        player_active,
+        language,
+    };
+    apply_remote_only_mode_change(&hooks, enabled, current_enabled, &saved_bind).await?;
+    let snapshot = lock_state(&state)?.snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -667,24 +875,72 @@ pub async fn apply_virtual_display(
 }
 
 #[tauri::command]
-pub fn install_virtual_mic(
+pub async fn install_virtual_mic(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
 ) -> Result<AppState, String> {
+    let resource_dir = app.path().resource_dir().ok();
+    let repo_root = PathBuf::from(".");
+    let (needs_reboot, status) = tokio::task::spawn_blocking(move || -> Result<(bool, Value), String> {
+        #[cfg(target_os = "windows")]
+        {
+            let status = get_virtual_mic_status(
+                "win32",
+                resource_dir.as_deref(),
+                &repo_root,
+                Path::new(""),
+                false,
+            );
+            let inf_path = status
+                .get("driverInfPath")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if inf_path.is_empty() {
+                return Err("Windows 主机麦克风转发目前仅支持已安装 Steam 的电脑。".to_owned());
+            }
+            let reboot = crate::virtual_mic::install_windows_steam_driver(inf_path)?;
+            let updated = get_virtual_mic_status(
+                "win32",
+                resource_dir.as_deref(),
+                &repo_root,
+                Path::new(""),
+                reboot,
+            );
+            return Ok((reboot, updated));
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let bundled = crate::virtual_mic::resolve_bundled_driver_path(
+                resource_dir.as_deref(),
+                &repo_root,
+            )
+            .ok_or_else(|| {
+                "未找到内置的 SideLanternMic.driver 驱动包，请重新安装或构建 SideLantern。"
+                    .to_owned()
+            })?;
+            let (restarted, ready) = install_mac_driver(
+                &bundled,
+                Path::new(DEFAULT_INSTALL_PATH),
+                &SystemVirtualMicOps,
+            )?;
+            let reboot = !(restarted && ready);
+            let updated = get_virtual_mic_status(
+                node_platform_name(),
+                resource_dir.as_deref(),
+                &repo_root,
+                Path::new(DEFAULT_INSTALL_PATH),
+                reboot,
+            );
+            Ok((reboot, updated))
+        }
+    })
+    .await
+    .map_err(|e| format!("Virtual mic install task failed: {e}"))??;
+
     let snapshot = {
         let mut guard = lock_state(&state)?;
-        let bundled = crate::virtual_mic::resolve_bundled_driver_path(None, Path::new("."))
-            .ok_or_else(|| "未找到内置的 SideLanternMic.driver 驱动包，请重新安装或构建 SideLantern。".to_owned())?;
-        let (restarted, ready) =
-            install_mac_driver(&bundled, Path::new(DEFAULT_INSTALL_PATH), &SystemVirtualMicOps)?;
-        guard.virtual_mic_needs_reboot = !(restarted && ready);
-        guard.virtual_mic = get_virtual_mic_status(
-            node_platform_name(),
-            None,
-            Path::new("."),
-            Path::new(DEFAULT_INSTALL_PATH),
-            guard.virtual_mic_needs_reboot,
-        );
+        guard.virtual_mic_needs_reboot = needs_reboot;
+        guard.virtual_mic = status;
         guard.snapshot()
     };
     emit_state(&app, &snapshot);
@@ -692,22 +948,42 @@ pub fn install_virtual_mic(
 }
 
 #[tauri::command]
-pub fn uninstall_virtual_mic(
+pub async fn uninstall_virtual_mic(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
 ) -> Result<AppState, String> {
+    let resource_dir = app.path().resource_dir().ok();
+    let repo_root = PathBuf::from(".");
+    let (needs_reboot, status) = tokio::task::spawn_blocking(move || -> Result<(bool, Value), String> {
+        #[cfg(target_os = "windows")]
+        {
+            let _ = (resource_dir, repo_root);
+            return Err("Windows 端复用 Steam 自带驱动，无需手动卸载。".to_owned());
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let (restarted, removed) = uninstall_mac_driver(
+                Path::new(DEFAULT_INSTALL_PATH),
+                &SystemVirtualMicOps,
+            )?;
+            let reboot = !(restarted && removed);
+            let updated = get_virtual_mic_status(
+                node_platform_name(),
+                resource_dir.as_deref(),
+                &repo_root,
+                Path::new(DEFAULT_INSTALL_PATH),
+                reboot,
+            );
+            Ok((reboot, updated))
+        }
+    })
+    .await
+    .map_err(|e| format!("Virtual mic uninstall task failed: {e}"))??;
+
     let snapshot = {
         let mut guard = lock_state(&state)?;
-        let (restarted, removed) =
-            uninstall_mac_driver(Path::new(DEFAULT_INSTALL_PATH), &SystemVirtualMicOps)?;
-        guard.virtual_mic_needs_reboot = !(restarted && removed);
-        guard.virtual_mic = get_virtual_mic_status(
-            node_platform_name(),
-            None,
-            Path::new("."),
-            Path::new(DEFAULT_INSTALL_PATH),
-            guard.virtual_mic_needs_reboot,
-        );
+        guard.virtual_mic_needs_reboot = needs_reboot;
+        guard.virtual_mic = status;
         guard.snapshot()
     };
     emit_state(&app, &snapshot);
@@ -1339,6 +1615,86 @@ mod tests {
         assert_eq!(snap.language, "en");
         assert_eq!(snap.theme, "light");
         assert!(snap.pairings.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn app_state_snapshot_includes_full_host_fields_and_preserves_none_sessions() {
+        let (dir, runtime) = temp_runtime("parity");
+        let snap = runtime.snapshot();
+        let val = serde_json::to_value(&snap).unwrap();
+        for key in [
+            "phase",
+            "error",
+            "portConflict",
+            "recovery",
+            "legacyPairing",
+            "settings",
+            "outputId",
+            "permissions",
+            "sessions",
+            "devices",
+            "pairings",
+            "update",
+        ] {
+            assert!(val.get(key).is_some(), "AppState JSON missing required key `{key}`");
+        }
+        assert!(val["sessions"].is_null(), "unknown sessions must serialize as null");
+        assert_eq!(val["update"]["supported"], false);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn wired_host_port_and_remote_only_hooks_persist_and_sync_config() {
+        let (dir, runtime) = temp_runtime("wired-hooks");
+        let conf_path = runtime.sunshine_config_path();
+        std::fs::create_dir_all(conf_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &conf_path,
+            "port = 48989\nbind_address = 192.168.1.42\nlan_discovery = enabled\n",
+        )
+        .unwrap();
+
+        let shared = SharedState::new(dir.clone(), "en", false);
+        let port_hooks = AppHostPortHooks {
+            inner: Arc::clone(&shared.inner),
+            host: Arc::clone(&shared.host),
+            conf_path: conf_path.clone(),
+            initial_phase: "stopped".to_owned(),
+            language: "en".to_owned(),
+        };
+        let port_res = apply_host_port_change(
+            &port_hooks,
+            &Value::from(50000),
+            48989,
+            false,
+            false,
+            "en",
+        )
+        .await
+        .unwrap();
+        assert_eq!(port_res.port, 50000);
+        assert!(std::fs::read_to_string(&conf_path)
+            .unwrap()
+            .contains("port = 50000"));
+
+        let ro_hooks = AppRemoteOnlyHooks {
+            inner: Arc::clone(&shared.inner),
+            host: Arc::clone(&shared.host),
+            conf_path: conf_path.clone(),
+            initial_phase: "stopped".to_owned(),
+            player_active: false,
+            language: "en".to_owned(),
+        };
+        let ro_res = apply_remote_only_mode_change(&ro_hooks, true, false, "")
+            .await
+            .unwrap();
+        assert!(ro_res.enabled);
+        assert_eq!(ro_res.previous_bind_address, "192.168.1.42");
+        let conf_after = std::fs::read_to_string(&conf_path).unwrap();
+        assert!(conf_after.contains("bind_address = 127.0.0.1"));
+        assert!(conf_after.contains("lan_discovery = disabled"));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

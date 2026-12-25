@@ -118,6 +118,8 @@ pub fn is_accessibility_trusted(prompt: bool) -> bool {
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
         static kCFBooleanTrue: *const c_void;
+        static kCFTypeDictionaryKeyCallBacks: u8;
+        static kCFTypeDictionaryValueCallBacks: u8;
         fn CFDictionaryCreate(
             allocator: *const c_void,
             keys: *const *const c_void,
@@ -135,8 +137,11 @@ pub fn is_accessibility_trusted(prompt: bool) -> bool {
     }
 
     // SAFETY: Constructs a single-entry CFDictionary `{ kAXTrustedCheckOptionPrompt: kCFBooleanTrue }`
-    // and releases it immediately after the synchronous AXIsProcessTrustedWithOptions call.
+    // using standard CoreFoundation callbacks and releases it immediately after the synchronous call.
     unsafe {
+        if kAXTrustedCheckOptionPrompt.is_null() || kCFBooleanTrue.is_null() {
+            return AXIsProcessTrusted();
+        }
         let keys = [kAXTrustedCheckOptionPrompt];
         let values = [kCFBooleanTrue];
         let dict = CFDictionaryCreate(
@@ -144,8 +149,8 @@ pub fn is_accessibility_trusted(prompt: bool) -> bool {
             keys.as_ptr(),
             values.as_ptr(),
             1,
-            std::ptr::null(),
-            std::ptr::null(),
+            &kCFTypeDictionaryKeyCallBacks as *const u8 as *const c_void,
+            &kCFTypeDictionaryValueCallBacks as *const u8 as *const c_void,
         );
         if dict.is_null() {
             return AXIsProcessTrusted();
@@ -156,6 +161,43 @@ pub fn is_accessibility_trusted(prompt: bool) -> bool {
     }
 }
 
+/// Returns a local TCC permission snapshot for macOS when the host engine is stopped.
+#[cfg(target_os = "macos")]
+pub fn local_permissions_snapshot() -> Option<Vec<serde_json::Value>> {
+    use serde_json::json;
+    let screen = if preflight_screen_capture_access() {
+        "granted"
+    } else {
+        "denied"
+    };
+    let input = if is_accessibility_trusted(false) {
+        "granted"
+    } else {
+        "denied"
+    };
+    Some(vec![
+        json!({
+            "id": "screen_recording",
+            "status": screen,
+            "required": true,
+            "verifiable": true,
+            "requestable": true,
+        }),
+        json!({
+            "id": "input",
+            "status": input,
+            "required": true,
+            "verifiable": true,
+            "requestable": true,
+        }),
+    ])
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn local_permissions_snapshot() -> Option<Vec<serde_json::Value>> {
+    None
+}
+
 /// Starts a native AppKit drag session carrying `SideLantern.app` into System Settings.
 #[cfg(target_os = "macos")]
 pub fn start_app_drag(window: &tauri::WebviewWindow) -> Result<(), String> {
@@ -164,7 +206,7 @@ pub fn start_app_drag(window: &tauri::WebviewWindow) -> Result<(), String> {
     use objc2::{define_class, msg_send, AnyThread, MainThreadMarker, MainThreadOnly};
     use objc2_app_kit::{
         NSApplication, NSDragOperation, NSDraggingContext, NSDraggingItem, NSDraggingSession,
-        NSDraggingSource, NSImage, NSPasteboardItem, NSView,
+        NSDraggingSource, NSImage, NSPasteboardItem, NSView, NSWorkspace,
     };
     use objc2_foundation::{NSArray, NSPoint, NSRect, NSSize, NSString, NSURL};
 
@@ -235,13 +277,12 @@ pub fn start_app_drag(window: &tauri::WebviewWindow) -> Result<(), String> {
         NSPoint::new(location.x - 24.0, location.y - 24.0),
         NSSize::new(48.0, 48.0),
     );
-    let icon = NSImage::initWithContentsOfFile(NSImage::alloc(), &ns_path);
-    // SAFETY: `frame` is valid and `icon` is optional.
+    let workspace = NSWorkspace::sharedWorkspace();
+    let icon: Retained<NSImage> = workspace.iconForFile(&ns_path);
+    // SAFETY: `frame` is valid and `icon` is a live `NSImage` returned by `NSWorkspace`.
     unsafe {
-        let icon_ref: Option<&AnyObject> = icon
-            .as_deref()
-            .map(|i| i as *const NSImage as *const AnyObject)
-            .map(|p| &*p);
+        let icon_ref: Option<&AnyObject> =
+            Some(&*((&*icon) as *const NSImage as *const AnyObject));
         drag_item.setDraggingFrame_contents(frame, icon_ref);
     }
 

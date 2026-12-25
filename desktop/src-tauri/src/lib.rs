@@ -144,6 +144,13 @@ pub fn run() {
                     tray::destroy_main_window_to_tray(window.app_handle());
                 }
             }
+            tauri::WindowEvent::Resized(_) => {
+                if window.label() == tray::MAIN_WINDOW_LABEL
+                    && window.is_minimized().unwrap_or(false)
+                {
+                    tray::destroy_main_window_to_tray(window.app_handle());
+                }
+            }
             tauri::WindowEvent::Destroyed => {
                 if window.label() == tray::MAIN_WINDOW_LABEL {
                     tray::on_main_window_destroyed(window.app_handle());
