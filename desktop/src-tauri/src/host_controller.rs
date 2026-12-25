@@ -458,8 +458,9 @@ impl HostController {
             sess.get_sessions(),
             sess.get_permissions()
         );
-        let snap = {
+        let (snap, changed) = {
             let mut inner = self.inner.lock().await;
+            let prev = inner.state.clone();
             if inner.state.phase == "running" {
                 match (dev_res, pair_res, sess_res) {
                     (Ok(devices), Ok(pairings), Ok(sessions)) => {
@@ -477,9 +478,12 @@ impl HostController {
                     }
                 }
             }
-            inner.state.clone()
+            let changed = inner.state != prev;
+            (inner.state.clone(), changed)
         };
-        self.emit_state(&snap).await;
+        if changed {
+            self.emit_state(&snap).await;
+        }
         Ok(snap)
     }
 
@@ -501,8 +505,9 @@ impl HostController {
             } else {
                 None
             };
-            let snap = {
+            let (snap, changed) = {
                 let mut inner = self.inner.lock().await;
+                let prev = inner.state.clone();
                 if inner.state.phase == "running" {
                     inner.state.legacy_pairing = requests.is_none();
                     inner.state.pairings = requests.unwrap_or_default();
@@ -510,9 +515,12 @@ impl HostController {
                         inner.state.sessions = s;
                     }
                 }
-                inner.state.clone()
+                let changed = inner.state != prev;
+                (inner.state.clone(), changed)
             };
-            self.emit_state(&snap).await;
+            if changed {
+                self.emit_state(&snap).await;
+            }
             return snap;
         }
         self.get_state().await
@@ -797,5 +805,139 @@ mod tests {
 
         let stopped = controller.stop().await.unwrap();
         assert_eq!(stopped.phase, "stopped");
+    }
+
+    #[tokio::test]
+    async fn refresh_pairings_skips_unchanged_emit_and_emits_on_new_pairing() {
+        use std::sync::atomic::AtomicUsize;
+
+        struct PairingPollSession {
+            pairings: Mutex<Vec<Value>>,
+            session_calls: AtomicUsize,
+        }
+
+        impl HostSession for PairingPollSession {
+            fn initial_settings(&self) -> Value {
+                default_host_settings()
+            }
+            fn initial_output_id(&self) -> String {
+                String::new()
+            }
+            fn get_devices(&self) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+                Box::pin(async { Ok(vec![]) })
+            }
+            fn get_pairings(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(Some(self.pairings.lock().await.clone())) })
+            }
+            fn get_sessions(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                self.session_calls.fetch_add(1, Ordering::Relaxed);
+                Box::pin(async { Ok(Some(vec![])) })
+            }
+            fn get_permissions(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(Some(vec![])) })
+            }
+            fn get_displays(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(Some(vec![])) })
+            }
+            fn get_virtual_display(&self) -> BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn set_virtual_display(&self, _p: Value) -> BoxFuture<'_, Result<Value, String>> {
+                Box::pin(async { Ok(json!({})) })
+            }
+            fn get_virtual_mic(&self) -> BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn install_virtual_mic(&self) -> BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn set_remote_access(&self, _p: Value) -> BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn get_applications(&self) -> BoxFuture<'_, Result<Vec<Value>, String>> {
+                Box::pin(async { Ok(vec![]) })
+            }
+            fn save_application(&self, _i: Value) -> BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn delete_application(&self, _i: Value) -> BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn save_settings(
+                &self,
+                _s: Value,
+                _o: Option<String>,
+            ) -> BoxFuture<'_, Result<Value, String>> {
+                Box::pin(async { Ok(default_host_settings()) })
+            }
+            fn approve_pairing(&self, _p: Value) -> BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn cancel_pairing(&self, _id: String) -> BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn unpair(&self, _id: String) -> BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn request_permission(&self, _id: String) -> BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn stop(&self) -> BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        struct PollOpener(Arc<PairingPollSession>);
+        impl HostOpener for PollOpener {
+            fn open(&self) -> BoxFuture<'_, Result<Arc<dyn HostSession>, HostError>> {
+                let s = Arc::clone(&self.0);
+                Box::pin(async move { Ok(s as Arc<dyn HostSession>) })
+            }
+        }
+
+        let session = Arc::new(PairingPollSession {
+            pairings: Mutex::new(vec![]),
+            session_calls: AtomicUsize::new(0),
+        });
+        let emits = Arc::new(AtomicUsize::new(0));
+        let emits_cb = Arc::clone(&emits);
+        let controller = HostController::new(
+            Arc::new(PollOpener(Arc::clone(&session))),
+            Arc::new(move |_| {
+                emits_cb.fetch_add(1, Ordering::Relaxed);
+            }),
+            Arc::new(|_| {}),
+        );
+
+        controller.start().await.unwrap();
+        let after_start_emits = emits.load(Ordering::Relaxed);
+
+        // Idle refresh / refresh_pairings must NOT spam emit, and refresh_pairings skips get_sessions when idle.
+        controller.refresh().await.unwrap();
+        let before_idle_pair_poll_sessions = session.session_calls.load(Ordering::Relaxed);
+        controller.refresh_pairings().await;
+        assert_eq!(emits.load(Ordering::Relaxed), after_start_emits);
+        assert_eq!(
+            session.session_calls.load(Ordering::Relaxed),
+            before_idle_pair_poll_sessions
+        );
+
+        // When a pairing request arrives, refresh_pairings fetches sessions and emits.
+        session
+            .pairings
+            .lock()
+            .await
+            .push(json!({ "id": "0123456789abcdef0123456789abcdef", "name": "iPad" }));
+        let updated = controller.refresh_pairings().await;
+        assert_eq!(updated.pairings.len(), 1);
+        assert_eq!(emits.load(Ordering::Relaxed), after_start_emits + 1);
+        assert_eq!(
+            session.session_calls.load(Ordering::Relaxed),
+            before_idle_pair_poll_sessions + 1
+        );
+
+        // Repeating the identical pairing state does NOT emit again.
+        controller.refresh_pairings().await;
+        assert_eq!(emits.load(Ordering::Relaxed), after_start_emits + 1);
     }
 }
