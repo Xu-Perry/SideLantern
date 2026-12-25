@@ -7,3 +7,7 @@ list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
         Windowsapp.lib
         Wtsapi32.lib
         version.lib)
+
+if(MINGW)
+    target_link_options(sunshine PRIVATE $<$<CONFIG:Release>:-s>)
+endif()

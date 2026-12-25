@@ -269,3 +269,8 @@ test('Windows desktop executable branding replaces Electron version metadata bef
   assert.match(buildScript, /\$branding\.CompanyName -ne 'SideLantern'/);
   assert.match(buildScript, /\$branding\.OriginalFilename -ne 'SideLantern\.exe'/);
 });
+
+test('Windows installer prunes unused Electron locales to en-US, zh-CN, and zh-TW', () => {
+  assert.match(buildScript, /\$item\.Name -notin @\('electron\.exe', 'resources', 'locales'\)/);
+  assert.match(buildScript, /foreach \(\$localePack in @\('en-US\.pak', 'zh-CN\.pak', 'zh-TW\.pak'\)\)/);
+});

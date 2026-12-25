@@ -10,7 +10,7 @@ set(BOOST_COMPONENTS
         program_options
 )
 
-if(NOT WIN32)
+if(NOT WIN32 AND NOT APPLE)
     list(APPEND BOOST_COMPONENTS locale)
 endif()
 

@@ -127,7 +127,19 @@ try {
         Copy-Item -LiteralPath $VirtualDisplayLicense -Destination (Join-Path $driverPackage 'LICENSE.txt')
     }
     foreach ($item in Get-ChildItem -LiteralPath $ElectronDirectory -Force) {
-        if ($item.Name -notin @('electron.exe', 'resources')) { Copy-BundleItem $item $payload }
+        if ($item.Name -notin @('electron.exe', 'resources', 'locales')) { Copy-BundleItem $item $payload }
+    }
+    $electronLocales = Join-Path $ElectronDirectory 'locales'
+    if (Test-Path -LiteralPath $electronLocales -PathType Container) {
+        $localesDestination = Join-Path $payload 'locales'
+        New-Item -ItemType Directory -Path $localesDestination -Force | Out-Null
+        foreach ($localePack in @('en-US.pak', 'zh-CN.pak', 'zh-TW.pak')) {
+            $localeSource = Join-Path $electronLocales $localePack
+            if (-not (Test-Path -LiteralPath $localeSource -PathType Leaf)) {
+                throw "Missing required Electron locale pack: $localeSource"
+            }
+            Copy-BundleItem (Get-Item -LiteralPath $localeSource) $localesDestination
+        }
     }
     $appExecutable = Join-Path $payload 'SideLantern.exe'
     Copy-Item -LiteralPath $electron -Destination $appExecutable
