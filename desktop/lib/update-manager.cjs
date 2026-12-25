@@ -445,6 +445,17 @@ function makeHeadersAdapter(rawHeaders = {}, overrides = {}) {
   };
 }
 
+async function discardBody(body) {
+  if (!body) return;
+  try {
+    if (typeof body.cancel === 'function') {
+      await body.cancel();
+    } else if (typeof body.destroy === 'function') {
+      body.destroy();
+    }
+  } catch {}
+}
+
 /**
  * Create a fetch-compatible transport backed by Electron's `net.request` with `redirect: 'manual'`.
  * Avoids `net.fetch`'s `opaqueredirect` limitation (electron/electron#43715) so every redirect hop
@@ -534,8 +545,26 @@ function createElectronNetFetch({ netRequest }) {
       req.on('response', (res) => {
         if (settled) return;
         settled = true;
+        let responseEnded = false;
         const body = new PassThrough();
         responseBody = body;
+        let abortSent = false;
+        const abortRequestIfNeeded = () => {
+          cleanup();
+          if (!responseEnded && !abortSent) {
+            abortSent = true;
+            abortedByCaller = true;
+            try {
+              req?.abort?.();
+            } catch {}
+          }
+        };
+        body.cancel = () => {
+          abortRequestIfNeeded();
+          if (!body.destroyed) body.destroy();
+          return Promise.resolve();
+        };
+        body.once('close', abortRequestIfNeeded);
 
         const finishBodyCleanup = () => {
           cleanup();
@@ -552,6 +581,7 @@ function createElectronNetFetch({ netRequest }) {
           }
         });
         res.on('end', () => {
+          responseEnded = true;
           finishBodyCleanup();
           if (!body.destroyed && !body.writableEnded) body.end();
         });
@@ -584,6 +614,16 @@ function createElectronNetFetch({ netRequest }) {
             return combined.buffer.slice(combined.byteOffset, combined.byteOffset + combined.byteLength);
           }
         });
+      });
+
+      req.on('abort', () => {
+        if (!settled) {
+          settled = true;
+          cleanup();
+          reject(abortedByCaller
+            ? (signal?.reason instanceof Error ? signal.reason : createAbortError())
+            : createAbortError('Request aborted.'));
+        }
       });
 
       req.on('error', (error) => {
@@ -650,9 +690,7 @@ async function fetchWithValidatedRedirects(
     }
 
     if (REDIRECT_STATUSES.has(response.status)) {
-      try {
-        await response.body?.cancel?.();
-      } catch {}
+      await discardBody(response.body);
       const location = response.headers?.get?.('location');
       if (!location || !location.trim()) {
         throw createUpdaterError('url_blocked', `Redirect HTTP ${response.status} missing Location header.`);
@@ -687,9 +725,7 @@ async function readBoundedText(response, maxBytes = MAX_METADATA_BYTES) {
   if (lengthHeader !== null && lengthHeader !== undefined && lengthHeader !== '') {
     const declared = Number(lengthHeader);
     if (Number.isFinite(declared) && declared > maxBytes) {
-      try {
-        await response.body?.cancel?.();
-      } catch {}
+      await discardBody(response.body);
       throw createUpdaterError('metadata_too_large', `Metadata response exceeds ${maxBytes} bytes (${declared}).`);
     }
   }
@@ -726,7 +762,7 @@ async function readBoundedText(response, maxBytes = MAX_METADATA_BYTES) {
       const buf = Buffer.from(chunk);
       total += buf.byteLength;
       if (total > maxBytes) {
-        response.body.destroy?.();
+        await discardBody(response.body);
         throw createUpdaterError('metadata_too_large', `Metadata response exceeds ${maxBytes} bytes.`);
       }
       chunks.push(buf);
@@ -1063,6 +1099,7 @@ function createUpdateManager({
           headers: { Accept: 'application/json' }
         });
         if (!response.ok) {
+          await discardBody(response.body);
           throw createUpdaterError('http_error', `Metadata request failed with HTTP ${response.status}.`);
         }
         const text = await readBoundedText(response, maxMetadataBytes);
@@ -1254,6 +1291,7 @@ function createUpdateManager({
         maxRedirects
       });
       if (!response.ok) {
+        await discardBody(response.body);
         throw createUpdaterError('http_error', `Download failed with HTTP ${response.status}.`);
       }
 
@@ -1261,9 +1299,7 @@ function createUpdateManager({
       if (contentLength !== null && contentLength !== undefined && contentLength !== '') {
         const declared = Number(contentLength);
         if (Number.isFinite(declared) && declared > 0 && declared !== candidate.sizeBytes) {
-          try {
-            await response.body?.cancel?.();
-          } catch {}
+          await discardBody(response.body);
           throw createUpdaterError(
             'size_mismatch',
             `Expected ${candidate.sizeBytes} bytes, server declared ${declared} bytes.`
@@ -1311,6 +1347,7 @@ function createUpdateManager({
           const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           bytesReceived += buf.byteLength;
           if (bytesReceived > candidate.sizeBytes) {
+            await discardBody(response.body);
             throw createUpdaterError(
               'size_mismatch',
               `Downloaded data exceeded expected size of ${candidate.sizeBytes} bytes.`
@@ -1722,6 +1759,7 @@ module.exports = {
   compareSemver,
   createElectronNetFetch,
   createUpdateManager,
+  discardBody,
   fetchWithValidatedRedirects,
   getChannelForVersion,
   isSafeFilename,

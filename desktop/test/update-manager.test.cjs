@@ -1069,3 +1069,108 @@ test('validateAllowedUrl rejects encoded slashes/double-encoding and metadata en
   assert.throws(() => validatePlatformMetadata(makeMetadata({ minOs: '15.0-beta' }), 'macos-arm64'), /minOs/);
   assert.equal(validatePlatformMetadata(makeMetadata({ platformKey: 'windows-x64', minOs: '10.0.19041' }), 'windows-x64').minOs, '10.0.19041');
 });
+
+test('createElectronNetFetch aborts req on oversized metadata, Content-Length mismatch, non-2xx, and pre-response abort', async () => {
+  await withTempDir(async (dataDir) => {
+    const makeMockNet = (handler) => {
+      const aborts = [];
+      const netRequest = ({ url }) => {
+        const req = new EventEmitter();
+        req.setHeader = () => {};
+        req.abort = () => {
+          aborts.push(url);
+          req.aborted = true;
+        };
+        req.end = () => {
+          process.nextTick(() => handler(req, url));
+        };
+        return req;
+      };
+      return { fetchFn: createElectronNetFetch({ netRequest }), aborts };
+    };
+
+    // 1. readBoundedText rejects oversized streaming body -> req.abort() called.
+    const oversized = makeMockNet((req) => {
+      const res = new EventEmitter();
+      res.statusCode = 200;
+      res.headers = {};
+      req.emit('response', res);
+      process.nextTick(() => {
+        res.emit('data', Buffer.alloc(60, 0x41));
+        res.emit('data', Buffer.alloc(60, 0x42));
+      });
+    });
+    const oversizedRes = await oversized.fetchFn('https://sidelantern.com/releases.json');
+    await assert.rejects(() => readBoundedText(oversizedRes, 100), (err) => err.code === 'metadata_too_large');
+    assert.deepEqual(oversized.aborts, ['https://sidelantern.com/releases.json']);
+
+    // 2. readBoundedText rejects declared Content-Length > maxBytes -> req.abort() called.
+    const declaredBig = makeMockNet((req) => {
+      const res = new EventEmitter();
+      res.statusCode = 200;
+      res.headers = { 'content-length': ['500'] };
+      req.emit('response', res);
+    });
+    const declaredBigRes = await declaredBig.fetchFn('https://sidelantern.com/releases.json');
+    await assert.rejects(() => readBoundedText(declaredBigRes, 100), (err) => err.code === 'metadata_too_large');
+    assert.deepEqual(declaredBig.aborts, ['https://sidelantern.com/releases.json']);
+
+    // 3. downloadFromSingleUrl rejects Content-Length mismatch and non-2xx -> req.abort() called.
+    const payload = Buffer.from('expected-size-payload');
+    const dlMock = makeMockNet((req, url) => {
+      const res = new EventEmitter();
+      if (url.endsWith('/releases.json')) {
+        const body = JSON.stringify(makeMetadata({
+          platformKey: 'macos-arm64',
+          sha256: sha256Hex(payload),
+          sizeBytes: payload.byteLength
+        }));
+        res.statusCode = 200;
+        res.headers = { 'content-length': [String(Buffer.byteLength(body))] };
+        req.emit('response', res);
+        process.nextTick(() => {
+          res.emit('data', Buffer.from(body));
+          res.emit('end');
+        });
+        return;
+      }
+      if (url.startsWith('https://dl.sidelantern.com/')) {
+        // Non-2xx response on primary.
+        res.statusCode = 500;
+        res.headers = { 'content-length': ['1000'] };
+        req.emit('response', res);
+        return;
+      }
+      // Content-Length mismatch on fallback.
+      res.statusCode = 200;
+      res.headers = { 'content-length': ['999'] };
+      req.emit('response', res);
+    });
+
+    const mgr = createUpdateManager({
+      dataDir,
+      currentVersion: '0.0.5-rc.7',
+      platform: 'darwin',
+      arch: 'arm64',
+      packaged: true,
+      getOsVersion: () => '15.2',
+      fetchFn: dlMock.fetchFn
+    });
+    await mgr.init();
+    await mgr.checkForUpdates({ manual: true });
+    mgr.downloadUpdate();
+    await mgr.waitForDownload();
+    assert.equal(mgr.getState().error.code, 'size_mismatch');
+    assert.ok(dlMock.aborts.some((u) => u.startsWith('https://dl.sidelantern.com/v')));
+    assert.ok(dlMock.aborts.some((u) => u.startsWith('https://github.com/Xu-Perry/SideLantern/releases/download/')));
+
+    // 4. Pre-response req 'abort' event rejects cleanly instead of hanging.
+    const preAbort = makeMockNet((req) => {
+      req.emit('abort');
+    });
+    await assert.rejects(
+      () => preAbort.fetchFn('https://sidelantern.com/releases.json'),
+      (err) => err.code === 'canceled'
+    );
+  });
+});
