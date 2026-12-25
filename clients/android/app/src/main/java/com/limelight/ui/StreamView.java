@@ -8,10 +8,20 @@ import android.view.SurfaceView;
 
 public class StreamView extends SurfaceView {
     private double desiredAspectRatio;
+    private boolean useExplicitBounds;
     private InputCallbacks inputCallbacks;
 
     public void setDesiredAspectRatio(double aspectRatio) {
         this.desiredAspectRatio = aspectRatio;
+    }
+
+    /**
+     * When enabled (e.g. Top-Anchor Portrait Mode), {@link #onMeasure(int, int)} honors the
+     * exact width/height supplied by the parent {@code LayoutParams} instead of re-deriving
+     * truncated integer dimensions from {@code desiredAspectRatio}.
+     */
+    public void setUseExplicitBounds(boolean useExplicitBounds) {
+        this.useExplicitBounds = useExplicitBounds;
     }
 
     public void setInputCallbacks(InputCallbacks callbacks) {
@@ -36,8 +46,9 @@ public class StreamView extends SurfaceView {
 
     @Override
     protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
-        // If no fixed aspect ratio has been provided, simply use the default onMeasure() behavior
-        if (desiredAspectRatio == 0) {
+        // When explicitly sized by PortraitStreamLayout or when no aspect ratio is set,
+        // use the default onMeasure() behavior to avoid 1px integer truncation drift.
+        if (useExplicitBounds || desiredAspectRatio == 0) {
             super.onMeasure(widthMeasureSpec, heightMeasureSpec);
             return;
         }
