@@ -571,7 +571,7 @@ impl LanDiscovery {
             .map(|g| g.service_name.clone())
             .unwrap_or_else(|_| DEFAULT_SERVICE.to_owned());
 
-        tokio::spawn(async move {
+        let discovery_task = async move {
             let bind_socket = async || -> Option<UdpSocket> {
                 match UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, MDNS_PORT)).await {
                     Ok(sock) => Some(sock),
@@ -632,7 +632,12 @@ impl LanDiscovery {
                     }
                 }
             }
-        });
+        };
+        if let Ok(rt) = tokio::runtime::Handle::try_current() {
+            rt.spawn(discovery_task);
+        } else {
+            tauri::async_runtime::spawn(discovery_task);
+        }
     }
 
     /// Gracefully stops the background discovery task and releases the UDP socket.

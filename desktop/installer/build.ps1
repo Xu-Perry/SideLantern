@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory)][string] $ElectronDirectory,
+    [Parameter(Mandatory)][string] $TauriExecutable,
     [Parameter(Mandatory)][string] $EngineDirectory,
     [Parameter(Mandatory)][string] $Makensis,
     [Parameter(Mandatory)][string] $ResourceEditor,
@@ -24,11 +24,18 @@ $repository = (Resolve-Path -LiteralPath (Join-Path $desktop '..')).Path
 $package = Get-Content -LiteralPath (Join-Path $desktop 'package.json') -Raw | ConvertFrom-Json
 $encoder = [System.Text.UTF8Encoding]::new($true)
 $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-$ElectronDirectory = (Resolve-Path -LiteralPath $ElectronDirectory).Path
+$TauriExecutable = (Resolve-Path -LiteralPath $TauriExecutable).Path
 $EngineDirectory = (Resolve-Path -LiteralPath $EngineDirectory).Path
 $Makensis = (Resolve-Path -LiteralPath $Makensis).Path
 $ResourceEditor = (Resolve-Path -LiteralPath $ResourceEditor).Path
 $appIcon = Join-Path $desktop 'assets\app.ico'
+$tauriConf = Get-Content -LiteralPath (Join-Path $desktop 'src-tauri\tauri.conf.json') -Raw | ConvertFrom-Json
+$cargoToml = Get-Content -LiteralPath (Join-Path $desktop 'src-tauri\Cargo.toml') -Raw
+$cargoVersionMatch = [regex]::Match($cargoToml, '(?m)^version\s*=\s*"([^"]+)"')
+$cargoVersion = if ($cargoVersionMatch.Success) { $cargoVersionMatch.Groups[1].Value } else { '' }
+if ($tauriConf.version -ne $package.version -or $cargoVersion -ne $package.version) {
+    throw "Version mismatch: desktop/package.json=$($package.version), tauri.conf.json=$($tauriConf.version), Cargo.toml=$cargoVersion"
+}
 
 function Assert-X64Executable([string] $Path) {
     $file = [System.IO.File]::OpenRead($Path)
@@ -97,13 +104,9 @@ if ($VirtualDisplayArchive) {
     }
 }
 
-$electron = Join-Path $ElectronDirectory 'electron.exe'
 $engine = Join-Path $EngineDirectory 'sunshine.exe'
-Assert-X64Executable $electron
+Assert-X64Executable $TauriExecutable
 Assert-X64Executable $engine
-if ((Get-Item -LiteralPath $electron).VersionInfo.ProductVersion -ne $package.devDependencies.electron) {
-    throw "The app requires the Electron $($package.devDependencies.electron) distribution."
-}
 if (-not (Test-Path -LiteralPath (Join-Path $EngineDirectory 'assets\apps.json') -PathType Leaf)) {
     throw 'Supply an installed or staged Sunshine engine with assets\apps.json.'
 }
@@ -112,9 +115,8 @@ $output = (Resolve-Path -LiteralPath $OutputDirectory).Path
 $stageDirectory = Join-Path $output ('.sidelantern-stage-' + [guid]::NewGuid().ToString('N'))
 $payload = Join-Path $stageDirectory 'payload'
 $resources = Join-Path $payload 'resources'
-$app = Join-Path $resources 'app'
 $engineStage = Join-Path $resources 'engine'
-New-Item -ItemType Directory -Path $app,$engineStage | Out-Null
+New-Item -ItemType Directory -Path $engineStage | Out-Null
 
 try {
     if ($VirtualDisplayArchive) {
@@ -126,23 +128,8 @@ try {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'vdd_settings.xml') -Destination (Join-Path $driverPackage 'vdd_settings.xml')
         Copy-Item -LiteralPath $VirtualDisplayLicense -Destination (Join-Path $driverPackage 'LICENSE.txt')
     }
-    foreach ($item in Get-ChildItem -LiteralPath $ElectronDirectory -Force) {
-        if ($item.Name -notin @('electron.exe', 'resources', 'locales')) { Copy-BundleItem $item $payload }
-    }
-    $electronLocales = Join-Path $ElectronDirectory 'locales'
-    if (Test-Path -LiteralPath $electronLocales -PathType Container) {
-        $localesDestination = Join-Path $payload 'locales'
-        New-Item -ItemType Directory -Path $localesDestination -Force | Out-Null
-        foreach ($localePack in @('en-US.pak', 'zh-CN.pak', 'zh-TW.pak')) {
-            $localeSource = Join-Path $electronLocales $localePack
-            if (-not (Test-Path -LiteralPath $localeSource -PathType Leaf)) {
-                throw "Missing required Electron locale pack: $localeSource"
-            }
-            Copy-BundleItem (Get-Item -LiteralPath $localeSource) $localesDestination
-        }
-    }
     $appExecutable = Join-Path $payload 'SideLantern.exe'
-    Copy-Item -LiteralPath $electron -Destination $appExecutable
+    Copy-Item -LiteralPath $TauriExecutable -Destination $appExecutable
     & $ResourceEditor $appExecutable `
         --set-icon $appIcon `
         --set-version-string 'ProductName' 'SideLantern' `
@@ -154,22 +141,6 @@ try {
     if ($branding.ProductName -ne 'SideLantern' -or $branding.FileDescription -ne 'SideLantern' -or
         $branding.CompanyName -ne 'SideLantern' -or $branding.OriginalFilename -ne 'SideLantern.exe') {
         throw 'SideLantern.exe branding metadata did not apply.'
-    }
-    $electronResources = Join-Path $ElectronDirectory 'resources'
-    if (Test-Path -LiteralPath $electronResources -PathType Container) {
-        foreach ($item in Get-ChildItem -LiteralPath $electronResources -Force) {
-            if ($item.Name -notin @('default_app.asar', 'app', 'app.asar', 'app.asar.unpacked')) {
-                Copy-BundleItem $item $resources
-            }
-        }
-    }
-    foreach ($name in @('main.cjs', 'preload.cjs', 'pairing-popup-preload.cjs', 'package.json', 'lib', 'assets')) {
-        Copy-BundleItem (Get-Item -LiteralPath (Join-Path $desktop $name)) $app
-    }
-    $renderer = Join-Path $app 'renderer'
-    New-Item -ItemType Directory -Path $renderer | Out-Null
-    foreach ($name in @('index.html', 'styles.css', 'i18n.js', 'i18n-strings.json', 'tauri-bridge.js', 'app.js', 'pairing-popup.html', 'pairing-popup.css', 'pairing-popup.js', 'chevron-light.svg', 'chevron-dark.svg')) {
-        Copy-BundleItem (Get-Item -LiteralPath (Join-Path $desktop "renderer\$name")) $renderer
     }
     $engineAssets = Join-Path $engineStage 'assets'
     New-Item -ItemType Directory -Path $engineAssets | Out-Null

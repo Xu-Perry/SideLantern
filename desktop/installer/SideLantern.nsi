@@ -24,6 +24,9 @@ Var ExistingInstallDir
 Var DirectoryPageText
 !define UNINSTALL_KEY "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\SideLantern"
 !define SETUP_KEY "SOFTWARE\SideLantern"
+!define WEBVIEW2_WOW6432_KEY "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+!define WEBVIEW2_USER_KEY "SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+!define WEBVIEW2_DOWNLOAD_URL "https://go.microsoft.com/fwlink/p/?LinkId=2124703"
 !define MUI_CUSTOMFUNCTION_ABORT CleanSetupHelper
 !define MUI_ICON "${APP_ICON}"
 !define MUI_UNICON "${APP_ICON}"
@@ -81,6 +84,51 @@ Function VerifyDirectory
   ${If} $0 != 0
     MessageBox MB_OK|MB_ICONEXCLAMATION "$1"
     Abort
+  ${EndIf}
+FunctionEnd
+
+!macro CleanLegacyElectronFiles
+  RMDir /r "$INSTDIR\resources\app"
+  RMDir /r "$INSTDIR\resources\app.asar.unpacked"
+  Delete "$INSTDIR\resources\app.asar"
+  Delete "$INSTDIR\resources\default_app.asar"
+  RMDir /r "$INSTDIR\locales"
+  Delete "$INSTDIR\chrome_100_percent.pak"
+  Delete "$INSTDIR\chrome_200_percent.pak"
+  Delete "$INSTDIR\resources.pak"
+  Delete "$INSTDIR\icudtl.dat"
+  Delete "$INSTDIR\v8_context_snapshot.bin"
+  Delete "$INSTDIR\snapshot_blob.bin"
+  Delete "$INSTDIR\d3dcompiler_47.dll"
+  Delete "$INSTDIR\dxcompiler.dll"
+  Delete "$INSTDIR\dxil.dll"
+  Delete "$INSTDIR\ffmpeg.dll"
+  Delete "$INSTDIR\libEGL.dll"
+  Delete "$INSTDIR\libGLESv2.dll"
+  Delete "$INSTDIR\vk_swiftshader.dll"
+  Delete "$INSTDIR\vk_swiftshader_icd.json"
+  Delete "$INSTDIR\vulkan-1.dll"
+  Delete "$INSTDIR\LICENSE.electron.txt"
+  Delete "$INSTDIR\LICENSES.chromium.html"
+!macroend
+
+Function CheckWebView2Runtime
+  StrCpy $0 ""
+  ReadRegStr $0 HKLM "${WEBVIEW2_WOW6432_KEY}" "pv"
+  ${If} $0 != ""
+  ${AndIf} $0 != "0.0.0.0"
+    DetailPrint "Detected WebView2 Runtime (machine): $0"
+    Return
+  ${EndIf}
+  ReadRegStr $0 HKCU "${WEBVIEW2_USER_KEY}" "pv"
+  ${If} $0 != ""
+  ${AndIf} $0 != "0.0.0.0"
+    DetailPrint "Detected WebView2 Runtime (user): $0"
+    Return
+  ${EndIf}
+  DetailPrint "Microsoft Edge WebView2 Evergreen Runtime was not detected."
+  ${IfNot} ${Silent}
+    MessageBox MB_OK|MB_ICONINFORMATION "SideLantern requires the Microsoft Edge WebView2 Evergreen Runtime to display its interface. If the app does not open, install it from:$\r$\n${WEBVIEW2_DOWNLOAD_URL}" /SD IDOK
   ${EndIf}
 FunctionEnd
 
@@ -167,9 +215,14 @@ Section "SideLantern host" HostComponent
     Goto installFailed
   ${EndIf}
 
+  ${If} $IsUpgrade == "1"
+    !insertmacro CleanLegacyElectronFiles
+  ${EndIf}
+
   CreateDirectory "$SMPROGRAMS\SideLantern"
   CreateShortCut "$SMPROGRAMS\SideLantern\SideLantern.lnk" "$INSTDIR\SideLantern.exe"
   !insertmacro RegisterUninstaller
+  Call CheckWebView2Runtime
   Goto installDone
 
 installFailed:

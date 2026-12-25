@@ -280,42 +280,46 @@ jobs:
             exit 1
           fi
 
-      - name: Resolve Windows Payload Versions
-        id: payload_versions
+      - name: Setup Rust for Tauri v2 Desktop
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $package = Get-Content -LiteralPath 'desktop/package.json' -Raw | ConvertFrom-Json
-          $electronVersion = $package.devDependencies.electron
-          if ([string]::IsNullOrWhiteSpace($electronVersion)) {
-            throw 'Could not resolve devDependencies.electron from desktop/package.json.'
-          }
-          "electron=$electronVersion" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install stable-x86_64-pc-windows-msvc
+          rustup default stable-x86_64-pc-windows-msvc
+          rustc --version
+          cargo --version
 
-      - name: Cache Windows Electron and Installer Payloads
+      - name: Cache Tauri v2 Cargo Dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+          cache-on-failure: false
+
+      - name: Build Tauri v2 Desktop Binary (x64)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --locked --release --manifest-path desktop/src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
+          Get-Item -LiteralPath 'desktop\src-tauri\target\x86_64-pc-windows-msvc\release\side-lantern.exe'
+
+      - name: Cache Windows Installer Payloads
         id: win_payloads_cache
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/sidelantern-payload-cache
-          key: win-payloads-v1-${{ runner.os }}-${{ runner.arch }}-electron-${{ steps.payload_versions.outputs.electron }}-rcedit-2.0.0-vigem-1.22.0-vdd-25.7.23
+          key: win-payloads-v2-${{ runner.os }}-${{ runner.arch }}-rcedit-2.0.0-vigem-1.22.0-vdd-25.7.23
 
-      - name: Download Electron and Installer Payloads
+      - name: Download Installer Payloads
         shell: pwsh
-        env:
-          ELECTRON_VERSION: ${{ steps.payload_versions.outputs.electron }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $electronVersion = $env:ELECTRON_VERSION
           $cacheDir = Join-Path $env:RUNNER_TEMP 'sidelantern-payload-cache'
           $toolsDir = Join-Path $env:RUNNER_TEMP 'sidelantern-tools'
-          $electronDir = Join-Path $toolsDir 'electron-win32-x64'
-          New-Item -ItemType Directory -Path $cacheDir, $toolsDir, $electronDir -Force | Out-Null
+          New-Item -ItemType Directory -Path $cacheDir, $toolsDir -Force | Out-Null
 
           $downloads = @(
-            @{
-              Name = "electron-v$electronVersion-win32-x64.zip"
-              Uri  = "https://github.com/electron/electron/releases/download/v$electronVersion/electron-v$electronVersion-win32-x64.zip"
-            },
             @{
               Name = 'rcedit-x64.exe'
               Uri  = 'https://github.com/electron/rcedit/releases/download/v2.0.0/rcedit-x64.exe'
@@ -346,9 +350,6 @@ jobs:
             }
           }
 
-          $electronZip = Join-Path $cacheDir "electron-v$electronVersion-win32-x64.zip"
-          Expand-Archive -LiteralPath $electronZip -DestinationPath $electronDir -Force
-
           foreach ($name in @(
             'rcedit-x64.exe',
             'ViGEmBus_1.22.0_x64_x86_arm64.exe',
@@ -374,7 +375,7 @@ jobs:
 
           $outputDir = Join-Path $PWD 'desktop\dist\windows'
           & .\desktop\installer\build.ps1 `
-            -ElectronDirectory (Join-Path $toolsDir 'electron-win32-x64') `
+            -TauriExecutable (Join-Path $PWD 'desktop\src-tauri\target\x86_64-pc-windows-msvc\release\side-lantern.exe') `
             -EngineDirectory (Join-Path $PWD 'build\sunshine-stage') `
             -TsnetExecutable (Join-Path $PWD 'desktop\native\tsnet\bin\side-lantern-tsnet.exe') `
             -EasytierExecutable (Join-Path $PWD 'desktop\native\easytier\bin\side-lantern-easytier.exe') `

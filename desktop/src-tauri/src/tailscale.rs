@@ -368,11 +368,13 @@ pub fn resolve_tsnet_binary(resource_dir: Option<&Path>) -> Option<PathBuf> {
     };
     let mut candidates = Vec::new();
     if let Some(res) = resource_dir {
-        if cfg!(target_os = "macos") {
-            candidates.push(res.join("engine").join("MacOS").join(exe_name));
+        for root in crate::commands::resource_roots_for_platform(res, cfg!(target_os = "windows")) {
+            if cfg!(target_os = "macos") {
+                candidates.push(root.join("engine").join("MacOS").join(exe_name));
+            }
+            candidates.push(root.join("engine").join(exe_name));
+            candidates.push(root.join(exe_name));
         }
-        candidates.push(res.join("engine").join(exe_name));
-        candidates.push(res.join(exe_name));
     }
     if let Ok(env_path) = std::env::var("SIDELANTERN_TSNET_BIN") {
         if !env_path.trim().is_empty() {
