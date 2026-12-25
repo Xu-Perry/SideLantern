@@ -64,3 +64,6 @@ endif()
 
 # Tell linker to dynamically load these symbols at runtime, in case they're unavailable:
 target_link_options(sunshine PRIVATE -Wl,-U,_CGPreflightScreenCaptureAccess -Wl,-U,_CGRequestScreenCaptureAccess)
+
+# Strip unused transitive dylibs (e.g. ICU libraries pulled by Homebrew Boost)
+target_link_options(sunshine PRIVATE -Wl,-dead_strip_dylibs)

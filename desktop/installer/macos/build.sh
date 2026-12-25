@@ -103,6 +103,24 @@ ditto "$ELECTRON_APP" "$APP_BUNDLE"
 mv "$APP_BUNDLE/Contents/MacOS/Electron" "$APP_BUNDLE/Contents/MacOS/SideLantern"
 rm -f "$APP_BUNDLE/Contents/Resources/default_app.asar"
 
+echo "Pruning unused Electron locales (keeping en, zh_CN, zh_TW)..."
+for lproj_dir in \
+  "$APP_BUNDLE/Contents/Frameworks/Electron Framework.framework/Versions/A/Resources" \
+  "$APP_BUNDLE/Contents/Resources"; do
+  [[ -d "$lproj_dir" ]] || continue
+  shopt -s nullglob
+  for lproj in "$lproj_dir"/*.lproj; do
+    case "$(basename "$lproj")" in
+      en.lproj|zh_CN.lproj|zh_TW.lproj)
+        ;;
+      *)
+        rm -rf "$lproj"
+        ;;
+    esac
+  done
+  shopt -u nullglob
+done
+
 rename_helper() {
   local old_name="$1"
   local new_name="$2"
@@ -546,6 +564,53 @@ relocate_target "$SUNSHINE_BIN" "@loader_path/../Frameworks" "$FRAMEWORKS_DIR" "
 relocate_target "$ENGINE_DEST/MacOS/side-lantern-tsnet" "@loader_path/../Frameworks" "$FRAMEWORKS_DIR" "$TSNET_BIN"
 relocate_target "$ENGINE_DEST/MacOS/side-lantern-easytier" "@loader_path/../Frameworks" "$FRAMEWORKS_DIR" "$EASYTIER_BIN"
 
+deduplicate_player_openssl() {
+  local player_bin="$1"
+  local player_fw_dir="$2"
+  local engine_fw_dir="$3"
+  local -a shared_libs=()
+  local dylib base
+
+  shopt -s nullglob
+  for dylib in "$player_fw_dir"/libcrypto*.dylib "$player_fw_dir"/libssl*.dylib; do
+    [[ -f "$dylib" ]] || continue
+    base="$(basename "$dylib")"
+    shared_libs+=("$base")
+    if [[ ! -f "$engine_fw_dir/$base" ]]; then
+      mv "$dylib" "$engine_fw_dir/$base"
+    else
+      rm -f "$dylib"
+    fi
+  done
+  shopt -u nullglob
+
+  [[ ${#shared_libs[@]} -gt 0 ]] || return 0
+
+  local dep dep_base
+  while IFS= read -r dep; do
+    [[ -z "$dep" ]] && continue
+    dep_base="$(basename "$dep")"
+    if [[ "$dep_base" == libcrypto*.dylib || "$dep_base" == libssl*.dylib ]]; then
+      chmod u+w "$player_bin"
+      install_name_tool -change "$dep" "@loader_path/../engine/Frameworks/$dep_base" "$player_bin"
+    fi
+  done < <(get_macho_deps "$player_bin")
+
+  shopt -s nullglob
+  for dylib in "$player_fw_dir"/*.dylib; do
+    [[ -f "$dylib" ]] || continue
+    while IFS= read -r dep; do
+      [[ -z "$dep" ]] && continue
+      dep_base="$(basename "$dep")"
+      if [[ "$dep_base" == libcrypto*.dylib || "$dep_base" == libssl*.dylib ]]; then
+        chmod u+w "$dylib"
+        install_name_tool -change "$dep" "@loader_path/../../engine/Frameworks/$dep_base" "$dylib"
+      fi
+    done < <(get_macho_deps "$dylib")
+  done
+  shopt -u nullglob
+}
+
 PLAYER_DEST="$APP_BUNDLE/Contents/Resources/player"
 PLAYER_FRAMEWORKS_DIR="$PLAYER_DEST/Frameworks"
 PLAYER_BIN_DEST="$PLAYER_DEST/sidelantern-player"
@@ -555,6 +620,7 @@ if [[ "$INCLUDE_PLAYER" -eq 1 ]]; then
   cp "$PLAYER_BIN" "$PLAYER_BIN_DEST"
   chmod +x "$PLAYER_BIN_DEST"
   relocate_target "$PLAYER_BIN_DEST" "@loader_path/Frameworks" "$PLAYER_FRAMEWORKS_DIR" "$PLAYER_BIN"
+  deduplicate_player_openssl "$PLAYER_BIN_DEST" "$PLAYER_FRAMEWORKS_DIR" "$FRAMEWORKS_DIR"
 fi
 
 DRIVER_SRC=""
@@ -616,14 +682,35 @@ strip_stale_rpaths() {
   done
 }
 
+is_allowed_bundle_dep_path() {
+  local resolved_real="$1"
+  local bundle_real="$2"
+  local app_bundle_real="$3"
+  local extra_allowed_real="${4:-}"
+
+  path_is_within "$resolved_real" "$app_bundle_real" || return 1
+  if path_is_within "$resolved_real" "$bundle_real"; then
+    return 0
+  fi
+  if [[ -n "$extra_allowed_real" ]] && path_is_within "$resolved_real" "$extra_allowed_real"; then
+    return 0
+  fi
+  return 1
+}
+
 verify_bundle_macho() {
   local bundle_label="$1"
   local bundle_root="$2"
   local exec_dir="$3"
-  shift 3
-  local bundle_real exec_real
+  local extra_allowed_root="$4"
+  shift 4
+  local bundle_real exec_real app_bundle_real extra_allowed_real=""
   bundle_real="$(cd "$bundle_root" && pwd -P)"
   exec_real="$(cd "$exec_dir" && pwd -P)"
+  app_bundle_real="$(cd "$APP_BUNDLE" && pwd -P)"
+  if [[ -n "$extra_allowed_root" && -d "$extra_allowed_root" ]]; then
+    extra_allowed_real="$(cd "$extra_allowed_root" && pwd -P)"
+  fi
 
   local failures=0
   local binary
@@ -686,31 +773,29 @@ verify_bundle_macho() {
     local dep
     while IFS= read -r dep; do
       [[ -z "$dep" ]] && continue
+      if [[ "$dep" == *libicu* ]]; then
+        echo "Error: [$bundle_label] $binary unexpectedly depends on ICU library: $dep" >&2
+        failures=$((failures + 1))
+      fi
       case "$dep" in
         /System/*|/usr/lib/*)
           continue
           ;;
-        @loader_path/*)
-          local rel="${dep#@loader_path/}"
-          local candidate resolved_real=""
-          candidate="$(normalize_path "$binary_dir/$rel")"
-          if ! resolved_real="$(canonical_existing_path "$candidate")"; then
-            echo "Error: [$bundle_label] $binary references missing library: $dep (expected at $candidate)" >&2
-            failures=$((failures + 1))
-          elif ! path_is_within "$resolved_real" "$bundle_real"; then
-            echo "Error: [$bundle_label] $binary references library outside bundle root: $dep -> $resolved_real" >&2
-            failures=$((failures + 1))
+        @loader_path/*|@executable_path/*)
+          local base_dir rel candidate resolved_real=""
+          if [[ "$dep" == @loader_path/* ]]; then
+            base_dir="$binary_dir"
+            rel="${dep#@loader_path/}"
+          else
+            base_dir="$exec_real"
+            rel="${dep#@executable_path/}"
           fi
-          ;;
-        @executable_path/*)
-          local rel="${dep#@executable_path/}"
-          local candidate resolved_real=""
-          candidate="$(normalize_path "$exec_real/$rel")"
+          candidate="$(normalize_path "$base_dir/$rel")"
           if ! resolved_real="$(canonical_existing_path "$candidate")"; then
             echo "Error: [$bundle_label] $binary references missing library: $dep (expected at $candidate)" >&2
             failures=$((failures + 1))
-          elif ! path_is_within "$resolved_real" "$bundle_real"; then
-            echo "Error: [$bundle_label] $binary references library outside bundle root: $dep -> $resolved_real" >&2
+          elif ! is_allowed_bundle_dep_path "$resolved_real" "$bundle_real" "$app_bundle_real" "$extra_allowed_real"; then
+            echo "Error: [$bundle_label] $binary references library outside allowed bundle root: $dep -> $resolved_real" >&2
             failures=$((failures + 1))
           fi
           ;;
@@ -722,7 +807,8 @@ verify_bundle_macho() {
             for rp in "${bin_rpaths[@]}"; do
               expanded_rp="$(expand_rpath_dir "$rp" "$binary_dir" "$exec_real")"
               candidate="$(normalize_path "$expanded_rp/$rel")"
-              if resolved_real="$(canonical_existing_path "$candidate")" && path_is_within "$resolved_real" "$bundle_real"; then
+              if resolved_real="$(canonical_existing_path "$candidate")" && \
+                 is_allowed_bundle_dep_path "$resolved_real" "$bundle_real" "$app_bundle_real" "$extra_allowed_real"; then
                 found_rpath=1
                 break
               fi
@@ -756,22 +842,45 @@ if [[ "$INCLUDE_PLAYER" -eq 1 ]]; then
 fi
 shopt -u nullglob
 
+echo "Stripping local/debug symbols from Sunshine and sidelantern-player..."
+chmod u+w "$SUNSHINE_BIN"
+strip -x "$SUNSHINE_BIN"
+if [[ "$INCLUDE_PLAYER" -eq 1 ]]; then
+  chmod u+w "$PLAYER_BIN_DEST"
+  strip -x "$PLAYER_BIN_DEST"
+fi
+
 for binary in "${engine_relocated_list[@]}"; do
   strip_stale_rpaths "$binary" "$ENGINE_DEST" "$ENGINE_DEST/MacOS"
 done
-verify_bundle_macho "engine" "$ENGINE_DEST" "$ENGINE_DEST/MacOS" "${engine_relocated_list[@]}"
+verify_bundle_macho "engine" "$ENGINE_DEST" "$ENGINE_DEST/MacOS" "" "${engine_relocated_list[@]}"
 
 verify_relocated_list=("${engine_relocated_list[@]}")
 if [[ "$INCLUDE_PLAYER" -eq 1 ]]; then
   for binary in "${player_relocated_list[@]}"; do
     strip_stale_rpaths "$binary" "$PLAYER_DEST" "$PLAYER_DEST"
   done
-  verify_bundle_macho "player" "$PLAYER_DEST" "$PLAYER_DEST" "${player_relocated_list[@]}"
+  verify_bundle_macho "player" "$PLAYER_DEST" "$PLAYER_DEST" "$FRAMEWORKS_DIR" "${player_relocated_list[@]}"
   verify_relocated_list+=("${player_relocated_list[@]}")
 fi
 if [[ -f "$DRIVER_DEST/Contents/MacOS/SideLanternMic" ]]; then
   strip_stale_rpaths "$DRIVER_DEST/Contents/MacOS/SideLanternMic" "$DRIVER_DEST" "$DRIVER_DEST/Contents/MacOS"
-  verify_bundle_macho "virtual-mic-driver" "$DRIVER_DEST" "$DRIVER_DEST/Contents/MacOS" "$DRIVER_DEST/Contents/MacOS/SideLanternMic"
+  verify_bundle_macho "virtual-mic-driver" "$DRIVER_DEST" "$DRIVER_DEST/Contents/MacOS" "" "$DRIVER_DEST/Contents/MacOS/SideLanternMic"
+fi
+
+icu_files="$(find "$APP_BUNDLE" -name 'libicu*.dylib' -print)"
+if [[ -n "$icu_files" ]]; then
+  echo "Error: Unexpected ICU dylib(s) found in $APP_BUNDLE:" >&2
+  printf '%s\n' "$icu_files" >&2
+  exit 1
+fi
+if [[ "$INCLUDE_PLAYER" -eq 1 && -d "$PLAYER_FRAMEWORKS_DIR" ]]; then
+  dup_openssl="$(find "$PLAYER_FRAMEWORKS_DIR" \( -name 'libcrypto*.dylib' -o -name 'libssl*.dylib' \) -print)"
+  if [[ -n "$dup_openssl" ]]; then
+    echo "Error: Duplicate OpenSSL dylib(s) found in $PLAYER_FRAMEWORKS_DIR:" >&2
+    printf '%s\n' "$dup_openssl" >&2
+    exit 1
+  fi
 fi
 
 version_gt() {
@@ -1014,10 +1123,10 @@ if [[ "$CREATE_DMG" -eq 1 ]]; then
   mkdir -p "$DMG_STAGE"
   ditto "$APP_BUNDLE" "$DMG_STAGE/SideLantern.app"
   ln -s /Applications "$DMG_STAGE/Applications"
-  if ! hdiutil create -volname "SideLantern" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null; then
+  if ! hdiutil create -volname "SideLantern" -srcfolder "$DMG_STAGE" -ov -format ULMO "$DMG_PATH" >/dev/null; then
     echo "hdiutil create failed; retrying once after 3s..." >&2
     sleep 3
-    hdiutil create -volname "SideLantern" -srcfolder "$DMG_STAGE" -ov -format UDZO "$DMG_PATH" >/dev/null
+    hdiutil create -volname "SideLantern" -srcfolder "$DMG_STAGE" -ov -format ULMO "$DMG_PATH" >/dev/null
   fi
   if [[ "$SIGN_IDENTITY" != "-" ]]; then
     if [[ "$IS_DEVELOPER_ID" -eq 1 ]]; then

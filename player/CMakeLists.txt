@@ -242,7 +242,7 @@ add_executable(sidelantern-player src/main.cpp)
 target_link_libraries(sidelantern-player PRIVATE sidelantern_player_core)
 
 if(MINGW)
-    target_link_options(sidelantern-player PRIVATE -static-libgcc -static-libstdc++)
+    target_link_options(sidelantern-player PRIVATE -static-libgcc -static-libstdc++ $<$<CONFIG:Release>:-s>)
 endif()
 
 if(SIDELANTERN_PLAYER_BUILD_TESTS)
