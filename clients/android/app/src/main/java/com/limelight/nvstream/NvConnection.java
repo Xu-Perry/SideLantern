@@ -323,13 +323,13 @@ public class NvConnection {
     /**
      * Returns whether HDR should be requested for a stream launch based on the
      * intersection of client 10-bit formats and host codec capability flags.
+     * Matches original Moonlight Android behavior by returning false when
+     * {@code serverCodecModeSupport} is 0 (legacy host without HDR capability bits).
      */
     public static boolean shouldEnableHdr(int supportedVideoFormats, int serverCodecModeSupport) {
-        if ((supportedVideoFormats & MoonBridge.VIDEO_FORMAT_MASK_10BIT) == 0) {
+        if ((supportedVideoFormats & MoonBridge.VIDEO_FORMAT_MASK_10BIT) == 0 ||
+                serverCodecModeSupport == 0) {
             return false;
-        }
-        if (serverCodecModeSupport == 0) {
-            return true;
         }
         boolean hevc10 = (supportedVideoFormats & MoonBridge.VIDEO_FORMAT_H265_MAIN10) != 0 &&
                 (serverCodecModeSupport & SCM_HEVC_MAIN10) != 0;
