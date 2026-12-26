@@ -93,6 +93,9 @@ internal static class ProbeVirtualDisplay
     private static extern uint CM_Get_DevNode_Registry_Property(uint node, uint property,
         out uint propertyType, [Out] byte[] buffer, ref uint length, uint flags);
 
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    private static extern uint CM_Get_Device_ID(uint node, StringBuilder buffer, uint bufferLen, uint flags);
+
     private static bool IsMttAdapter(uint node)
     {
         var ids = new byte[4096];
@@ -113,10 +116,16 @@ internal static class ProbeVirtualDisplay
 
     internal static bool DriverIsPresent(uint flags)
     {
+        return FindMttAdapterInstanceIds(flags).Length > 0;
+    }
+
+    internal static string[] FindMttAdapterInstanceIds(uint flags)
+    {
         var displayClass = new Guid("4d36e968-e325-11ce-bfc1-08002be10318");
         IntPtr set = SetupDiGetClassDevs(ref displayClass, null, IntPtr.Zero, flags);
         if (set == InvalidHandle)
             throw new Win32Exception(Marshal.GetLastWin32Error());
+        var ids = new System.Collections.Generic.List<string>();
         try
         {
             for (uint index = 0; ; index++)
@@ -126,11 +135,18 @@ internal static class ProbeVirtualDisplay
                 {
                     int error = Marshal.GetLastWin32Error();
                     if (error == NoMoreItems)
-                        return false;
+                        return ids.ToArray();
                     throw new Win32Exception(error);
                 }
-                if (IsMttAdapter(device.Node))
-                    return true;
+                if (!IsMttAdapter(device.Node))
+                    continue;
+                var buffer = new StringBuilder(512);
+                if (CM_Get_Device_ID(device.Node, buffer, (uint)buffer.Capacity, 0) == 0)
+                {
+                    string instanceId = buffer.ToString();
+                    if (!String.IsNullOrEmpty(instanceId))
+                        ids.Add(instanceId);
+                }
             }
         }
         finally

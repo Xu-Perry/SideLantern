@@ -219,6 +219,17 @@ Section "SideLantern host" HostComponent
     !insertmacro CleanLegacyElectronFiles
   ${EndIf}
 
+  !ifdef VDD_PACKAGE
+    SetOutPath "$INSTDIR\resources\vdd-driver"
+    File "${VDD_PACKAGE}\vdd_settings.xml"
+    nsExec::ExecToLog '"$INSTDIR\resources\SetupSupport.exe" vdd-repair'
+    Pop $0
+    ${If} $0 != 0
+      DetailPrint "Virtual display settings repair check returned $0."
+    ${EndIf}
+    SetOutPath "$INSTDIR"
+  ${EndIf}
+
   CreateDirectory "$SMPROGRAMS\SideLantern"
   CreateShortCut "$SMPROGRAMS\SideLantern\SideLantern.lnk" "$INSTDIR\SideLantern.exe"
   !insertmacro RegisterUninstaller
