@@ -1,6 +1,6 @@
 [package]
 name = "side-lantern-desktop"
-version = "0.0.6-rc.1"
+version = "0.0.6-rc.2"
 edition = "2021"
 description = "Tauri v2 desktop host scaffold for SideLantern"
 publish = false
