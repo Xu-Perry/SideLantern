@@ -328,3 +328,67 @@ test('passes syncResolution through for macOS and Windows and delegates sync-onl
     ['win32', {syncResolution: true}],
   ]);
 });
+
+test('SideLanternVDD reports available/installed/driverPresent even when idle with 0 active monitors', async () => {
+  const managedAdapter = createVirtualDisplay({
+    platform: 'win32',
+    getManagedDisplay: async () => ({
+      driver: 'sidelantern-vdd',
+      driverPresent: true,
+      available: false,
+      controllable: true,
+      detected: true,
+      enabled: false,
+      state: 'ready',
+      modes: [],
+    }),
+  });
+  const managedStatus = await managedAdapter.getStatus();
+  assert.equal(managedStatus.available, true);
+  assert.equal(managedStatus.installed, true);
+  assert.equal(managedStatus.driverPresent, true);
+  assert.equal(managedStatus.driver, 'sidelantern-vdd');
+  assert.equal(managedStatus.detected, true);
+  assert.equal(managedStatus.enabled, false);
+
+  const probeAdapter = createVirtualDisplay({
+    platform: 'win32',
+    getManagedDisplay: () => undefined,
+    probe: async () => ({detected: true, driver: 'sidelantern-vdd', outputs: []}),
+  });
+  const probeStatus = await probeAdapter.getStatus();
+  assert.equal(probeStatus.available, true);
+  assert.equal(probeStatus.installed, true);
+  assert.equal(probeStatus.driverPresent, true);
+  assert.equal(probeStatus.driver, 'sidelantern-vdd');
+  assert.equal(probeStatus.detected, true);
+  assert.equal(probeStatus.enabled, false);
+  assert.match(probeStatus.reason, /SideLantern 虚拟显示驱动/);
+
+  // Running host returning unavailable/idle without driver metadata merges SideLanternVDD probe state.
+  let probeCalls = 0;
+  const mergedRunningAdapter = createVirtualDisplay({
+    platform: 'win32',
+    getManagedDisplay: async () => ({
+      available: false,
+      controllable: false,
+      detected: false,
+      enabled: false,
+      state: 'unavailable',
+      modes: [],
+    }),
+    probe: async () => {
+      probeCalls++;
+      return {detected: true, driver: 'sidelantern-vdd', outputs: []};
+    },
+  });
+  const mergedStatus = await mergedRunningAdapter.getStatus();
+  assert.equal(probeCalls, 1);
+  assert.equal(mergedStatus.available, true);
+  assert.equal(mergedStatus.installed, true);
+  assert.equal(mergedStatus.driverPresent, true);
+  assert.equal(mergedStatus.driver, 'sidelantern-vdd');
+  assert.equal(mergedStatus.detected, true);
+  assert.equal(mergedStatus.enabled, false);
+  assert.match(mergedStatus.reason, /SideLantern 虚拟显示驱动已就绪/);
+});

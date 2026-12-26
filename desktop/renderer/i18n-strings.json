@@ -1527,6 +1527,14 @@
     "The Windows virtual display is ready. Enable it here or let compatible clients activate it on demand.",
     "Windows 虚拟显示器已就绪，可在此手动启用，或由支持无线副屏的客户端按需自动启用。"
   ],
+  "sideLanternVddReady": [
+    "The SideLantern virtual display driver is ready. Compatible clients create a virtual screen on demand when connecting.",
+    "SideLantern 虚拟显示驱动已就绪，支持无线副屏的客户端连接时会按需自动创建虚拟屏。"
+  ],
+  "sideLanternVddStartService": [
+    "SideLantern virtual display driver detected. Start the service to create virtual displays on demand.",
+    "已检测到 SideLantern 虚拟显示驱动，启动服务后可按需创建虚拟屏。"
+  ],
   "winVirtualDisplayStartService": [
     "MttVDD virtual display driver detected. Start the service to enable, disable, or change its resolution here.",
     "已检测到 MttVDD 虚拟显示驱动，启动服务后可在此启停和调整分辨率。"

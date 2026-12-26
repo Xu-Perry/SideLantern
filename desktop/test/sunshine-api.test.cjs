@@ -400,6 +400,23 @@ test('accepts macOS virtual display ID and manages virtual display endpoint', as
   assert.equal((await syncFixture.client.setVirtualDisplay({syncResolution: false})).syncResolution, false);
   assert.deepEqual(syncFixture.requests.at(-1).body, {sync_resolution: false});
   await assert.rejects(syncFixture.client.setVirtualDisplay({syncResolution: 'false'}), /分辨率同步参数无效/);
+
+  const slvddFixture = await fixture(t, () => [200, {
+    status: true,
+    available: false,
+    controllable: true,
+    detected: true,
+    enabled: false,
+    state: 'ready',
+    driver: 'sidelantern-vdd',
+    driver_present: true,
+    installed: true,
+    modes: [],
+  }]);
+  const slvddStatus = await slvddFixture.client.getVirtualDisplay();
+  assert.equal(slvddStatus.driver, 'sidelantern-vdd');
+  assert.equal(slvddStatus.driverPresent, true);
+  assert.equal(slvddStatus.installed, true);
 });
 
 test('updates and tolerates missing remote access endpoint', async (t) => {

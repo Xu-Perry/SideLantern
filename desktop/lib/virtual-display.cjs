@@ -42,8 +42,15 @@ function createWindowsProbe(dataDirectory, probeExecutable) {
       const [presence, ...lines] = stdout.trim().split(/\r?\n/);
       if (!/^present\t[01]$/.test(presence)) throw new Error('Windows display probe returned invalid data.');
       const outputs = new Map();
+      let driver;
       for (const line of lines) {
         const [tag, name, width, height, refreshRate] = line.split('\t');
+        if (tag === 'driver') {
+          const normalized = String(name || '').trim().toLowerCase();
+          if (normalized === 'sidelantern-vdd' || normalized === 'sidelanternvdd') driver = 'sidelantern-vdd';
+          else if (normalized === 'mttvdd' || normalized === 'none') driver = normalized;
+          continue;
+        }
         if (!displayName.test(name)) continue;
         if (tag === 'display') outputs.set(name, {windowsName: name, modes: []});
         else {
@@ -54,7 +61,7 @@ function createWindowsProbe(dataDirectory, probeExecutable) {
           if (tag === 'mode') output.modes.push(value);
         }
       }
-      return {detected: presence.endsWith('1'), outputs: [...outputs.values()]};
+      return {detected: presence.endsWith('1'), ...(driver ? {driver} : {}), outputs: [...outputs.values()]};
     },
     async dispose() {
       await helper?.catch(() => {});
@@ -119,12 +126,15 @@ function createVirtualDisplay({
     };
   }
 
-  function windowsManagedReason(managed, enabled, controllable) {
+  function windowsManagedReason(managed, enabled, controllable, isSideLantern) {
     if (enabled && controllable) {
       return 'SideLantern 虚拟副屏已启用，可在串流设置或支持无线副屏的客户端中选择。';
     }
     if (!enabled && controllable) {
       return 'Windows 虚拟显示器已就绪，可在此手动启用，或由支持无线副屏的客户端按需自动启用。';
+    }
+    if (isSideLantern && !enabled) {
+      return 'SideLantern 虚拟显示驱动已就绪，支持无线副屏的客户端连接时会按需自动创建虚拟屏。';
     }
     if (managed.state === 'multiple_targets') {
       return '检测到多个 MttVDD 虚拟显示器，请在 Windows 显示设置或驱动控制面板中管理。';
@@ -138,16 +148,45 @@ function createVirtualDisplay({
     return '已检测到共享虚拟显示器。请在 Windows 或驱动控制面板中启停和修改模式。';
   }
 
+  function mergeWindowsManagedWithProbe(managed, observed) {
+    if (!observed || !observed.detected || !isSideLanternVddDriver(observed.driver)) {
+      return managed;
+    }
+    const managedDriver = typeof managed.driver === 'string' ? managed.driver.trim() : '';
+    const hasOtherDriver = managedDriver.length > 0 && !isSideLanternVddDriver(managedDriver);
+    if (hasOtherDriver && managed.available === true) {
+      return managed;
+    }
+    return {
+      ...managed,
+      driver: 'sidelantern-vdd',
+      driverPresent: true,
+      installed: true,
+      detected: true,
+      available: true,
+    };
+  }
+
+  function isSideLanternVddDriver(driver) {
+    const normalized = typeof driver === 'string' ? driver.trim().toLowerCase() : '';
+    return normalized === 'sidelantern-vdd' || normalized === 'sidelanternvdd';
+  }
+
   function formatManagedWindows(managed, base) {
-    if (!managed.available) {
+    const rawDriver = typeof managed.driver === 'string' ? managed.driver.trim() : '';
+    const isSideLantern = isSideLanternVddDriver(rawDriver);
+    const driverPresent = managed.driverPresent === true || managed.installed === true || managed.detected === true;
+    const available = managed.available === true || (isSideLantern && driverPresent);
+    if (!available) {
       if (managed.detected) {
         return {
           ...base,
           detected: true,
+          ...(rawDriver ? {driver: rawDriver} : {}),
           reason: '驱动已安装。支持无线副屏的客户端连接时会尝试自动启用虚拟屏。如果驱动尚未提供虚拟屏，请在驱动控制面板中启用一个。'
         };
       }
-      return {...base, reason: '未检测到 MttVDD 虚拟显示驱动。'};
+      return {...base, ...(rawDriver ? {driver: rawDriver} : {}), reason: '未检测到 MttVDD 虚拟显示驱动。'};
     }
     const modes = supportedModes(managed.modes);
     const mode = validMode(managed.mode) ? managed.mode : undefined;
@@ -164,6 +203,7 @@ function createVirtualDisplay({
       controllable,
       detected: true,
       enabled,
+      ...(isSideLantern ? {installed: true, driverPresent: true, driver: 'sidelantern-vdd'} : (rawDriver ? {driver: rawDriver} : {})),
       modes,
       outputs: hasIdentifiedOutput ? [{
         windowsName: displayNameText,
@@ -174,7 +214,7 @@ function createVirtualDisplay({
       }] : [],
       ...(hasIdentifiedOutput && outputId ? {outputId} : {}),
       ...(typeof managed.syncResolution === 'boolean' ? {syncResolution: managed.syncResolution} : {}),
-      reason: windowsManagedReason(managed, enabled, controllable)
+      reason: windowsManagedReason(managed, enabled, controllable, isSideLantern)
     };
   }
 
@@ -193,7 +233,18 @@ function createVirtualDisplay({
         managed = null;
       }
       if (managed && typeof managed === 'object') {
-        return formatManagedWindows(managed, base);
+        const needsProbe = managed.available !== true ||
+          typeof managed.driver !== 'string' ||
+          !managed.driver.trim();
+        let observed = null;
+        if (needsProbe && (probe || nativeProbe)) {
+          try {
+            observed = await (probe ? probe() : nativeProbe.run());
+          } catch {
+            observed = null;
+          }
+        }
+        return formatManagedWindows(mergeWindowsManagedWithProbe(managed, observed), base);
       }
       engineStopped = managed === undefined;
     }
@@ -224,15 +275,25 @@ function createVirtualDisplay({
       };
     });
     const singleOutput = outputs.length === 1 ? outputs[0] : undefined;
+    const isSideLantern = isSideLanternVddDriver(observed.driver);
     return {
-      ...base, detected: true, enabled: outputs.length > 0, outputs,
+      ...base,
+      available: isSideLantern,
+      detected: true,
+      enabled: outputs.length > 0,
+      ...(isSideLantern ? {installed: true, driverPresent: true, driver: 'sidelantern-vdd'} : (observed.driver ? {driver: observed.driver} : {})),
+      outputs,
       modes: singleOutput?.modes ?? [],
       ...(singleOutput?.outputId ? {outputId: singleOutput.outputId} : {}),
-      reason: engineStopped
-        ? '已检测到 MttVDD 虚拟显示驱动，启动服务后可在此启停和调整分辨率。'
-        : outputs.length
-          ? '已检测到共享虚拟显示器。请在 Windows 或驱动控制面板中启停和修改模式。'
-          : '驱动已安装。支持无线副屏的客户端连接时会尝试自动启用虚拟屏。如果驱动尚未提供虚拟屏，请在驱动控制面板中启用一个。'
+      reason: isSideLantern
+        ? (engineStopped
+          ? '已检测到 SideLantern 虚拟显示驱动，启动服务后可按需创建虚拟屏。'
+          : 'SideLantern 虚拟显示驱动已就绪，支持无线副屏的客户端连接时会按需自动创建虚拟屏。')
+        : engineStopped
+          ? '已检测到 MttVDD 虚拟显示驱动，启动服务后可在此启停和调整分辨率。'
+          : outputs.length
+            ? '已检测到共享虚拟显示器。请在 Windows 或驱动控制面板中启停和修改模式。'
+            : '驱动已安装。支持无线副屏的客户端连接时会尝试自动启用虚拟屏。如果驱动尚未提供虚拟屏，请在驱动控制面板中启用一个。'
     };
   }
 

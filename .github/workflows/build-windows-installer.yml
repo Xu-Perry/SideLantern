@@ -4,10 +4,158 @@ permissions: {}
 
 on:
   workflow_dispatch:
+    inputs:
+      vdd_release_tag:
+        description: 'Optional SideLanternVDD release tag (e.g. sidelantern-vdd-v1.0.0) to download instead of building from source'
+        required: false
+        default: ''
+        type: string
+      vdd_archive_sha256:
+        description: 'Expected SHA-256 of the pinned SideLanternVDD release archive (required when vdd_release_tag is set)'
+        required: false
+        default: ''
+        type: string
+      vdd_version:
+        description: 'SideLanternVDD version when building from source (major.minor.patch)'
+        required: false
+        default: '1.0.0'
+        type: string
+      release_build:
+        description: 'Fail closed if SideLanternVDD signing secrets are missing or the driver uses an ephemeral cert'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
+  build_vdd:
+    name: Build & Sign SideLanternVDD (x64)
+    if: ${{ inputs.vdd_release_tag == '' }}
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Cache WDK and SDK NuGet Packages
+        uses: actions/cache@v4
+        with:
+          path: drivers/windows-vdd/packages
+          key: slvdd-wdk-nuget-v1-${{ runner.os }}-${{ hashFiles('drivers/windows-vdd/packages.config') }}
+
+      - name: Setup NuGet
+        uses: nuget/setup-nuget@v2
+
+      - name: Restore WDK and SDK NuGet Packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          nuget.exe restore drivers/windows-vdd/packages.config `
+            -PackagesDirectory drivers/windows-vdd/packages `
+            -NonInteractive
+
+      - name: Setup MSBuild (VS 2022 / 17.x, x64)
+        uses: microsoft/setup-msbuild@v2
+        with:
+          vs-version: '[17.0,18.0)'
+          msbuild-architecture: x64
+
+      - name: Prepare Code-Signing Certificate
+        id: cert
+        shell: pwsh
+        env:
+          CERT_PFX_B64: ${{ secrets.WINDOWS_VDD_CERT_PFX_B64 }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_VDD_CERT_PASSWORD }}
+          IS_RELEASE: ${{ inputs.release_build }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $certDir = Join-Path $env:RUNNER_TEMP 'slvdd-signing'
+          New-Item -ItemType Directory -Path $certDir -Force | Out-Null
+          $pfxPath = Join-Path $certDir 'SideLanternVDD.pfx'
+          $cerPath = Join-Path $certDir 'SideLanternVDD.cer'
+          $ephemeralPwdFile = Join-Path $certDir 'ephemeral.pwd'
+
+          if (-not [string]::IsNullOrWhiteSpace($env:CERT_PFX_B64) -and -not [string]::IsNullOrWhiteSpace($env:CERT_PASSWORD)) {
+            Write-Host 'Using repository signing secret (Code-Signing-only certificate).'
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:CERT_PFX_B64))
+            "pfx_path=$pfxPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "cer_path=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "ephemeral=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } elseif ($env:IS_RELEASE -eq 'true') {
+            throw 'Release installer build requires WINDOWS_VDD_CERT_PFX_B64 and WINDOWS_VDD_CERT_PASSWORD secrets.'
+          } else {
+            Write-Host '::warning::Signing secrets not configured; generating ephemeral Code-Signing-only certificate for non-release installer build.'
+            $ephemeralPassword = [Guid]::NewGuid().ToString('N') + '!' + [Guid]::NewGuid().ToString('N')
+            Write-Host "::add-mask::$ephemeralPassword"
+            [IO.File]::WriteAllText($ephemeralPwdFile, $ephemeralPassword, [System.Text.UTF8Encoding]::new($false))
+            & .\drivers\windows-vdd\scripts\generate-signing-cert.ps1 `
+              -OutputDirectory $certDir `
+              -Password $ephemeralPassword `
+              -Ephemeral
+            "pfx_path=$pfxPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "cer_path=$cerPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "ephemeral=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
+      - name: Build, Sign, and Package SideLanternVDD
+        shell: pwsh
+        env:
+          DRIVER_VERSION: ${{ inputs.vdd_version || '1.0.0' }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_VDD_CERT_PASSWORD }}
+          PFX_PATH: ${{ steps.cert.outputs.pfx_path }}
+          CER_PATH: ${{ steps.cert.outputs.cer_path }}
+          IS_EPHEMERAL: ${{ steps.cert.outputs.ephemeral }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:DRIVER_VERSION -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Invalid vdd_version '$($env:DRIVER_VERSION)'; expected major.minor.patch."
+          }
+
+          $signingPassword = if ($env:IS_EPHEMERAL -eq 'true') {
+            [IO.File]::ReadAllText((Join-Path $env:RUNNER_TEMP 'slvdd-signing\ephemeral.pwd'), [System.Text.UTF8Encoding]::new($false))
+          } else {
+            $env:CERT_PASSWORD
+          }
+
+          $buildParams = @{
+            Version = $env:DRIVER_VERSION
+            Configuration = 'Release'
+            Platform = 'x64'
+            OutputDirectory = (Join-Path $PWD 'drivers\windows-vdd\dist')
+            PfxPath = $env:PFX_PATH
+            PfxPassword = $signingPassword
+            CerPath = $env:CER_PATH
+            ArchiveName = 'SideLanternVDD-x64.zip'
+          }
+          if ($env:IS_EPHEMERAL -eq 'true') {
+            $buildParams['IsEphemeralCert'] = $true
+            $buildParams['SkipTimestampOnFailure'] = $true
+          }
+          & .\drivers\windows-vdd\scripts\build-driver.ps1 @buildParams
+
+      - name: Cleanup Signing Material
+        if: always()
+        shell: pwsh
+        run: |
+          $certDir = Join-Path $env:RUNNER_TEMP 'slvdd-signing'
+          if (Test-Path -LiteralPath $certDir) {
+            Remove-Item -LiteralPath $certDir -Recurse -Force
+          }
+
+      - name: Upload SideLanternVDD Artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sidelantern-vdd-x64-installer
+          path: |
+            drivers/windows-vdd/dist/SideLanternVDD-x64.zip
+            drivers/windows-vdd/dist/SHA256SUMS-sidelantern-vdd.txt
+          if-no-files-found: error
+          retention-days: 7
+
   build_windows_installer:
     name: Windows x64 Installer
+    needs: [build_vdd]
+    if: ${{ !cancelled() && (needs.build_vdd.result == 'success' || needs.build_vdd.result == 'skipped') }}
     runs-on: windows-2022
     permissions:
       contents: read
@@ -351,7 +499,39 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/sidelantern-payload-cache
-          key: win-payloads-v2-${{ runner.os }}-${{ runner.arch }}-rcedit-2.0.0-vigem-1.22.0-vdd-25.7.23
+          key: win-payloads-v3-${{ runner.os }}-${{ runner.arch }}-rcedit-2.0.0-vigem-1.22.0
+
+      - name: Download SideLanternVDD Artifact from build_vdd Job
+        if: ${{ inputs.vdd_release_tag == '' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: sidelantern-vdd-x64-installer
+          path: ${{ runner.temp }}/sidelantern-vdd
+
+      - name: Download Pinned SideLanternVDD Release Archive
+        if: ${{ inputs.vdd_release_tag != '' }}
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VDD_RELEASE_TAG: ${{ inputs.vdd_release_tag }}
+          VDD_ARCHIVE_SHA256: ${{ inputs.vdd_archive_sha256 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([string]::IsNullOrWhiteSpace($env:VDD_ARCHIVE_SHA256)) {
+            throw 'vdd_archive_sha256 is required when vdd_release_tag is specified.'
+          }
+          $vddDir = Join-Path $env:RUNNER_TEMP 'sidelantern-vdd'
+          New-Item -ItemType Directory -Path $vddDir -Force | Out-Null
+          gh release download $env:VDD_RELEASE_TAG --repo $env:GITHUB_REPOSITORY --pattern 'sidelantern-vdd-*-x64.zip' --dir $vddDir
+          $zips = @(Get-ChildItem -LiteralPath $vddDir -Filter '*.zip' -File)
+          if ($zips.Count -ne 1) {
+            throw "Expected exactly one SideLanternVDD zip in release $env:VDD_RELEASE_TAG, found $($zips.Count)."
+          }
+          $actual = (Get-FileHash -LiteralPath $zips[0].FullName -Algorithm SHA256).Hash.ToUpperInvariant()
+          $expected = $env:VDD_ARCHIVE_SHA256.Trim().ToUpperInvariant()
+          if ($actual -ne $expected) {
+            throw "Downloaded SideLanternVDD archive SHA-256 mismatch: expected $expected, got $actual."
+          }
 
       - name: Download Installer Payloads
         shell: pwsh
@@ -369,14 +549,6 @@ jobs:
             @{
               Name = 'ViGEmBus_1.22.0_x64_x86_arm64.exe'
               Uri  = 'https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe'
-            },
-            @{
-              Name = 'VirtualDisplayDriver-x86.Driver.Only.zip'
-              Uri  = 'https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/download/25.7.23/VirtualDisplayDriver-x86.Driver.Only.zip'
-            },
-            @{
-              Name = 'MttVDD-25.7.23-LICENSE'
-              Uri  = 'https://raw.githubusercontent.com/VirtualDrivers/Virtual-Display-Driver/25.7.23/LICENSE'
             }
           )
 
@@ -394,18 +566,26 @@ jobs:
 
           foreach ($name in @(
             'rcedit-x64.exe',
-            'ViGEmBus_1.22.0_x64_x86_arm64.exe',
-            'VirtualDisplayDriver-x86.Driver.Only.zip',
-            'MttVDD-25.7.23-LICENSE'
+            'ViGEmBus_1.22.0_x64_x86_arm64.exe'
           )) {
             Copy-Item -LiteralPath (Join-Path $cacheDir $name) -Destination (Join-Path $toolsDir $name) -Force
           }
 
       - name: Build SideLantern Windows Setup Installer
         shell: pwsh
+        env:
+          VDD_RELEASE_TAG: ${{ inputs.vdd_release_tag }}
+          VDD_ARCHIVE_SHA256: ${{ inputs.vdd_archive_sha256 }}
+          IS_RELEASE: ${{ inputs.release_build }}
         run: |
           $ErrorActionPreference = 'Stop'
           $toolsDir = Join-Path $env:RUNNER_TEMP 'sidelantern-tools'
+          $vddDir = Join-Path $env:RUNNER_TEMP 'sidelantern-vdd'
+          $vddZips = @(Get-ChildItem -LiteralPath $vddDir -Filter '*.zip' -File)
+          if ($vddZips.Count -ne 1) {
+            throw "Expected exactly one SideLanternVDD zip in $vddDir, found $($vddZips.Count)."
+          }
+
           $makensisCandidates = @(
             'C:\Program Files (x86)\NSIS\makensis.exe',
             'C:\msys64\ucrt64\bin\makensis.exe'
@@ -416,18 +596,25 @@ jobs:
           }
 
           $outputDir = Join-Path $PWD 'desktop\dist\windows'
-          & .\desktop\installer\build.ps1 `
-            -TauriExecutable (Join-Path $PWD 'desktop\src-tauri\target\x86_64-pc-windows-msvc\release\side-lantern.exe') `
-            -EngineDirectory (Join-Path $PWD 'build\sunshine-stage') `
-            -TsnetExecutable (Join-Path $PWD 'desktop\native\tsnet\bin\side-lantern-tsnet.exe') `
-            -EasytierExecutable (Join-Path $PWD 'desktop\native\easytier\bin\side-lantern-easytier.exe') `
-            -PlayerExecutable (Join-Path $PWD 'cmake-build-player\stage\sidelantern-player.exe') `
-            -Makensis $makensis `
-            -ResourceEditor (Join-Path $toolsDir 'rcedit-x64.exe') `
-            -OutputDirectory $outputDir `
-            -ViGEmBusInstaller (Join-Path $toolsDir 'ViGEmBus_1.22.0_x64_x86_arm64.exe') `
-            -VirtualDisplayArchive (Join-Path $toolsDir 'VirtualDisplayDriver-x86.Driver.Only.zip') `
-            -VirtualDisplayLicense (Join-Path $toolsDir 'MttVDD-25.7.23-LICENSE')
+          $buildArgs = @{
+            TauriExecutable = (Join-Path $PWD 'desktop\src-tauri\target\x86_64-pc-windows-msvc\release\side-lantern.exe')
+            EngineDirectory = (Join-Path $PWD 'build\sunshine-stage')
+            TsnetExecutable = (Join-Path $PWD 'desktop\native\tsnet\bin\side-lantern-tsnet.exe')
+            EasytierExecutable = (Join-Path $PWD 'desktop\native\easytier\bin\side-lantern-easytier.exe')
+            PlayerExecutable = (Join-Path $PWD 'cmake-build-player\stage\sidelantern-player.exe')
+            Makensis = $makensis
+            ResourceEditor = (Join-Path $toolsDir 'rcedit-x64.exe')
+            OutputDirectory = $outputDir
+            ViGEmBusInstaller = (Join-Path $toolsDir 'ViGEmBus_1.22.0_x64_x86_arm64.exe')
+            VirtualDisplayArchive = $vddZips[0].FullName
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:VDD_ARCHIVE_SHA256)) {
+            $buildArgs['VirtualDisplaySha256'] = $env:VDD_ARCHIVE_SHA256
+          }
+          if ($env:IS_RELEASE -ne 'true' -and [string]::IsNullOrWhiteSpace($env:VDD_RELEASE_TAG)) {
+            $buildArgs['AllowEphemeralVddCert'] = $true
+          }
+          & .\desktop\installer\build.ps1 @buildArgs
 
           $setupFiles = Get-ChildItem -LiteralPath $outputDir -Filter 'SideLantern-*-win-x64-setup.exe' -File
           if ($setupFiles.Count -eq 0) {

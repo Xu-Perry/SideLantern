@@ -391,6 +391,30 @@ fn normalize_virtual_display(result: &Value) -> Value {
             .unwrap()
             .insert("syncResolution".to_owned(), Value::Bool(sync));
     }
+    if let Some(driver) = result
+        .get("driver")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        out.as_object_mut()
+            .unwrap()
+            .insert("driver".to_owned(), Value::String(driver.to_owned()));
+    }
+    if let Some(driver_present) = result
+        .get("driver_present")
+        .or_else(|| result.get("driverPresent"))
+        .and_then(Value::as_bool)
+    {
+        out.as_object_mut()
+            .unwrap()
+            .insert("driverPresent".to_owned(), Value::Bool(driver_present));
+    }
+    if let Some(installed) = result.get("installed").and_then(Value::as_bool) {
+        out.as_object_mut()
+            .unwrap()
+            .insert("installed".to_owned(), Value::Bool(installed));
+    }
     out
 }
 
@@ -1361,5 +1385,39 @@ mod tests {
         assert!(err.contains("证书"), "unexpected error: {err}");
 
         let _ = server.await;
+    }
+
+    #[test]
+    fn normalize_virtual_display_preserves_driver_presence_and_installed_fields() {
+        let snake = normalize_virtual_display(&json!({
+            "available": false,
+            "controllable": true,
+            "detected": true,
+            "enabled": false,
+            "state": "ready",
+            "driver": "sidelantern-vdd",
+            "driver_present": true,
+            "installed": true
+        }));
+        assert_eq!(snake["driver"], "sidelantern-vdd");
+        assert_eq!(snake["driverPresent"], true);
+        assert_eq!(snake["installed"], true);
+
+        let camel = normalize_virtual_display(&json!({
+            "available": true,
+            "driver": "sidelantern-vdd",
+            "driverPresent": true
+        }));
+        assert_eq!(camel["driver"], "sidelantern-vdd");
+        assert_eq!(camel["driverPresent"], true);
+        assert!(camel.get("installed").is_none());
+
+        let legacy = normalize_virtual_display(&json!({
+            "available": false,
+            "detected": false
+        }));
+        assert!(legacy.get("driver").is_none());
+        assert!(legacy.get("driverPresent").is_none());
+        assert!(legacy.get("installed").is_none());
     }
 }

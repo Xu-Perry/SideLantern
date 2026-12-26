@@ -140,11 +140,11 @@ test('ProtectedInstallPath allows custom local NTFS folders while hardening $INS
   assert.match(protectedPath, /Environment\.SpecialFolder\.Windows/);
 });
 
-test('MttVDD default C:\\VirtualDisplayDriver lossless preset provisioning remains intact', () => {
-  assert.match(installVdd, /private const string DefaultConfigDirectory = @"C:\\VirtualDisplayDriver";/);
-  assert.match(installVdd, /ProvisionDefaultConfig\(/);
-  assert.match(installVdd, /ProtectedInstallPath\.ValidateNew\(path\)/);
-  assert.match(installVdd, /ProtectedInstallPath\.Verify\(/);
+test('legacy C:\\VirtualDisplayDriver cleanup verifies protected paths before removal', () => {
+  assert.match(installVdd, /private const string LegacyConfigDirectory = @"C:\\VirtualDisplayDriver";/);
+  assert.match(installVdd, /TryRemoveLegacyConfigDirectory\(/);
+  assert.match(installVdd, /ProtectedInstallPath\.Verify\(LegacyConfigDirectory\)/);
+  assert.match(installVdd, /DirectoryTreeContainsReparsePoint\(LegacyConfigDirectory\)/);
 });
 
 test('SetupSupport provisions narrow desktop LAN discovery firewall rules and removes them on uninstall', () => {

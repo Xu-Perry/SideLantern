@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.ComponentModel;
 using System.Globalization;
 using System.Runtime.InteropServices;
@@ -15,6 +16,18 @@ internal static class ProbeVirtualDisplay
     private const int InsufficientBuffer = 122;
     private const int NoMoreItems = 259;
     private static readonly IntPtr InvalidHandle = new IntPtr(-1);
+
+    internal static readonly string[] SideLanternHardwareIds = new[]
+    {
+        @"Root\SideLantern\VDD",
+        "SideLanternVDD"
+    };
+
+    internal static readonly string[] MttHardwareIds = new[]
+    {
+        @"Root\MttVDD",
+        "MttVDD"
+    };
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct DisplayDevice
@@ -96,7 +109,7 @@ internal static class ProbeVirtualDisplay
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
     private static extern uint CM_Get_Device_ID(uint node, StringBuilder buffer, uint bufferLen, uint flags);
 
-    private static bool IsMttAdapter(uint node)
+    private static bool IsAdapterMatchingHardwareIds(uint node, string[] targetIds)
     {
         var ids = new byte[4096];
         uint length = (uint)ids.Length;
@@ -107,25 +120,22 @@ internal static class ProbeVirtualDisplay
 
         foreach (string id in Encoding.Unicode.GetString(ids, 0, (int)length).Split('\0'))
         {
-            if (String.Equals(id, @"Root\MttVDD", StringComparison.OrdinalIgnoreCase) ||
-                String.Equals(id, "MttVDD", StringComparison.OrdinalIgnoreCase))
-                return true;
+            foreach (string target in targetIds)
+            {
+                if (String.Equals(id, target, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            }
         }
         return false;
     }
 
-    internal static bool DriverIsPresent(uint flags)
-    {
-        return FindMttAdapterInstanceIds(flags).Length > 0;
-    }
-
-    internal static string[] FindMttAdapterInstanceIds(uint flags)
+    internal static string[] FindAdapterInstanceIds(string[] hardwareIds, uint flags)
     {
         var displayClass = new Guid("4d36e968-e325-11ce-bfc1-08002be10318");
         IntPtr set = SetupDiGetClassDevs(ref displayClass, null, IntPtr.Zero, flags);
         if (set == InvalidHandle)
             throw new Win32Exception(Marshal.GetLastWin32Error());
-        var ids = new System.Collections.Generic.List<string>();
+        var ids = new List<string>();
         try
         {
             for (uint index = 0; ; index++)
@@ -138,7 +148,7 @@ internal static class ProbeVirtualDisplay
                         return ids.ToArray();
                     throw new Win32Exception(error);
                 }
-                if (!IsMttAdapter(device.Node))
+                if (!IsAdapterMatchingHardwareIds(device.Node, hardwareIds))
                     continue;
                 var buffer = new StringBuilder(512);
                 if (CM_Get_Device_ID(device.Node, buffer, (uint)buffer.Capacity, 0) == 0)
@@ -155,7 +165,32 @@ internal static class ProbeVirtualDisplay
         }
     }
 
-    private static bool IsMttMonitor(IntPtr set, string name)
+    internal static string[] FindSideLanternAdapterInstanceIds(uint flags)
+    {
+        return FindAdapterInstanceIds(SideLanternHardwareIds, flags);
+    }
+
+    internal static string[] FindMttAdapterInstanceIds(uint flags)
+    {
+        return FindAdapterInstanceIds(MttHardwareIds, flags);
+    }
+
+    internal static bool SideLanternDriverIsPresent(uint flags)
+    {
+        return FindSideLanternAdapterInstanceIds(flags).Length > 0;
+    }
+
+    internal static bool MttDriverIsPresent(uint flags)
+    {
+        return FindMttAdapterInstanceIds(flags).Length > 0;
+    }
+
+    internal static bool DriverIsPresent(uint flags)
+    {
+        return SideLanternDriverIsPresent(flags) || MttDriverIsPresent(flags);
+    }
+
+    private static bool IsMonitorOfAdapter(IntPtr set, string name, string[] targetHardwareIds)
     {
         var data = new DeviceInterface { Size = (uint)Marshal.SizeOf(typeof(DeviceInterface)) };
         if (String.IsNullOrEmpty(name) || !SetupDiOpenDeviceInterface(set, name, 0, ref data))
@@ -169,10 +204,10 @@ internal static class ProbeVirtualDisplay
             return false;
 
         uint parent;
-        return CM_Get_Parent(out parent, device.Node, 0) == 0 && IsMttAdapter(parent);
+        return CM_Get_Parent(out parent, device.Node, 0) == 0 && IsAdapterMatchingHardwareIds(parent, targetHardwareIds);
     }
 
-    private static bool IsExtendedMttOutput(IntPtr interfaces, string source)
+    private static bool IsExtendedVirtualOutput(IntPtr interfaces, string source, string[] targetHardwareIds)
     {
         bool found = false;
         for (uint index = 0; ; index++)
@@ -182,7 +217,7 @@ internal static class ProbeVirtualDisplay
                 return found;
             if ((target.Flags & Active) == 0)
                 continue;
-            if (found || !IsMttMonitor(interfaces, target.Interface))
+            if (found || !IsMonitorOfAdapter(interfaces, target.Interface, targetHardwareIds))
                 return false;
             found = true;
         }
@@ -203,8 +238,14 @@ internal static class ProbeVirtualDisplay
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         try
         {
-            bool detected = DriverIsPresent(Present);
+            bool sideLanternPresent = SideLanternDriverIsPresent(Present);
+            bool mttPresent = !sideLanternPresent && MttDriverIsPresent(Present);
+            bool detected = sideLanternPresent || mttPresent;
+            string driverTag = sideLanternPresent ? "sidelantern-vdd" : (mttPresent ? "mttvdd" : "none");
+            string[] targetHardwareIds = sideLanternPresent ? SideLanternHardwareIds : MttHardwareIds;
+
             Console.WriteLine("present\t{0}", detected ? "1" : "0");
+            Console.WriteLine("driver\t{0}", driverTag);
             if (!detected)
                 return 0;
 
@@ -218,7 +259,7 @@ internal static class ProbeVirtualDisplay
                     var source = new DisplayDevice { Size = (uint)Marshal.SizeOf(typeof(DisplayDevice)) };
                     if (!EnumDisplayDevices(null, index, ref source, 0))
                         return 0;
-                    if ((source.Flags & (Active | Primary)) != Active || !IsExtendedMttOutput(interfaces, source.Name))
+                    if ((source.Flags & (Active | Primary)) != Active || !IsExtendedVirtualOutput(interfaces, source.Name, targetHardwareIds))
                         continue;
                     Console.WriteLine("display\t{0}", source.Name);
                     WriteMode("current", source.Name, CurrentMode);

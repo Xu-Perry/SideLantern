@@ -184,6 +184,11 @@ function applicationRevision(app) {
 
 function normalizeVirtualDisplay(result) {
   const mode = result.mode && typeof result.mode === 'object' ? result.mode : null;
+  const driver = typeof result.driver === 'string' && result.driver.trim() ? result.driver.trim() : undefined;
+  const driverPresent = typeof result.driver_present === 'boolean'
+    ? result.driver_present
+    : (typeof result.driverPresent === 'boolean' ? result.driverPresent : undefined);
+  const installed = typeof result.installed === 'boolean' ? result.installed : undefined;
   return {
     available: result.available === true,
     controllable: result.controllable === true,
@@ -195,6 +200,9 @@ function normalizeVirtualDisplay(result) {
     mode,
     modes: Array.isArray(result.modes) ? result.modes : [],
     ...(typeof result.sync_resolution === 'boolean' ? { syncResolution: result.sync_resolution } : {}),
+    ...(driver ? { driver } : {}),
+    ...(typeof driverPresent === 'boolean' ? { driverPresent } : {}),
+    ...(typeof installed === 'boolean' ? { installed } : {}),
   };
 }
 

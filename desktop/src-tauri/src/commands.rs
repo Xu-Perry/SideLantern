@@ -44,9 +44,11 @@ use crate::profile::{default_secret_storage, prepare_profile, PreparedProfile, S
 use crate::sunshine_api::SunshineClient;
 use crate::tailscale::{is_allowed_auth_url, resolve_tsnet_binary, TailscaleController};
 use crate::update_manager::{UpdateActionResult, UpdateManager, UpdateState};
+#[cfg(any(target_os = "windows", test))]
+use crate::virtual_display::is_sidelantern_vdd_driver;
 use crate::virtual_display::{
     format_mac_status, format_windows_managed_status, is_device_uuid_braced,
-    is_windows_display_name, supported_modes, ProbeResult,
+    is_windows_display_name, merge_windows_managed_with_probe, supported_modes, ProbeResult,
 };
 use crate::windows_service::ServiceSession;
 use crate::virtual_mic::{get_virtual_mic_status, DEFAULT_INSTALL_PATH};
@@ -674,7 +676,17 @@ fn format_windows_probe_status(
         .and_then(|o| o.get("modes"))
         .cloned()
         .unwrap_or_else(|| json!([]));
-    let reason = if engine_stopped {
+    let is_sidelantern = probe
+        .driver
+        .as_deref()
+        .is_some_and(crate::virtual_display::is_sidelantern_vdd_driver);
+    let reason = if is_sidelantern {
+        if engine_stopped {
+            "已检测到 SideLantern 虚拟显示驱动，启动服务后可按需创建虚拟屏。"
+        } else {
+            "SideLantern 虚拟显示驱动已就绪，支持无线副屏的客户端连接时会按需自动创建虚拟屏。"
+        }
+    } else if engine_stopped {
         "已检测到 MttVDD 虚拟显示驱动，启动服务后可在此启停和调整分辨率。"
     } else if !outputs.is_empty() {
         "已检测到共享虚拟显示器。请在 Windows 或驱动控制面板中启停和修改模式。"
@@ -682,7 +694,7 @@ fn format_windows_probe_status(
         "驱动已安装。支持无线副屏的客户端连接时会尝试自动启用虚拟屏。如果驱动尚未提供虚拟屏，请在驱动控制面板中启用一个。"
     };
     let mut out = json!({
-        "available": false,
+        "available": is_sidelantern,
         "controllable": false,
         "detected": true,
         "enabled": !outputs.is_empty(),
@@ -690,6 +702,19 @@ fn format_windows_probe_status(
         "outputs": outputs,
         "reason": reason,
     });
+    if is_sidelantern {
+        let map = out.as_object_mut().unwrap();
+        map.insert("installed".to_owned(), Value::Bool(true));
+        map.insert("driverPresent".to_owned(), Value::Bool(true));
+        map.insert(
+            "driver".to_owned(),
+            Value::String("sidelantern-vdd".to_owned()),
+        );
+    } else if let Some(ref drv) = probe.driver {
+        out.as_object_mut()
+            .unwrap()
+            .insert("driver".to_owned(), Value::String(drv.clone()));
+    }
     if let Some(output_id) = single_output
         .and_then(|o| o.get("outputId"))
         .and_then(Value::as_str)
@@ -764,16 +789,26 @@ fn apply_windows_probe_result(inner: &Arc<Mutex<RuntimeState>>, probe: ProbeResu
         .get("available")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let probe_is_sidelantern = probe.detected
+        && probe
+            .driver
+            .as_deref()
+            .is_some_and(is_sidelantern_vdd_driver);
     if host_running && has_managed_display {
         return false;
     }
-    let next = format_virtual_display_status_detailed(
-        "win32",
-        None,
-        Some(&probe),
-        None,
-        !host_running,
-    );
+    let next = if host_running && probe_is_sidelantern {
+        let merged = merge_windows_managed_with_probe(&g.display, Some(&probe));
+        format_windows_managed_status(&merged)
+    } else {
+        format_virtual_display_status_detailed(
+            "win32",
+            None,
+            Some(&probe),
+            None,
+            !host_running,
+        )
+    };
     if g.display != next {
         g.display = next;
         true
@@ -2071,12 +2106,18 @@ async fn refresh_display_impl(
     let next = if platform == "darwin" {
         format_mac_status(managed.as_ref())
     } else if platform == "win32" {
-        if let Some(ref m) = managed {
-            format_windows_managed_status(m)
-        } else {
+        let needs_probe = managed.as_ref().is_none_or(|m| {
+            m.get("available").and_then(Value::as_bool) != Some(true)
+                || m.get("driver")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .is_empty()
+        });
+        let (probe, probe_err) = if needs_probe {
             let res_dir = resource_dir.lock().ok().and_then(|g| g.clone());
             #[cfg(target_os = "windows")]
-            let (mut probe, probe_err) = {
+            let (mut found, err) = {
                 let mut err = false;
                 let mut found: Option<ProbeResult> = None;
                 if let Some(probe_exe) = resolve_probe_binary(res_dir.as_deref()) {
@@ -2112,33 +2153,39 @@ async fn refresh_display_impl(
                 (found, err)
             };
             #[cfg(not(target_os = "windows"))]
-            let (mut probe, probe_err): (Option<ProbeResult>, bool) = {
+            let (mut found, err): (Option<ProbeResult>, bool) = {
                 let _ = res_dir;
                 (None, false)
             };
 
-            if probe.is_none() && !probe_err {
-                probe = inner.lock().ok().and_then(|g| g.last_windows_probe.clone());
+            if found.is_none() && !err {
+                found = inner.lock().ok().and_then(|g| g.last_windows_probe.clone());
             }
+            (found, err)
+        } else {
+            (None, false)
+        };
 
-            if probe_err {
-                format_windows_probe_error()
+        if let Some(ref m) = managed {
+            let merged = merge_windows_managed_with_probe(m, probe.as_ref());
+            format_windows_managed_status(&merged)
+        } else if probe_err {
+            format_windows_probe_error()
+        } else {
+            let engine_outputs = if host_running
+                && probe.as_ref().is_some_and(|p| p.detected && !p.outputs.is_empty())
+            {
+                host.get_displays().await.ok().flatten()
             } else {
-                let engine_outputs = if host_running
-                    && probe.as_ref().is_some_and(|p| p.detected && !p.outputs.is_empty())
-                {
-                    host.get_displays().await.ok().flatten()
-                } else {
-                    None
-                };
-                format_virtual_display_status_detailed(
-                    "win32",
-                    None,
-                    probe.as_ref(),
-                    engine_outputs.as_deref(),
-                    !host_running,
-                )
-            }
+                None
+            };
+            format_virtual_display_status_detailed(
+                "win32",
+                None,
+                probe.as_ref(),
+                engine_outputs.as_deref(),
+                !host_running,
+            )
         }
     } else {
         format_virtual_display_status_detailed(platform, managed.as_ref(), None, None, !host_running)
@@ -4514,6 +4561,7 @@ mod tests {
 
         let probe = ProbeResult {
             detected: true,
+            driver: None,
             outputs: vec![crate::virtual_display::ProbeOutput {
                 windows_name: r"\\.\DISPLAY2".to_owned(),
                 mode: Some(crate::virtual_display::DisplayMode {
@@ -5381,6 +5429,7 @@ mod tests {
         // Probe fallback with host stopped reports start-service guidance.
         let probe_idle = ProbeResult {
             detected: true,
+            driver: Some("mttvdd".to_owned()),
             outputs: vec![],
         };
         let stopped_status =
@@ -5398,6 +5447,7 @@ mod tests {
         };
         let probe_single = ProbeResult {
             detected: true,
+            driver: Some("mttvdd".to_owned()),
             outputs: vec![crate::virtual_display::ProbeOutput {
                 windows_name: r"\\.\DISPLAY2".to_owned(),
                 mode: Some(mode_1080.clone()),
@@ -5423,6 +5473,7 @@ mod tests {
         // Multiple probe outputs leave top-level outputId unset and modes empty.
         let probe_multi = ProbeResult {
             detected: true,
+            driver: Some("mttvdd".to_owned()),
             outputs: vec![
                 crate::virtual_display::ProbeOutput {
                     windows_name: r"\\.\DISPLAY2".to_owned(),
@@ -5737,6 +5788,7 @@ mod tests {
         *managed.lock().unwrap() = None;
         shared.inner.lock().unwrap().last_windows_probe = Some(ProbeResult {
             detected: true,
+            driver: Some("mttvdd".to_owned()),
             outputs: vec![crate::virtual_display::ProbeOutput {
                 windows_name: r"\\.\DISPLAY2".to_owned(),
                 mode: Some(crate::virtual_display::DisplayMode {
@@ -5780,6 +5832,7 @@ mod tests {
         let inner = Arc::new(Mutex::new(rt));
         let probe = ProbeResult {
             detected: true,
+            driver: Some("mttvdd".to_owned()),
             outputs: vec![],
         };
 
@@ -5827,6 +5880,42 @@ mod tests {
         inner.lock().unwrap().display = managed.clone();
         assert!(!apply_windows_probe_result(&inner, probe));
         assert_eq!(inner.lock().unwrap().display, managed);
+
+        // SideLanternVDD is available even when idle with 0 active virtual monitors (host stopped).
+        let slvdd_probe = ProbeResult {
+            detected: true,
+            driver: Some("sidelantern-vdd".to_owned()),
+            outputs: vec![],
+        };
+        let slvdd_status =
+            format_virtual_display_status_detailed("win32", None, Some(&slvdd_probe), None, true);
+        assert_eq!(slvdd_status["available"], true);
+        assert_eq!(slvdd_status["installed"], true);
+        assert_eq!(slvdd_status["driverPresent"], true);
+        assert_eq!(slvdd_status["driver"], "sidelantern-vdd");
+        assert_eq!(slvdd_status["detected"], true);
+        assert_eq!(slvdd_status["enabled"], false);
+
+        // Host running with unavailable display gets upgraded by SideLanternVDD probe result.
+        {
+            let mut g = inner.lock().unwrap();
+            g.host_state.phase = "running".to_owned();
+            g.display = format_virtual_display_status_detailed("win32", None, None, None, false);
+        }
+        assert!(apply_windows_probe_result(&inner, slvdd_probe));
+        {
+            let g = inner.lock().unwrap();
+            assert_eq!(g.display["available"], true);
+            assert_eq!(g.display["installed"], true);
+            assert_eq!(g.display["driverPresent"], true);
+            assert_eq!(g.display["driver"], "sidelantern-vdd");
+            assert_eq!(g.display["detected"], true);
+            assert_eq!(g.display["enabled"], false);
+            assert!(g.display["reason"]
+                .as_str()
+                .unwrap()
+                .contains("SideLantern 虚拟显示驱动已就绪"));
+        }
 
         let _ = std::fs::remove_dir_all(&base);
     }

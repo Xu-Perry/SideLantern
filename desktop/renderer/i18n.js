@@ -434,6 +434,8 @@
     macVirtualDisplayEnabled: ['The SideLantern virtual display is active and ready for streaming.', 'SideLantern 虚拟副屏已启用，可在串流设置或支持无线副屏的客户端中选择。'],
     macVirtualDisplayReady: ['The macOS virtual display is ready. Enable it here or let compatible clients activate it on demand.', 'macOS 虚拟显示器已就绪，可在此手动启用，或由支持无线副屏的客户端按需自动启用。'],
     winVirtualDisplayReady: ['The Windows virtual display is ready. Enable it here or let compatible clients activate it on demand.', 'Windows 虚拟显示器已就绪，可在此手动启用，或由支持无线副屏的客户端按需自动启用。'],
+    sideLanternVddReady: ['The SideLantern virtual display driver is ready. Compatible clients create a virtual screen on demand when connecting.', 'SideLantern 虚拟显示驱动已就绪，支持无线副屏的客户端连接时会按需自动创建虚拟屏。'],
+    sideLanternVddStartService: ['SideLantern virtual display driver detected. Start the service to create virtual displays on demand.', '已检测到 SideLantern 虚拟显示驱动，启动服务后可按需创建虚拟屏。'],
     winVirtualDisplayStartService: ['MttVDD virtual display driver detected. Start the service to enable, disable, or change its resolution here.', '已检测到 MttVDD 虚拟显示驱动，启动服务后可在此启停和调整分辨率。'],
     winVirtualDisplayMultiple: ['Multiple MttVDD virtual displays were detected. Manage them in Windows Display Settings or the driver control panel.', '检测到多个 MttVDD 虚拟显示器，请在 Windows 显示设置或驱动控制面板中管理。'],
     winVirtualDisplayPrimaryOrSole: ['The virtual display is currently the primary or only active display and cannot be disabled here.', '虚拟显示器当前为主显示器或唯一活动屏幕，无法在此直接关闭。'],

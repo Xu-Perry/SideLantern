@@ -33,7 +33,6 @@ internal static class SetupSupport
     private const int ActionAllow = 1; // NET_FW_ACTION_ALLOW
     private const int ActionBlock = 0; // NET_FW_ACTION_BLOCK
     private const string ViGemSha256 = "89220a7865076b342892f98865f3499fb7c4cfd673159e89d352c360fd014c6a";
-    private const string VddSettingsSha256 = "E0B46B12F0E8DDD2EF395A058C04EE9257564E6EB6EB3FC5DA940403101CECAE";
 
     private static readonly string InstallPath = Path.GetDirectoryName(Path.GetDirectoryName(typeof(SetupSupport).Assembly.Location));
     private static readonly string AppPath = Path.Combine(InstallPath, "SideLantern.exe");
@@ -776,7 +775,19 @@ internal static class SetupSupport
         if (easytierTcpRuleState != RuleOwnership.Absent) RemoveAllRulesByName(rules, EasytierTcpRule);
         if (desktopMdnsRuleState != RuleOwnership.Absent) RemoveAllRulesByName(rules, DesktopMdnsRule);
         if (desktopMdnsBlockRuleState != RuleOwnership.Absent) RemoveAllRulesByName(rules, DesktopMdnsBlockRule);
-        Registry.LocalMachine.DeleteSubKey(SetupKey, false);
+        using (var setupKey = Registry.LocalMachine.OpenSubKey(SetupKey, true))
+        {
+            if (setupKey != null)
+            {
+                foreach (string valueName in setupKey.GetValueNames())
+                    setupKey.DeleteValue(valueName, false);
+                if (setupKey.SubKeyCount == 0)
+                {
+                    setupKey.Close();
+                    Registry.LocalMachine.DeleteSubKey(SetupKey, false);
+                }
+            }
+        }
     }
 
     private static int ViGemBusStatus()
@@ -813,21 +824,13 @@ internal static class SetupSupport
         VerifyPackage(true);
         var package = Path.Combine(InstallPath, "resources", "vdd-driver");
         RequirePath(package);
-        VerifyDigest(Path.Combine(package, "MttVDD.inf"), "550D211FE481E74DFE3F9D724ED78BE48B3A9113405965D683D9373E8D672F5D");
-        VerifyDigest(Path.Combine(package, "MttVDD.dll"), "C9CA837F57A98FBD43BC416A7F535A95843626E7759EAF85CF0CD7CE334DBB05");
-        VerifyDigest(Path.Combine(package, "MttVDD.cat"), "08A0093FC9B2E32B287A6F8A77CA4DE0A31830D29FC33D2B13A918DC859468F6");
-        VerifyDigest(Path.Combine(package, "vdd_settings.xml"), VddSettingsSha256);
         return InstallVirtualDisplay.Install(package);
     }
 
-    private static int RepairVdd()
+    private static int UninstallVdd()
     {
-        VerifyPackage(true);
-        var settingsPath = Path.Combine(InstallPath, "resources", "vdd-driver", "vdd_settings.xml");
-        if (!File.Exists(settingsPath)) return 0;
-        VerifyDigest(settingsPath, VddSettingsSha256);
-        InstallVirtualDisplay.TryRepairKnownBrokenConfig(settingsPath, InstallVirtualDisplay.Status() == 0);
-        return 0;
+        VerifyPackage(false);
+        return InstallVirtualDisplay.Uninstall();
     }
 
     private static void VerifyDigest(string path, string expected)
@@ -1038,8 +1041,11 @@ internal static class SetupSupport
                 case "vigem-status": return ViGemBusStatus();
                 case "vigem": return InstallViGemBus();
                 case "vdd-status": return InstallVirtualDisplay.Status();
-                case "vdd": return InstallVdd();
-                case "vdd-repair": return RepairVdd();
+                case "vdd":
+                case "vdd-install": return InstallVdd();
+                case "vdd-uninstall": return UninstallVdd();
+                case "mttvdd-classify": return InstallVirtualDisplay.ClassifyLegacyMttVdd();
+                case "mttvdd-cleanup": return InstallVirtualDisplay.CleanupLegacyMttVdd();
                 default: return 2;
             }
         }
