@@ -7,7 +7,6 @@
         <friendlyname>default</friendlyname>
     </gpu>
     <global>
-        <g_refresh_rate>60</g_refresh_rate>
         <g_refresh_rate>90</g_refresh_rate>
         <g_refresh_rate>120</g_refresh_rate>
         <g_refresh_rate>144</g_refresh_rate>
@@ -15,134 +14,94 @@
     </global>
     <resolutions>
         <resolution>
-            <width>1152</width>
-            <height>720</height>
-            <refresh_rate>30</refresh_rate>
-        </resolution>
-        <resolution>
             <width>1280</width>
             <height>720</height>
-            <refresh_rate>30</refresh_rate>
+            <refresh_rate>60</refresh_rate>
         </resolution>
         <resolution>
             <width>1280</width>
             <height>800</height>
-            <refresh_rate>30</refresh_rate>
-        </resolution>
-        <resolution>
-            <width>1440</width>
-            <height>1080</height>
-            <refresh_rate>30</refresh_rate>
-        </resolution>
-        <resolution>
-            <width>1546</width>
-            <height>1080</height>
-            <refresh_rate>30</refresh_rate>
-        </resolution>
-        <resolution>
-            <width>1728</width>
-            <height>1080</height>
-            <refresh_rate>30</refresh_rate>
+            <refresh_rate>60</refresh_rate>
         </resolution>
         <resolution>
             <width>1920</width>
             <height>1080</height>
-            <refresh_rate>30</refresh_rate>
+            <refresh_rate>60</refresh_rate>
         </resolution>
         <resolution>
             <width>1920</width>
             <height>1200</height>
-            <refresh_rate>30</refresh_rate>
-        </resolution>
-        <resolution>
-            <width>1920</width>
-            <height>1440</height>
-            <refresh_rate>30</refresh_rate>
+            <refresh_rate>60</refresh_rate>
         </resolution>
         <resolution>
             <width>2048</width>
             <height>1536</height>
-            <refresh_rate>30</refresh_rate>
-        </resolution>
-        <resolution>
-            <width>2266</width>
-            <height>1488</height>
-            <refresh_rate>30</refresh_rate>
-        </resolution>
-        <resolution>
-            <width>2304</width>
-            <height>1440</height>
-            <refresh_rate>30</refresh_rate>
+            <refresh_rate>60</refresh_rate>
         </resolution>
         <resolution>
             <width>2340</width>
             <height>1080</height>
-            <refresh_rate>30</refresh_rate>
+            <refresh_rate>60</refresh_rate>
         </resolution>
         <resolution>
             <width>2360</width>
             <height>1640</height>
-            <refresh_rate>30</refresh_rate>
+            <refresh_rate>60</refresh_rate>
         </resolution>
         <resolution>
             <width>2388</width>
             <height>1668</height>
-            <refresh_rate>30</refresh_rate>
+            <refresh_rate>60</refresh_rate>
         </resolution>
         <resolution>
             <width>2400</width>
             <height>1080</height>
-            <refresh_rate>30</refresh_rate>
+            <refresh_rate>60</refresh_rate>
         </resolution>
         <resolution>
             <width>2420</width>
             <height>1668</height>
-            <refresh_rate>30</refresh_rate>
+            <refresh_rate>60</refresh_rate>
         </resolution>
         <resolution>
             <width>2556</width>
             <height>1180</height>
-            <refresh_rate>30</refresh_rate>
-        </resolution>
-        <resolution>
-            <width>2560</width>
-            <height>1080</height>
-            <refresh_rate>30</refresh_rate>
+            <refresh_rate>60</refresh_rate>
         </resolution>
         <resolution>
             <width>2560</width>
             <height>1440</height>
-            <refresh_rate>30</refresh_rate>
+            <refresh_rate>60</refresh_rate>
         </resolution>
         <resolution>
             <width>2560</width>
             <height>1600</height>
-            <refresh_rate>30</refresh_rate>
+            <refresh_rate>60</refresh_rate>
         </resolution>
         <resolution>
             <width>2732</width>
             <height>2048</height>
-            <refresh_rate>30</refresh_rate>
+            <refresh_rate>60</refresh_rate>
         </resolution>
         <resolution>
             <width>2752</width>
             <height>2064</height>
-            <refresh_rate>30</refresh_rate>
+            <refresh_rate>60</refresh_rate>
         </resolution>
         <resolution>
             <width>2880</width>
             <height>1800</height>
-            <refresh_rate>30</refresh_rate>
+            <refresh_rate>60</refresh_rate>
         </resolution>
         <resolution>
             <width>3440</width>
             <height>1440</height>
-            <refresh_rate>30</refresh_rate>
+            <refresh_rate>60</refresh_rate>
         </resolution>
         <resolution>
             <width>3840</width>
             <height>2160</height>
-            <refresh_rate>30</refresh_rate>
+            <refresh_rate>60</refresh_rate>
         </resolution>
     </resolutions>
     <logging>

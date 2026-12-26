@@ -2114,6 +2114,19 @@ namespace nvhttp {
       std::pair {"extend"sv, stream_mode_e::extend}
     };  ///< Stable mode identifiers exposed to clients.
 
+    /** @brief Return the stable identifier for a validated stream mode.
+     * @param mode Stream mode enum value.
+     * @return Stable mode string identifier, or empty if unrecognized.
+     */
+    constexpr std::string_view stream_mode_name(stream_mode_e mode) {
+      for (const auto &[name, value] : stream_modes) {
+        if (value == mode) {
+          return name;
+        }
+      }
+      return {};
+    }
+
     /** @brief A requested first-stream mode or an existing capture to join. */
     struct stream_request_t {
       std::optional<stream_mode_e> mode;  ///< Explicit mode, if requested.
@@ -2322,8 +2335,13 @@ namespace nvhttp {
      * @param tree Response document.
      * @param status GameStream status code.
      * @param reason Stable failure identifier for SideLantern clients.
+     * @param requested_mode Optional requested SideLantern stream mode for diagnostics.
      */
-    void reject_stream_mode(pt::ptree &tree, int status, std::string_view reason) {
+    void reject_stream_mode(pt::ptree &tree, int status, std::string_view reason, std::string_view requested_mode = {}) {
+      BOOST_LOG(warning) << "Rejecting SideLantern stream mode request"sv
+                         << (requested_mode.empty() ? std::string {} : " mode=" + std::string {requested_mode})
+                         << " status="sv << status
+                         << " reason="sv << reason;
       tree.put("root.<xmlattr>.status_code", status);
       tree.put("root.<xmlattr>.status_message", "The requested SideLantern display mode is unavailable");
       tree.put("root.sidelantern_reason", std::string {reason});
@@ -2342,7 +2360,7 @@ namespace nvhttp {
         return item.first;
       });
       if (first != last && (requested == stream_modes.end() || std::next(first) != last)) {
-        reject_stream_mode(tree, 400, "unknown_mode");
+        reject_stream_mode(tree, 400, "unknown_mode", first->second);
         return std::nullopt;
       }
       if (requested == stream_modes.end()) {
@@ -2394,7 +2412,7 @@ namespace nvhttp {
       }
 #endif
       if (!display.reason.empty()) {
-        reject_stream_mode(tree, display.reason == "unsupported_platform" ? 501 : 503, display.reason);
+        reject_stream_mode(tree, display.reason == "unsupported_platform" ? 501 : 503, display.reason, stream_mode_name(mode));
         return std::nullopt;
       }
       return stream_request_t {mode, std::move(display), {}, display_woken};
@@ -2422,7 +2440,7 @@ namespace nvhttp {
       );
       const auto capture_output = ticket.display_claim ? display_device::map_output_name(request.display.device_id) : std::string {};
       if (capture_output.empty() || video::probe_encoders(capture_output)) {
-        reject_stream_mode(tree, 503, "display_preparation_failed");
+        reject_stream_mode(tree, 503, "display_preparation_failed", stream_mode_name(*request.mode));
         return false;
       }
       ticket.required_display_id = request.display.device_id;

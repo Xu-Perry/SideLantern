@@ -38,7 +38,7 @@ pub struct ProbeResult {
     pub outputs: Vec<ProbeOutput>,
 }
 
-fn is_windows_display_name(name: &str) -> bool {
+pub(crate) fn is_windows_display_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     let Some(rest) = lower.strip_prefix(r"\\.\display") else {
         return false;
@@ -46,7 +46,7 @@ fn is_windows_display_name(name: &str) -> bool {
     !rest.is_empty() && !rest.starts_with('0') && rest.chars().all(|c| c.is_ascii_digit())
 }
 
-fn is_device_uuid_braced(value: &str) -> bool {
+pub(crate) fn is_device_uuid_braced(value: &str) -> bool {
     let Some(inner) = value.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
         return false;
     };
