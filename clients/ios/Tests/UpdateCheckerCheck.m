@@ -148,27 +148,27 @@ static void TestRealReleasesJSON(NSString *repoRoot) {
     NSError *err = nil;
     SLUpdateInfo *info = [SLUpdateChecker parseMetadataData:data error:&err];
     assert(err == nil && info != nil);
-    assert([info.version isEqualToString:@"0.0.5"]);
-    assert([info.displayVersion isEqualToString:@"0.0.5-rc.8"]);
+    assert([info.version isEqualToString:@"0.0.6"]);
+    assert([info.displayVersion isEqualToString:@"0.0.6-rc.1"]);
     assert([info.channel isEqualToString:@"prerelease"]);
-    assert(info.buildNumber == 11);
+    assert(info.buildNumber == 13);
     assert([info.minOs isEqualToString:@"15.0"]);
     assert([SLUpdateChecker isAllowedTestFlightURL:info.testflightURL]);
     assert(info.notesZh.count > 0);
     assert(info.notesEn.count > 0);
 
-    // Local build 10 sees prerelease build 11 despite marketing version 0.0.5 (no -rc.N).
+    // Local build 12 sees prerelease build 13 despite marketing version 0.0.6 (no -rc.N).
     SLUpdateCheckResult *resNew = [SLUpdateChecker evaluateMetadataData:data
-                                                       localBuildNumber:10
+                                                       localBuildNumber:12
                                                          localOSVersion:@"15.0"
                                                      ignoredBuildNumber:0
                                                                  manual:NO];
     assert(resNew.status == SLUpdateCheckStatusUpdateAvailable);
-    assert(resNew.updateInfo.buildNumber == 11);
+    assert(resNew.updateInfo.buildNumber == 13);
 
-    // Local build 11 is up to date.
+    // Local build 13 is up to date.
     SLUpdateCheckResult *resSame = [SLUpdateChecker evaluateMetadataData:data
-                                                        localBuildNumber:11
+                                                        localBuildNumber:13
                                                           localOSVersion:@"18.0"
                                                       ignoredBuildNumber:0
                                                                   manual:YES];
@@ -529,6 +529,70 @@ static void TestOverlappingChecksCoalesce(void) {
     [defaults removePersistentDomainForName:suite];
 }
 
+static void TestForegroundResumeGuard(void) {
+    NSString *suite = [NSString stringWithFormat:@"com.sidelantern.update.fg.%@", NSUUID.UUID.UUIDString];
+    NSUserDefaults *defaults = [[NSUserDefaults alloc] initWithSuiteName:suite];
+    [defaults removePersistentDomainForName:suite];
+
+    NSURLSessionConfiguration *config = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    config.protocolClasses = @[[SLUpdateStubURLProtocol class]];
+    SLUpdateChecker *checker = [[SLUpdateChecker alloc] initWithUserDefaults:defaults
+                                                                metadataURLs:@[[NSURL URLWithString:SLUpdatePrimaryMetadataURLString]]
+                                                        sessionConfiguration:config];
+
+    NSDate *t0 = [NSDate dateWithTimeIntervalSince1970:1766700000];
+    // First foreground resume with no prior check is allowed.
+    assert([checker shouldRunForegroundAutoCheckAtDate:t0]);
+    assert(![checker shouldRunForegroundAutoCheckAtDate:(NSDate * _Nonnull)nil]);
+
+    // Within 24h throttle window: blocked.
+    [checker recordCheckAtDate:t0];
+    assert(![checker shouldRunForegroundAutoCheckAtDate:[t0 dateByAddingTimeInterval:SLUpdateCheckIntervalSeconds - 1]]);
+
+    // At/after 24h throttle window: allowed.
+    NSDate *tLater = [t0 dateByAddingTimeInterval:SLUpdateCheckIntervalSeconds];
+    assert([checker shouldRunForegroundAutoCheckAtDate:tLater]);
+
+    // Clock rollback: allowed consistently with isThrottledAtDate:.
+    assert([checker shouldRunForegroundAutoCheckAtDate:[t0 dateByAddingTimeInterval:-60]]);
+
+    // While an async check is already in flight: blocked.
+    dispatch_semaphore_t started = dispatch_semaphore_create(0);
+    dispatch_semaphore_t release = dispatch_semaphore_create(0);
+    NSData *payload = MakeJSONData(ValidMetadataDict());
+    gRequestedURLs = [NSMutableArray array];
+    gStubHandler = ^NSDictionary *(NSURLRequest *req) {
+        (void)req;
+        dispatch_semaphore_signal(started);
+        dispatch_semaphore_wait(release, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(5 * NSEC_PER_SEC)));
+        return @{ @"status": @200, @"body": payload };
+    };
+
+    __block SLUpdateCheckResult *res = nil;
+    [checker checkForUpdatesWithManual:NO
+                      localBuildNumber:11
+                        localOSVersion:@"15.0"
+                                   now:tLater
+                            completion:^(SLUpdateCheckResult *r) {
+        res = r;
+    }];
+    assert(dispatch_semaphore_wait(started, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC))) == 0);
+    assert(![checker shouldRunForegroundAutoCheckAtDate:[tLater dateByAddingTimeInterval:SLUpdateCheckIntervalSeconds]]);
+    dispatch_semaphore_signal(release);
+
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:5.0];
+    while (res == nil && [deadline timeIntervalSinceNow] > 0) {
+        [[NSRunLoop currentRunLoop] runMode:NSDefaultRunLoopMode beforeDate:[NSDate dateWithTimeIntervalSinceNow:0.01]];
+    }
+    assert(res != nil && res.status == SLUpdateCheckStatusUpdateAvailable);
+    // After finishing and recording tLater, immediate resume is throttled again.
+    assert(![checker shouldRunForegroundAutoCheckAtDate:[tLater dateByAddingTimeInterval:10]]);
+    assert([checker shouldRunForegroundAutoCheckAtDate:[tLater dateByAddingTimeInterval:SLUpdateCheckIntervalSeconds]]);
+
+    gStubHandler = nil;
+    [defaults removePersistentDomainForName:suite];
+}
+
 static void TestLocalizationParity(NSString *iosRoot) {
     NSString *enPath = [iosRoot stringByAppendingPathComponent:@"Limelight/en.lproj/Devices.strings"];
     NSString *zhPath = [iosRoot stringByAppendingPathComponent:@"Limelight/zh-Hans.lproj/Devices.strings"];
@@ -584,6 +648,7 @@ int main(int argc, const char *argv[]) {
         TestParserRejectsInvalidMetadata();
         TestThrottleAndNetworking();
         TestOverlappingChecksCoalesce();
+        TestForegroundResumeGuard();
         TestLocalizationParity(iosRoot);
 
         printf("UpdateCheckerCheck: ALL PASSED\n");

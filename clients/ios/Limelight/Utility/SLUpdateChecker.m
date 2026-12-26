@@ -648,6 +648,21 @@ didCompleteWithError:(nullable NSError *)error {
     return (now - last) < SLUpdateCheckIntervalSeconds;
 }
 
+- (BOOL)shouldRunForegroundAutoCheckAtDate:(NSDate *)date {
+    if (![SLUpdateChecker isSupportedPlatform]) {
+        return NO;
+    }
+    if (date == nil || [self isThrottledAtDate:date]) {
+        return NO;
+    }
+    @synchronized(self) {
+        if (_checkInFlight) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
 - (void)recordCheckAtDate:(NSDate *)date {
     NSTimeInterval now = [date timeIntervalSince1970];
     if (isfinite(now) && now > 0) {

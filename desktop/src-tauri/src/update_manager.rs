@@ -11,6 +11,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
@@ -29,6 +30,8 @@ pub const DOWNLOAD_CONNECT_TIMEOUT_MS: u64 = 15_000;
 pub const DOWNLOAD_STALL_TIMEOUT_MS: u64 = 30_000;
 pub const MAX_REDIRECTS: usize = 5;
 pub const CHECK_THROTTLE_MS: u64 = 24 * 60 * 60 * 1000;
+pub const RESUME_CHECK_COOLDOWN_MS: u64 = 60_000;
+pub const PERIODIC_CHECK_INTERVAL_MS: u64 = 60 * 60 * 1000;
 pub const COLD_START_DELAY_MS: u64 = 4_000;
 pub const STALE_FILE_MAX_AGE_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 
@@ -691,11 +694,94 @@ impl Default for UpdateState {
     }
 }
 
+/// Action wrapper returned by `update_install` and `update_quit_for_install`
+/// to match `desktop/renderer/app.js` expectations (`result?.state`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateActionResult {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub state: UpdateState,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PersistedUpdateState {
     last_checked_at: u64,
     ignored_version: String,
+    #[serde(default)]
+    available: Option<UpdateCandidate>,
+    #[serde(default)]
+    silent_discovery: bool,
+    #[serde(default)]
+    banner_dismissed: bool,
+    #[serde(default)]
+    dismissed_version: String,
+}
+
+fn is_throttle_elapsed(now: u64, last: u64, interval_ms: u64) -> bool {
+    if last == 0 || now < last {
+        return true;
+    }
+    now - last >= interval_ms
+}
+
+fn is_valid_persisted_candidate(candidate: &UpdateCandidate, platform_key: &str) -> bool {
+    let Some(parsed_ver) = parse_semver(&candidate.version) else {
+        return false;
+    };
+    if candidate.version != parsed_ver.raw {
+        return false;
+    }
+    let expected_channel = if parsed_ver.prerelease.is_empty() {
+        "stable"
+    } else {
+        "prerelease"
+    };
+    if candidate.channel != expected_channel || candidate.tag != format!("v{}", candidate.version) {
+        return false;
+    }
+    let expected_ext = match platform_key {
+        "macos-arm64" => ".dmg",
+        "windows-x64" => ".exe",
+        _ => "",
+    };
+    if !is_safe_filename(&candidate.filename)
+        || (!expected_ext.is_empty()
+            && !candidate.filename.to_ascii_lowercase().ends_with(expected_ext))
+    {
+        return false;
+    }
+    if validate_allowed_url(&candidate.url, UrlPurpose::Download).is_err() {
+        return false;
+    }
+    if !candidate.fallback_url.is_empty()
+        && validate_allowed_url(&candidate.fallback_url, UrlPurpose::Download).is_err()
+    {
+        return false;
+    }
+    if candidate.sha256.len() != 64
+        || !candidate
+            .sha256
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return false;
+    }
+    candidate.size_bytes > 0
+}
+
+struct InFlightGuard<'a> {
+    flag: &'a AtomicBool,
+}
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.flag.store(false, Ordering::Release);
+    }
 }
 
 /// Removes stale `.part` files, installers `<= current_version`, and files older than `max_age_ms`.
@@ -910,12 +996,17 @@ pub struct UpdateManager {
     persisted: Arc<StdMutex<PersistedUpdateState>>,
     cancel_tx: Arc<Mutex<Option<watch::Sender<bool>>>>,
     check_lock: Mutex<()>,
+    check_in_flight: AtomicBool,
+    last_resume_attempt_ms: AtomicU64,
+    last_periodic_attempt_ms: AtomicU64,
     on_change: Arc<dyn Fn(&UpdateState) + Send + Sync>,
     on_log: Arc<dyn Fn(&str) + Send + Sync>,
     metadata_urls: Vec<String>,
     metadata_timeout_ms: u64,
     stall_timeout_ms: u64,
     throttle_ms: u64,
+    resume_cooldown_ms: u64,
+    periodic_interval_ms: u64,
 }
 
 impl UpdateManager {
@@ -929,9 +1020,44 @@ impl UpdateManager {
         st.packaged = packaged;
         let state_file = data_dir.join("update-state.json");
         let updates_dir = data_dir.join("updates");
-        let persisted = Self::read_persisted(&state_file);
+        let mut persisted = Self::read_persisted(&state_file);
         st.last_checked_at = persisted.last_checked_at;
         st.ignored_version = persisted.ignored_version.clone();
+        if st.supported {
+            if let Some(ref candidate) = persisted.available {
+                let platform_key = st.platform_key.as_deref().unwrap_or("");
+                let os_ver = current_os_version();
+                let valid = is_valid_persisted_candidate(candidate, platform_key)
+                    && should_offer_update(
+                        &st.current_version,
+                        candidate,
+                        &os_ver,
+                        &st.ignored_version,
+                        false,
+                    )
+                    .0;
+                if valid {
+                    st.phase = "available".to_owned();
+                    st.progress = UpdateProgress {
+                        bytes_received: 0,
+                        total_bytes: candidate.size_bytes,
+                        percent: 0,
+                    };
+                    st.silent_discovery = persisted.silent_discovery;
+                    if persisted.banner_dismissed && persisted.dismissed_version == candidate.version
+                    {
+                        st.banner_dismissed = true;
+                        st.dismissed_version = persisted.dismissed_version.clone();
+                    }
+                    st.available = Some(candidate.clone());
+                } else {
+                    persisted.available = None;
+                    persisted.silent_discovery = false;
+                    persisted.banner_dismissed = false;
+                    persisted.dismissed_version.clear();
+                }
+            }
+        }
         Self {
             updates_dir,
             state_file,
@@ -939,12 +1065,17 @@ impl UpdateManager {
             persisted: Arc::new(StdMutex::new(persisted)),
             cancel_tx: Arc::new(Mutex::new(None)),
             check_lock: Mutex::new(()),
+            check_in_flight: AtomicBool::new(false),
+            last_resume_attempt_ms: AtomicU64::new(0),
+            last_periodic_attempt_ms: AtomicU64::new(0),
             on_change,
             on_log,
             metadata_urls: METADATA_URLS.iter().map(|&s| s.to_owned()).collect(),
             metadata_timeout_ms: METADATA_TIMEOUT_MS,
             stall_timeout_ms: DOWNLOAD_STALL_TIMEOUT_MS,
             throttle_ms: CHECK_THROTTLE_MS,
+            resume_cooldown_ms: RESUME_CHECK_COOLDOWN_MS,
+            periodic_interval_ms: PERIODIC_CHECK_INTERVAL_MS,
         }
     }
 
@@ -963,6 +1094,10 @@ impl UpdateManager {
         PersistedUpdateState {
             last_checked_at: parsed.last_checked_at,
             ignored_version: ignored,
+            available: parsed.available,
+            silent_discovery: parsed.silent_discovery,
+            banner_dismissed: parsed.banner_dismissed,
+            dismissed_version: parsed.dismissed_version,
         }
     }
 
@@ -997,13 +1132,73 @@ impl UpdateManager {
         }
     }
 
+    fn can_run_silent_check(&self, now: u64) -> bool {
+        if self.check_in_flight.load(Ordering::Acquire) {
+            return false;
+        }
+        let current = self.get_state();
+        if !current.supported || !current.packaged {
+            return false;
+        }
+        if matches!(
+            current.phase.as_str(),
+            "checking" | "available" | "downloading" | "verifying" | "ready" | "installing"
+        ) {
+            return false;
+        }
+        let last = self
+            .persisted
+            .lock()
+            .map(|p| p.last_checked_at)
+            .unwrap_or(0);
+        is_throttle_elapsed(now, last, self.throttle_ms)
+    }
+
+    fn try_begin_throttled_slot(&self, slot: &AtomicU64, cooldown_ms: u64, now: u64) -> bool {
+        if !self.can_run_silent_check(now) {
+            return false;
+        }
+        let prev = slot.load(Ordering::Acquire);
+        if !is_throttle_elapsed(now, prev, cooldown_ms) {
+            return false;
+        }
+        slot.compare_exchange(prev, now, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// Fast-path gate for foreground/tray resume checks with a short in-memory cooldown
+    /// so rapid alt-tabbing does no async locking or stream probing.
+    pub fn try_begin_resume_check(&self) -> bool {
+        self.try_begin_throttled_slot(
+            &self.last_resume_attempt_ms,
+            self.resume_cooldown_ms,
+            now_ms(),
+        )
+    }
+
+    /// Fast-path gate for low-frequency background periodic checks while sitting in tray.
+    pub fn try_begin_periodic_check(&self) -> bool {
+        self.try_begin_throttled_slot(
+            &self.last_periodic_attempt_ms,
+            self.periodic_interval_ms,
+            now_ms(),
+        )
+    }
+
     /// Checks metadata endpoints (primary + fallback) with strict allowlist & 256 KiB cap.
     pub async fn check_for_updates(
         &self,
         manual: bool,
         stream_active: bool,
     ) -> UpdateState {
-        let _guard = self.check_lock.lock().await;
+        let _guard = if manual {
+            self.check_lock.lock().await
+        } else {
+            match self.check_lock.try_lock() {
+                Ok(g) => g,
+                Err(_) => return self.get_state(),
+            }
+        };
         let current = self.get_state();
         if !current.supported {
             return current;
@@ -1015,7 +1210,7 @@ impl UpdateManager {
             return current;
         }
         if !manual {
-            if !current.packaged || current.phase == "ready" {
+            if !current.packaged || matches!(current.phase.as_str(), "available" | "ready") {
                 return current;
             }
             let last = self
@@ -1023,7 +1218,7 @@ impl UpdateManager {
                 .lock()
                 .map(|p| p.last_checked_at)
                 .unwrap_or(0);
-            if last > 0 && now_ms().saturating_sub(last) < self.throttle_ms {
+            if !is_throttle_elapsed(now_ms(), last, self.throttle_ms) {
                 return current;
             }
             if stream_active {
@@ -1031,6 +1226,10 @@ impl UpdateManager {
                 return current;
             }
         }
+        self.check_in_flight.store(true, Ordering::Release);
+        let _in_flight_guard = InFlightGuard {
+            flag: &self.check_in_flight,
+        };
 
         let previous_phase = current.phase.clone();
         let previous_available = current.available.clone();
@@ -1109,14 +1308,13 @@ impl UpdateManager {
                 let mut s = self.state.lock().unwrap();
                 s.last_checked_at = checked_at;
                 if offer {
+                    let mut p = self.persisted.lock().unwrap();
                     if !ignored.is_empty()
                         && ignored != candidate.version
                         && compare_semver(&candidate.version, &ignored)
                             .is_ok_and(|o| o == std::cmp::Ordering::Greater)
                     {
-                        let mut p = self.persisted.lock().unwrap();
                         p.ignored_version.clear();
-                        self.save_persisted(&p);
                         s.ignored_version.clear();
                     }
                     s.progress = UpdateProgress {
@@ -1128,14 +1326,29 @@ impl UpdateManager {
                         s.banner_dismissed = false;
                         s.dismissed_version.clear();
                     }
-                    s.available = Some(candidate);
+                    s.available = Some(candidate.clone());
                     s.downloaded_path.clear();
                     s.dmg_opened = false;
                     s.error = None;
                     s.phase = "available".to_owned();
                     s.stream_active = !manual && stream_active;
                     s.silent_discovery = !manual;
+                    (self.on_log)(&format!(
+                        "updater check result: available {} (manual={}, silent={})",
+                        candidate.version, manual, s.silent_discovery
+                    ));
+                    p.available = Some(candidate);
+                    p.silent_discovery = s.silent_discovery;
+                    p.banner_dismissed = s.banner_dismissed;
+                    p.dismissed_version = s.dismissed_version.clone();
+                    self.save_persisted(&p);
                 } else if reason == "os_unsupported" {
+                    let mut p = self.persisted.lock().unwrap();
+                    p.available = None;
+                    p.silent_discovery = false;
+                    p.banner_dismissed = false;
+                    p.dismissed_version.clear();
+                    self.save_persisted(&p);
                     s.os_unsupported_min_os = candidate.min_os.clone();
                     s.error = Some(UpdaterError::new(
                         "os_unsupported",
@@ -1144,11 +1357,21 @@ impl UpdateManager {
                             candidate.version, candidate.min_os
                         ),
                     ));
+                    (self.on_log)(&format!(
+                        "updater check result: os_unsupported {} (min_os={})",
+                        candidate.version, candidate.min_os
+                    ));
                     s.available = Some(candidate);
                     s.phase = if manual { "error" } else { "idle" }.to_owned();
                     s.silent_discovery = false;
                 } else {
                     if previous_phase != "ready" {
+                        let mut p = self.persisted.lock().unwrap();
+                        p.available = None;
+                        p.silent_discovery = false;
+                        p.banner_dismissed = false;
+                        p.dismissed_version.clear();
+                        self.save_persisted(&p);
                         s.available = None;
                         s.downloaded_path.clear();
                         s.dmg_opened = false;
@@ -1161,6 +1384,10 @@ impl UpdateManager {
                         "idle"
                     }
                     .to_owned();
+                    (self.on_log)(&format!(
+                        "updater check result: {} (current={}, candidate={}, manual={})",
+                        reason, s.current_version, candidate.version, manual
+                    ));
                 }
                 s.clone()
             }
@@ -1172,12 +1399,11 @@ impl UpdateManager {
                     s.error = Some(err);
                     s.available = previous_available;
                 } else {
-                    s.phase = if previous_phase == "ready" {
-                        "ready"
+                    s.phase = if matches!(previous_phase.as_str(), "ready" | "available") {
+                        previous_phase
                     } else {
-                        "idle"
-                    }
-                    .to_owned();
+                        "idle".to_owned()
+                    };
                     s.error = None;
                 }
                 s.clone()
@@ -1440,6 +1666,10 @@ impl UpdateManager {
                     s.phase = "ready".to_owned();
                     s.error = None;
                     s.dmg_opened = false;
+                    (self.on_log)(&format!(
+                        "updater download complete: {} ({} bytes)",
+                        candidate.filename, candidate.size_bytes
+                    ));
                 }
                 Err(e) if e.code == "canceled" => {
                     let _ = fs::remove_file(&part_path);
@@ -1483,6 +1713,12 @@ impl UpdateManager {
         {
             let mut p = self.persisted.lock().unwrap();
             p.ignored_version = ver.clone();
+            if p.available.as_ref().is_some_and(|c| c.version == ver) {
+                p.available = None;
+                p.silent_discovery = false;
+                p.banner_dismissed = true;
+                p.dismissed_version = ver.clone();
+            }
             self.save_persisted(&p);
         }
         let snap = {
@@ -1512,6 +1748,23 @@ impl UpdateManager {
             if let Some(ref c) = s.available {
                 s.dismissed_version = c.version.clone();
             }
+            {
+                let mut p = self.persisted.lock().unwrap();
+                p.banner_dismissed = true;
+                p.dismissed_version = s.dismissed_version.clone();
+                self.save_persisted(&p);
+            }
+            s.clone()
+        };
+        (self.on_change)(&snap);
+        snap
+    }
+
+    /// Updates and broadcasts the `stream_active` flag (used when blocking quit-for-install).
+    pub fn set_stream_active(&self, active: bool) -> UpdateState {
+        let snap = {
+            let mut s = self.state.lock().unwrap();
+            s.stream_active = active;
             s.clone()
         };
         (self.on_change)(&snap);
@@ -1564,6 +1817,7 @@ impl UpdateManager {
             let mut s = self.state.lock().unwrap();
             s.dmg_opened = true;
             s.error = None;
+            (self.on_log)(&format!("updater opened installer DMG: {}", s.downloaded_path));
             s.clone()
         };
         (self.on_change)(&snap);
@@ -1575,6 +1829,7 @@ impl UpdateManager {
             let mut s = self.state.lock().unwrap();
             s.phase = "installing".to_owned();
             s.error = None;
+            (self.on_log)(&format!("updater launched installer: {}", s.downloaded_path));
             s.clone()
         };
         (self.on_change)(&snap);
@@ -1829,6 +2084,189 @@ mod tests {
 
         let reloaded = UpdateManager::new(&dir, true, Arc::new(|_| {}), Arc::new(|_| {}));
         assert_eq!(reloaded.get_state().ignored_version, "0.0.9-rc.1");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn resume_trigger_runs_when_expired_and_skips_when_guarded() {
+        let dir = std::env::temp_dir().join(format!("sl-upd-resume-{}", now_ms()));
+        fs::create_dir_all(&dir).unwrap();
+        let phases = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let phases_cb = Arc::clone(&phases);
+        let logs = Arc::new(StdMutex::new(Vec::<String>::new()));
+        let logs_cb = Arc::clone(&logs);
+
+        let mut mgr = UpdateManager::new(
+            &dir,
+            true,
+            Arc::new(move |st| {
+                phases_cb.lock().unwrap().push(st.phase.clone());
+            }),
+            Arc::new(move |line| {
+                logs_cb.lock().unwrap().push(line.to_owned());
+            }),
+        );
+        // Point metadata_urls at an unallowlisted host so check_for_updates transitions
+        // to "checking" and fails fast offline without touching external servers.
+        mgr.metadata_urls = vec!["https://invalid.example/releases.json".to_owned()];
+
+        // 1. Fresh install / > 24h elapsed: resume trigger fires once and enforces cooldown.
+        mgr.persisted.lock().unwrap().last_checked_at =
+            now_ms().saturating_sub(CHECK_THROTTLE_MS + 5_000);
+        assert!(mgr.try_begin_resume_check());
+        assert!(
+            !mgr.try_begin_resume_check(),
+            "cooldown should suppress rapid alt-tabbing"
+        );
+        let st = mgr.check_for_updates(false, false).await;
+        assert_eq!(st.phase, "idle");
+        assert!(
+            phases.lock().unwrap().iter().any(|p| p == "checking"),
+            "silent check should run when > 24h elapsed and not streaming"
+        );
+
+        // 2. < 24h elapsed: clean no-op with zero state transitions.
+        phases.lock().unwrap().clear();
+        mgr.last_resume_attempt_ms.store(0, Ordering::Release);
+        mgr.persisted.lock().unwrap().last_checked_at = now_ms().saturating_sub(1_000);
+        assert!(!mgr.try_begin_resume_check());
+        let st = mgr.check_for_updates(false, false).await;
+        assert_eq!(st.phase, "idle");
+        assert!(phases.lock().unwrap().is_empty());
+
+        // 3. Streaming active: clean no-op even when > 24h elapsed.
+        phases.lock().unwrap().clear();
+        logs.lock().unwrap().clear();
+        mgr.last_resume_attempt_ms.store(0, Ordering::Release);
+        mgr.persisted.lock().unwrap().last_checked_at =
+            now_ms().saturating_sub(CHECK_THROTTLE_MS + 5_000);
+        let st = mgr.check_for_updates(false, true).await;
+        assert_eq!(st.phase, "idle");
+        assert!(phases.lock().unwrap().is_empty());
+        assert!(logs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("skipped silent check while streaming")));
+
+        // 4. Check already in flight: try_begin_resume_check and check_for_updates(false) no-op.
+        phases.lock().unwrap().clear();
+        mgr.last_resume_attempt_ms.store(0, Ordering::Release);
+        let held = mgr.check_lock.lock().await;
+        assert_eq!(mgr.check_for_updates(false, false).await.phase, "idle");
+        assert!(phases.lock().unwrap().is_empty());
+        drop(held);
+        mgr.check_in_flight.store(true, Ordering::Release);
+        assert!(!mgr.try_begin_resume_check());
+        mgr.check_in_flight.store(false, Ordering::Release);
+
+        // 5. Already available update: skipped cleanly and banner never wiped on error.
+        let platform_key = resolve_platform_key().unwrap_or("macos-arm64");
+        let ext = if platform_key == "windows-x64" { "exe" } else { "dmg" };
+        let cand = UpdateCandidate {
+            version: "99.0.0".to_owned(),
+            channel: "stable".to_owned(),
+            tag: "v99.0.0".to_owned(),
+            published_at: "2026-12-26T00:00:00Z".to_owned(),
+            filename: format!("SideLantern-99.0.0.{ext}"),
+            url: format!("https://dl.sidelantern.com/v99.0.0/SideLantern-99.0.0.{ext}"),
+            fallback_url: String::new(),
+            sha256: "b".repeat(64),
+            size_bytes: 4096,
+            min_os: "15.0".to_owned(),
+            notes: ReleaseNotes::default(),
+        };
+        {
+            let mut s = mgr.state.lock().unwrap();
+            s.phase = "available".to_owned();
+            s.available = Some(cand.clone());
+            s.silent_discovery = true;
+        }
+        phases.lock().unwrap().clear();
+        assert!(!mgr.try_begin_resume_check());
+        let st = mgr.check_for_updates(false, false).await;
+        assert_eq!(st.phase, "available");
+        assert!(st.silent_discovery);
+        assert_eq!(st.available, Some(cand));
+        assert!(phases.lock().unwrap().is_empty());
+
+        // 6. Unpackaged mode: silent resume check never runs.
+        let dev_mgr = UpdateManager::new(&dir, false, Arc::new(|_| {}), Arc::new(|_| {}));
+        assert!(!dev_mgr.try_begin_resume_check());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn periodic_check_and_banner_persistence_behave_cleanly() {
+        let dir = std::env::temp_dir().join(format!("sl-upd-persist-{}", now_ms()));
+        fs::create_dir_all(&dir).unwrap();
+        let platform_key = resolve_platform_key().unwrap_or("macos-arm64");
+        let ext = if platform_key == "windows-x64" { "exe" } else { "dmg" };
+        let cand = UpdateCandidate {
+            version: "99.1.0".to_owned(),
+            channel: "stable".to_owned(),
+            tag: "v99.1.0".to_owned(),
+            published_at: "2026-12-26T00:00:00Z".to_owned(),
+            filename: format!("SideLantern-99.1.0.{ext}"),
+            url: format!("https://dl.sidelantern.com/v99.1.0/SideLantern-99.1.0.{ext}"),
+            fallback_url: String::new(),
+            sha256: "c".repeat(64),
+            size_bytes: 8192,
+            min_os: "15.0".to_owned(),
+            notes: ReleaseNotes::default(),
+        };
+
+        let mgr = UpdateManager::new(&dir, true, Arc::new(|_| {}), Arc::new(|_| {}));
+        assert!(mgr.try_begin_periodic_check());
+        assert!(!mgr.try_begin_periodic_check());
+        assert!(is_throttle_elapsed(1_000, 5_000, CHECK_THROTTLE_MS));
+        assert!(!is_throttle_elapsed(5_000, 4_000, CHECK_THROTTLE_MS));
+
+        // Persist discovered update + banner state across reloads.
+        {
+            let mut p = mgr.persisted.lock().unwrap();
+            p.last_checked_at = now_ms();
+            p.available = Some(cand.clone());
+            p.silent_discovery = true;
+            mgr.save_persisted(&p);
+        }
+        let reloaded = UpdateManager::new(&dir, true, Arc::new(|_| {}), Arc::new(|_| {}));
+        let st = reloaded.get_state();
+        assert_eq!(st.phase, "available");
+        assert!(st.silent_discovery);
+        assert!(!st.banner_dismissed);
+        assert_eq!(st.available, Some(cand));
+
+        // Dismiss banner persists across reload.
+        reloaded.dismiss_banner();
+        let reloaded_dismissed =
+            UpdateManager::new(&dir, true, Arc::new(|_| {}), Arc::new(|_| {}));
+        assert!(reloaded_dismissed.get_state().banner_dismissed);
+        assert_eq!(reloaded_dismissed.get_state().dismissed_version, "99.1.0");
+
+        // Ignoring the candidate clears the persisted available banner.
+        reloaded_dismissed.ignore_version(Some("99.1.0"));
+        let reloaded_ignored =
+            UpdateManager::new(&dir, true, Arc::new(|_| {}), Arc::new(|_| {}));
+        assert_eq!(reloaded_ignored.get_state().phase, "idle");
+        assert!(reloaded_ignored.get_state().available.is_none());
+
+        // Action wrapper JSON shape matches desktop/renderer/app.js expectations.
+        let action = UpdateActionResult {
+            ok: true,
+            action: Some("mounted_dmg".to_owned()),
+            reason: None,
+            state: reloaded_ignored.get_state(),
+        };
+        let encoded = serde_json::to_value(&action).unwrap();
+        assert_eq!(encoded.get("ok").and_then(Value::as_bool), Some(true));
+        assert_eq!(
+            encoded.get("action").and_then(Value::as_str),
+            Some("mounted_dmg")
+        );
+        assert!(encoded.get("state").is_some());
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

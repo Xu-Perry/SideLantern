@@ -331,6 +331,14 @@ public class PcView extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        if (updateUiController != null) {
+            updateUiController.onStart();
+        }
+    }
+
+    @Override
     protected void onResume() {
         super.onResume();
         if (appliedLanguage != null && !appliedLanguage.equals(AppLanguageManager.getLanguage(this))) {
@@ -432,6 +440,9 @@ public class PcView extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
+        if (updateUiController != null) {
+            updateUiController.onStop();
+        }
         Dialog.closeDialogs();
     }
 
