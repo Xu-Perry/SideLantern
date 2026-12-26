@@ -93,6 +93,7 @@ _Static_assert(CODEC_PREF_AV1 == SLVideoCodecPrefAv1, "CODEC_PREF_AV1 mismatch")
     SLEasyTierPhase _lastEasyTierPhase;
     BOOL _lastEasyTierConnected;
     BOOL _didScheduleSilentUpdateCheck;
+    BOOL _pendingForegroundUpdateCheck;
 #endif
 #if TARGET_OS_TV
     UITapGestureRecognizer* _menuRecognizer;
@@ -278,6 +279,39 @@ static NSMutableSet* hostList;
                    dispatch_get_main_queue(), ^{
         MainFrameViewController *strongSelf = weakSelf;
         if (strongSelf == nil || ![strongSelf canPresentUpdatePrompt]) {
+            return;
+        }
+        [[SLUpdateChecker sharedChecker] checkForUpdatesWithManual:NO completion:^(SLUpdateCheckResult *result) {
+            MainFrameViewController *innerSelf = weakSelf;
+            if (innerSelf == nil || ![innerSelf canPresentUpdatePrompt]) {
+                return;
+            }
+            [[SLUpdateChecker sharedChecker] presentAlertForResult:result
+                                                            manual:NO
+                                                  onViewController:innerSelf
+                                                      languageCode:[innerSelf activeUpdateNotesLanguageCode]];
+        }];
+    });
+}
+
+- (void)handleWillEnterForegroundForUpdateCheck {
+    _pendingForegroundUpdateCheck = YES;
+}
+
+- (void)scheduleForegroundUpdateCheckIfNeeded {
+    if (![[SLUpdateChecker sharedChecker] shouldRunForegroundAutoCheckAtDate:[NSDate date]]) {
+        return;
+    }
+    if (![self canPresentUpdatePrompt]) {
+        return;
+    }
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        MainFrameViewController *strongSelf = weakSelf;
+        if (strongSelf == nil || ![strongSelf canPresentUpdatePrompt]) {
+            return;
+        }
+        if (![[SLUpdateChecker sharedChecker] shouldRunForegroundAutoCheckAtDate:[NSDate date]]) {
             return;
         }
         [[SLUpdateChecker sharedChecker] checkForUpdatesWithManual:NO completion:^(SLUpdateCheckResult *result) {
@@ -2210,6 +2244,12 @@ static NSMutableSet* hostList;
     
     // Check for a pending shortcut action when returning to foreground
     [self handlePendingShortcutAction];
+#if !TARGET_OS_TV
+    if (_pendingForegroundUpdateCheck) {
+        _pendingForegroundUpdateCheck = NO;
+        [self scheduleForegroundUpdateCheckIfNeeded];
+    }
+#endif
 }
 
 -(void)handleEnterBackground
@@ -2274,6 +2314,10 @@ static NSMutableSet* hostList;
                                              selector: @selector(handleLanguageDidChange)
                                                  name: SLLanguageDidChangeNotification
                                                object: nil];
+    [[NSNotificationCenter defaultCenter] addObserver: self
+                                             selector: @selector(handleWillEnterForegroundForUpdateCheck)
+                                                 name: UIApplicationWillEnterForegroundNotification
+                                               object: nil];
     [self scheduleSilentUpdateCheckIfNeeded];
 #endif
 }
@@ -2315,6 +2359,9 @@ static NSMutableSet* hostList;
     
     // Remove our lifetime observers to avoid triggering them
     // while streaming
+#if !TARGET_OS_TV
+    _pendingForegroundUpdateCheck = NO;
+#endif
     [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 

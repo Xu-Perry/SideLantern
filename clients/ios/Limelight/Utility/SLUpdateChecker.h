@@ -116,6 +116,7 @@ typedef void (^SLUpdateCheckCompletion)(SLUpdateCheckResult *result);
 
 // Persistence and throttling.
 - (BOOL)isThrottledAtDate:(NSDate *)date;
+- (BOOL)shouldRunForegroundAutoCheckAtDate:(NSDate *)date;
 - (void)recordCheckAtDate:(NSDate *)date;
 - (void)ignoreBuildNumber:(NSInteger)buildNumber;
 - (void)clearIgnoredBuildNumber;

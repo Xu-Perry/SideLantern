@@ -43,7 +43,7 @@ use crate::sunshine_config::{
 use crate::profile::{default_secret_storage, prepare_profile, PreparedProfile, SecretStorage};
 use crate::sunshine_api::SunshineClient;
 use crate::tailscale::{is_allowed_auth_url, resolve_tsnet_binary, TailscaleController};
-use crate::update_manager::{UpdateManager, UpdateState};
+use crate::update_manager::{UpdateActionResult, UpdateManager, UpdateState};
 use crate::virtual_display::{
     format_mac_status, format_windows_managed_status, supported_modes, ProbeResult,
 };
@@ -1799,6 +1799,50 @@ impl SharedState {
         } else if self.host.get_state().await.phase == "running" {
             let _ = self.host.refresh_pairings().await;
         }
+        self.trigger_periodic_update_check(app);
+    }
+
+    /// Triggers a throttled silent update check when the app/window returns from background or tray.
+    ///
+    /// Fast-paths through [`UpdateManager::try_begin_resume_check`] so rapid alt-tabbing does no
+    /// async locking, stream probing, or task spawning.
+    pub fn trigger_resume_update_check(&self, app: &AppHandle) {
+        if self.quit_in_progress.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        if !self.updater.try_begin_resume_check() {
+            return;
+        }
+        self.spawn_silent_update_check(app);
+    }
+
+    /// Triggers a low-frequency periodic silent check so a tray-resident app picks up updates
+    /// after >24h without needing a cold restart.
+    pub fn trigger_periodic_update_check(&self, app: &AppHandle) {
+        if self.quit_in_progress.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        if !self.updater.try_begin_periodic_check() {
+            return;
+        }
+        self.spawn_silent_update_check(app);
+    }
+
+    fn spawn_silent_update_check(&self, app: &AppHandle) {
+        let app_handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let Some(st) = app_handle.try_state::<SharedState>() else {
+                return;
+            };
+            if st
+                .quit_in_progress
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return;
+            }
+            let active = st.is_any_stream_active().await;
+            let _ = st.updater.check_for_updates(false, active).await;
+        });
     }
 
     async fn is_any_stream_active(&self) -> bool {
@@ -3741,15 +3785,32 @@ pub fn update_dismiss_banner(
 
 #[tauri::command]
 pub async fn update_install(
-    app: tauri::AppHandle,
+    #[cfg_attr(not(target_os = "windows"), allow(unused_variables))] app: tauri::AppHandle,
     state: State<'_, SharedState>,
-) -> Result<UpdateState, String> {
+) -> Result<UpdateActionResult, String> {
     let active = state.is_any_stream_active().await;
     let (installer_path, _) = match state.updater.prepare_install(active) {
         Ok(pair) => pair,
         Err(st) => {
-            let _ = app.emit(EVENT_UPDATE_STATE, &st);
-            return Ok(st);
+            let reason = if st.stream_active {
+                "stream_active"
+            } else if !st.packaged {
+                "dev_mode"
+            } else if st
+                .error
+                .as_ref()
+                .is_some_and(|e| e.code == "install_failed")
+            {
+                "missing_file"
+            } else {
+                "not_ready"
+            };
+            return Ok(UpdateActionResult {
+                ok: false,
+                action: None,
+                reason: Some(reason.to_owned()),
+                state: st,
+            });
         }
     };
 
@@ -3757,21 +3818,34 @@ pub async fn update_install(
     {
         platform_macos::open_path(&installer_path)?;
         let st = state.updater.mark_dmg_opened();
-        let _ = app.emit(EVENT_UPDATE_STATE, &st);
-        return Ok(st);
+        return Ok(UpdateActionResult {
+            ok: true,
+            action: Some("mounted_dmg".to_owned()),
+            reason: None,
+            state: st,
+        });
     }
     #[cfg(target_os = "windows")]
     {
         crate::platform_windows::open_path(&installer_path)?;
         let st = state.updater.mark_installing();
-        let _ = app.emit(EVENT_UPDATE_STATE, &st);
         crate::tray::request_app_quit(app, "updater", false);
-        return Ok(st);
+        return Ok(UpdateActionResult {
+            ok: true,
+            action: Some("launched_installer".to_owned()),
+            reason: None,
+            state: st,
+        });
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = installer_path;
-        Ok(state.updater.get_state())
+        let _ = (app, installer_path);
+        Ok(UpdateActionResult {
+            ok: false,
+            action: None,
+            reason: Some("unsupported".to_owned()),
+            state: state.updater.get_state(),
+        })
     }
 }
 
@@ -3779,13 +3853,24 @@ pub async fn update_install(
 pub async fn update_quit_for_install(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
-) -> Result<UpdateState, String> {
+) -> Result<UpdateActionResult, String> {
     if state.is_any_stream_active().await {
-        return Ok(state.updater.get_state());
+        let st = state.updater.set_stream_active(true);
+        return Ok(UpdateActionResult {
+            ok: false,
+            action: None,
+            reason: Some("stream_active".to_owned()),
+            state: st,
+        });
     }
-    let st = state.updater.get_state();
+    let st = state.updater.set_stream_active(false);
     crate::tray::request_app_quit(app, "updater", false);
-    Ok(st)
+    Ok(UpdateActionResult {
+        ok: true,
+        action: Some("quitting".to_owned()),
+        reason: None,
+        state: st,
+    })
 }
 
 #[tauri::command]

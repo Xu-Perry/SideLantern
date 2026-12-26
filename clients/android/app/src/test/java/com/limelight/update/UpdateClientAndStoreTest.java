@@ -62,6 +62,45 @@ public class UpdateClientAndStoreTest {
     }
 
     @Test
+    public void foregroundResumeCheckRespectsLifecycleStreamAndThrottleGuards() {
+        long dayMs = UpdateStore.AUTO_CHECK_THROTTLE_MS;
+        long now = 20L * dayMs;
+        long expired = now - dayMs - 1_000L;
+        long recent = now - dayMs + 1_000L;
+
+        // Allowed only after actual background stop, expired throttle, idle updater, no stream, in-place build.
+        assertTrue(UpdateUiController.shouldRunForegroundResumeCheck(
+                true, false, false, false, false, true, now, expired, dayMs));
+        // Never checked before also allowed on foreground resume.
+        assertTrue(UpdateUiController.shouldRunForegroundResumeCheck(
+                true, false, false, false, false, true, now, 0L, dayMs));
+        // Dialog dismiss (no onStop -> onStart transition) is skipped.
+        assertFalse(UpdateUiController.shouldRunForegroundResumeCheck(
+                false, false, false, false, false, true, now, expired, dayMs));
+        // Active stream is skipped.
+        assertFalse(UpdateUiController.shouldRunForegroundResumeCheck(
+                true, true, false, false, false, true, now, expired, dayMs));
+        // In-flight check/download is skipped.
+        assertFalse(UpdateUiController.shouldRunForegroundResumeCheck(
+                true, false, true, false, false, true, now, expired, dayMs));
+        // Pending install permission flow is skipped.
+        assertFalse(UpdateUiController.shouldRunForegroundResumeCheck(
+                true, false, false, true, false, true, now, expired, dayMs));
+        // Existing update dialog showing is skipped.
+        assertFalse(UpdateUiController.shouldRunForegroundResumeCheck(
+                true, false, false, false, true, true, now, expired, dayMs));
+        // Root/external-only build is skipped.
+        assertFalse(UpdateUiController.shouldRunForegroundResumeCheck(
+                true, false, false, false, false, false, now, expired, dayMs));
+        // Within 24h throttle window is skipped.
+        assertFalse(UpdateUiController.shouldRunForegroundResumeCheck(
+                true, false, false, false, false, true, now, recent, dayMs));
+        // Clock rollback allows check.
+        assertTrue(UpdateUiController.shouldRunForegroundResumeCheck(
+                true, false, false, false, false, true, now, now + 5_000L, dayMs));
+    }
+
+    @Test
     public void readBoundedUtf8EnforcesCap() throws IOException {
         byte[] okData = "hello".getBytes(StandardCharsets.UTF_8);
         assertEquals("hello", UpdateClient.readBoundedUtf8(new ByteArrayInputStream(okData), 5, null));

@@ -43,6 +43,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
  */
 public final class UpdateUiController {
     private static final String LOG_PREFIX = "SideLantern-Update: ";
+    private static final long AUTO_CHECK_RESUME_DELAY_MS = 1_500L;
     private static final AtomicBoolean startupCleanupDone = new AtomicBoolean(false);
 
     private final Activity activity;
@@ -58,6 +59,7 @@ public final class UpdateUiController {
     private boolean checkingOrDownloading = false;
     private boolean activeCheckIsManual = false;
     private boolean activeOperationIsDownload = false;
+    private boolean stoppedSinceLastStart = false;
     private File pendingInstallApk;
 
     public UpdateUiController(Activity activity) {
@@ -67,15 +69,49 @@ public final class UpdateUiController {
     }
 
     /**
+     * Pure JVM guard deciding whether returning from background ({@code onStop} -> {@code onStart})
+     * should schedule a silent update check. Ensures dialog dismissals, active streams, in-flight
+     * update work, pending installs, root/external builds, and unexpired 24-hour throttle windows
+     * are all clean no-ops.
+     */
+    public static boolean shouldRunForegroundResumeCheck(
+            boolean returnedFromStop,
+            boolean streamingActive,
+            boolean operationInFlight,
+            boolean pendingInstall,
+            boolean dialogShowing,
+            boolean inPlaceInstallAllowed,
+            long nowMs,
+            long lastCheckedAtMs,
+            long throttleMs) {
+        if (!returnedFromStop
+                || streamingActive
+                || operationInFlight
+                || pendingInstall
+                || dialogShowing
+                || !inPlaceInstallAllowed) {
+            return false;
+        }
+        return UpdateStore.shouldRunAutoCheck(nowMs, lastCheckedAtMs, throttleMs);
+    }
+
+    /**
      * Schedules a silent cold-start check after the spec's 4-second delay (respecting the
      * 24-hour throttle, {@code ignoredVersion}, active streaming state, and debug/root guards).
      */
     public void scheduleAutoCheck() {
         runStartupCleanupOnce();
+        scheduleDelayedAutoCheck(UpdateStore.AUTO_CHECK_DELAY_MS);
+    }
+
+    private void scheduleDelayedAutoCheck(long delayMs) {
         cancelAutoCheck();
         pendingAutoCheck = () -> {
             pendingAutoCheck = null;
             if (!canPresentUi() || Game.isStreamingActive()) {
+                return;
+            }
+            if (checkingOrDownloading || pendingInstallApk != null || isDialogShowing()) {
                 return;
             }
             if (!UpdateManifest.isInPlaceInstallAllowed(BuildConfig.ROOT_BUILD, BuildConfig.APPLICATION_ID)) {
@@ -86,7 +122,11 @@ public final class UpdateUiController {
             }
             startCheck(false);
         };
-        mainHandler.postDelayed(pendingAutoCheck, UpdateStore.AUTO_CHECK_DELAY_MS);
+        mainHandler.postDelayed(pendingAutoCheck, delayMs);
+    }
+
+    private boolean isDialogShowing() {
+        return activeDialog != null && activeDialog.isShowing();
     }
 
     /**
@@ -110,6 +150,32 @@ public final class UpdateUiController {
     }
 
     /**
+     * Schedules a throttled silent check when returning to the main device list after the
+     * activity was stopped in the background (avoids firing on dialog dismiss).
+     */
+    public void onStart() {
+        if (!stoppedSinceLastStart) {
+            return;
+        }
+        stoppedSinceLastStart = false;
+        boolean inPlaceAllowed = UpdateManifest.isInPlaceInstallAllowed(
+                BuildConfig.ROOT_BUILD, BuildConfig.APPLICATION_ID);
+        if (!shouldRunForegroundResumeCheck(
+                true,
+                Game.isStreamingActive(),
+                checkingOrDownloading,
+                pendingInstallApk != null,
+                isDialogShowing(),
+                inPlaceAllowed,
+                System.currentTimeMillis(),
+                store.getLastCheckedAt(),
+                UpdateStore.AUTO_CHECK_THROTTLE_MS)) {
+            return;
+        }
+        scheduleDelayedAutoCheck(AUTO_CHECK_RESUME_DELAY_MS);
+    }
+
+    /**
      * Resumes pending APK installation if the user just returned from system unknown-app-sources
      * settings and granted permission.
      */
@@ -125,6 +191,15 @@ public final class UpdateUiController {
      * Cancels any delayed auto-check runnable when the host activity pauses.
      */
     public void onPause() {
+        cancelAutoCheck();
+    }
+
+    /**
+     * Marks that the host activity actually moved to the background so the next {@link #onStart()}
+     * can trigger a throttled silent update check.
+     */
+    public void onStop() {
+        stoppedSinceLastStart = true;
         cancelAutoCheck();
     }
 

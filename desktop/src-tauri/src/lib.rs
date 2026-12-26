@@ -33,7 +33,6 @@ pub mod virtual_mic;
 pub mod windows_service;
 
 use commands::SharedState;
-use std::sync::Arc;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 
@@ -195,23 +194,30 @@ pub fn run() {
                     }
                 });
 
-                let updater = Arc::clone(&state.updater);
-                let host = Arc::clone(&state.host);
-                let player = Arc::clone(&state.player);
                 let emit_handle = handle.clone();
                 tauri::async_runtime::spawn(async move {
                     tokio::time::sleep(Duration::from_millis(update_manager::COLD_START_DELAY_MS))
                         .await;
-                    let host_active = host
+                    let Some(st) = emit_handle.try_state::<SharedState>() else {
+                        return;
+                    };
+                    if st
+                        .quit_in_progress
+                        .load(std::sync::atomic::Ordering::SeqCst)
+                    {
+                        return;
+                    }
+                    let host_active = st
+                        .host
                         .get_state()
                         .await
                         .sessions
                         .is_some_and(|s| !s.is_empty());
-                    let player_active = player.is_player_active().await;
-                    let st = updater
+                    let player_active = st.player.is_player_active().await;
+                    let _ = st
+                        .updater
                         .check_for_updates(false, host_active || player_active)
                         .await;
-                    let _ = emit_handle.emit(commands::EVENT_UPDATE_STATE, &st);
                 });
             }
             Ok(())
@@ -221,6 +227,13 @@ pub fn run() {
                 if window.label() == tray::MAIN_WINDOW_LABEL {
                     api.prevent_close();
                     tray::destroy_main_window_to_tray(window.app_handle());
+                }
+            }
+            tauri::WindowEvent::Focused(true) => {
+                if window.label() == tray::MAIN_WINDOW_LABEL {
+                    if let Some(state) = window.try_state::<SharedState>() {
+                        state.trigger_resume_update_check(window.app_handle());
+                    }
                 }
             }
             tauri::WindowEvent::Resized(_) => {

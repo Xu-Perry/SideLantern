@@ -210,22 +210,28 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 /// Shows and focuses the main window, recreating it if previously destroyed on minimize/close.
 pub fn show_main_window(app: &AppHandle) -> tauri::Result<()> {
     apply_activation_policy(app, true);
-    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+    let shown = if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = window.unminimize();
         window.show()?;
         window.set_focus()?;
-        return Ok(());
+        Ok(())
+    } else {
+        WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+            .title("SideLantern")
+            .inner_size(1120.0, 800.0)
+            .min_inner_size(680.0, 560.0)
+            .resizable(true)
+            .visible(true)
+            .focused(true)
+            .build()
+            .map(|_| ())
+    };
+    if shown.is_ok() {
+        if let Some(state) = app.try_state::<SharedState>() {
+            state.trigger_resume_update_check(app);
+        }
     }
-
-    WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
-        .title("SideLantern")
-        .inner_size(1120.0, 800.0)
-        .min_inner_size(680.0, 560.0)
-        .resizable(true)
-        .visible(true)
-        .focused(true)
-        .build()?;
-    Ok(())
+    shown
 }
 
 /// Restores tray-only Dock visibility when the main window is destroyed.
