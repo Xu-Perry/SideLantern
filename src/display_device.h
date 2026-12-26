@@ -315,6 +315,23 @@ namespace display_device {
   void run_dynamic_vdd_teardown(const dynamic_vdd_teardown_ops_t &ops);
 
   /**
+   * @brief Check whether removing a dynamic virtual monitor would leave the desktop with zero active displays.
+   *
+   * Returns `false` when `has_secondary_recovery` is true (physical primary recovery has not yet been
+   * verified) or when `virtual_device_id` is currently the sole active display in @p devices.
+   *
+   * @param devices Live enumerated display list.
+   * @param virtual_device_id Real Windows CCD device ID of the dynamic virtual monitor.
+   * @param has_secondary_recovery True when a secondary display recovery snapshot is still pending.
+   * @return True when it is safe to remove the virtual monitor immediately.
+   */
+  [[nodiscard]] bool can_safely_remove_virtual_display(
+    const EnumeratedDeviceList &devices,
+    std::string_view virtual_device_id,
+    bool has_secondary_recovery
+  );
+
+  /**
    * @brief Condition-variable-backed heartbeat thread keeping the SideLanternVDD watchdog alive.
    *
    * Stops and joins promptly on teardown instead of sleeping out the full ping interval.
@@ -710,6 +727,18 @@ namespace display_device {
    * @return True when a recovery snapshot is held in memory.
    */
   [[nodiscard]] bool test_has_secondary_recovery();
+
+  /**
+   * @brief Register a deferred dynamic virtual display removal callback executed after physical recovery completes.
+   * @param callback Callback to run once `try_revert_settings` verifies physical display restoration.
+   */
+  void test_set_deferred_vdd_removal(std::function<void()> callback);
+
+  /**
+   * @brief Report whether a deferred dynamic virtual display removal callback is currently pending.
+   * @return True when a callback is queued waiting for physical display recovery.
+   */
+  [[nodiscard]] bool test_has_deferred_vdd_removal();
 
   /**
    * @brief Override how long the revert loop waits between device checks.

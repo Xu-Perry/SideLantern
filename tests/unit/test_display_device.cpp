@@ -3168,3 +3168,129 @@ TEST(DisplayDeviceDynamicVdd, WatchdogPingsPeriodicallyAndStopsPromptly) {
   EXPECT_EQ(auto_stop_calls.load(), 1);
   EXPECT_FALSE(watchdog.is_running());
 }
+
+TEST(DisplayDeviceDynamicVdd, CanSafelyRemoveVirtualDisplayRejectsSoleOrPendingRecovery) {
+  const display_device::EnumeratedDevice vdd_active = active_display("vdd-1", true, 0);
+  const display_device::EnumeratedDevice vdd_ext = active_display("vdd-1", false, 1920);
+  const display_device::EnumeratedDevice phys_active = active_display("phys-1", true, 0);
+  const display_device::EnumeratedDevice vdd_inactive {.m_device_id = "vdd-1", .m_friendly_name = "Virtual", .m_info = std::nullopt};
+
+  EXPECT_FALSE(display_device::can_safely_remove_virtual_display({vdd_active}, "vdd-1", false));
+  EXPECT_FALSE(display_device::can_safely_remove_virtual_display({vdd_active}, "vdd-1", true));
+  EXPECT_FALSE(display_device::can_safely_remove_virtual_display({phys_active, vdd_ext}, "vdd-1", true));
+  EXPECT_TRUE(display_device::can_safely_remove_virtual_display({phys_active, vdd_ext}, "vdd-1", false));
+  EXPECT_TRUE(display_device::can_safely_remove_virtual_display({phys_active, vdd_inactive}, "vdd-1", false));
+  EXPECT_TRUE(display_device::can_safely_remove_virtual_display({}, "vdd-1", false));
+  EXPECT_TRUE(display_device::can_safely_remove_virtual_display({phys_active}, "", false));
+}
+
+TEST(DisplayDeviceDynamicVdd, DeferredRemovalRunsOnlyAfterSecondaryPhysicalRecoveryCompletes) {
+  class recovery_stub_manager_t final: public display_device::SettingsManagerInterface {
+  public:
+    explicit recovery_stub_manager_t(std::vector<std::string> &events_ref):
+        events {events_ref} {}
+
+    void set_devices(display_device::EnumeratedDeviceList next) {
+      std::lock_guard lock {mutex};
+      devices = std::move(next);
+    }
+
+    void set_revert_result(RevertResult next) {
+      std::lock_guard lock {mutex};
+      revert_result = next;
+    }
+
+    [[nodiscard]] display_device::EnumeratedDeviceList enumAvailableDevices() const override {
+      std::lock_guard lock {mutex};
+      return devices;
+    }
+
+    [[nodiscard]] std::string getDisplayName(const std::string &device_id) const override {
+      return device_id;
+    }
+
+    [[nodiscard]] ApplyResult applySettings(const display_device::SingleDisplayConfiguration &) override {
+      return ApplyResult::Ok;
+    }
+
+    [[nodiscard]] RevertResult revertSettings() override {
+      std::lock_guard lock {mutex};
+      events.emplace_back("revert_settings");
+      return revert_result;
+    }
+
+    [[nodiscard]] bool resetPersistence() override {
+      return true;
+    }
+
+  private:
+    mutable std::mutex mutex {};
+    std::vector<std::string> &events;
+    display_device::EnumeratedDeviceList devices {};
+    RevertResult revert_result {RevertResult::Ok};
+  };
+
+  auto cleanup = util::fail_guard([] {
+    display_device::test_reset_display_device();
+  });
+
+  const auto recovery_file = std::filesystem::current_path() / std::format("deferred-vdd-removal-{}.json", std::chrono::steady_clock::now().time_since_epoch().count());
+  auto file_cleanup = util::fail_guard([&] {
+    std::error_code ec;
+    std::filesystem::remove(recovery_file, ec);
+  });
+
+  {
+    std::ofstream out {recovery_file, std::ios::binary | std::ios::trunc};
+    out << R"({"original_topology":[["phys-1"]],"original_primary_device_id":"phys-1","virtual_device_id":"vdd-1"})" << '\n';
+  }
+
+  std::vector<std::string> events;
+  auto persistence = display_device::test_make_watched_persistence();
+  auto manager = std::make_unique<recovery_stub_manager_t>(events);
+  auto *manager_ptr = manager.get();
+
+  // Phase 1: physical primary is still missing; deferred removal MUST stay queued.
+  manager_ptr->set_devices({active_display("vdd-1", true, 0)});
+  manager_ptr->set_revert_result(display_device::SettingsManagerInterface::RevertResult::Ok);
+  display_device::test_install_settings_manager(std::move(manager), persistence);
+  display_device::test_set_secondary_recovery_file(recovery_file);
+  display_device::test_set_revert_hooks(
+    [&](const std::vector<std::vector<std::string>> &) {
+      events.emplace_back("restore_topology");
+      manager_ptr->set_devices({active_display("phys-1", true, 0), active_display("vdd-1", false, 1920)});
+      return true;
+    },
+    nullptr
+  );
+  display_device::test_set_deferred_vdd_removal([&] {
+    events.emplace_back("remove_virtual_display");
+  });
+
+  ASSERT_TRUE(display_device::test_has_secondary_recovery());
+  ASSERT_TRUE(display_device::test_has_deferred_vdd_removal());
+
+  display_device::flush_pending_revert();
+  EXPECT_TRUE(display_device::test_has_secondary_recovery());
+  EXPECT_TRUE(display_device::test_has_deferred_vdd_removal());
+  EXPECT_EQ(events, (std::vector<std::string> {"revert_settings"}));
+
+  // Phase 2: physical primary returns (inactive); restore_topology MUST run BEFORE remove_virtual_display.
+  events.clear();
+  manager_ptr->set_devices({{.m_device_id = "phys-1", .m_friendly_name = "Physical"}, active_display("vdd-1", true, 0)});
+  display_device::flush_pending_revert();
+  EXPECT_FALSE(display_device::test_has_secondary_recovery());
+  EXPECT_FALSE(display_device::test_has_deferred_vdd_removal());
+  EXPECT_EQ(events, (std::vector<std::string> {"revert_settings", "restore_topology", "remove_virtual_display"}));
+
+  // Phase 3: even when an unrelated display still has stored persistence settings, once recovery is clear
+  // and revertSettings returns Ok, deferred removal runs immediately so the virtual display is not stranded.
+  events.clear();
+  ASSERT_TRUE(persistence->store({0x01}));
+  display_device::test_set_deferred_vdd_removal([&] {
+    events.emplace_back("remove_virtual_display");
+  });
+  display_device::flush_pending_revert();
+  EXPECT_FALSE(display_device::test_has_deferred_vdd_removal());
+  EXPECT_EQ(events, (std::vector<std::string> {"revert_settings", "remove_virtual_display"}));
+}

@@ -59,12 +59,12 @@
   #include <setupapi.h>
   #include <sidelantern_vdd.h>
 
-  static_assert(DYNAMIC_VDD_MIN_DIMENSION == SLVDD_MIN_DIMENSION, "DYNAMIC_VDD_MIN_DIMENSION mismatch");
-  static_assert(DYNAMIC_VDD_MAX_DIMENSION == SLVDD_MAX_DIMENSION, "DYNAMIC_VDD_MAX_DIMENSION mismatch");
-  static_assert(DYNAMIC_VDD_MAX_PIXELS == SLVDD_MAX_PIXELS, "DYNAMIC_VDD_MAX_PIXELS mismatch");
-  static_assert(DYNAMIC_VDD_MIN_REFRESH_MHZ == SLVDD_MIN_REFRESH_MHZ, "DYNAMIC_VDD_MIN_REFRESH_MHZ mismatch");
-  static_assert(DYNAMIC_VDD_MAX_REFRESH_MHZ == SLVDD_MAX_REFRESH_MHZ, "DYNAMIC_VDD_MAX_REFRESH_MHZ mismatch");
-  static_assert(DYNAMIC_VDD_MAX_STRING_LEN + 1 == SLVDD_STRING_FIELD_LEN, "DYNAMIC_VDD_MAX_STRING_LEN mismatch");
+  static_assert(display_device::DYNAMIC_VDD_MIN_DIMENSION == SLVDD_MIN_DIMENSION, "DYNAMIC_VDD_MIN_DIMENSION mismatch");
+  static_assert(display_device::DYNAMIC_VDD_MAX_DIMENSION == SLVDD_MAX_DIMENSION, "DYNAMIC_VDD_MAX_DIMENSION mismatch");
+  static_assert(display_device::DYNAMIC_VDD_MAX_PIXELS == SLVDD_MAX_PIXELS, "DYNAMIC_VDD_MAX_PIXELS mismatch");
+  static_assert(display_device::DYNAMIC_VDD_MIN_REFRESH_MHZ == SLVDD_MIN_REFRESH_MHZ, "DYNAMIC_VDD_MIN_REFRESH_MHZ mismatch");
+  static_assert(display_device::DYNAMIC_VDD_MAX_REFRESH_MHZ == SLVDD_MAX_REFRESH_MHZ, "DYNAMIC_VDD_MAX_REFRESH_MHZ mismatch");
+  static_assert(display_device::DYNAMIC_VDD_MAX_STRING_LEN + 1 == SLVDD_STRING_FIELD_LEN, "DYNAMIC_VDD_MAX_STRING_LEN mismatch");
 #endif
 
 #ifdef __APPLE__
@@ -574,12 +574,68 @@ namespace display_device {
     using set_as_primary_fn_t = std::function<bool(const std::string &)>;
     using set_reverting_topology_fn_t = std::function<void(bool)>;
 
+    /**
+     * @brief Thread-safe leaf container for deferred dynamic virtual display removal callbacks.
+     *
+     * Lock ordering: this mutex is always a leaf lock and is released before invoking the callback
+     * so callers (such as `try_revert_settings` or `flush_pending_revert_unlocked`) can never deadlock.
+     */
+    class deferred_vdd_removal_state_t {
+    public:
+      /**
+       * @brief Store (replacing any prior entry) a callback to remove an active dynamic virtual display
+       *        once physical display recovery completes.
+       * @param callback Idempotent teardown callback.
+       */
+      void set(std::function<void()> callback) {
+        std::lock_guard lock {mutex};
+        pending_callback = std::move(callback);
+      }
+
+      /**
+       * @brief Report whether a deferred dynamic virtual display removal callback is queued.
+       * @return True when a callback is pending.
+       */
+      [[nodiscard]] bool has_pending() const {
+        std::lock_guard lock {mutex};
+        return static_cast<bool>(pending_callback);
+      }
+
+      /**
+       * @brief Atomically take and clear the pending callback, then execute it outside the lock.
+       */
+      void run_and_clear() {
+        std::function<void()> callback;
+        {
+          std::lock_guard lock {mutex};
+          callback = std::exchange(pending_callback, {});
+        }
+        if (callback) {
+          callback();
+        }
+      }
+
+      /**
+       * @brief Drop any queued removal callback without invoking it (for example when reusing the monitor).
+       */
+      void clear() {
+        std::lock_guard lock {mutex};
+        pending_callback = {};
+      }
+
+    private:
+      mutable std::mutex mutex {};  ///< Leaf mutex guarding `pending_callback`.
+      std::function<void()> pending_callback {};  ///< Pending dynamic virtual monitor removal action.
+    };
+
     class stream_display_claim_t;
 #ifdef _WIN32
     /**
      * @brief Active dynamic SideLanternVDD monitor session owned by this process.
      */
     struct active_sidelantern_vdd_t {
+      std::mutex lifecycle_mutex {};  ///< Serializes idempotent teardown across claim/revert/deinit paths.
+      std::atomic_bool torn_down {false};  ///< True once RemoveVirtualDisplay, watchdog join, and handle close ran.
       SLVDD::DriverHandle handle;  ///< Synchronous RAII device handle for SideLanternVDD.
       GUID monitor_guid {};  ///< Deterministic container GUID passed to SLVDD_IOCTL_ADD_VIRTUAL_DISPLAY.
       SLVDD::SLVDD_ADD_OUT add_out {};  ///< Adapter LUID and CCD TargetId returned by driver.
@@ -602,6 +658,7 @@ namespace display_device {
       std::shared_ptr<watched_settings_persistence_t> persistence_watch {};  ///< Observes whether revert left settings stored.
       std::shared_ptr<secondary_recovery_state_t> secondary_recovery_state {std::make_shared<secondary_recovery_state_t>()};  ///< Tracks SideLantern secondary recovery state across revert retries and restarts.
       std::shared_ptr<pending_virtual_restores_state_t> pending_virtual_restores_state {std::make_shared<pending_virtual_restores_state_t>()};  ///< Retains pending virtual display restores across retries and flushes.
+      std::shared_ptr<deferred_vdd_removal_state_t> deferred_vdd_removal_state {std::make_shared<deferred_vdd_removal_state_t>()};  ///< Defers dynamic virtual display removal until physical display recovery completes.
       std::filesystem::path virtual_resolution_file;  ///< Per-profile store separate from temporary layout recovery.
       std::optional<virtual_resolution_observation_t> virtual_resolution;  ///< Active virtual screen whose desktop mode may have changed.
       apply_virtual_resolution_fn_t apply_virtual_resolution {};  ///< Applies a virtual display's resolution without recording it for revert.
@@ -616,7 +673,7 @@ namespace display_device {
       set_reverting_topology_fn_t set_reverting_topology {};  ///< Marks the display device wrapper as reverting so `SDC_TOPOLOGY_SUPPLIED` is attempted first.
       std::weak_ptr<stream_display_claim_t> active_stream_claim {};  ///< Active stream display claim for mid-stream virtual display mode sync.
 #ifdef _WIN32
-      std::unique_ptr<active_sidelantern_vdd_t> active_sidelantern_vdd {};  ///< Active dynamic SideLanternVDD monitor session and watchdog.
+      std::shared_ptr<active_sidelantern_vdd_t> active_sidelantern_vdd {};  ///< Active dynamic SideLanternVDD monitor session and watchdog.
 #endif
 #ifdef SUNSHINE_TESTS
       std::optional<std::chrono::milliseconds> test_retry_interval {};  ///< Override for the revert retry delay.
@@ -1718,7 +1775,7 @@ namespace display_device {
      * @return True when an active handle is open or a compatible driver probe succeeds.
      */
     bool sidelantern_vdd_driver_ready() {
-      if (DD_DATA.active_sidelantern_vdd && DD_DATA.active_sidelantern_vdd->handle.valid()) {
+      if (DD_DATA.active_sidelantern_vdd && !DD_DATA.active_sidelantern_vdd->torn_down.load() && DD_DATA.active_sidelantern_vdd->handle.valid()) {
         return true;
       }
       auto probe = open_compatible_sidelantern_vdd();
@@ -1919,20 +1976,43 @@ namespace display_device {
     }
 
     /**
-     * @brief Tear down the active dynamic SideLanternVDD session in strict safety order.
-     *
-     * Runs `restore_topology` (if supplied), then `SLVDD::RemoveVirtualDisplay`, then stops and
-     * joins the watchdog thread before closing the device handle.
-     *
-     * @note The caller must hold `DD_DATA.mutex`.
-     * @param restore_topology Optional callback restoring physical display topology before departure.
+     * @brief Check whether a previously arrived `(AdapterLuid, TargetId)` is still present and available in CCD.
+     * @param api Windows DisplayConfig API layer.
+     * @param added Output struct returned by `SLVDD::AddVirtualDisplay`.
+     * @return True when a matching path with `targetAvailable == TRUE` still exists.
      */
-    void teardown_sidelantern_vdd_unlocked(const std::function<void()> &restore_topology = {}) {
-      auto session = std::move(DD_DATA.active_sidelantern_vdd);
+    bool is_sidelantern_vdd_target_available(const WinApiLayer &api, const SLVDD::SLVDD_ADD_OUT &added) {
+      const auto all_paths = api.queryDisplayConfig(QueryType::All);
+      if (!all_paths) {
+        return false;
+      }
+      return std::ranges::any_of(all_paths->m_paths, [&](const auto &path) {
+        return path.targetInfo.targetAvailable == TRUE &&
+               path.targetInfo.id == added.TargetId &&
+               path.targetInfo.adapterId.LowPart == added.AdapterLuid.LowPart &&
+               path.targetInfo.adapterId.HighPart == added.AdapterLuid.HighPart;
+      });
+    }
+
+    /**
+     * @brief Idempotently remove a SideLanternVDD monitor, stop/join its watchdog, and close its handle.
+     *
+     * Safe to invoke outside `DD_DATA.mutex` and concurrently from multiple teardown paths.
+     *
+     * @param session Active session handle (nullable).
+     */
+    void teardown_sidelantern_vdd_session(const std::shared_ptr<active_sidelantern_vdd_t> &session) {
+      if (!session) {
+        return;
+      }
+      std::lock_guard lifecycle_lock {session->lifecycle_mutex};
+      if (session->torn_down.exchange(true)) {
+        return;
+      }
       run_dynamic_vdd_teardown(dynamic_vdd_teardown_ops_t {
-        .restore_topology = restore_topology,
+        .restore_topology = {},
         .remove_virtual_display = [&] {
-          if (session && session->handle.valid()) {
+          if (session->handle.valid()) {
             if (!SLVDD::RemoveVirtualDisplay(session->handle.get(), session->monitor_guid)) {
               const DWORD err = GetLastError();
               if (err != ERROR_NOT_FOUND) {
@@ -1942,14 +2022,42 @@ namespace display_device {
           }
         },
         .stop_watchdog_and_close = [&] {
-          if (session) {
-            // Stop and join BEFORE closing the handle so the heartbeat thread never touches a closed HANDLE.
-            session->watchdog.stop();
-            session->handle.reset();
-            session.reset();
-          }
+          // Stop and join BEFORE closing the handle so the heartbeat thread never touches a closed HANDLE.
+          session->watchdog.stop();
+          session->handle.reset();
         },
       });
+    }
+
+    /**
+     * @brief Queue deferred removal of @p session to execute once `try_revert_settings` restores physical displays.
+     * @note The caller must hold `DD_DATA.mutex`.
+     * @param session Active dynamic virtual monitor session whose removal must wait for physical recovery.
+     */
+    void schedule_deferred_sidelantern_vdd_removal_unlocked(std::shared_ptr<active_sidelantern_vdd_t> session) {
+      if (!session || !DD_DATA.deferred_vdd_removal_state) {
+        return;
+      }
+      DD_DATA.deferred_vdd_removal_state->set([session = std::move(session)] {
+        teardown_sidelantern_vdd_session(session);
+      });
+    }
+
+    /**
+     * @brief Check whether removing a dynamic monitor in `DD_DATA.active_sidelantern_vdd` is currently safe.
+     * @note The caller must hold `DD_DATA.mutex`.
+     * @param device_id Real Windows CCD device ID of the virtual monitor.
+     * @return True when physical display recovery is clear and removing @p device_id will not leave 0 active displays.
+     */
+    bool can_safely_remove_active_sidelantern_vdd_unlocked(std::string_view device_id) {
+      const bool has_recovery = DD_DATA.secondary_recovery_state && DD_DATA.secondary_recovery_state->has_recovery();
+      if (!DD_DATA.sm_instance) {
+        return !has_recovery;
+      }
+      const auto devices = DD_DATA.sm_instance->execute([](auto &settings_iface) {
+        return settings_iface.enumAvailableDevices();
+      });
+      return can_safely_remove_virtual_display(devices, device_id, has_recovery);
     }
 
     /**
@@ -1972,15 +2080,21 @@ namespace display_device {
     }
 
     /**
-     * @brief Attach a dynamic SideLanternVDD monitor (or reuse matching active one) and wait for CCD arrival.
-     * @note The caller must hold `DD_DATA.mutex`.
+     * @brief Attach a dynamic SideLanternVDD monitor (or safely reuse a healthy matching one) and wait for CCD arrival.
+     *
+     * Temporarily releases @p lock during blocking watchdog `join()` and the bounded 3s CCD arrival poll
+     * so concurrent callers (`map_output_name`, `enumerate_devices`, status queries) are never stalled.
+     *
+     * @note @p lock must own `DD_DATA.mutex` on entry and will own `DD_DATA.mutex` on return.
+     * @param lock Caller-owned unique lock over `DD_DATA.mutex`.
      * @param mode Normalized exact preferred display mode.
      * @param client_id Client identifier used for deterministic MonitorGuid derivation.
      * @param client_name Optional client name used for EDID product name.
      * @param owned_by_stream True when created for a streaming session claim.
-     * @return True when `DD_DATA.active_sidelantern_vdd` holds a ready, arrived monitor.
+     * @return True when `DD_DATA.active_sidelantern_vdd` holds a healthy, arrived monitor.
      */
     bool attach_sidelantern_vdd_unlocked(
+      std::unique_lock<std::mutex> &lock,
       const dynamic_vdd_mode_t &mode,
       std::string_view client_id,
       std::string_view client_name,
@@ -1991,30 +2105,85 @@ namespace display_device {
       const auto serial = make_virtual_monitor_serial(guid_bytes);
       const auto edid_name = make_virtual_monitor_device_name(client_name);
 
-      if (DD_DATA.active_sidelantern_vdd && DD_DATA.active_sidelantern_vdd->handle.valid()) {
-        auto &existing = *DD_DATA.active_sidelantern_vdd;
-        if (guids_equal(existing.monitor_guid, win_guid) && existing.mode == mode && !existing.device_id.empty()) {
-          existing.owned_by_stream = existing.owned_by_stream || owned_by_stream;
-          static_cast<void>(SLVDD::PingDriver(existing.handle.get()));
-          return true;
+      if (DD_DATA.active_sidelantern_vdd && !DD_DATA.active_sidelantern_vdd->torn_down.load() && DD_DATA.active_sidelantern_vdd->handle.valid()) {
+        auto existing = DD_DATA.active_sidelantern_vdd;
+        if (guids_equal(existing->monitor_guid, win_guid) && existing->mode == mode && !existing->device_id.empty()) {
+          const WinApiLayer api;
+          const bool ping_ok = SLVDD::PingDriver(existing->handle.get());
+          const bool target_ok = ping_ok && is_sidelantern_vdd_target_available(api, existing->add_out);
+          if (target_ok) {
+            if (!existing->watchdog.is_running()) {
+              BOOST_LOG(warning) << "SideLanternVDD watchdog was not running for reused monitor "
+                                 << format_virtual_monitor_guid(guid_bytes) << "; restarting heartbeat.";
+              start_sidelantern_vdd_watchdog(*existing);
+            }
+            if (existing->watchdog.is_running()) {
+              existing->owned_by_stream = existing->owned_by_stream || owned_by_stream;
+              if (DD_DATA.deferred_vdd_removal_state) {
+                DD_DATA.deferred_vdd_removal_state->clear();
+              }
+              return true;
+            }
+            BOOST_LOG(warning) << "SideLanternVDD watchdog failed to restart for reused monitor "
+                               << format_virtual_monitor_guid(guid_bytes) << "; recreating monitor.";
+          } else {
+            BOOST_LOG(warning) << "Existing SideLanternVDD monitor " << format_virtual_monitor_guid(guid_bytes)
+                               << " failed health check (ping_ok=" << ping_ok << ", target_ok=" << target_ok
+                               << "); recreating monitor.";
+          }
         }
-        teardown_sidelantern_vdd_unlocked();
+
+        // Before removing any mismatched or unhealthy monitor, verify physical displays are active (or restore them first).
+        if (!can_safely_remove_active_sidelantern_vdd_unlocked(existing->device_id)) {
+          for (int attempt = 0; attempt < 3; ++attempt) {
+            flush_pending_revert_unlocked(false);
+            if (can_safely_remove_active_sidelantern_vdd_unlocked(existing->device_id)) {
+              break;
+            }
+            if (attempt + 1 < 3) {
+              lock.unlock();
+              std::this_thread::sleep_for(std::chrono::milliseconds {100});
+              lock.lock();
+            }
+          }
+          if (!can_safely_remove_active_sidelantern_vdd_unlocked(existing->device_id)) {
+            BOOST_LOG(error) << "Refusing to remove existing SideLanternVDD monitor " << existing->device_id
+                             << " because no physical display is currently active or recovery is still pending.";
+            return false;
+          }
+        }
+
+        if (DD_DATA.active_sidelantern_vdd == existing) {
+          DD_DATA.active_sidelantern_vdd.reset();
+        }
+        if (DD_DATA.deferred_vdd_removal_state) {
+          DD_DATA.deferred_vdd_removal_state->clear();
+        }
+        lock.unlock();
+        teardown_sidelantern_vdd_session(existing);
+        lock.lock();
+      } else {
+        DD_DATA.active_sidelantern_vdd.reset();
       }
+
+      const std::string adapter_name = config::video.adapter_name;
+      lock.unlock();
 
       auto handle = open_compatible_sidelantern_vdd();
       if (!handle.valid()) {
+        lock.lock();
         BOOST_LOG(error) << "SideLanternVDD driver is not available or incompatible.";
         return false;
       }
 
-      if (const auto adapter_luid = resolve_preferred_render_adapter_luid(config::video.adapter_name)) {
+      if (const auto adapter_luid = resolve_preferred_render_adapter_luid(adapter_name)) {
         if (!SLVDD::SetRenderAdapter(handle.get(), *adapter_luid)) {
           BOOST_LOG(warning) << "SLVDD::SetRenderAdapter failed (error " << GetLastError()
                              << "); driver will fall back to automatic GPU selection.";
         }
       }
 
-      auto session = std::make_unique<active_sidelantern_vdd_t>();
+      auto session = std::make_shared<active_sidelantern_vdd_t>();
       session->handle = std::move(handle);
       session->monitor_guid = win_guid;
       session->mode = mode;
@@ -2030,8 +2199,10 @@ namespace display_device {
             serial.c_str(),
             session->add_out
           )) {
+        const DWORD err = GetLastError();
+        lock.lock();
         BOOST_LOG(error) << "SLVDD::AddVirtualDisplay failed for " << mode.width << 'x' << mode.height
-                           << '@' << mode.refresh_mhz << "mHz (error " << GetLastError() << ").";
+                           << '@' << mode.refresh_mhz << "mHz (error " << err << ").";
         return false;
       }
 
@@ -2042,8 +2213,8 @@ namespace display_device {
       if (!arrived) {
         BOOST_LOG(error) << "Timed out waiting for SideLanternVDD target " << session->add_out.TargetId
                            << " (" << format_virtual_monitor_guid(guid_bytes) << ") to arrive in CCD.";
-        DD_DATA.active_sidelantern_vdd = std::move(session);
-        teardown_sidelantern_vdd_unlocked();
+        teardown_sidelantern_vdd_session(session);
+        lock.lock();
         return false;
       }
 
@@ -2054,6 +2225,11 @@ namespace display_device {
                       << mode.width << 'x' << mode.height << '@' << (mode.refresh_mhz / 1000.0)
                       << "Hz -> device_id=" << session->device_id
                       << (session->display_name.empty() ? std::string {} : " display=" + session->display_name) << '.';
+
+      lock.lock();
+      if (DD_DATA.deferred_vdd_removal_state) {
+        DD_DATA.deferred_vdd_removal_state->clear();
+      }
       DD_DATA.active_sidelantern_vdd = std::move(session);
       return true;
     }
@@ -2074,7 +2250,7 @@ namespace display_device {
     ) {
       real_device_id.clear();
       const auto vdd_targets = enumerate_sidelantern_vdd_targets();
-      if (DD_DATA.active_sidelantern_vdd && !DD_DATA.active_sidelantern_vdd->device_id.empty()) {
+      if (DD_DATA.active_sidelantern_vdd && !DD_DATA.active_sidelantern_vdd->torn_down.load() && !DD_DATA.active_sidelantern_vdd->device_id.empty()) {
         const auto &tracked_id = DD_DATA.active_sidelantern_vdd->device_id;
         auto it = std::ranges::find(devices, tracked_id, &EnumeratedDevice::m_device_id);
         if (it != devices.end()) {
@@ -2200,7 +2376,7 @@ namespace display_device {
         return false;
       }
       constexpr UINT32 flags {
-        SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_SAVE_TO_DATABASE | SDC_ALLOW_CHANGES | SDC_VIRTUAL_MODE_AWARE
+        SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES | SDC_VIRTUAL_MODE_AWARE
       };
       const LONG result = api.setDisplayConfig(std::move(active_data->m_paths), std::move(active_data->m_modes), flags);
       if (result != ERROR_SUCCESS) {
@@ -2607,6 +2783,7 @@ namespace display_device {
       const std::shared_ptr<watched_settings_persistence_t> &persistence_watch,
       const std::shared_ptr<secondary_recovery_state_t> &recovery_state,
       const std::shared_ptr<pending_virtual_restores_state_t> &pending_virtual_restores_state,
+      const std::shared_ptr<deferred_vdd_removal_state_t> &deferred_vdd_removal_state,
       const std::optional<windows_virtual_mode_restore_t> &restore_virtual_mode,
       const std::optional<windows_virtual_hdr_restore_t> &restore_virtual_hdr,
       const std::optional<std::pair<std::string, Resolution>> &restore_virtual_resolution,
@@ -2642,6 +2819,9 @@ namespace display_device {
           if (pending_virtual_restores_state) {
             pending_virtual_restores_state->clear();
           }
+          if (deferred_vdd_removal_state) {
+            deferred_vdd_removal_state->run_and_clear();
+          }
         }
         stop_token.requestStop();
         return;
@@ -2671,11 +2851,17 @@ namespace display_device {
         if (pending_virtual_restores_state) {
           pending_virtual_restores_state->clear();
         }
+        if (deferred_vdd_removal_state) {
+          deferred_vdd_removal_state->run_and_clear();
+        }
         stop_token.requestStop();
         return;
       }
 
       if (result == Ok && restores_pending && recovery_clear) {
+        if (deferred_vdd_removal_state) {
+          deferred_vdd_removal_state->run_and_clear();
+        }
         // Try again only after a device is added or removed (redocking a display whose settings are still saved).
         BOOST_LOG(info) << "Recovered the available display layout, but settings for an unavailable display are still pending. Will retry once devices are added or removed. Currently available devices:\n"
                         << toJson(available_devices);
@@ -2874,6 +3060,7 @@ namespace display_device {
       const auto persistence_watch {DD_DATA.persistence_watch};
       const auto recovery_state {DD_DATA.secondary_recovery_state};
       const auto pending_virtual_restores_state {DD_DATA.pending_virtual_restores_state};
+      const auto deferred_vdd_removal_state {DD_DATA.deferred_vdd_removal_state};
       const auto apply_virtual_mode {DD_DATA.apply_virtual_mode};
       const auto apply_virtual_resolution {DD_DATA.apply_virtual_resolution};
       const auto enumerate_virtual_modes {DD_DATA.enumerate_virtual_modes};
@@ -2889,6 +3076,7 @@ namespace display_device {
          persistence_watch,
          recovery_state,
          pending_virtual_restores_state,
+         deferred_vdd_removal_state,
          merged_restores,
          apply_virtual_mode,
          apply_virtual_resolution,
@@ -2904,6 +3092,7 @@ namespace display_device {
             persistence_watch,
             recovery_state,
             pending_virtual_restores_state,
+            deferred_vdd_removal_state,
             merged_restores.mode,
             merged_restores.hdr,
             merged_restores.resolution,
@@ -2937,13 +3126,15 @@ namespace display_device {
       }
       const bool has_pending_restores = DD_DATA.persistence_watch && DD_DATA.persistence_watch->has_pending_restores();
       const bool has_recovery = DD_DATA.secondary_recovery_state && DD_DATA.secondary_recovery_state->has_recovery();
-      if (!has_pending_restores && !has_recovery) {
+      const bool has_deferred_removal = DD_DATA.deferred_vdd_removal_state && DD_DATA.deferred_vdd_removal_state->has_pending();
+      if (!has_pending_restores && !has_recovery && !has_deferred_removal) {
         return;
       }
 
       const auto persistence_watch {DD_DATA.persistence_watch};
       const auto recovery_state {DD_DATA.secondary_recovery_state};
       const auto pending_virtual_restores_state {DD_DATA.pending_virtual_restores_state};
+      const auto deferred_vdd_removal_state {DD_DATA.deferred_vdd_removal_state};
       const auto pending_restores = pending_virtual_restores_state ? pending_virtual_restores_state->get() : pending_virtual_restores_t {};
       const auto apply_virtual_mode {DD_DATA.apply_virtual_mode};
       const auto apply_virtual_resolution {DD_DATA.apply_virtual_resolution};
@@ -2964,6 +3155,7 @@ namespace display_device {
           persistence_watch,
           recovery_state,
           pending_virtual_restores_state,
+          deferred_vdd_removal_state,
           pending_restores.mode,
           pending_restores.hdr,
           pending_restores.resolution,
@@ -3022,32 +3214,46 @@ namespace display_device {
     class deinit_t: public platf::deinit_t {
     public:
       ~deinit_t() override {
-        std::lock_guard lock {DD_DATA.mutex};
-        try {
-          // This may throw if used incorrectly. At the moment this will not happen, however
-          // in case some unforeseen changes are made that could raise an exception,
-          // we definitely don't want this to happen in destructor. Especially in the
-          // deinit_t where the outcome does not really matter.
-          revert_configuration_unlocked(revert_option_e::try_once);
-        } catch (std::exception &err) {
-          BOOST_LOG(fatal) << err.what();
-        }
-
-        DD_DATA.sm_instance = nullptr;
-        DD_DATA.immediate_revert_active = false;
-        DD_DATA.pending_virtual_restores_state->clear();
-        DD_DATA.apply_virtual_resolution = {};
-        DD_DATA.apply_virtual_mode = {};
-        DD_DATA.enumerate_virtual_modes = {};
-        DD_DATA.set_pending_single_display_mode = {};
-        DD_DATA.get_virtual_hdr_state = {};
-        DD_DATA.set_virtual_hdr_state = {};
-        DD_DATA.get_current_topology = {};
-        DD_DATA.try_restore_supplied_topology = {};
-        DD_DATA.set_as_primary = {};
-        DD_DATA.set_reverting_topology = {};
+        std::shared_ptr<deferred_vdd_removal_state_t> deferred_removal;
 #ifdef _WIN32
-        teardown_sidelantern_vdd_unlocked();
+        std::shared_ptr<active_sidelantern_vdd_t> active_vdd;
+#endif
+        {
+          std::lock_guard lock {DD_DATA.mutex};
+          try {
+            // This may throw if used incorrectly. At the moment this will not happen, however
+            // in case some unforeseen changes are made that could raise an exception,
+            // we definitely don't want this to happen in destructor. Especially in the
+            // deinit_t where the outcome does not really matter.
+            revert_configuration_unlocked(revert_option_e::try_once);
+          } catch (std::exception &err) {
+            BOOST_LOG(fatal) << err.what();
+          }
+
+          DD_DATA.sm_instance = nullptr;
+          DD_DATA.immediate_revert_active = false;
+          DD_DATA.pending_virtual_restores_state->clear();
+          deferred_removal = DD_DATA.deferred_vdd_removal_state;
+          DD_DATA.apply_virtual_resolution = {};
+          DD_DATA.apply_virtual_mode = {};
+          DD_DATA.enumerate_virtual_modes = {};
+          DD_DATA.set_pending_single_display_mode = {};
+          DD_DATA.get_virtual_hdr_state = {};
+          DD_DATA.set_virtual_hdr_state = {};
+          DD_DATA.get_current_topology = {};
+          DD_DATA.try_restore_supplied_topology = {};
+          DD_DATA.set_as_primary = {};
+          DD_DATA.set_reverting_topology = {};
+#ifdef _WIN32
+          active_vdd = std::move(DD_DATA.active_sidelantern_vdd);
+#endif
+        }
+        // Drain deferred removal and stop/join the watchdog outside DD_DATA.mutex to avoid lock inversion.
+        if (deferred_removal) {
+          deferred_removal->run_and_clear();
+        }
+#ifdef _WIN32
+        teardown_sidelantern_vdd_session(active_vdd);
 #endif
 #ifdef __APPLE__
         platf::macos::secondary_display::deactivate_and_restore();
@@ -3087,7 +3293,7 @@ namespace display_device {
     std::lock_guard lock {DD_DATA.mutex};
 #ifdef _WIN32
     if (output_name == SIDELANTERN_VDD_DEVICE_ID) {
-      if (DD_DATA.active_sidelantern_vdd && !DD_DATA.active_sidelantern_vdd->device_id.empty()) {
+      if (DD_DATA.active_sidelantern_vdd && !DD_DATA.active_sidelantern_vdd->torn_down.load() && !DD_DATA.active_sidelantern_vdd->device_id.empty()) {
         const auto real_id = DD_DATA.active_sidelantern_vdd->device_id;
         if (DD_DATA.sm_instance) {
           const auto mapped = DD_DATA.sm_instance->execute([&real_id](auto &settings_iface) {
@@ -3493,6 +3699,26 @@ namespace display_device {
     }
   }
 
+  bool can_safely_remove_virtual_display(
+    const EnumeratedDeviceList &devices,
+    std::string_view virtual_device_id,
+    const bool has_secondary_recovery
+  ) {
+    if (has_secondary_recovery) {
+      return false;
+    }
+    if (devices.empty() || virtual_device_id.empty()) {
+      return true;
+    }
+    const bool virtual_active = is_device_active(devices, virtual_device_id);
+    if (!virtual_active) {
+      return true;
+    }
+    return std::ranges::any_of(devices, [&](const auto &device) {
+      return device.m_info.has_value() && !device.m_device_id.empty() && device.m_device_id != virtual_device_id;
+    });
+  }
+
   dynamic_vdd_watchdog_t::~dynamic_vdd_watchdog_t() {
     stop();
   }
@@ -3583,40 +3809,50 @@ namespace display_device {
         const bool has_windows_restore = restore_windows_virtual_display_mode.has_value();
         const bool has_windows_hdr_restore = restore_windows_virtual_display_hdr.has_value();
         if (restore_layout || remember_resolution || destroy_macos_virtual_display || destroy_sidelantern_vdd || has_macos_restore || has_macos_secondary_restore || has_windows_restore || has_windows_hdr_restore) {
-          std::lock_guard lock {DD_DATA.mutex};
 #ifdef _WIN32
           if (destroy_sidelantern_vdd) {
-            if (restore_windows_virtual_display_hdr && restore_hdr_before_revert) {
-              restore_virtual_hdr_state(*restore_windows_virtual_display_hdr, DD_DATA.get_virtual_hdr_state, DD_DATA.set_virtual_hdr_state);
-            }
-            if (restore_layout) {
-              const int max_attempts = stream_mode == stream_mode_e::secondary ? 3 : 1;
-              for (int attempt = 0; attempt < max_attempts; ++attempt) {
-                flush_pending_revert_unlocked(false);
-                if (!DD_DATA.secondary_recovery_state || !DD_DATA.secondary_recovery_state->has_recovery()) {
-                  break;
-                }
-                if (attempt + 1 < max_attempts) {
-                  std::this_thread::sleep_for(std::chrono::milliseconds {100});
+            std::shared_ptr<active_sidelantern_vdd_t> vdd_to_stop;
+            {
+              std::unique_lock lock {DD_DATA.mutex};
+              if (restore_windows_virtual_display_hdr && restore_hdr_before_revert) {
+                restore_virtual_hdr_state(*restore_windows_virtual_display_hdr, DD_DATA.get_virtual_hdr_state, DD_DATA.set_virtual_hdr_state);
+              }
+              if (restore_layout) {
+                const int max_attempts = stream_mode == stream_mode_e::secondary ? 3 : 1;
+                for (int attempt = 0; attempt < max_attempts; ++attempt) {
+                  flush_pending_revert_unlocked(false);
+                  if (!DD_DATA.secondary_recovery_state || !DD_DATA.secondary_recovery_state->has_recovery()) {
+                    break;
+                  }
+                  if (attempt + 1 < max_attempts) {
+                    lock.unlock();
+                    std::this_thread::sleep_for(std::chrono::milliseconds {100});
+                    lock.lock();
+                  }
                 }
               }
-            }
-            const bool physical_recovery_pending = stream_mode == stream_mode_e::secondary &&
-                                                   DD_DATA.secondary_recovery_state &&
-                                                   DD_DATA.secondary_recovery_state->has_recovery();
-            if (!physical_recovery_pending) {
-              teardown_sidelantern_vdd_unlocked();
-              if (DD_DATA.pending_virtual_restores_state) {
-                DD_DATA.pending_virtual_restores_state->clear();
+              const bool safe_to_remove = can_safely_remove_active_sidelantern_vdd_unlocked(device_id);
+              if (safe_to_remove) {
+                vdd_to_stop = std::move(DD_DATA.active_sidelantern_vdd);
+                if (DD_DATA.deferred_vdd_removal_state) {
+                  DD_DATA.deferred_vdd_removal_state->clear();
+                }
+                if (DD_DATA.pending_virtual_restores_state) {
+                  DD_DATA.pending_virtual_restores_state->clear();
+                }
+              } else {
+                BOOST_LOG(warning) << "Physical display recovery is still pending after secondary SideLanternVDD session; deferring monitor removal until try_revert_settings restores physical displays.";
+                schedule_deferred_sidelantern_vdd_removal_unlocked(DD_DATA.active_sidelantern_vdd);
+                revert_configuration_unlocked(revert_option_e::try_indefinitely, restore_windows_virtual_display_mode, restore_windows_virtual_display_hdr, SchedulerOptions::Execution::ScheduledOnly);
               }
-            } else {
-              BOOST_LOG(warning) << "Physical display recovery is still pending after secondary SideLanternVDD session; deferring monitor removal until background revert succeeds.";
-              revert_configuration_unlocked(revert_option_e::try_indefinitely, restore_windows_virtual_display_mode, restore_windows_virtual_display_hdr, SchedulerOptions::Execution::ScheduledOnly);
             }
+            // Release DD_DATA.mutex before RemoveVirtualDisplay and watchdog thread join.
+            teardown_sidelantern_vdd_session(vdd_to_stop);
             explicit_capture_claimed = false;
             return;
           }
 #endif
+          std::lock_guard lock {DD_DATA.mutex};
           if (restore_layout) {
             std::optional<windows_virtual_hdr_restore_t> post_revert_hdr_restore;
             if (restore_windows_virtual_display_hdr) {
@@ -4301,7 +4537,7 @@ namespace display_device {
       }
     }
 
-    std::lock_guard lock {DD_DATA.mutex};
+    std::unique_lock lock {DD_DATA.mutex};
     if (stream_display_claimed()) {
       return {.ok = false, .http_status = 409, .error = "stream_active"};
     }
@@ -4331,6 +4567,9 @@ namespace display_device {
         if (!DD_DATA.active_sidelantern_vdd && !status.enabled) {
           return {.ok = true, .http_status = 200, .error = {}};
         }
+        if (status.state == virtual_display_state_e::primary_or_sole) {
+          return {.ok = false, .http_status = 400, .error = "primary_or_sole_display"};
+        }
         std::string real_id;
         if (DD_DATA.active_sidelantern_vdd) {
           real_id = DD_DATA.active_sidelantern_vdd->device_id;
@@ -4341,14 +4580,18 @@ namespace display_device {
           }
         }
         WinDisplayDevice temp_dd {api, false};
-        teardown_sidelantern_vdd_unlocked([&] {
-          if (!real_id.empty()) {
-            const auto topology = temp_dd.getCurrentTopology();
-            if (temp_dd.isTopologyValid(topology) && topology_contains_device(topology, real_id)) {
-              static_cast<void>(detach_windows_virtual_display(*api, temp_dd, real_id));
-            }
+        if (!real_id.empty()) {
+          const auto topology = temp_dd.getCurrentTopology();
+          if (temp_dd.isTopologyValid(topology) && topology_contains_device(topology, real_id)) {
+            static_cast<void>(detach_windows_virtual_display(*api, temp_dd, real_id));
           }
-        });
+        }
+        auto session = std::move(DD_DATA.active_sidelantern_vdd);
+        if (DD_DATA.deferred_vdd_removal_state) {
+          DD_DATA.deferred_vdd_removal_state->clear();
+        }
+        lock.unlock();
+        teardown_sidelantern_vdd_session(session);
         return {.ok = true, .http_status = 200, .error = {}};
       }
 
@@ -4377,7 +4620,7 @@ namespace display_device {
       const unsigned int target_hz = std::max(1U, (norm_mode.refresh_mhz + 500U) / 1000U);
 
       if (!status.enabled) {
-        if (!attach_sidelantern_vdd_unlocked(norm_mode, "sidelantern-desktop-manual", "SideLantern", false)) {
+        if (!attach_sidelantern_vdd_unlocked(lock, norm_mode, "sidelantern-desktop-manual", "SideLantern", false)) {
           return {.ok = false, .http_status = 400, .error = "enable_failed"};
         }
         const std::string real_id = DD_DATA.active_sidelantern_vdd->device_id;
@@ -4386,7 +4629,12 @@ namespace display_device {
         if (temp_dd.isTopologyValid(topology) && !topology_contains_device(topology, real_id)) {
           topology.push_back({real_id});
           if (!temp_dd.setTopology(topology)) {
-            teardown_sidelantern_vdd_unlocked();
+            auto failed_session = std::move(DD_DATA.active_sidelantern_vdd);
+            if (DD_DATA.deferred_vdd_removal_state) {
+              DD_DATA.deferred_vdd_removal_state->clear();
+            }
+            lock.unlock();
+            teardown_sidelantern_vdd_session(failed_session);
             return {.ok = false, .http_status = 400, .error = "enable_failed"};
           }
         }
@@ -4631,7 +4879,7 @@ namespace display_device {
     }
 
     const bool sync_resolution = config::video.virtual_display_sync_resolution.load();
-    std::lock_guard lock {DD_DATA.mutex};
+    std::unique_lock lock {DD_DATA.mutex};
 #ifdef __APPLE__
     if (target.device_id == platf::macos::virtual_display::VIRTUAL_DISPLAY_ID) {
       if (mode != stream_mode_e::extend && mode != stream_mode_e::secondary) {
@@ -4835,7 +5083,7 @@ namespace display_device {
       const std::string_view client_id = requested_mode ? std::string_view {requested_mode->client_id} : std::string_view {};
       const std::string_view client_name = requested_mode ? std::string_view {requested_mode->client_name} : std::string_view {};
 
-      if (!attach_sidelantern_vdd_unlocked(norm_mode, client_id, client_name, true)) {
+      if (!attach_sidelantern_vdd_unlocked(lock, norm_mode, client_id, client_name, true)) {
         return {};
       }
       const std::string real_device_id = DD_DATA.active_sidelantern_vdd->device_id;
@@ -4847,19 +5095,43 @@ namespace display_device {
       bool created_recovery_snapshot = false;
       std::string saved_original_primary_id;
       const auto rollback_sidelantern_vdd = [&] {
-        teardown_sidelantern_vdd_unlocked([&] {
-          if (claim->restore_layout) {
+        // Restore physical displays first when topology was changed or recovery snapshot exists.
+        const int max_attempts = (mode == stream_mode_e::secondary && claim->restore_layout) ? 3 : 1;
+        if (claim->restore_layout) {
+          for (int attempt = 0; attempt < max_attempts; ++attempt) {
             flush_pending_revert_unlocked(false);
-          }
-          if (created_recovery_snapshot && DD_DATA.secondary_recovery_state) {
-            const auto after_revert = DD_DATA.sm_instance->execute([](auto &settings_iface) {
-              return settings_iface.enumAvailableDevices();
-            });
-            if (is_device_active_and_primary(after_revert, saved_original_primary_id)) {
-              DD_DATA.secondary_recovery_state->clear();
+            if (can_safely_remove_active_sidelantern_vdd_unlocked(real_device_id)) {
+              break;
+            }
+            if (attempt + 1 < max_attempts) {
+              lock.unlock();
+              std::this_thread::sleep_for(std::chrono::milliseconds {100});
+              lock.lock();
             }
           }
-        });
+        }
+        if (created_recovery_snapshot && DD_DATA.secondary_recovery_state && DD_DATA.sm_instance) {
+          const auto after_revert = DD_DATA.sm_instance->execute([](auto &settings_iface) {
+            return settings_iface.enumAvailableDevices();
+          });
+          if (is_device_active_and_primary(after_revert, saved_original_primary_id)) {
+            DD_DATA.secondary_recovery_state->clear();
+          }
+        }
+
+        if (can_safely_remove_active_sidelantern_vdd_unlocked(real_device_id)) {
+          auto vdd_to_stop = std::move(DD_DATA.active_sidelantern_vdd);
+          if (DD_DATA.deferred_vdd_removal_state) {
+            DD_DATA.deferred_vdd_removal_state->clear();
+          }
+          lock.unlock();
+          teardown_sidelantern_vdd_session(vdd_to_stop);
+          lock.lock();
+        } else {
+          BOOST_LOG(warning) << "Rollback could not immediately restore a physical display; deferring SideLanternVDD removal until try_revert_settings succeeds.";
+          schedule_deferred_sidelantern_vdd_removal_unlocked(DD_DATA.active_sidelantern_vdd);
+          revert_configuration_unlocked(revert_option_e::try_indefinitely, std::nullopt, claim->restore_windows_virtual_display_hdr, SchedulerOptions::Execution::ScheduledOnly);
+        }
         claim->restore_layout = false;
         claim->destroy_sidelantern_vdd = false;
       };
@@ -5587,6 +5859,18 @@ namespace display_device {
     return has_secondary_recovery();
   }
 
+  void test_set_deferred_vdd_removal(std::function<void()> callback) {
+    std::lock_guard lock {DD_DATA.mutex};
+    if (DD_DATA.deferred_vdd_removal_state) {
+      DD_DATA.deferred_vdd_removal_state->set(std::move(callback));
+    }
+  }
+
+  bool test_has_deferred_vdd_removal() {
+    std::lock_guard lock {DD_DATA.mutex};
+    return DD_DATA.deferred_vdd_removal_state && DD_DATA.deferred_vdd_removal_state->has_pending();
+  }
+
   void test_set_retry_interval(const std::chrono::milliseconds interval) {
     std::lock_guard lock {DD_DATA.mutex};
     DD_DATA.test_retry_interval = interval;
@@ -5603,33 +5887,46 @@ namespace display_device {
   }
 
   void test_reset_display_device() {
-    std::lock_guard lock {DD_DATA.mutex};
-    if (DD_DATA.sm_instance) {
-      DD_DATA.sm_instance->stop();
-    }
-    DD_DATA.sm_instance.reset();
-    DD_DATA.persistence_watch.reset();
-    DD_DATA.secondary_recovery_state->set_file({}, false);
-    DD_DATA.pending_virtual_restores_state->clear();
-    DD_DATA.active_stream_claim.reset();
-    DD_DATA.immediate_revert_active = false;
-    DD_DATA.config_revert_delay = std::chrono::milliseconds {0};
-    DD_DATA.virtual_resolution_file.clear();
-    DD_DATA.virtual_resolution.reset();
-    DD_DATA.apply_virtual_resolution = {};
-    DD_DATA.apply_virtual_mode = {};
-    DD_DATA.enumerate_virtual_modes = {};
-    DD_DATA.set_pending_single_display_mode = {};
-    DD_DATA.get_virtual_hdr_state = {};
-    DD_DATA.set_virtual_hdr_state = {};
-    DD_DATA.get_current_topology = {};
-    DD_DATA.try_restore_supplied_topology = {};
-    DD_DATA.set_as_primary = {};
-    DD_DATA.set_reverting_topology = {};
+    std::shared_ptr<deferred_vdd_removal_state_t> deferred_removal;
 #ifdef _WIN32
-    teardown_sidelantern_vdd_unlocked();
+    std::shared_ptr<active_sidelantern_vdd_t> active_vdd;
 #endif
-    DD_DATA.test_retry_interval.reset();
+    {
+      std::lock_guard lock {DD_DATA.mutex};
+      if (DD_DATA.sm_instance) {
+        DD_DATA.sm_instance->stop();
+      }
+      DD_DATA.sm_instance.reset();
+      DD_DATA.persistence_watch.reset();
+      DD_DATA.secondary_recovery_state->set_file({}, false);
+      DD_DATA.pending_virtual_restores_state->clear();
+      deferred_removal = DD_DATA.deferred_vdd_removal_state;
+      DD_DATA.active_stream_claim.reset();
+      DD_DATA.immediate_revert_active = false;
+      DD_DATA.config_revert_delay = std::chrono::milliseconds {0};
+      DD_DATA.virtual_resolution_file.clear();
+      DD_DATA.virtual_resolution.reset();
+      DD_DATA.apply_virtual_resolution = {};
+      DD_DATA.apply_virtual_mode = {};
+      DD_DATA.enumerate_virtual_modes = {};
+      DD_DATA.set_pending_single_display_mode = {};
+      DD_DATA.get_virtual_hdr_state = {};
+      DD_DATA.set_virtual_hdr_state = {};
+      DD_DATA.get_current_topology = {};
+      DD_DATA.try_restore_supplied_topology = {};
+      DD_DATA.set_as_primary = {};
+      DD_DATA.set_reverting_topology = {};
+#ifdef _WIN32
+      active_vdd = std::move(DD_DATA.active_sidelantern_vdd);
+#endif
+      DD_DATA.test_retry_interval.reset();
+    }
+    if (deferred_removal) {
+      deferred_removal->clear();
+    }
+#ifdef _WIN32
+    teardown_sidelantern_vdd_session(active_vdd);
+#endif
   }
 #endif
 }  // namespace display_device
