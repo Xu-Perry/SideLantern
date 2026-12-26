@@ -2079,6 +2079,8 @@ namespace display_device {
       );
     }
 
+    void flush_pending_revert_unlocked(bool schedule_on_failure);
+
     /**
      * @brief Attach a dynamic SideLanternVDD monitor (or safely reuse a healthy matching one) and wait for CCD arrival.
      *
