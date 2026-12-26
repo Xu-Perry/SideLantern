@@ -48,6 +48,8 @@ const displayReasons = new Map([
   'macVirtualDisplayEnabled',
   'macVirtualDisplayReady',
   'winVirtualDisplayReady',
+  'sideLanternVddReady',
+  'sideLanternVddStartService',
   'winVirtualDisplayStartService',
   'winVirtualDisplayMultiple',
   'winVirtualDisplayPrimaryOrSole',

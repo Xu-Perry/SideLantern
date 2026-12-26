@@ -391,6 +391,14 @@ internal static class InstallVirtualDisplay
         var shaObj = (Dictionary<string, object>)value;
         foreach (var entry in shaObj)
         {
+            if (String.IsNullOrWhiteSpace(entry.Key) ||
+                entry.Key.IndexOf('/') >= 0 ||
+                entry.Key.IndexOf('\\') >= 0 ||
+                entry.Key == "." ||
+                entry.Key == "..")
+            {
+                throw new InvalidOperationException("SideLanternVDD manifest contains an invalid file path: " + entry.Key);
+            }
             string digest = entry.Value as string;
             if (String.IsNullOrWhiteSpace(digest))
                 continue;
@@ -482,14 +490,26 @@ internal static class InstallVirtualDisplay
         }
     }
 
+    private static void ResetCertificateCollection(X509Certificate2Collection collection)
+    {
+        if (collection == null)
+            return;
+        foreach (X509Certificate2 item in collection)
+        {
+            if (item != null)
+                item.Reset();
+        }
+    }
+
     private static bool ImportCertIntoStore(StoreName storeName, X509Certificate2 cert)
     {
         string thumbprint = NormalizeThumbprint(cert.Thumbprint);
         var store = new X509Store(storeName, StoreLocation.LocalMachine);
         store.Open(OpenFlags.ReadWrite);
+        X509Certificate2Collection existing = null;
         try
         {
-            X509Certificate2Collection existing = store.Certificates.Find(X509FindType.FindByThumbprint, thumbprint, false);
+            existing = store.Certificates.Find(X509FindType.FindByThumbprint, thumbprint, false);
             if (existing.Count > 0)
                 return false;
             store.Add(cert);
@@ -497,6 +517,7 @@ internal static class InstallVirtualDisplay
         }
         finally
         {
+            ResetCertificateCollection(existing);
             store.Close();
         }
     }
@@ -507,36 +528,45 @@ internal static class InstallVirtualDisplay
         if (!Sha1ThumbprintRegex.IsMatch(normalized))
             return true;
 
+        bool removedAll = true;
         var store = new X509Store(storeName, StoreLocation.LocalMachine);
+        X509Certificate2Collection existing = null;
         try
         {
             store.Open(OpenFlags.ReadWrite);
-            X509Certificate2Collection existing = store.Certificates.Find(X509FindType.FindByThumbprint, normalized, false);
+            existing = store.Certificates.Find(X509FindType.FindByThumbprint, normalized, false);
             foreach (X509Certificate2 match in existing)
             {
                 try
                 {
                     store.Remove(match);
                 }
-                finally
+                catch (CryptographicException error)
                 {
-                    match.Reset();
+                    Console.Error.WriteLine("Could not remove certificate " + normalized + " from LocalMachine\\" + storeName + ": " + error.Message);
+                    removedAll = false;
+                }
+                catch (SecurityException error)
+                {
+                    Console.Error.WriteLine("Could not remove certificate " + normalized + " from LocalMachine\\" + storeName + ": " + error.Message);
+                    removedAll = false;
                 }
             }
-            return true;
+            return removedAll;
         }
         catch (CryptographicException error)
         {
-            Console.Error.WriteLine("Could not remove certificate " + normalized + " from LocalMachine\\" + storeName + ": " + error.Message);
+            Console.Error.WriteLine("Could not open LocalMachine\\" + storeName + " to remove certificate " + normalized + ": " + error.Message);
             return false;
         }
         catch (SecurityException error)
         {
-            Console.Error.WriteLine("Could not remove certificate " + normalized + " from LocalMachine\\" + storeName + ": " + error.Message);
+            Console.Error.WriteLine("Could not open LocalMachine\\" + storeName + " to remove certificate " + normalized + ": " + error.Message);
             return false;
         }
         finally
         {
+            ResetCertificateCollection(existing);
             store.Close();
         }
     }
@@ -759,8 +789,9 @@ internal static class InstallVirtualDisplay
         return removedAny;
     }
 
-    private static void UninstallOemInfPackages(string[] infNames, ref int failures)
+    private static string[] UninstallOemInfPackages(string[] infNames, ref int failures)
     {
+        var failedInfs = new List<string>();
         foreach (string infName in infNames)
         {
             if (!OemInfNameRegex.IsMatch(infName))
@@ -772,10 +803,12 @@ internal static class InstallVirtualDisplay
                 if (err != 2)
                 {
                     Console.Error.WriteLine("SetupUninstallOEMInfW failed for " + infName + " (" + err + ").");
+                    failedInfs.Add(infName.ToLowerInvariant());
                     failures++;
                 }
             }
         }
+        return failedInfs.ToArray();
     }
 
     private static void RecordInstalledMetadata(ManifestInfo manifest, string installedInf)
@@ -828,6 +861,11 @@ internal static class InstallVirtualDisplay
 
     internal static int Install(string package)
     {
+        if (String.IsNullOrWhiteSpace(package) || !Directory.Exists(package))
+            throw new DirectoryNotFoundException("SideLanternVDD package directory is missing: " + package);
+        if ((File.GetAttributes(package) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException("SideLanternVDD package directory cannot be a reparse point: " + package);
+
         ManifestInfo manifest = LoadAndValidateManifest(package);
         string infPath = Path.Combine(package, InfFileName);
         string cerPath = Path.Combine(package, CerFileName);
@@ -935,14 +973,57 @@ internal static class InstallVirtualDisplay
         int failures = 0;
 
         RemoveDevicesMatchingHardwareIds(ProbeVirtualDisplay.SideLanternHardwareIds, ref rebootRequired, ref failures);
-        UninstallOemInfPackages(oemInfs, ref failures);
+        string[] failedInfs = UninstallOemInfPackages(oemInfs, ref failures);
 
+        var remainingThumbprints = new List<string>();
         foreach (string thumbprint in thumbprints)
         {
-            if (!RemoveCertFromStore(StoreName.Root, thumbprint))
+            bool rootRemoved = RemoveCertFromStore(StoreName.Root, thumbprint);
+            bool publisherRemoved = RemoveCertFromStore(StoreName.TrustedPublisher, thumbprint);
+            if (!rootRemoved)
                 failures++;
-            if (!RemoveCertFromStore(StoreName.TrustedPublisher, thumbprint))
+            if (!publisherRemoved)
                 failures++;
+            if (!rootRemoved || !publisherRemoved)
+                remainingThumbprints.Add(thumbprint.ToUpperInvariant());
+        }
+        remainingThumbprints.Sort(StringComparer.OrdinalIgnoreCase);
+
+        if (failures > 0)
+        {
+            // Retain HKLM\SOFTWARE\SideLantern\VDD on partial failure so a retry can clean up remaining artifacts.
+            Console.Error.WriteLine("Retaining HKLM\\" + SideLanternRegistryKey + " because " + failures + " uninstall step(s) failed; retry uninstall to finish cleanup.");
+            try
+            {
+                using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+                using (var key = baseKey.OpenSubKey(SideLanternRegistryKey, true))
+                {
+                    if (key != null)
+                    {
+                        key.SetValue("ManagedBy", SideLanternManagerValue, RegistryValueKind.String);
+                        key.SetValue("InstalledBySideLantern", 1, RegistryValueKind.DWord);
+                        key.SetValue("ManagedCertThumbprints", String.Join(",", remainingThumbprints.ToArray()), RegistryValueKind.String);
+                        if (remainingThumbprints.Count > 0)
+                            key.SetValue("CertThumbprint", remainingThumbprints[0], RegistryValueKind.String);
+                        else
+                            key.DeleteValue("CertThumbprint", false);
+
+                        if (failedInfs.Length > 0)
+                            key.SetValue("InstalledInf", failedInfs[0], RegistryValueKind.String);
+                        else
+                            key.DeleteValue("InstalledInf", false);
+                    }
+                }
+            }
+            catch (SecurityException error)
+            {
+                Console.Error.WriteLine("Could not update retained registry tracking key: " + error.Message);
+            }
+            catch (UnauthorizedAccessException error)
+            {
+                Console.Error.WriteLine("Could not update retained registry tracking key: " + error.Message);
+            }
+            return 1;
         }
 
         using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
@@ -950,8 +1031,6 @@ internal static class InstallVirtualDisplay
             baseKey.DeleteSubKeyTree(SideLanternRegistryKey, false);
         }
 
-        if (failures > 0)
-            return 1;
         return rebootRequired ? 3010 : 0;
     }
 

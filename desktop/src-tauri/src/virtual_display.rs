@@ -182,12 +182,20 @@ fn parse_single_mode(value: Option<&Value>) -> Option<DisplayMode> {
     mode.is_valid().then_some(mode)
 }
 
-fn windows_managed_reason(state: &str, enabled: bool, controllable: bool) -> &'static str {
+fn windows_managed_reason(
+    state: &str,
+    enabled: bool,
+    controllable: bool,
+    is_sidelantern: bool,
+) -> &'static str {
     if enabled && controllable {
         return "SideLantern 虚拟副屏已启用，可在串流设置或支持无线副屏的客户端中选择。";
     }
     if !enabled && controllable {
         return "Windows 虚拟显示器已就绪，可在此手动启用，或由支持无线副屏的客户端按需自动启用。";
+    }
+    if is_sidelantern && !enabled {
+        return "SideLantern 虚拟显示驱动已就绪，支持无线副屏的客户端连接时会按需自动创建虚拟屏。";
     }
     match state {
         "multiple_targets" => "检测到多个 MttVDD 虚拟显示器，请在 Windows 显示设置或驱动控制面板中管理。",
@@ -195,6 +203,47 @@ fn windows_managed_reason(state: &str, enabled: bool, controllable: bool) -> &'s
         "mirrored" => "虚拟显示器当前处于复制/镜像模式，请在 Windows 显示设置中切换为扩展模式后再管理。",
         _ => "已检测到共享虚拟显示器。请在 Windows 或驱动控制面板中启停和修改模式。",
     }
+}
+
+/// Merges a running host engine's `/api/virtual-display` response with `ProbeVirtualDisplay`
+/// output so an installed `SideLanternVDD` stays accurately reported as available even when idle
+/// or when running an older engine that does not expose `driver`/`driverPresent`.
+pub fn merge_windows_managed_with_probe(managed: &Value, probe: Option<&ProbeResult>) -> Value {
+    let Some(probe) = probe else {
+        return managed.clone();
+    };
+    let probe_is_sidelantern = probe.detected
+        && probe
+            .driver
+            .as_deref()
+            .is_some_and(is_sidelantern_vdd_driver);
+    if !probe_is_sidelantern {
+        return managed.clone();
+    }
+    let managed_driver = managed
+        .get("driver")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let managed_has_other_driver =
+        !managed_driver.is_empty() && !is_sidelantern_vdd_driver(managed_driver);
+    let managed_available = managed
+        .get("available")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if managed_has_other_driver && managed_available {
+        return managed.clone();
+    }
+
+    let mut merged = managed.clone();
+    if let Some(map) = merged.as_object_mut() {
+        map.insert("driver".to_owned(), Value::String("sidelantern-vdd".to_owned()));
+        map.insert("driverPresent".to_owned(), Value::Bool(true));
+        map.insert("installed".to_owned(), Value::Bool(true));
+        map.insert("detected".to_owned(), Value::Bool(true));
+        map.insert("available".to_owned(), Value::Bool(true));
+    }
+    merged
 }
 
 /// Formats macOS virtual display status from the engine's `/api/virtual-display` response.
@@ -349,7 +398,7 @@ pub fn format_windows_managed_status(managed: &Value) -> Value {
         } else {
             json!([])
         },
-        "reason": windows_managed_reason(state, enabled, controllable),
+        "reason": windows_managed_reason(state, enabled, controllable, is_sidelantern),
     });
     if is_sidelantern {
         let map = out.as_object_mut().unwrap();
@@ -458,5 +507,53 @@ mod tests {
         assert_eq!(slvdd_idle["driverPresent"], true);
         assert_eq!(slvdd_idle["driver"], "sidelantern-vdd");
         assert_eq!(slvdd_idle["enabled"], false);
+        assert_eq!(
+            slvdd_idle["reason"],
+            "Windows 虚拟显示器已就绪，可在此手动启用，或由支持无线副屏的客户端按需自动启用。"
+        );
+
+        let slvdd_uncontrolled = format_windows_managed_status(&json!({
+            "driver": "sidelantern-vdd",
+            "driverPresent": true,
+            "available": false,
+            "controllable": false,
+            "enabled": false,
+            "state": "unavailable"
+        }));
+        assert_eq!(slvdd_uncontrolled["available"], true);
+        assert_eq!(slvdd_uncontrolled["reason"], "SideLantern 虚拟显示驱动已就绪，支持无线副屏的客户端连接时会按需自动创建虚拟屏。");
+
+        let probe_slvdd = ProbeResult {
+            detected: true,
+            driver: Some("sidelantern-vdd".to_owned()),
+            outputs: vec![],
+        };
+        let merged = merge_windows_managed_with_probe(
+            &json!({
+                "available": false,
+                "controllable": false,
+                "detected": false,
+                "enabled": false,
+                "state": "unavailable",
+                "modes": []
+            }),
+            Some(&probe_slvdd),
+        );
+        assert_eq!(merged["available"], true);
+        assert_eq!(merged["installed"], true);
+        assert_eq!(merged["driverPresent"], true);
+        assert_eq!(merged["driver"], "sidelantern-vdd");
+        assert_eq!(merged["detected"], true);
+
+        // Does not override a live different managed driver.
+        let other_live = json!({
+            "available": true,
+            "driver": "mttvdd",
+            "enabled": true
+        });
+        assert_eq!(
+            merge_windows_managed_with_probe(&other_live, Some(&probe_slvdd)),
+            other_live
+        );
     }
 }

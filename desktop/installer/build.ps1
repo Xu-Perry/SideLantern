@@ -84,8 +84,18 @@ function Assert-SideLanternVddPackage([string] $Directory, [bool] $AllowEphemera
     }
 
     $manifest = Get-Content -LiteralPath (Join-Path $Directory 'manifest.json') -Raw | ConvertFrom-Json
+    if ($manifest.name -ne 'SideLanternVDD') {
+        throw "Unexpected SideLanternVDD name in manifest.json: $($manifest.name)"
+    }
+    if (-not $manifest.version -or ([string]$manifest.version) -notmatch '^\d+\.\d+\.\d+') {
+        throw "Invalid SideLanternVDD version in manifest.json: $($manifest.version)"
+    }
     if ($manifest.hardwareId -ne 'Root\SideLantern\VDD') {
         throw "Unexpected SideLanternVDD hardwareId in manifest.json: $($manifest.hardwareId)"
+    }
+    $manifestThumb = ([string]$manifest.certThumbprint).Replace(' ', '').Replace(':', '').ToUpperInvariant()
+    if ($manifestThumb -notmatch '^[0-9A-F]{40}$') {
+        throw "Invalid SideLanternVDD certThumbprint in manifest.json: $($manifest.certThumbprint)"
     }
     if (-not $AllowEphemeral -and $manifest.ephemeralCert) {
         throw 'Refusing to bundle an ephemerally signed SideLanternVDD package in a release installer build.'
@@ -93,13 +103,28 @@ function Assert-SideLanternVddPackage([string] $Directory, [bool] $AllowEphemera
     if (-not $manifest.sha256) {
         throw 'SideLanternVDD manifest.json is missing sha256 digests.'
     }
+    foreach ($reqName in @('SideLanternVDD.inf', 'SideLanternVDD.dll', 'sidelanternvdd.cat', 'SideLanternVDD.cer')) {
+        if (-not $manifest.sha256.PSObject.Properties[$reqName]) {
+            throw "SideLanternVDD manifest.json is missing required SHA-256 entry: $reqName"
+        }
+    }
     foreach ($prop in $manifest.sha256.PSObject.Properties) {
+        if ([string]::IsNullOrWhiteSpace($prop.Name) -or $prop.Name -match '[\\/]' -or $prop.Name -eq '.' -or $prop.Name -eq '..') {
+            throw "SideLanternVDD manifest.json contains an invalid file name: $($prop.Name)"
+        }
         $target = Join-Path $Directory $prop.Name
         if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
             throw "SideLanternVDD manifest references missing file: $($prop.Name)"
         }
+        $targetItem = Get-Item -LiteralPath $target
+        if ($targetItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            throw "SideLanternVDD manifest file cannot be a reparse point: $($prop.Name)"
+        }
+        $expectedHash = ([string]$prop.Value).Trim().ToUpperInvariant()
+        if ($expectedHash -notmatch '^[0-9A-F]{64}$') {
+            throw "SideLanternVDD manifest.json contains invalid SHA-256 digest for $($prop.Name): $expectedHash"
+        }
         $actualHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToUpperInvariant()
-        $expectedHash = ([string]$prop.Value).ToUpperInvariant()
         if ($actualHash -ne $expectedHash) {
             throw "SideLanternVDD SHA-256 mismatch for $($prop.Name): expected $expectedHash, got $actualHash"
         }
@@ -108,7 +133,6 @@ function Assert-SideLanternVddPackage([string] $Directory, [bool] $AllowEphemera
     $cerPath = Join-Path $Directory 'SideLanternVDD.cer'
     $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($cerPath)
     try {
-        $manifestThumb = ([string]$manifest.certThumbprint).Replace(' ', '').ToUpperInvariant()
         if ($cert.Thumbprint.ToUpperInvariant() -ne $manifestThumb) {
             throw "SideLanternVDD certificate thumbprint mismatch: cert=$($cert.Thumbprint), manifest=$manifestThumb"
         }

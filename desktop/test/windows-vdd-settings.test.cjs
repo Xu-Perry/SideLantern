@@ -183,6 +183,11 @@ test('InstallVirtualDisplay.cs installs/uninstalls SideLanternVDD with strict ce
   assert.doesNotMatch(installVdd, /Published Name/i);
   assert.doesNotMatch(installVdd, /发布名称/);
   assert.doesNotMatch(installVdd, /certutil/i);
+
+  // Must retain HKLM\SOFTWARE\SideLantern\VDD when uninstall partially fails so retries can finish cleanup.
+  assert.match(installVdd, /if \(failures > 0\)\s*\{[\s\S]*?Retaining HKLM\\[\s\S]*?return 1;\s*\}/);
+  assert.match(installVdd, /ResetCertificateCollection\(/);
+  assert.match(installVdd, /string\[\] failedInfs = UninstallOemInfPackages\(/);
 });
 
 test('InstallVirtualDisplay.cs embeds all 4 historical MttVDD SHA-256 digests and safe cleanup', () => {
@@ -249,7 +254,16 @@ test('build.ps1 and build-windows-installer.yml bundle SideLanternVDD instead of
   assert.match(buildPs1, /Root\\SideLantern\\VDD/);
   assert.match(buildPs1, /1\.3\.6\.1\.5\.5\.7\.3\.3/);
   assert.match(buildPs1, /1\.3\.6\.1\.5\.5\.7\.3\.1/);
+  assert.match(buildPs1, /\$manifest\.name -ne 'SideLanternVDD'/);
+  assert.match(buildPs1, /\^\[0-9A-F\]\{40\}\$/);
+  assert.match(buildPs1, /\^\[0-9A-F\]\{64\}\$/);
   assert.doesNotMatch(buildPs1, /Virtual-Display-Driver|MttVDD\.cat/);
+
+  const i18nJs = fs.readFileSync(path.join(desktopDir, 'renderer', 'i18n.js'), 'utf8');
+  assert.match(i18nJs, /sideLanternVddReady:/);
+  assert.match(i18nJs, /sideLanternVddStartService:/);
+  assert.match(appJs, /'sideLanternVddReady'/);
+  assert.match(appJs, /'sideLanternVddStartService'/);
 
   assert.match(workflow, /build_vdd:/);
   assert.match(workflow, /vdd_release_tag:/);
