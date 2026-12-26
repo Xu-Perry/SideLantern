@@ -320,6 +320,10 @@ SectionEnd
 !ifdef VDD_PACKAGE
 Section "Virtual display driver (SideLanternVDD)" VddComponent
   SetOutPath "$INSTDIR\resources\vdd-driver"
+  Delete "$INSTDIR\resources\vdd-driver\MttVDD.inf"
+  Delete "$INSTDIR\resources\vdd-driver\MttVDD.dll"
+  Delete "$INSTDIR\resources\vdd-driver\MttVDD.cat"
+  Delete "$INSTDIR\resources\vdd-driver\vdd_settings.xml"
   File "${VDD_PACKAGE}\SideLanternVDD.inf"
   File "${VDD_PACKAGE}\SideLanternVDD.dll"
   File "${VDD_PACKAGE}\sidelanternvdd.cat"
