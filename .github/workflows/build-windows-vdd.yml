@@ -1,0 +1,277 @@
+---
+name: Build SideLanternVDD Windows Driver
+permissions: {}
+
+on:
+  pull_request:
+    paths:
+      - 'drivers/windows-vdd/**'
+      - '.github/workflows/build-windows-vdd.yml'
+  push:
+    branches:
+      - master
+    paths:
+      - 'drivers/windows-vdd/**'
+      - '.github/workflows/build-windows-vdd.yml'
+  workflow_dispatch:
+    inputs:
+      driver_version:
+        description: 'Driver version (major.minor.patch)'
+        required: false
+        default: '1.0.0'
+        type: string
+      release_tag:
+        description: 'Optional GitHub Release tag (e.g. sidelantern-vdd-v1.0.0) to publish signed zip'
+        required: false
+        default: ''
+        type: string
+
+jobs:
+  build_vdd:
+    name: Build & Sign SideLanternVDD (x64)
+    # WDK NuGet 10.0.26100.6584 ships Microsoft.DriverKit.Build.Tasks.17.0.dll (VS 2022 / MSBuild 17).
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Cache WDK and SDK NuGet Packages
+        uses: actions/cache@v4
+        with:
+          path: drivers/windows-vdd/packages
+          key: slvdd-wdk-nuget-v1-${{ runner.os }}-${{ hashFiles('drivers/windows-vdd/packages.config') }}
+
+      - name: Setup NuGet
+        uses: nuget/setup-nuget@v2
+
+      - name: Restore WDK and SDK NuGet Packages
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          nuget.exe restore drivers/windows-vdd/packages.config `
+            -PackagesDirectory drivers/windows-vdd/packages `
+            -NonInteractive
+          Get-ChildItem -LiteralPath 'drivers/windows-vdd/packages' -Directory | Select-Object Name
+
+      - name: Setup MSBuild (VS 2022 / 17.x, x64)
+        uses: microsoft/setup-msbuild@v2
+        with:
+          vs-version: '[17.0,18.0)'
+          msbuild-architecture: x64
+
+      - name: Prepare Code-Signing Certificate
+        id: cert
+        shell: pwsh
+        env:
+          CERT_PFX_B64: ${{ secrets.WINDOWS_VDD_CERT_PFX_B64 }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_VDD_CERT_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $certDir = Join-Path $env:RUNNER_TEMP 'slvdd-signing'
+          New-Item -ItemType Directory -Path $certDir -Force | Out-Null
+          $pfxPath = Join-Path $certDir 'SideLanternVDD.pfx'
+          $cerPath = Join-Path $certDir 'SideLanternVDD.cer'
+          $ephemeralPwdFile = Join-Path $certDir 'ephemeral.pwd'
+
+          if (-not [string]::IsNullOrWhiteSpace($env:CERT_PFX_B64) -and -not [string]::IsNullOrWhiteSpace($env:CERT_PASSWORD)) {
+            Write-Host 'Using repository signing secret (Code-Signing-only certificate).'
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:CERT_PFX_B64))
+            "pfx_path=$pfxPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "cer_path=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "ephemeral=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          } else {
+            Write-Host 'Signing secrets not configured; generating ephemeral throwaway Code-Signing-only certificate for CI verification.'
+            $ephemeralPassword = [Guid]::NewGuid().ToString('N') + '!' + [Guid]::NewGuid().ToString('N')
+            Write-Host "::add-mask::$ephemeralPassword"
+            [IO.File]::WriteAllText($ephemeralPwdFile, $ephemeralPassword, [System.Text.UTF8Encoding]::new($false))
+            & .\drivers\windows-vdd\scripts\generate-signing-cert.ps1 `
+              -OutputDirectory $certDir `
+              -Password $ephemeralPassword `
+              -Ephemeral
+            "pfx_path=$pfxPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "cer_path=$cerPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+            "ephemeral=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          }
+
+      - name: Build, Stamp, Catalog, Sign, and Package SideLanternVDD
+        shell: pwsh
+        env:
+          DRIVER_VERSION: ${{ inputs.driver_version || '1.0.0' }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_VDD_CERT_PASSWORD }}
+          PFX_PATH: ${{ steps.cert.outputs.pfx_path }}
+          CER_PATH: ${{ steps.cert.outputs.cer_path }}
+          IS_EPHEMERAL: ${{ steps.cert.outputs.ephemeral }}
+          RELEASE_TAG: ${{ inputs.release_tag || '' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:DRIVER_VERSION -notmatch '^\d+\.\d+\.\d+$') {
+            throw "Invalid driver_version '$($env:DRIVER_VERSION)'; expected major.minor.patch."
+          }
+
+          $signingPassword = if ($env:IS_EPHEMERAL -eq 'true') {
+            $ephemeralPwdFile = Join-Path $env:RUNNER_TEMP 'slvdd-signing\ephemeral.pwd'
+            [IO.File]::ReadAllText($ephemeralPwdFile, [System.Text.UTF8Encoding]::new($false))
+          } else {
+            $env:CERT_PASSWORD
+          }
+
+          $archiveName = if (-not [string]::IsNullOrWhiteSpace($env:RELEASE_TAG)) {
+            "sidelantern-vdd-v$($env:DRIVER_VERSION)-x64.zip"
+          } else {
+            'SideLanternVDD-x64.zip'
+          }
+
+          $buildParams = @{
+            Version = $env:DRIVER_VERSION
+            Configuration = 'Release'
+            Platform = 'x64'
+            OutputDirectory = (Join-Path $PWD 'drivers\windows-vdd\dist')
+            PfxPath = $env:PFX_PATH
+            PfxPassword = $signingPassword
+            CerPath = $env:CER_PATH
+            ArchiveName = $archiveName
+          }
+          if ($env:IS_EPHEMERAL -eq 'true') {
+            $buildParams['IsEphemeralCert'] = $true
+            $buildParams['SkipTimestampOnFailure'] = $true
+          }
+
+          & .\drivers\windows-vdd\scripts\build-driver.ps1 @buildParams
+          "ARCHIVE_NAME=$archiveName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Verify Signature Chain with signtool and Strict EKU Audit
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stageDir = Join-Path $PWD 'drivers\windows-vdd\dist\stage'
+          $cerPath = Join-Path $stageDir 'SideLanternVDD.cer'
+          $dllPath = Join-Path $stageDir 'SideLanternVDD.dll'
+          $catPath = Join-Path $stageDir 'sidelanternvdd.cat'
+          $manifest = Get-Content -LiteralPath (Join-Path $stageDir 'manifest.json') -Raw | ConvertFrom-Json
+
+          $signtool = @(Get-ChildItem -Path 'drivers\windows-vdd\packages' -Filter 'signtool.exe' -Recurse -ErrorAction SilentlyContinue |
+            Where-Object { $_.FullName -match '\\x64\\' -or $_.FullName -match '\\x86\\' } |
+            Sort-Object FullName -Descending | Select-Object -First 1)
+          if ($signtool.Count -eq 0) {
+            $kitRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
+            $signtool = @(Get-ChildItem -Path $kitRoot -Filter 'signtool.exe' -Recurse -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match '\\x64\\' -or $_.FullName -match '\\x86\\' } |
+              Sort-Object FullName -Descending | Select-Object -First 1)
+          }
+          if ($signtool.Count -eq 0) {
+            throw 'signtool.exe not found for verification.'
+          }
+
+          $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($cerPath)
+          try {
+            $ekuExt = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' }
+            if (-not $ekuExt) {
+              throw 'Exported SideLanternVDD.cer missing EKU extension.'
+            }
+            $ekus = @($ekuExt.EnhancedKeyUsages | ForEach-Object { $_.Value })
+            if ($ekus.Count -ne 1 -or $ekus[0] -ne '1.3.6.1.5.5.7.3.3') {
+              throw "EKU audit failed! Expected ONLY 1.3.6.1.5.5.7.3.3, got: $($ekus -join ', ')"
+            }
+            $bcExt = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' }
+            if (-not $bcExt -or $bcExt.CertificateAuthority) {
+              throw 'Basic Constraints audit failed! Expected end-entity certificate (CA=false).'
+            }
+
+            # Temporarily trust the exported public .cer in LocalMachine\Root (non-interactive on elevated runner)
+            # so signtool verify /pa validates the full machine trust chain, then remove it in finally.
+            $store = New-Object System.Security.Cryptography.X509Certificates.X509Store('Root', 'LocalMachine')
+            $store.Open('ReadWrite')
+            $added = $false
+            try {
+              $existing = $store.Certificates.Find('FindByThumbprint', $cert.Thumbprint, $false)
+              if ($existing.Count -eq 0) {
+                $store.Add($cert)
+                $added = $true
+              }
+              foreach ($file in @($dllPath, $catPath)) {
+                & $signtool[0].FullName verify /pa /v $file
+                if ($LASTEXITCODE -ne 0) {
+                  throw "signtool verify /pa failed for $file with exit code $LASTEXITCODE"
+                }
+              }
+            } finally {
+              if ($added) {
+                $store.Remove($cert)
+              }
+              $store.Close()
+            }
+
+            Write-Host "Driver manifest:"
+            Get-Content -LiteralPath (Join-Path $stageDir 'manifest.json')
+            if ($manifest.hardwareId -ne 'Root\SideLantern\VDD') {
+              throw "Unexpected hardwareId in manifest: $($manifest.hardwareId)"
+            }
+            Write-Host "Verified signtool chain and strict Code-Signing-only EKU ($($ekus -join ', ')) for thumbprint $($manifest.certThumbprint)."
+          } finally {
+            $cert.Dispose()
+          }
+
+      - name: Cleanup Signing Material
+        if: always()
+        shell: pwsh
+        run: |
+          $certDir = Join-Path $env:RUNNER_TEMP 'slvdd-signing'
+          if (Test-Path -LiteralPath $certDir) {
+            Remove-Item -LiteralPath $certDir -Recurse -Force
+          }
+
+      - name: Upload SideLanternVDD Artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sidelantern-vdd-x64
+          path: |
+            drivers/windows-vdd/dist/*.zip
+            drivers/windows-vdd/dist/SHA256SUMS-sidelantern-vdd.txt
+            drivers/windows-vdd/dist/stage/manifest.json
+          if-no-files-found: error
+          retention-days: 30
+
+  publish_release:
+    name: Publish Signed SideLanternVDD Release
+    needs: build_vdd
+    if: github.event_name == 'workflow_dispatch' && inputs.release_tag != '' && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download SideLanternVDD Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: sidelantern-vdd-x64
+          path: release-assets
+
+      - name: Verify Release Asset is Not Ephemerally Signed
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, sys
+          with open("release-assets/stage/manifest.json", "r", encoding="utf-8-sig") as f:
+              manifest = json.load(f)
+          if manifest.get("ephemeralCert"):
+              print("ERROR: Refusing to publish a GitHub Release signed with an ephemeral CI certificate.", file=sys.stderr)
+              sys.exit(1)
+          print(f"Release manifest verified: version={manifest['version']}, thumbprint={manifest['certThumbprint']}")
+          PY
+
+      - name: Create or Update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          ASSETS=(release-assets/*.zip release-assets/SHA256SUMS-sidelantern-vdd.txt)
+          if gh release view "${RELEASE_TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "${ASSETS[@]}" --repo "${GITHUB_REPOSITORY}" --clobber
+          else
+            gh release create "${RELEASE_TAG}" "${ASSETS[@]}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "SideLanternVDD ${RELEASE_TAG}" \
+              --notes "Signed SideLanternVDD x64 dynamic virtual display driver package. Verify SHA256SUMS-sidelantern-vdd.txt before pinning in SideLantern Desktop installer."
+          fi
