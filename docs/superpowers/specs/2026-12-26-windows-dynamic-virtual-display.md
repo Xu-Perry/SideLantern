@@ -187,7 +187,7 @@ Zero breaking changes to macOS or existing clients:
 1. **Strict Code-Signing-only EKU:**
    - Allowed EKU: **`1.3.6.1.5.5.7.3.3` (Code Signing)** ONLY.
    - Forbidden EKU: **`1.3.6.1.5.5.7.3.1` (Server Authentication / TLS)** MUST be absent.
-   - Key usage: `DigitalSignature` (and `CertSign`/`CRLSign` on CA-scoped self-signed cert with `BasicConstraints CA=TRUE, pathlen=0`).
+   - Key usage: `DigitalSignature` only (end-entity certificate with `BasicConstraints CA=false`, critical — no `CertSign`/`CRLSign`, preventing subordinate issuance and matching Windows `WinVerifyTrust` Authenticode leaf-signer rules).
    - Algorithm: RSA 3072-bit (or 4096-bit) with SHA-256 signature and RFC 3161 timestamp (`http://timestamp.digicert.com`).
 2. **Zero Private Keys in Git:**
    - Maintainer runs `drivers/windows-vdd/scripts/generate-signing-cert.ps1` once offline and uploads base64 `.pfx` + password to GitHub Actions Secrets:

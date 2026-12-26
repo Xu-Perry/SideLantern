@@ -96,7 +96,8 @@ test('generate-signing-cert.ps1 restricts EKU strictly to Code Signing without s
   assert.match(script, new RegExp(CODE_SIGNING_EKU.replaceAll('.', '\\.')));
   assert.match(script, new RegExp(SERVER_AUTH_EKU.replaceAll('.', '\\.')));
   assert.match(script, /2\.5\.29\.37=\{text\}\$codeSigningEkuOid/);
-  assert.match(script, /CA=true&pathlength=0/);
+  assert.match(script, /2\.5\.29\.19=\{critical\}\{text\}CA=false/);
+  assert.match(script, /-KeyUsage DigitalSignature\b(?!\s*,)/);
   assert.match(script, /\$ekuValues\.Count -ne 1/);
 
   assert.match(buildScript, /Assert-CodeSigningOnlyCert/);

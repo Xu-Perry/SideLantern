@@ -174,6 +174,10 @@ jobs:
             if ($ekus.Count -ne 1 -or $ekus[0] -ne '1.3.6.1.5.5.7.3.3') {
               throw "EKU audit failed! Expected ONLY 1.3.6.1.5.5.7.3.3, got: $($ekus -join ', ')"
             }
+            $bcExt = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' }
+            if (-not $bcExt -or $bcExt.CertificateAuthority) {
+              throw 'Basic Constraints audit failed! Expected end-entity certificate (CA=false).'
+            }
 
             # Temporarily trust the exported public .cer in LocalMachine\Root (non-interactive on elevated runner)
             # so signtool verify /pa validates the full machine trust chain, then remove it in finally.

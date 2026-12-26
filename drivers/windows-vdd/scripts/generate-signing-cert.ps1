@@ -52,11 +52,12 @@ $notAfter = if ($Ephemeral) {
   (Get-Date).AddYears($ValidYears)
 }
 
-# Restrict EKU strictly to Code Signing (1.3.6.1.5.5.7.3.3) with CA=true, pathlen=0.
+# Restrict EKU strictly to Code Signing (1.3.6.1.5.5.7.3.3) as an end-entity cert (CA=false).
+# Windows WinVerifyTrust rejects CA=true self-signed leaf Authenticode signers (0x80096019).
 # 2.5.29.37 = Enhanced Key Usage, 2.5.29.19 = Basic Constraints.
 $textExtensions = @(
   "2.5.29.37={text}$codeSigningEkuOid",
-  '2.5.29.19={critical}{text}CA=true&pathlength=0'
+  '2.5.29.19={critical}{text}CA=false'
 )
 
 $cert = New-SelfSignedCertificate `
@@ -66,7 +67,7 @@ $cert = New-SelfSignedCertificate `
   -KeyLength 3072 `
   -HashAlgorithm SHA256 `
   -KeyExportPolicy Exportable `
-  -KeyUsage DigitalSignature, CertSign, CRLSign `
+  -KeyUsage DigitalSignature `
   -TextExtension $textExtensions `
   -CertStoreLocation 'Cert:\CurrentUser\My' `
   -NotBefore (Get-Date).AddMinutes(-5) `
@@ -87,6 +88,10 @@ try {
   }
   if ($ekuValues.Count -ne 1) {
     throw "Generated certificate has unexpected extra EKUs: $($ekuValues -join ', ')"
+  }
+  $bcExt = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' }
+  if (-not $bcExt -or $bcExt.CertificateAuthority) {
+    throw 'Generated certificate must be an end-entity signer (BasicConstraints CA=false).'
   }
 
   $securePassword = ConvertTo-SecureString -String $Password -Force -AsPlainText

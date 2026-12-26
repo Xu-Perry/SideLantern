@@ -107,7 +107,11 @@ function Assert-CodeSigningOnlyCert {
   if ($ekuValues.Count -ne 1) {
     throw "Certificate $($Cert.Thumbprint) has unexpected extra EKUs: $($ekuValues -join ', ')"
   }
-  Write-Host "Verified strict Code-Signing-only EKU on $($Cert.Thumbprint): $($ekuValues -join ', ')"
+  $bcExt = $Cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' }
+  if (-not $bcExt -or $bcExt.CertificateAuthority) {
+    throw "Certificate $($Cert.Thumbprint) must be an end-entity signer (BasicConstraints CA=false)."
+  }
+  Write-Host "Verified strict Code-Signing-only end-entity cert on $($Cert.Thumbprint): EKU=$($ekuValues -join ', '), CA=false"
 }
 
 function Invoke-SignFile {
