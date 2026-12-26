@@ -153,6 +153,49 @@ if (-not (Test-Path -LiteralPath $packagesDir)) {
   }
 }
 
+# Step 1.5: Discover WDK/SDK tools (stampinf, inf2cat, signtool) and prepend their directories to PATH BEFORE MSBuild.
+# MSBuild's StampInf target invokes stampinf.exe via Tracker/PATH.
+$stampinf = Find-WdkTool -ToolName 'stampinf.exe' -PreferredSubpaths @('\x64\', '\x86\')
+$inf2cat = Find-WdkTool -ToolName 'inf2cat.exe' -PreferredSubpaths @('\x86\', '\x64\')
+$signtool = Find-WdkTool -ToolName 'signtool.exe' -PreferredSubpaths @('\x64\signtool.exe', '\x86\signtool.exe')
+
+$toolDirs = New-Object 'System.Collections.Generic.List[string]'
+foreach ($candidate in @(
+  (Split-Path -Path $stampinf -Parent),
+  (Split-Path -Path $inf2cat -Parent),
+  (Split-Path -Path $signtool -Parent)
+)) {
+  if (-not [string]::IsNullOrWhiteSpace($candidate) -and -not $toolDirs.Contains($candidate)) {
+    $toolDirs.Add($candidate)
+  }
+}
+$extraBins = @(
+  'Microsoft.Windows.WDK.x64.*\c\bin\*\x64',
+  'Microsoft.Windows.WDK.x64.*\c\bin\*\x86',
+  'Microsoft.Windows.WDK.x64.*\c\bin\x86',
+  'Microsoft.Windows.WDK.x64.*\c\bin\x64',
+  'Microsoft.Windows.SDK.CPP.*\c\bin\*\x64',
+  'Microsoft.Windows.SDK.CPP.*\c\bin\*\x86'
+)
+foreach ($pattern in $extraBins) {
+  $resolved = @(Get-Item -Path (Join-Path $packagesDir $pattern) -ErrorAction SilentlyContinue | Where-Object { $_.PSIsContainer })
+  foreach ($dir in $resolved) {
+    if (-not $toolDirs.Contains($dir.FullName)) {
+      $toolDirs.Add($dir.FullName)
+    }
+  }
+}
+
+$env:PATH = (($toolDirs -join ';') + ';' + $env:PATH)
+Write-Host "Resolved WDK/SDK tools:"
+Write-Host "  stampinf: $stampinf"
+Write-Host "  inf2cat:  $inf2cat"
+Write-Host "  signtool: $signtool"
+Write-Host "Prepended tool directories to PATH:"
+foreach ($d in $toolDirs) {
+  Write-Host "  $d"
+}
+
 # Step 2: Build SideLanternVDD.dll via MSBuild (disable internal auto-signing so we sign explicitly).
 $msbuild = Get-Command msbuild.exe -ErrorAction SilentlyContinue
 if (-not $msbuild) {
@@ -184,7 +227,6 @@ Copy-Item -LiteralPath (Join-Path $driverRoot 'LICENSE.txt') -Destination (Join-
 Copy-Item -LiteralPath (Join-Path $driverRoot 'NOTICE.txt') -Destination (Join-Path $stageDir 'NOTICE.txt') -Force
 
 # Step 3: Stamp INF version/date/architecture.
-$stampinf = Find-WdkTool -ToolName 'stampinf.exe' -PreferredSubpaths @('\x64\', '\x86\')
 $infPath = Join-Path $stageDir 'SideLanternVDD.inf'
 $infArch = if ($Platform -ieq 'x64') { 'amd64' } elseif ($Platform -ieq 'ARM64') { 'arm64' } else { $Platform }
 $infVer = if ($Version -match '^\d+\.\d+\.\d+\.\d+$') { $Version } elseif ($Version -match '^\d+\.\d+\.\d+$') { "$Version.0" } else { '1.0.0.0' }
@@ -198,7 +240,6 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # Step 4: Generate catalog via inf2cat.
-$inf2cat = Find-WdkTool -ToolName 'inf2cat.exe' -PreferredSubpaths @('\x86\', '\x64\')
 # 10_VB_X64 = Windows 10 2004+ (covers Win10 21H2/22H2 and Win11).
 $inf2catOs = if ($Platform -ieq 'ARM64') { '10_VB_ARM64' } else { '10_VB_X64' }
 Write-Host "Running inf2cat ($inf2cat) /driver:$stageDir /os:$inf2catOs..."
@@ -236,7 +277,6 @@ try {
   $pfxCert.Dispose()
 }
 
-$signtool = Find-WdkTool -ToolName 'signtool.exe' -PreferredSubpaths @('\x64\signtool.exe', '\x86\signtool.exe')
 $stagedDllPath = Join-Path $stageDir 'SideLanternVDD.dll'
 
 Write-Host "Signing SideLanternVDD.dll and sidelanternvdd.cat with thumbprint $thumbprint..."
