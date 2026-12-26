@@ -7,7 +7,7 @@ use crate::client_store::is_overlay_route;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -197,6 +197,20 @@ struct ActivePlayer {
     exited_rx: watch::Receiver<bool>,
 }
 
+/// Builds the `sidelantern-player --ipc-stdio` command with `CREATE_NO_WINDOW` on Windows.
+///
+/// Suppresses the console host window for the console-subsystem player binary while preserving
+/// stdin/stdout/stderr pipes and leaving the SDL3 streaming window unaffected.
+pub(crate) fn build_player_command(binary_path: &Path) -> Command {
+    let mut cmd = Command::new(binary_path);
+    crate::platform_windows::hide_tokio_window(&mut cmd);
+    cmd.arg("--ipc-stdio")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd
+}
+
 /// Supervises the standalone `sidelantern-player --ipc-stdio` executable.
 pub struct PlayerController {
     binary_path: std::sync::Mutex<PathBuf>,
@@ -350,11 +364,7 @@ impl PlayerController {
             options.get("httpPort").and_then(Value::as_u64).unwrap_or(47989)
         ));
 
-        let mut child = Command::new(self.current_binary_path())
-            .arg("--ipc-stdio")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
+        let mut child = build_player_command(&self.current_binary_path())
             .spawn()
             .map_err(|e| format!("无法启动播放器：{e}"))?;
 
@@ -698,5 +708,14 @@ mod tests {
         assert!(!ctrl.is_player_active().await);
         assert!(!ctrl.get_state().await.available);
         assert!(ctrl.start(&json!({})).await.is_err());
+    }
+
+    #[test]
+    fn build_player_command_configures_ipc_stdio() {
+        let path = Path::new("/tmp/sidelantern-player");
+        let cmd = build_player_command(path);
+        assert_eq!(cmd.as_std().get_program(), path.as_os_str());
+        let args: Vec<_> = cmd.as_std().get_args().collect();
+        assert_eq!(args, [std::ffi::OsStr::new("--ipc-stdio")]);
     }
 }

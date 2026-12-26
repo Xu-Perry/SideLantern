@@ -121,6 +121,11 @@ mod tests {
     fn background_windows_command_sites_suppress_console_windows() {
         let checks = [
             (
+                "player_controller.rs",
+                include_str!("player_controller.rs"),
+                "hide_tokio_window",
+            ),
+            (
                 "windows_service.rs",
                 include_str!("windows_service.rs"),
                 "hide_tokio_window",
