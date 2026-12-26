@@ -228,7 +228,7 @@ Section "SideLantern host" HostComponent
       DetailPrint "Virtual display settings repair check returned $0."
     ${EndIf}
     SetOutPath "$INSTDIR"
-  ${EndIf}
+  !endif
 
   CreateDirectory "$SMPROGRAMS\SideLantern"
   CreateShortCut "$SMPROGRAMS\SideLantern\SideLantern.lnk" "$INSTDIR\SideLantern.exe"
