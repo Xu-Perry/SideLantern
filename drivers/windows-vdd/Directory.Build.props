@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project>
+  <PropertyGroup>
+    <SlvddPackagesDir>$(MSBuildThisFileDirectory)packages</SlvddPackagesDir>
+    <SlvddSdkCppVersion>10.0.26100.6584</SlvddSdkCppVersion>
+    <SlvddWdkVersion>10.0.26100.6584</SlvddWdkVersion>
+  </PropertyGroup>
+
+  <Import Project="$(SlvddPackagesDir)\Microsoft.Windows.SDK.CPP.$(SlvddSdkCppVersion)\build\native\Microsoft.Windows.SDK.cpp.props"
+          Condition="'$(MSBuildProjectExtension)' == '.vcxproj' and Exists('$(SlvddPackagesDir)\Microsoft.Windows.SDK.CPP.$(SlvddSdkCppVersion)\build\native\Microsoft.Windows.SDK.cpp.props')" />
+  <Import Project="$(SlvddPackagesDir)\Microsoft.Windows.SDK.CPP.x64.$(SlvddSdkCppVersion)\build\native\Microsoft.Windows.SDK.cpp.x64.props"
+          Condition="'$(MSBuildProjectExtension)' == '.vcxproj' and '$(Platform)' == 'x64' and Exists('$(SlvddPackagesDir)\Microsoft.Windows.SDK.CPP.x64.$(SlvddSdkCppVersion)\build\native\Microsoft.Windows.SDK.cpp.x64.props')" />
+  <Import Project="$(SlvddPackagesDir)\Microsoft.Windows.WDK.x64.$(SlvddWdkVersion)\build\native\Microsoft.Windows.WDK.x64.props"
+          Condition="'$(MSBuildProjectExtension)' == '.vcxproj' and '$(Platform)' == 'x64' and Exists('$(SlvddPackagesDir)\Microsoft.Windows.WDK.x64.$(SlvddWdkVersion)\build\native\Microsoft.Windows.WDK.x64.props')" />
+</Project>

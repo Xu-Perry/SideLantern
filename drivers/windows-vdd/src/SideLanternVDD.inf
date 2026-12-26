@@ -1,0 +1,78 @@
+;
+; SideLanternVDD.inf
+;
+
+[Version]
+PnpLockdown=1
+Signature="$Windows NT$"
+ClassGUID = {4D36E968-E325-11CE-BFC1-08002BE10318}
+Class = Display
+ClassVer = 2.0
+Provider=%ManufacturerName%
+CatalogFile=sidelanternvdd.cat
+DriverVer= ; Set by stampinf
+
+[Manufacturer]
+%ManufacturerName%=Standard,NT$ARCH$
+
+[Standard.NT$ARCH$]
+%DeviceName%=SideLanternVDD_Install, Root\SideLantern\VDD
+%DeviceName%=SideLanternVDD_Install, SideLanternVDD
+
+[SourceDisksFiles]
+SideLanternVDD.dll=1
+
+[SourceDisksNames]
+1 = %DiskName%
+
+; =================== UMDF Device ==================================
+
+[SideLanternVDD_Install.NT]
+CopyFiles=UMDriverCopy
+
+[SideLanternVDD_Install.NT.hw]
+AddReg = SideLanternVDD_HardwareDeviceSettings
+
+[SideLanternVDD_HardwareDeviceSettings]
+HKR,, "UpperFilters",  %REG_MULTI_SZ%, "IndirectKmd"
+HKR, "WUDF", "DeviceGroupId", %REG_SZ%, "SideLanternVDDGroup"
+; Grant Full Control to SYSTEM & Administrators, Read/Write to Authenticated Users (Session 1 sunshine.exe).
+HKR,, "Security",, "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)"
+
+[SideLanternVDD_Install.NT.Services]
+AddService=WUDFRd,0x000001fa,WUDFRD_ServiceInstall
+
+[SideLanternVDD_Install.NT.Wdf]
+UmdfService=SideLanternVDD,SideLanternVDD_Install
+UmdfServiceOrder=SideLanternVDD
+UmdfKernelModeClientPolicy = AllowKernelModeClients
+
+[SideLanternVDD_Install]
+UmdfLibraryVersion=$UMDFVERSION$
+ServiceBinary=%12%\UMDF\SideLanternVDD.dll
+; Register minimum IddCx0102 for Win10 compatibility; runtime probes enable IddCx 1.10 / HDR on Win11 24H2+.
+UmdfExtensions = IddCx0102
+
+[WUDFRD_ServiceInstall]
+DisplayName = %WudfRdDisplayName%
+ServiceType = 1
+StartType = 3
+ErrorControl = 1
+ServiceBinary = %12%\WUDFRd.sys
+
+[DestinationDirs]
+UMDriverCopy=12,UMDF ; copy to drivers\umdf
+
+[UMDriverCopy]
+SideLanternVDD.dll
+
+; =================== Generic ==================================
+
+[Strings]
+ManufacturerName="SideLantern"
+DiskName = "SideLanternVDD Installation Disk"
+DeviceName="SideLantern Virtual Display Adapter"
+WudfRdDisplayName="Windows Driver Foundation - User-mode Driver Framework Reflector"
+
+REG_MULTI_SZ  = 0x00010000
+REG_SZ        = 0x00000000

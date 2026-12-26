@@ -1,0 +1,35 @@
+SideLanternVDD Third-Party Notices & Attributions
+==================================================
+
+SideLanternVDD is SideLantern's customized, isolated dynamic Windows Virtual
+Display Driver based on the following upstream open-source projects:
+
+1. SudoMaker/SudoVDA
+   https://github.com/SudoMaker/SudoVDA
+   License: MIT / CC0 (Public Domain), author's choice of least restrictive.
+   Provides the dynamic monitor IOCTL protocol, watchdog, registry configuration,
+   and HDR IddCx 1.10 integration baseline.
+
+2. Microsoft Windows Driver Samples - IndirectDisplay (IddSampleDriver)
+   https://github.com/microsoft/Windows-driver-samples/tree/master/video/IndirectDisplay
+   Copyright (c) Microsoft Corporation.
+   License: Microsoft Public License (MS-PL).
+   Provides the foundational UMDF 2 / IddCx swap-chain and DDI callback structure.
+
+3. Roshkins/IddSampleDriver & Baloukj/IddSampleDriver
+   https://github.com/roshkins/IddSampleDriver
+   https://github.com/baloukj/IddSampleDriver
+   Early community work on Indirect Display Driver 8-bit/10-bit support.
+
+4. AKATrevorJay/edid-generator
+   https://github.com/akatrevorjay/edid-generator
+   High-resolution HDR EDID block template baseline.
+
+5. SideLantern Hardening & Rebranding
+   - Isolated Hardware ID, Device Interface GUID, WUDF group, registry path,
+     and EDID identifiers to prevent collisions with SudoVDA/Apollo and MttVDD.
+   - Tightened device SDDL from WD (Everyone) to AU (Authenticated Users).
+   - Fixed IOCTL switch fallthroughs, mutex/atomic/CV synchronization, buffer
+     length and string-termination bounds checks, IddCxMonitorArrival error
+     cleanup, ParseMonitorDescription2 duplicate refresh rate bug, named cursor
+     event collision, and client RAII handle/buffer leaks.

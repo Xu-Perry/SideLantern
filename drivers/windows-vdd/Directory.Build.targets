@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project>
+  <Import Project="$(SlvddPackagesDir)\Microsoft.Windows.SDK.CPP.$(SlvddSdkCppVersion)\build\native\Microsoft.Windows.SDK.cpp.targets"
+          Condition="'$(MSBuildProjectExtension)' == '.vcxproj' and Exists('$(SlvddPackagesDir)\Microsoft.Windows.SDK.CPP.$(SlvddSdkCppVersion)\build\native\Microsoft.Windows.SDK.cpp.targets')" />
+  <Import Project="$(SlvddPackagesDir)\Microsoft.Windows.WDK.x64.$(SlvddWdkVersion)\build\native\Microsoft.Windows.WDK.x64.targets"
+          Condition="'$(MSBuildProjectExtension)' == '.vcxproj' and '$(Platform)' == 'x64' and Exists('$(SlvddPackagesDir)\Microsoft.Windows.WDK.x64.$(SlvddWdkVersion)\build\native\Microsoft.Windows.WDK.x64.targets')" />
+</Project>

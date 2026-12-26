@@ -1,0 +1,21 @@
+# Build outputs and local secrets (never commit private keys)
+packages/
+bin/
+obj/
+dist/
+*.pfx
+*.p12
+*.snk
+*.key
+*.user
+*.suo
+*.log
+*.tlog
+*.pdb
+*.ilk
+*.obj
+*.dll
+*.cat
+*.tmh
+*.cer
+!scripts/*.ps1
