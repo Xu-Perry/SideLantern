@@ -1,32 +1,34 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-25T09:16:02Z",
-  "latestTag": "v0.0.5-rc.9",
-  "releaseDate": "2026-12-25",
+  "updatedAt": "2026-12-26T01:03:07Z",
+  "latestTag": "v0.0.6-rc.1",
+  "releaseDate": "2026-12-26",
   "repoUrl": "https://github.com/Xu-Perry/SideLantern",
-  "checksumsUrl": "https://dl.sidelantern.com/v0.0.5-rc.9/SHA256SUMS.txt",
+  "checksumsUrl": "https://dl.sidelantern.com/v0.0.6-rc.1/SHA256SUMS.txt",
   "platforms": {
     "macos-arm64": {
-      "version": "0.0.5-rc.9",
+      "version": "0.0.6-rc.1",
       "channel": "prerelease",
-      "tag": "v0.0.5-rc.9",
-      "publishedAt": "2026-12-25T09:16:02Z",
-      "filename": "SideLantern-0.0.5-rc.9-arm64.dmg",
-      "url": "https://dl.sidelantern.com/v0.0.5-rc.9/SideLantern-0.0.5-rc.9-arm64.dmg",
-      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.5-rc.9/SideLantern-0.0.5-rc.9-arm64.dmg",
-      "sha256": "a7b1539fd00aa42a138264c37ec1c858fb71089aad4d7151b3928f393b6b0694",
-      "sizeBytes": 198481217,
+      "tag": "v0.0.6-rc.1",
+      "publishedAt": "2026-12-26T01:03:07Z",
+      "filename": "SideLantern-0.0.6-rc.1-arm64.dmg",
+      "url": "https://dl.sidelantern.com/v0.0.6-rc.1/SideLantern-0.0.6-rc.1-arm64.dmg",
+      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.1/SideLantern-0.0.6-rc.1-arm64.dmg",
+      "sha256": "ad6076dde329e0db8b324045aaceb95dcf8170cd3917e96f8e932ea701aff077",
+      "sizeBytes": 22569668,
       "minOs": "15.0",
       "notes": {
         "zh": [
-          "新增全端应用内检测更新：支持打开软件后静默检查新版本（串流中绝不打扰），也可在设置或菜单里随时手动检查更新。",
-          "桌面端与 Android / Android TV 支持应用内直接下载更新包、自动校验文件完整性后一键引导安装（macOS 自动打开安装包窗口，Windows 退出后自动升级，Android 直接拉起系统安装）。",
-          "iOS 端新增更新提醒，发现新版本可一键跳转 TestFlight 完成升级。"
+          "电脑端全面瘦身提速：安装包体积缩小超过 80%（Mac 下载包缩至约 22 MB、安装后仅占约 69 MB，Windows 安装包缩至约 33 MB），启动更快、后台常驻更省内存；老版本覆盖升级自动保留原有设置、配对记录和远程节点身份。",
+          "新增「仅远程访问」隐私开关：在公司或公共 Wi-Fi 环境下开启后，电脑不会暴露在局域网设备列表中，同时不影响随时远程连接回来使用。",
+          "桌面端体验优化：移除了顶部重复的标题栏，界面更清爽；优化了配对弹窗显示与开关切换体验。",
+          "移动端体验与画质修复：修复手机与平板开启 HDR 时画面过曝发白的问题（开启 HDR 自动匹配兼容视频编码，iPad 与手机观看 HDR 更准确自然）；精简设备列表连接状态显示（在线 · P2P / 在线 · 中继），小屏完整可见不截断。"
         ],
         "en": [
-          "Added built-in update checks across all platforms: checks quietly on launch without interrupting active streams, with manual check available anytime in Settings or the menu.",
-          "Desktop (macOS & Windows) and Android / Android TV can download updates in-app, verify file integrity automatically, and guide you straight into installation.",
-          "iOS now alerts you when a newer TestFlight build is available with a one-tap shortcut to TestFlight."
+          "Dramatically smaller and lighter desktop app: installer size reduced by over 80% (~22 MB on Mac, ~33 MB on Windows) with faster launch, lower background memory usage, and seamless upgrade preserving all settings and paired devices.",
+          "Added Remote-Only privacy mode: hide your computer from local network discovery on office or public Wi-Fi while keeping remote access working anytime.",
+          "Cleaner desktop experience: removed the duplicate top header bar and refined pairing prompts and toggle responsiveness.",
+          "Mobile HDR & status polish: fixed overexposed HDR picture on phones and tablets by automatically matching a compatible video codec, and simplified device connection badges (Online · P2P / Online · Relay) so they never truncate on smaller screens."
         ]
       },
       "website": {
@@ -36,32 +38,34 @@
         "badgeEn": "Apple Silicon · Notarized",
         "requirementZh": "macOS 15.0+ (arm64)",
         "requirementEn": "macOS 15.0+ (arm64)",
-        "size": "189 MB",
+        "size": "22 MB",
         "noteZh": "双角色桌面端，含原生虚拟屏",
         "noteEn": "Host & client, native virtual display"
       }
     },
     "windows-x64": {
-      "version": "0.0.5-rc.9",
+      "version": "0.0.6-rc.1",
       "channel": "prerelease",
-      "tag": "v0.0.5-rc.9",
-      "publishedAt": "2026-12-25T09:16:02Z",
-      "filename": "SideLantern-0.0.5-rc.9-win-x64-setup.exe",
-      "url": "https://dl.sidelantern.com/v0.0.5-rc.9/SideLantern-0.0.5-rc.9-win-x64-setup.exe",
-      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.5-rc.9/SideLantern-0.0.5-rc.9-win-x64-setup.exe",
-      "sha256": "114e5e82f08a33ecf80598c5fb294669b21f41c43b10e01d5721d15e38e2bf03",
-      "sizeBytes": 207376569,
+      "tag": "v0.0.6-rc.1",
+      "publishedAt": "2026-12-26T01:03:07Z",
+      "filename": "SideLantern-0.0.6-rc.1-win-x64-setup.exe",
+      "url": "https://dl.sidelantern.com/v0.0.6-rc.1/SideLantern-0.0.6-rc.1-win-x64-setup.exe",
+      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.1/SideLantern-0.0.6-rc.1-win-x64-setup.exe",
+      "sha256": "c486ba4427f4fb2f9032e7fa4ded8b560b699410172fa2282ddb033a7d1fbe82",
+      "sizeBytes": 34969727,
       "minOs": "10.0.19041",
       "notes": {
         "zh": [
-          "新增全端应用内检测更新：支持打开软件后静默检查新版本（串流中绝不打扰），也可在设置或菜单里随时手动检查更新。",
-          "桌面端与 Android / Android TV 支持应用内直接下载更新包、自动校验文件完整性后一键引导安装（macOS 自动打开安装包窗口，Windows 退出后自动升级，Android 直接拉起系统安装）。",
-          "iOS 端新增更新提醒，发现新版本可一键跳转 TestFlight 完成升级。"
+          "电脑端全面瘦身提速：安装包体积缩小超过 80%（Mac 下载包缩至约 22 MB、安装后仅占约 69 MB，Windows 安装包缩至约 33 MB），启动更快、后台常驻更省内存；老版本覆盖升级自动保留原有设置、配对记录和远程节点身份。",
+          "新增「仅远程访问」隐私开关：在公司或公共 Wi-Fi 环境下开启后，电脑不会暴露在局域网设备列表中，同时不影响随时远程连接回来使用。",
+          "桌面端体验优化：移除了顶部重复的标题栏，界面更清爽；优化了配对弹窗显示与开关切换体验。",
+          "移动端体验与画质修复：修复手机与平板开启 HDR 时画面过曝发白的问题（开启 HDR 自动匹配兼容视频编码，iPad 与手机观看 HDR 更准确自然）；精简设备列表连接状态显示（在线 · P2P / 在线 · 中继），小屏完整可见不截断。"
         ],
         "en": [
-          "Added built-in update checks across all platforms: checks quietly on launch without interrupting active streams, with manual check available anytime in Settings or the menu.",
-          "Desktop (macOS & Windows) and Android / Android TV can download updates in-app, verify file integrity automatically, and guide you straight into installation.",
-          "iOS now alerts you when a newer TestFlight build is available with a one-tap shortcut to TestFlight."
+          "Dramatically smaller and lighter desktop app: installer size reduced by over 80% (~22 MB on Mac, ~33 MB on Windows) with faster launch, lower background memory usage, and seamless upgrade preserving all settings and paired devices.",
+          "Added Remote-Only privacy mode: hide your computer from local network discovery on office or public Wi-Fi while keeping remote access working anytime.",
+          "Cleaner desktop experience: removed the duplicate top header bar and refined pairing prompts and toggle responsiveness.",
+          "Mobile HDR & status polish: fixed overexposed HDR picture on phones and tablets by automatically matching a compatible video codec, and simplified device connection badges (Online · P2P / Online · Relay) so they never truncate on smaller screens."
         ]
       },
       "website": {
@@ -71,34 +75,36 @@
         "badgeEn": "64-bit Installer · x64",
         "requirementZh": "Windows 10 / 11 (x64)",
         "requirementEn": "Windows 10 / 11 (x64)",
-        "size": "198 MB",
+        "size": "33 MB",
         "noteZh": "双角色桌面端，含 MttVDD 虚拟屏",
         "noteEn": "Host & client, MttVDD virtual display"
       }
     },
     "ios-testflight": {
-      "version": "0.0.5",
-      "displayVersion": "0.0.5-rc.9",
+      "version": "0.0.6",
+      "displayVersion": "0.0.6-rc.1",
       "channel": "prerelease",
-      "tag": "v0.0.5-rc.9",
-      "publishedAt": "2026-12-25T09:16:02Z",
-      "buildNumber": 12,
+      "tag": "v0.0.6-rc.1",
+      "publishedAt": "2026-12-26T01:03:07Z",
+      "buildNumber": 13,
       "minOs": "15.0",
       "testflightUrl": "https://testflight.apple.com/join/xTmRE2n1",
-      "unsignedIpaUrl": "https://dl.sidelantern.com/v0.0.5-rc.9/SideLantern-0.0.5-rc.9-ios-unsigned.ipa",
-      "unsignedIpaFallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.5-rc.9/SideLantern-0.0.5-rc.9-ios-unsigned.ipa",
-      "unsignedIpaSha256": "0c34adc16b788a867615458f7036e9911809239c9f249f10163160adcbc17ad5",
-      "unsignedIpaSizeBytes": 16756834,
+      "unsignedIpaUrl": "https://dl.sidelantern.com/v0.0.6-rc.1/SideLantern-0.0.6-rc.1-ios-unsigned.ipa",
+      "unsignedIpaFallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.1/SideLantern-0.0.6-rc.1-ios-unsigned.ipa",
+      "unsignedIpaSha256": "9ec77f7c901e481e0b256a4d51b5001380a9ed1a98a9bdef5a5518c5cc99467b",
+      "unsignedIpaSizeBytes": 17025789,
       "notes": {
         "zh": [
-          "新增全端应用内检测更新：支持打开软件后静默检查新版本（串流中绝不打扰），也可在设置或菜单里随时手动检查更新。",
-          "桌面端与 Android / Android TV 支持应用内直接下载更新包、自动校验文件完整性后一键引导安装（macOS 自动打开安装包窗口，Windows 退出后自动升级，Android 直接拉起系统安装）。",
-          "iOS 端新增更新提醒，发现新版本可一键跳转 TestFlight 完成升级。"
+          "电脑端全面瘦身提速：安装包体积缩小超过 80%（Mac 下载包缩至约 22 MB、安装后仅占约 69 MB，Windows 安装包缩至约 33 MB），启动更快、后台常驻更省内存；老版本覆盖升级自动保留原有设置、配对记录和远程节点身份。",
+          "新增「仅远程访问」隐私开关：在公司或公共 Wi-Fi 环境下开启后，电脑不会暴露在局域网设备列表中，同时不影响随时远程连接回来使用。",
+          "桌面端体验优化：移除了顶部重复的标题栏，界面更清爽；优化了配对弹窗显示与开关切换体验。",
+          "移动端体验与画质修复：修复手机与平板开启 HDR 时画面过曝发白的问题（开启 HDR 自动匹配兼容视频编码，iPad 与手机观看 HDR 更准确自然）；精简设备列表连接状态显示（在线 · P2P / 在线 · 中继），小屏完整可见不截断。"
         ],
         "en": [
-          "Added built-in update checks across all platforms: checks quietly on launch without interrupting active streams, with manual check available anytime in Settings or the menu.",
-          "Desktop (macOS & Windows) and Android / Android TV can download updates in-app, verify file integrity automatically, and guide you straight into installation.",
-          "iOS now alerts you when a newer TestFlight build is available with a one-tap shortcut to TestFlight."
+          "Dramatically smaller and lighter desktop app: installer size reduced by over 80% (~22 MB on Mac, ~33 MB on Windows) with faster launch, lower background memory usage, and seamless upgrade preserving all settings and paired devices.",
+          "Added Remote-Only privacy mode: hide your computer from local network discovery on office or public Wi-Fi while keeping remote access working anytime.",
+          "Cleaner desktop experience: removed the duplicate top header bar and refined pairing prompts and toggle responsiveness.",
+          "Mobile HDR & status polish: fixed overexposed HDR picture on phones and tablets by automatically matching a compatible video codec, and simplified device connection badges (Online · P2P / Online · Relay) so they never truncate on smaller screens."
         ]
       },
       "website": {
@@ -108,36 +114,38 @@
         "badgeEn": "TestFlight Public Beta",
         "requirementZh": "iOS / iPadOS 15.0+",
         "requirementEn": "iOS / iPadOS 15.0+",
-        "filename": "TestFlight · 0.0.5 (12)",
+        "filename": "TestFlight · 0.0.6 (13)",
         "size": "TestFlight",
-        "secondaryLabelZh": "未签名 IPA (16.0 MB)",
-        "secondaryLabelEn": "Unsigned IPA (16.0 MB)",
+        "secondaryLabelZh": "未签名 IPA (16.2 MB)",
+        "secondaryLabelEn": "Unsigned IPA (16.2 MB)",
         "noteZh": "移动客户端，含触控板与远程 P2P",
         "noteEn": "Client with trackpad gestures & P2P"
       }
     },
     "android-apk": {
-      "version": "0.0.5-rc.9",
+      "version": "0.0.6-rc.1",
       "channel": "prerelease",
-      "tag": "v0.0.5-rc.9",
-      "publishedAt": "2026-12-25T09:16:02Z",
-      "versionCode": 330,
+      "tag": "v0.0.6-rc.1",
+      "publishedAt": "2026-12-26T01:03:07Z",
+      "versionCode": 331,
       "minSdk": 21,
-      "filename": "SideLantern-0.0.5-rc.9-android.apk",
-      "url": "https://dl.sidelantern.com/v0.0.5-rc.9/SideLantern-0.0.5-rc.9-android.apk",
-      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.5-rc.9/SideLantern-0.0.5-rc.9-android.apk",
-      "sha256": "8194065557298752a0ee166200bf746a1d3f784f4d79225a78d695a08715e7df",
-      "sizeBytes": 53534367,
+      "filename": "SideLantern-0.0.6-rc.1-android.apk",
+      "url": "https://dl.sidelantern.com/v0.0.6-rc.1/SideLantern-0.0.6-rc.1-android.apk",
+      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.1/SideLantern-0.0.6-rc.1-android.apk",
+      "sha256": "b1c8392a5464daee5b81cb0575614e706a1eaca9ba625a4d83d52ed6dffb5e19",
+      "sizeBytes": 53534889,
       "notes": {
         "zh": [
-          "新增全端应用内检测更新：支持打开软件后静默检查新版本（串流中绝不打扰），也可在设置或菜单里随时手动检查更新。",
-          "桌面端与 Android / Android TV 支持应用内直接下载更新包、自动校验文件完整性后一键引导安装（macOS 自动打开安装包窗口，Windows 退出后自动升级，Android 直接拉起系统安装）。",
-          "iOS 端新增更新提醒，发现新版本可一键跳转 TestFlight 完成升级。"
+          "电脑端全面瘦身提速：安装包体积缩小超过 80%（Mac 下载包缩至约 22 MB、安装后仅占约 69 MB，Windows 安装包缩至约 33 MB），启动更快、后台常驻更省内存；老版本覆盖升级自动保留原有设置、配对记录和远程节点身份。",
+          "新增「仅远程访问」隐私开关：在公司或公共 Wi-Fi 环境下开启后，电脑不会暴露在局域网设备列表中，同时不影响随时远程连接回来使用。",
+          "桌面端体验优化：移除了顶部重复的标题栏，界面更清爽；优化了配对弹窗显示与开关切换体验。",
+          "移动端体验与画质修复：修复手机与平板开启 HDR 时画面过曝发白的问题（开启 HDR 自动匹配兼容视频编码，iPad 与手机观看 HDR 更准确自然）；精简设备列表连接状态显示（在线 · P2P / 在线 · 中继），小屏完整可见不截断。"
         ],
         "en": [
-          "Added built-in update checks across all platforms: checks quietly on launch without interrupting active streams, with manual check available anytime in Settings or the menu.",
-          "Desktop (macOS & Windows) and Android / Android TV can download updates in-app, verify file integrity automatically, and guide you straight into installation.",
-          "iOS now alerts you when a newer TestFlight build is available with a one-tap shortcut to TestFlight."
+          "Dramatically smaller and lighter desktop app: installer size reduced by over 80% (~22 MB on Mac, ~33 MB on Windows) with faster launch, lower background memory usage, and seamless upgrade preserving all settings and paired devices.",
+          "Added Remote-Only privacy mode: hide your computer from local network discovery on office or public Wi-Fi while keeping remote access working anytime.",
+          "Cleaner desktop experience: removed the duplicate top header bar and refined pairing prompts and toggle responsiveness.",
+          "Mobile HDR & status polish: fixed overexposed HDR picture on phones and tablets by automatically matching a compatible video codec, and simplified device connection badges (Online · P2P / Online · Relay) so they never truncate on smaller screens."
         ]
       },
       "website": {
