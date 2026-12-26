@@ -1,34 +1,34 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-26T01:03:07Z",
-  "latestTag": "v0.0.6-rc.1",
+  "updatedAt": "2026-12-26T23:42:57Z",
+  "latestTag": "v0.0.6-rc.2",
   "releaseDate": "2026-12-26",
   "repoUrl": "https://github.com/Xu-Perry/SideLantern",
-  "checksumsUrl": "https://dl.sidelantern.com/v0.0.6-rc.1/SHA256SUMS.txt",
+  "checksumsUrl": "https://dl.sidelantern.com/v0.0.6-rc.2/SHA256SUMS.txt",
   "platforms": {
     "macos-arm64": {
-      "version": "0.0.6-rc.1",
+      "version": "0.0.6-rc.2",
       "channel": "prerelease",
-      "tag": "v0.0.6-rc.1",
-      "publishedAt": "2026-12-26T01:03:07Z",
-      "filename": "SideLantern-0.0.6-rc.1-arm64.dmg",
-      "url": "https://dl.sidelantern.com/v0.0.6-rc.1/SideLantern-0.0.6-rc.1-arm64.dmg",
-      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.1/SideLantern-0.0.6-rc.1-arm64.dmg",
-      "sha256": "ad6076dde329e0db8b324045aaceb95dcf8170cd3917e96f8e932ea701aff077",
-      "sizeBytes": 22569668,
+      "tag": "v0.0.6-rc.2",
+      "publishedAt": "2026-12-26T23:42:57Z",
+      "filename": "SideLantern-0.0.6-rc.2-arm64.dmg",
+      "url": "https://dl.sidelantern.com/v0.0.6-rc.2/SideLantern-0.0.6-rc.2-arm64.dmg",
+      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.2/SideLantern-0.0.6-rc.2-arm64.dmg",
+      "sha256": "8bfafb4f02181d9b4f9461d15294d697890b01d4baaeef9f02b7a51802a52b7e",
+      "sizeBytes": 22572740,
       "minOs": "15.0",
       "notes": {
         "zh": [
-          "电脑端全面瘦身提速：安装包体积缩小超过 80%（Mac 下载包缩至约 22 MB、安装后仅占约 69 MB，Windows 安装包缩至约 33 MB），启动更快、后台常驻更省内存；老版本覆盖升级自动保留原有设置、配对记录和远程节点身份。",
-          "新增「仅远程访问」隐私开关：在公司或公共 Wi-Fi 环境下开启后，电脑不会暴露在局域网设备列表中，同时不影响随时远程连接回来使用。",
-          "桌面端体验优化：移除了顶部重复的标题栏，界面更清爽；优化了配对弹窗显示与开关切换体验。",
-          "移动端体验与画质修复：修复手机与平板开启 HDR 时画面过曝发白的问题（开启 HDR 自动匹配兼容视频编码，iPad 与手机观看 HDR 更准确自然）；精简设备列表连接状态显示（在线 · P2P / 在线 · 中继），小屏完整可见不截断。"
+          "新增：Windows 主机升级为全新按需动态虚拟显示器——连接时自动按手机、平板或电脑请求的分辨率、刷新率与 HDR 实时创建虚拟屏，断开后自动移除，平时桌面不再残留多余副屏；老版本升级时将自动或在安装向导中引导清理旧版虚拟显示器。",
+          "新增：从后台或系统托盘回到应用时，自动检查是否有新版本（每天最多检查一次，不打扰使用），支持 macOS、Windows、iOS 和 Android 四端。",
+          "修复：彻底解决 Windows 全新安装或重装后虚拟显示器无法正常使用的问题。",
+          "修复：解决桌面端设置中虚拟显示器状态与开关显示异常的问题，优化应用内点击更新后的状态刷新体验。"
         ],
         "en": [
-          "Dramatically smaller and lighter desktop app: installer size reduced by over 80% (~22 MB on Mac, ~33 MB on Windows) with faster launch, lower background memory usage, and seamless upgrade preserving all settings and paired devices.",
-          "Added Remote-Only privacy mode: hide your computer from local network discovery on office or public Wi-Fi while keeping remote access working anytime.",
-          "Cleaner desktop experience: removed the duplicate top header bar and refined pairing prompts and toggle responsiveness.",
-          "Mobile HDR & status polish: fixed overexposed HDR picture on phones and tablets by automatically matching a compatible video codec, and simplified device connection badges (Online · P2P / Online · Relay) so they never truncate on smaller screens."
+          "Added a brand-new on-demand dynamic virtual display for Windows hosts: automatically creates a virtual screen matching your phone, tablet, or computer's requested resolution, refresh rate, and HDR on connect, and cleanly removes it on disconnect so no extra monitor stays behind on your desktop (with automatic or guided cleanup of the legacy virtual display driver during installation).",
+          "Added automatic update checks when returning to the app from the background or system tray (at most once per day) across macOS, Windows, iOS, and Android.",
+          "Fixed an issue where the virtual display could not be used after a clean install or reinstall on Windows.",
+          "Fixed virtual display status and toggle display in desktop settings, and improved status refresh after starting an in-app update."
         ]
       },
       "website": {
@@ -44,28 +44,28 @@
       }
     },
     "windows-x64": {
-      "version": "0.0.6-rc.1",
+      "version": "0.0.6-rc.2",
       "channel": "prerelease",
-      "tag": "v0.0.6-rc.1",
-      "publishedAt": "2026-12-26T01:03:07Z",
-      "filename": "SideLantern-0.0.6-rc.1-win-x64-setup.exe",
-      "url": "https://dl.sidelantern.com/v0.0.6-rc.1/SideLantern-0.0.6-rc.1-win-x64-setup.exe",
-      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.1/SideLantern-0.0.6-rc.1-win-x64-setup.exe",
-      "sha256": "c486ba4427f4fb2f9032e7fa4ded8b560b699410172fa2282ddb033a7d1fbe82",
-      "sizeBytes": 34969727,
+      "tag": "v0.0.6-rc.2",
+      "publishedAt": "2026-12-26T23:42:57Z",
+      "filename": "SideLantern-0.0.6-rc.2-win-x64-setup.exe",
+      "url": "https://dl.sidelantern.com/v0.0.6-rc.2/SideLantern-0.0.6-rc.2-win-x64-setup.exe",
+      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.2/SideLantern-0.0.6-rc.2-win-x64-setup.exe",
+      "sha256": "66db95b4cfd156595e6c98cc7fac70919fa24f980b8a090ac3091a1e5d81bb77",
+      "sizeBytes": 34971039,
       "minOs": "10.0.19041",
       "notes": {
         "zh": [
-          "电脑端全面瘦身提速：安装包体积缩小超过 80%（Mac 下载包缩至约 22 MB、安装后仅占约 69 MB，Windows 安装包缩至约 33 MB），启动更快、后台常驻更省内存；老版本覆盖升级自动保留原有设置、配对记录和远程节点身份。",
-          "新增「仅远程访问」隐私开关：在公司或公共 Wi-Fi 环境下开启后，电脑不会暴露在局域网设备列表中，同时不影响随时远程连接回来使用。",
-          "桌面端体验优化：移除了顶部重复的标题栏，界面更清爽；优化了配对弹窗显示与开关切换体验。",
-          "移动端体验与画质修复：修复手机与平板开启 HDR 时画面过曝发白的问题（开启 HDR 自动匹配兼容视频编码，iPad 与手机观看 HDR 更准确自然）；精简设备列表连接状态显示（在线 · P2P / 在线 · 中继），小屏完整可见不截断。"
+          "新增：Windows 主机升级为全新按需动态虚拟显示器——连接时自动按手机、平板或电脑请求的分辨率、刷新率与 HDR 实时创建虚拟屏，断开后自动移除，平时桌面不再残留多余副屏；老版本升级时将自动或在安装向导中引导清理旧版虚拟显示器。",
+          "新增：从后台或系统托盘回到应用时，自动检查是否有新版本（每天最多检查一次，不打扰使用），支持 macOS、Windows、iOS 和 Android 四端。",
+          "修复：彻底解决 Windows 全新安装或重装后虚拟显示器无法正常使用的问题。",
+          "修复：解决桌面端设置中虚拟显示器状态与开关显示异常的问题，优化应用内点击更新后的状态刷新体验。"
         ],
         "en": [
-          "Dramatically smaller and lighter desktop app: installer size reduced by over 80% (~22 MB on Mac, ~33 MB on Windows) with faster launch, lower background memory usage, and seamless upgrade preserving all settings and paired devices.",
-          "Added Remote-Only privacy mode: hide your computer from local network discovery on office or public Wi-Fi while keeping remote access working anytime.",
-          "Cleaner desktop experience: removed the duplicate top header bar and refined pairing prompts and toggle responsiveness.",
-          "Mobile HDR & status polish: fixed overexposed HDR picture on phones and tablets by automatically matching a compatible video codec, and simplified device connection badges (Online · P2P / Online · Relay) so they never truncate on smaller screens."
+          "Added a brand-new on-demand dynamic virtual display for Windows hosts: automatically creates a virtual screen matching your phone, tablet, or computer's requested resolution, refresh rate, and HDR on connect, and cleanly removes it on disconnect so no extra monitor stays behind on your desktop (with automatic or guided cleanup of the legacy virtual display driver during installation).",
+          "Added automatic update checks when returning to the app from the background or system tray (at most once per day) across macOS, Windows, iOS, and Android.",
+          "Fixed an issue where the virtual display could not be used after a clean install or reinstall on Windows.",
+          "Fixed virtual display status and toggle display in desktop settings, and improved status refresh after starting an in-app update."
         ]
       },
       "website": {
@@ -82,29 +82,29 @@
     },
     "ios-testflight": {
       "version": "0.0.6",
-      "displayVersion": "0.0.6-rc.1",
+      "displayVersion": "0.0.6-rc.2",
       "channel": "prerelease",
-      "tag": "v0.0.6-rc.1",
-      "publishedAt": "2026-12-26T01:03:07Z",
-      "buildNumber": 13,
+      "tag": "v0.0.6-rc.2",
+      "publishedAt": "2026-12-26T23:42:57Z",
+      "buildNumber": 14,
       "minOs": "15.0",
       "testflightUrl": "https://testflight.apple.com/join/xTmRE2n1",
-      "unsignedIpaUrl": "https://dl.sidelantern.com/v0.0.6-rc.1/SideLantern-0.0.6-rc.1-ios-unsigned.ipa",
-      "unsignedIpaFallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.1/SideLantern-0.0.6-rc.1-ios-unsigned.ipa",
-      "unsignedIpaSha256": "9ec77f7c901e481e0b256a4d51b5001380a9ed1a98a9bdef5a5518c5cc99467b",
-      "unsignedIpaSizeBytes": 17025789,
+      "unsignedIpaUrl": "https://dl.sidelantern.com/v0.0.6-rc.2/SideLantern-0.0.6-rc.2-ios-unsigned.ipa",
+      "unsignedIpaFallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.2/SideLantern-0.0.6-rc.2-ios-unsigned.ipa",
+      "unsignedIpaSha256": "9c9d5ab3a7053b21ff324b2a5adfdca805d55f7f0ee9eb379e047ef3ff42ee76",
+      "unsignedIpaSizeBytes": 17028719,
       "notes": {
         "zh": [
-          "电脑端全面瘦身提速：安装包体积缩小超过 80%（Mac 下载包缩至约 22 MB、安装后仅占约 69 MB，Windows 安装包缩至约 33 MB），启动更快、后台常驻更省内存；老版本覆盖升级自动保留原有设置、配对记录和远程节点身份。",
-          "新增「仅远程访问」隐私开关：在公司或公共 Wi-Fi 环境下开启后，电脑不会暴露在局域网设备列表中，同时不影响随时远程连接回来使用。",
-          "桌面端体验优化：移除了顶部重复的标题栏，界面更清爽；优化了配对弹窗显示与开关切换体验。",
-          "移动端体验与画质修复：修复手机与平板开启 HDR 时画面过曝发白的问题（开启 HDR 自动匹配兼容视频编码，iPad 与手机观看 HDR 更准确自然）；精简设备列表连接状态显示（在线 · P2P / 在线 · 中继），小屏完整可见不截断。"
+          "新增：Windows 主机升级为全新按需动态虚拟显示器——连接时自动按手机、平板或电脑请求的分辨率、刷新率与 HDR 实时创建虚拟屏，断开后自动移除，平时桌面不再残留多余副屏；老版本升级时将自动或在安装向导中引导清理旧版虚拟显示器。",
+          "新增：从后台或系统托盘回到应用时，自动检查是否有新版本（每天最多检查一次，不打扰使用），支持 macOS、Windows、iOS 和 Android 四端。",
+          "修复：彻底解决 Windows 全新安装或重装后虚拟显示器无法正常使用的问题。",
+          "修复：解决桌面端设置中虚拟显示器状态与开关显示异常的问题，优化应用内点击更新后的状态刷新体验。"
         ],
         "en": [
-          "Dramatically smaller and lighter desktop app: installer size reduced by over 80% (~22 MB on Mac, ~33 MB on Windows) with faster launch, lower background memory usage, and seamless upgrade preserving all settings and paired devices.",
-          "Added Remote-Only privacy mode: hide your computer from local network discovery on office or public Wi-Fi while keeping remote access working anytime.",
-          "Cleaner desktop experience: removed the duplicate top header bar and refined pairing prompts and toggle responsiveness.",
-          "Mobile HDR & status polish: fixed overexposed HDR picture on phones and tablets by automatically matching a compatible video codec, and simplified device connection badges (Online · P2P / Online · Relay) so they never truncate on smaller screens."
+          "Added a brand-new on-demand dynamic virtual display for Windows hosts: automatically creates a virtual screen matching your phone, tablet, or computer's requested resolution, refresh rate, and HDR on connect, and cleanly removes it on disconnect so no extra monitor stays behind on your desktop (with automatic or guided cleanup of the legacy virtual display driver during installation).",
+          "Added automatic update checks when returning to the app from the background or system tray (at most once per day) across macOS, Windows, iOS, and Android.",
+          "Fixed an issue where the virtual display could not be used after a clean install or reinstall on Windows.",
+          "Fixed virtual display status and toggle display in desktop settings, and improved status refresh after starting an in-app update."
         ]
       },
       "website": {
@@ -114,7 +114,7 @@
         "badgeEn": "TestFlight Public Beta",
         "requirementZh": "iOS / iPadOS 15.0+",
         "requirementEn": "iOS / iPadOS 15.0+",
-        "filename": "TestFlight · 0.0.6 (13)",
+        "filename": "TestFlight · 0.0.6 (14)",
         "size": "TestFlight",
         "secondaryLabelZh": "未签名 IPA (16.2 MB)",
         "secondaryLabelEn": "Unsigned IPA (16.2 MB)",
@@ -123,29 +123,29 @@
       }
     },
     "android-apk": {
-      "version": "0.0.6-rc.1",
+      "version": "0.0.6-rc.2",
       "channel": "prerelease",
-      "tag": "v0.0.6-rc.1",
-      "publishedAt": "2026-12-26T01:03:07Z",
-      "versionCode": 331,
+      "tag": "v0.0.6-rc.2",
+      "publishedAt": "2026-12-26T23:42:57Z",
+      "versionCode": 332,
       "minSdk": 21,
-      "filename": "SideLantern-0.0.6-rc.1-android.apk",
-      "url": "https://dl.sidelantern.com/v0.0.6-rc.1/SideLantern-0.0.6-rc.1-android.apk",
-      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.1/SideLantern-0.0.6-rc.1-android.apk",
-      "sha256": "b1c8392a5464daee5b81cb0575614e706a1eaca9ba625a4d83d52ed6dffb5e19",
-      "sizeBytes": 53534889,
+      "filename": "SideLantern-0.0.6-rc.2-android.apk",
+      "url": "https://dl.sidelantern.com/v0.0.6-rc.2/SideLantern-0.0.6-rc.2-android.apk",
+      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.2/SideLantern-0.0.6-rc.2-android.apk",
+      "sha256": "9eec0265222dcbb87734f92e70d9cc77ebc94e38ff5f70caad75d05134e1c88c",
+      "sizeBytes": 53535225,
       "notes": {
         "zh": [
-          "电脑端全面瘦身提速：安装包体积缩小超过 80%（Mac 下载包缩至约 22 MB、安装后仅占约 69 MB，Windows 安装包缩至约 33 MB），启动更快、后台常驻更省内存；老版本覆盖升级自动保留原有设置、配对记录和远程节点身份。",
-          "新增「仅远程访问」隐私开关：在公司或公共 Wi-Fi 环境下开启后，电脑不会暴露在局域网设备列表中，同时不影响随时远程连接回来使用。",
-          "桌面端体验优化：移除了顶部重复的标题栏，界面更清爽；优化了配对弹窗显示与开关切换体验。",
-          "移动端体验与画质修复：修复手机与平板开启 HDR 时画面过曝发白的问题（开启 HDR 自动匹配兼容视频编码，iPad 与手机观看 HDR 更准确自然）；精简设备列表连接状态显示（在线 · P2P / 在线 · 中继），小屏完整可见不截断。"
+          "新增：Windows 主机升级为全新按需动态虚拟显示器——连接时自动按手机、平板或电脑请求的分辨率、刷新率与 HDR 实时创建虚拟屏，断开后自动移除，平时桌面不再残留多余副屏；老版本升级时将自动或在安装向导中引导清理旧版虚拟显示器。",
+          "新增：从后台或系统托盘回到应用时，自动检查是否有新版本（每天最多检查一次，不打扰使用），支持 macOS、Windows、iOS 和 Android 四端。",
+          "修复：彻底解决 Windows 全新安装或重装后虚拟显示器无法正常使用的问题。",
+          "修复：解决桌面端设置中虚拟显示器状态与开关显示异常的问题，优化应用内点击更新后的状态刷新体验。"
         ],
         "en": [
-          "Dramatically smaller and lighter desktop app: installer size reduced by over 80% (~22 MB on Mac, ~33 MB on Windows) with faster launch, lower background memory usage, and seamless upgrade preserving all settings and paired devices.",
-          "Added Remote-Only privacy mode: hide your computer from local network discovery on office or public Wi-Fi while keeping remote access working anytime.",
-          "Cleaner desktop experience: removed the duplicate top header bar and refined pairing prompts and toggle responsiveness.",
-          "Mobile HDR & status polish: fixed overexposed HDR picture on phones and tablets by automatically matching a compatible video codec, and simplified device connection badges (Online · P2P / Online · Relay) so they never truncate on smaller screens."
+          "Added a brand-new on-demand dynamic virtual display for Windows hosts: automatically creates a virtual screen matching your phone, tablet, or computer's requested resolution, refresh rate, and HDR on connect, and cleanly removes it on disconnect so no extra monitor stays behind on your desktop (with automatic or guided cleanup of the legacy virtual display driver during installation).",
+          "Added automatic update checks when returning to the app from the background or system tray (at most once per day) across macOS, Windows, iOS, and Android.",
+          "Fixed an issue where the virtual display could not be used after a clean install or reinstall on Windows.",
+          "Fixed virtual display status and toggle display in desktop settings, and improved status refresh after starting an in-app update."
         ]
       },
       "website": {

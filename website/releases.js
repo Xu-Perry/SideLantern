@@ -2,12 +2,12 @@
 // Hosted installer binaries are served from Cloudflare R2 (https://dl.sidelantern.com/)
 // with GitHub Releases preserved for release notes and historical versions.
 window.SIDELANTERN_RELEASE = {
-  version: "v0.0.6-rc.1",
+  version: "v0.0.6-rc.2",
   releaseDate: "2026-12-26",
   repoUrl: "https://github.com/Xu-Perry/SideLantern",
-  releasesUrl: "https://github.com/Xu-Perry/SideLantern/releases/tag/v0.0.6-rc.1",
+  releasesUrl: "https://github.com/Xu-Perry/SideLantern/releases/tag/v0.0.6-rc.2",
   allReleasesUrl: "https://github.com/Xu-Perry/SideLantern/releases",
-  checksumsUrl: "https://dl.sidelantern.com/v0.0.6-rc.1/SHA256SUMS.txt",
+  checksumsUrl: "https://dl.sidelantern.com/v0.0.6-rc.2/SHA256SUMS.txt",
   platforms: {
     macos: {
       id: "macos",
@@ -16,9 +16,9 @@ window.SIDELANTERN_RELEASE = {
       badgeEn: "Apple Silicon · Notarized",
       requirementZh: "macOS 15.0+ (arm64)",
       requirementEn: "macOS 15.0+ (arm64)",
-      filename: "SideLantern-0.0.6-rc.1-arm64.dmg",
+      filename: "SideLantern-0.0.6-rc.2-arm64.dmg",
       size: "22 MB",
-      url: "https://dl.sidelantern.com/v0.0.6-rc.1/SideLantern-0.0.6-rc.1-arm64.dmg",
+      url: "https://dl.sidelantern.com/v0.0.6-rc.2/SideLantern-0.0.6-rc.2-arm64.dmg",
       noteZh: "双角色桌面端，含原生虚拟屏",
       noteEn: "Host & client, native virtual display"
     },
@@ -29,9 +29,9 @@ window.SIDELANTERN_RELEASE = {
       badgeEn: "64-bit Installer · x64",
       requirementZh: "Windows 10 / 11 (x64)",
       requirementEn: "Windows 10 / 11 (x64)",
-      filename: "SideLantern-0.0.6-rc.1-win-x64-setup.exe",
+      filename: "SideLantern-0.0.6-rc.2-win-x64-setup.exe",
       size: "33 MB",
-      url: "https://dl.sidelantern.com/v0.0.6-rc.1/SideLantern-0.0.6-rc.1-win-x64-setup.exe",
+      url: "https://dl.sidelantern.com/v0.0.6-rc.2/SideLantern-0.0.6-rc.2-win-x64-setup.exe",
       noteZh: "双角色桌面端，含 MttVDD 虚拟屏",
       noteEn: "Host & client, MttVDD virtual display"
     },
@@ -42,10 +42,10 @@ window.SIDELANTERN_RELEASE = {
       badgeEn: "TestFlight Public Beta",
       requirementZh: "iOS / iPadOS 15.0+",
       requirementEn: "iOS / iPadOS 15.0+",
-      filename: "TestFlight · 0.0.6 (13)",
+      filename: "TestFlight · 0.0.6 (14)",
       size: "TestFlight",
       url: "https://testflight.apple.com/join/xTmRE2n1",
-      secondaryUrl: "https://dl.sidelantern.com/v0.0.6-rc.1/SideLantern-0.0.6-rc.1-ios-unsigned.ipa",
+      secondaryUrl: "https://dl.sidelantern.com/v0.0.6-rc.2/SideLantern-0.0.6-rc.2-ios-unsigned.ipa",
       secondaryLabelZh: "未签名 IPA (16.2 MB)",
       secondaryLabelEn: "Unsigned IPA (16.2 MB)",
       noteZh: "移动客户端，含触控板与远程 P2P",
@@ -58,9 +58,9 @@ window.SIDELANTERN_RELEASE = {
       badgeEn: "Signed APK",
       requirementZh: "Android 5.0+",
       requirementEn: "Android 5.0+",
-      filename: "SideLantern-0.0.6-rc.1-android.apk",
+      filename: "SideLantern-0.0.6-rc.2-android.apk",
       size: "51 MB",
-      url: "https://dl.sidelantern.com/v0.0.6-rc.1/SideLantern-0.0.6-rc.1-android.apk",
+      url: "https://dl.sidelantern.com/v0.0.6-rc.2/SideLantern-0.0.6-rc.2-android.apk",
       noteZh: "手机、平板与 Android TV 客户端",
       noteEn: "One APK for phone, tablet & TV"
     }
