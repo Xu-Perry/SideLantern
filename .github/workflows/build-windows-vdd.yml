@@ -55,10 +55,11 @@ jobs:
             -NonInteractive
           Get-ChildItem -LiteralPath 'drivers/windows-vdd/packages' -Directory | Select-Object Name
 
-      - name: Setup MSBuild (VS 2022 / 17.x)
+      - name: Setup MSBuild (VS 2022 / 17.x, x64)
         uses: microsoft/setup-msbuild@v2
         with:
           vs-version: '[17.0,18.0)'
+          msbuild-architecture: x64
 
       - name: Prepare Code-Signing Certificate
         id: cert

@@ -4,6 +4,7 @@
     <SlvddPackagesDir>$(MSBuildThisFileDirectory)packages</SlvddPackagesDir>
     <SlvddSdkCppVersion>10.0.26100.6584</SlvddSdkCppVersion>
     <SlvddWdkVersion>10.0.26100.6584</SlvddWdkVersion>
+    <PreferredToolArchitecture Condition="'$(Platform)' == 'x64' and '$(PreferredToolArchitecture)' == ''">x64</PreferredToolArchitecture>
   </PropertyGroup>
 
   <Import Project="$(SlvddPackagesDir)\Microsoft.Windows.SDK.CPP.$(SlvddSdkCppVersion)\build\native\Microsoft.Windows.SDK.cpp.props"

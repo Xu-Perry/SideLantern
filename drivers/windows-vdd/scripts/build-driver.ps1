@@ -196,18 +196,52 @@ foreach ($d in $toolDirs) {
   Write-Host "  $d"
 }
 
-# Step 2: Build SideLanternVDD.dll via MSBuild (disable internal auto-signing so we sign explicitly).
-$msbuild = Get-Command msbuild.exe -ErrorAction SilentlyContinue
-if (-not $msbuild) {
-  throw 'msbuild.exe not found on PATH.'
+# Step 2: Locate 64-bit MSBuild.exe (prefer amd64\MSBuild.exe so WDK resolves x64\InfVerif.dll and x64\ApiValidator.exe).
+function Find-MSBuildX64 {
+  $candidates = @(Get-Command msbuild.exe -All -ErrorAction SilentlyContinue | ForEach-Object { $_.Source })
+  $amd64Hit = $candidates | Where-Object { $_ -match '\\amd64\\msbuild\.exe$' } | Select-Object -First 1
+  if ($amd64Hit) {
+    return $amd64Hit
+  }
+
+  $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+  if (Test-Path -LiteralPath $vswhere -PathType Leaf) {
+    $vsMsbuild = & $vswhere -latest -version '[17.0,18.0)' -requires Microsoft.Component.MSBuild -find 'MSBuild\Current\Bin\amd64\MSBuild.exe' | Select-Object -First 1
+    if ($vsMsbuild -and (Test-Path -LiteralPath $vsMsbuild -PathType Leaf)) {
+      return $vsMsbuild
+    }
+    $anyVsMsbuild = & $vswhere -latest -requires Microsoft.Component.MSBuild -find 'MSBuild\Current\Bin\amd64\MSBuild.exe' | Select-Object -First 1
+    if ($anyVsMsbuild -and (Test-Path -LiteralPath $anyVsMsbuild -PathType Leaf)) {
+      return $anyVsMsbuild
+    }
+  }
+
+  if ($candidates.Count -gt 0) {
+    return $candidates[0]
+  }
+  throw 'msbuild.exe not found on PATH or via vswhere.'
+}
+
+$msbuildPath = Find-MSBuildX64
+Write-Host "Resolved MSBuild: $msbuildPath"
+
+foreach ($x64Check in @('ApiValidator.exe', 'InfVerif.dll')) {
+  $found = @(Get-ChildItem -Path $packagesDir -Filter $x64Check -Recurse -ErrorAction SilentlyContinue |
+    Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1)
+  if ($found.Count -gt 0) {
+    Write-Host "  $x64Check (x64): $($found[0].FullName)"
+  } else {
+    Write-Warning "Could not locate x64\\$x64Check under $packagesDir"
+  }
 }
 
 $buildOutDir = Join-Path $driverRoot "bin\$Platform\$Configuration\"
 Write-Host "Building $solutionPath ($Configuration|$Platform)..."
-& $msbuild.Source $solutionPath `
+& $msbuildPath $solutionPath `
   "/p:Configuration=$Configuration" `
   "/p:Platform=$Platform" `
   "/p:OutDir=$buildOutDir" `
+  '/p:PreferredToolArchitecture=x64' `
   '/p:SignMode=Off' `
   '/p:TestCertificate=' `
   '/p:DriverTargetPlatform=Universal' `
