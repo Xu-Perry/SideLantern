@@ -23,7 +23,7 @@ int main(int argc, const char *argv[]) {
         // Relay after grace -> Plain limited label on list, DERP detail on detail view
         assert(TailscaleResolveStatusBadgeKind(YES, NO, TailscaleHostRouteTailscaleRelay, NO, NO, NO) == TailscaleStatusBadgeOnlineRelayLimited);
         assert(TailscaleResolveStatusBadgeKind(YES, NO, TailscaleHostRouteTailscaleRelay, NO, YES, NO) == TailscaleStatusBadgeOnlineRelayDetailed);
-        // Direct P2P ignores grace window and immediately shows Online · Direct
+        // Direct P2P ignores grace window and immediately shows Online · P2P
         assert(TailscaleResolveStatusBadgeKind(YES, NO, TailscaleHostRouteTailscaleDirect, YES, NO, NO) == TailscaleStatusBadgeOnlineDirect);
         assert(TailscaleResolveStatusBadgeKind(YES, NO, TailscaleHostRouteTailscaleDirect, NO, NO, NO) == TailscaleStatusBadgeOnlineDirect);
         // LAN and WAN unaffected by grace window
@@ -317,12 +317,21 @@ int main(int argc, const char *argv[]) {
             NSDictionary *enStream = LoadStringsFile([iosRoot stringByAppendingPathComponent:@"Limelight/en.lproj/StreamTarget.strings"]);
             NSDictionary *zhStream = LoadStringsFile([iosRoot stringByAppendingPathComponent:@"Limelight/zh-Hans.lproj/StreamTarget.strings"]);
 
-            assert([enDevices[@"status.online_p2p"] isEqualToString:@"Online · Direct"]);
-            assert([zhDevices[@"status.online_p2p"] isEqualToString:@"在线 · 远程直连"]);
+            assert([enDevices[@"status.online_lan"] isEqualToString:@"Online · LAN"]);
+            assert([zhDevices[@"status.online_lan"] isEqualToString:@"在线 · 局域网"]);
+            assert([enDevices[@"status.online_p2p"] isEqualToString:@"Online · P2P"]);
+            assert([zhDevices[@"status.online_p2p"] isEqualToString:@"在线 · P2P"]);
             assert([enDevices[@"status.online_optimizing_direct"] isEqualToString:@"Optimizing direct link..."]);
             assert([zhDevices[@"status.online_optimizing_direct"] isEqualToString:@"正在优化直连…"]);
-            assert([enDevices[@"status.online_relay_limited"] isEqualToString:@"Online · Relay (Limited)"]);
-            assert([zhDevices[@"status.online_relay_limited"] isEqualToString:@"在线 · 远程中继（画质受限）"]);
+            assert([enDevices[@"status.online_relay_limited"] isEqualToString:@"Online · Relay"]);
+            assert([zhDevices[@"status.online_relay_limited"] isEqualToString:@"在线 · 中继"]);
+            assert([enDevices[@"status.online_wan"] isEqualToString:@"Online · WAN"]);
+            assert([zhDevices[@"status.online_wan"] isEqualToString:@"在线 · 公网"]);
+            for (NSString *key in @[@"status.online_lan", @"status.online_p2p", @"status.online_relay_limited", @"status.online_wan"]) {
+                assert(![enDevices[key] containsString:@"("] && ![enDevices[key] containsString:@")"]);
+                assert(![zhDevices[key] containsString:@"("] && ![zhDevices[key] containsString:@")"] &&
+                       ![zhDevices[key] containsString:@"（"] && ![zhDevices[key] containsString:@"）"]);
+            }
             assert(enDevices[@"status.online_derp_region"] != nil);
             assert(zhDevices[@"status.online_derp_region"] != nil);
 

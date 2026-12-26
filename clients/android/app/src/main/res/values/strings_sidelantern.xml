@@ -18,9 +18,9 @@
     <string name="sl_connecting">Connecting</string>
     <string name="sl_status_reconnecting">Reconnecting…</string>
     <string name="sl_status_online_lan">Online · LAN</string>
-    <string name="sl_status_online_direct">Online · Direct</string>
+    <string name="sl_status_online_direct">Online · P2P</string>
     <string name="sl_status_optimizing_direct">Optimizing direct link...</string>
-    <string name="sl_status_online_relay">Online · Relay (Limited)</string>
+    <string name="sl_status_online_relay">Online · Relay</string>
     <string name="sl_status_online_relay_region">Online · DERP (%1$s)</string>
     <string name="sl_status_online_wan">Online · WAN</string>
     <string name="sl_paired">Paired</string>
