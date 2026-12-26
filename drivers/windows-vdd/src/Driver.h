@@ -42,6 +42,26 @@ namespace SideLantern {
       DWORD VSync {0};  ///< Refresh rate in millihertz (e.g., 60000 for 60Hz).
     };
 
+    /** @brief Lifecycle state for a tracked virtual monitor slot. */
+    enum class MonitorEntryState {
+      PendingArrival,  ///< Slot reserved and EDID registered; IddCxMonitorCreate/Arrival executing unlocked.
+      Active,  ///< Monitor arrived; monitorHandle, adapterLuid, and targetId are valid.
+      Departing,  ///< IddCxMonitorDeparture executing unlocked.
+    };
+
+    /** @brief Shared, mutex-guarded tracking record preventing deadlocks and UAF across PnP/watchdog/IOCTLs. */
+    struct MonitorEntry {
+      UINT connectorId {0};  ///< Assigned virtual connector slot index.
+      GUID monitorGuid {};  ///< Deterministic container GUID identifying this monitor.
+      uint8_t *pEdidData {nullptr};  ///< Non-owning EDID pointer used during ParseMonitorDescription callbacks.
+      VirtualMonitorMode preferredMode {};  ///< Client-requested preferred mode in mHz.
+      MonitorEntryState state {MonitorEntryState::PendingArrival};  ///< Current slot state machine phase.
+      IDDCX_MONITOR monitorHandle {nullptr};  ///< Arrived IddCx monitor handle (valid when Active/Departing).
+      LUID adapterLuid {};  ///< OS adapter LUID reported by IddCxMonitorArrival.
+      UINT targetId {0};  ///< OS CCD target ID reported by IddCxMonitorArrival.
+      bool slotReturned {false};  ///< True once connectorId has been returned to the free pool.
+    };
+
     /** @brief Manages creation and lifetime of a Direct3D 11 render device on a specific adapter LUID. */
     struct Direct3DDevice {
       explicit Direct3DDevice(LUID adapter_luid);
@@ -76,19 +96,14 @@ namespace SideLantern {
       Microsoft::WRL::Wrappers::Event m_hTerminateEvent;  ///< Signals clean worker termination.
     };
 
-    /** @brief Tracks per-monitor EDID, OS target identifiers, swap-chain thread, and cursor event. */
+    /** @brief Tracks per-monitor EDID, tracking entry, swap-chain thread, and cursor event. */
     class IndirectMonitorContext {
     public:
-      UINT connectorId {0};  ///< Assigned virtual connector slot index.
-      LUID adapterLuid {};  ///< OS adapter LUID reported by IddCxMonitorArrival.
-      UINT targetId {0};  ///< OS CCD target ID reported by IddCxMonitorArrival.
-      GUID monitorGuid {};  ///< Deterministic container GUID identifying this monitor.
-
-      uint8_t *pEdidData {nullptr};  ///< EDID buffer (freed on destruction if heap-allocated).
+      uint8_t *pEdidData {nullptr};  ///< Owned EDID buffer (freed on destruction if heap-allocated).
       VirtualMonitorMode preferredMode {};  ///< Client-requested preferred mode in mHz.
       IDDCX_ADAPTER m_Adapter {nullptr};  ///< Parent IddCx adapter handle.
 
-      explicit IndirectMonitorContext(_In_ IDDCX_MONITOR monitor);
+      IndirectMonitorContext(_In_ IDDCX_MONITOR monitor, std::shared_ptr<MonitorEntry> entry);
       virtual ~IndirectMonitorContext();
 
       IndirectMonitorContext(const IndirectMonitorContext &) = delete;
@@ -106,6 +121,7 @@ namespace SideLantern {
 
     private:
       IDDCX_MONITOR m_Monitor {nullptr};  ///< Underlying IddCx monitor object.
+      std::shared_ptr<MonitorEntry> m_entry;  ///< Shared tracking entry removed from global list on cleanup.
       std::unique_ptr<SwapChainProcessor> m_ProcessingThread;  ///< Active swap-chain worker.
       Microsoft::WRL::Wrappers::Event m_hCursorEvent;  ///< Unnamed per-monitor hardware cursor event.
     };
@@ -124,19 +140,20 @@ namespace SideLantern {
       void CreateTestMonitor();
 
       /**
-       * @brief Create and arrive a new virtual monitor on an available connector slot.
-       * @note Caller must hold g_monitor_mutex.
+       * @brief Create and arrive a new virtual monitor using a two-phase unlocked state machine.
+       * @note Caller must NOT hold g_monitor_mutex.
        */
-      NTSTATUS CreateMonitorLocked(
-        IndirectMonitorContext *&monitor_context,
-        uint8_t *edid_data,
+      NTSTATUS CreateMonitor(
         const GUID &container_id,
-        const VirtualMonitorMode &preferred_mode
+        const VirtualMonitorMode &preferred_mode,
+        uint8_t *edid_data,
+        LUID &out_adapter_luid,
+        UINT &out_target_id
       );
 
     protected:
       WDFDEVICE m_WdfDevice {nullptr};  ///< Owning WDF device handle.
-      IDDCX_ADAPTER m_Adapter {nullptr};  ///< Initialized IddCx adapter handle.
+      IDDCX_ADAPTER m_Adapter {nullptr};  ///< Initialized IddCx adapter handle (initialized once).
     };
   }  // namespace IndirectDisp
 }  // namespace SideLantern

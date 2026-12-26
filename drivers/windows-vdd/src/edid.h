@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <string.h>
 
 // platform includes
 #include <windows.h>

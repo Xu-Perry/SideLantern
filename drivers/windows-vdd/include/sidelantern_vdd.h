@@ -8,18 +8,18 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <cwchar>
+#include <string.h>
 #include <vector>
 
 // platform includes
 #include <windows.h>
-#include <cfgmgr32.h>
 #include <setupapi.h>
 
 // local includes
 #include "sidelantern_vdd_ioctl.h"
 
 #ifdef _MSC_VER
-  #pragma comment(lib, "cfgmgr32.lib")
   #pragma comment(lib, "setupapi.lib")
 #endif
 

@@ -56,28 +56,28 @@ function Find-WdkTool {
   # 1. Check WDK NuGet package tools first.
   if (Test-Path -LiteralPath $packagesDir) {
     foreach ($sub in $PreferredSubpaths) {
-      $matches = @(Get-ChildItem -Path $packagesDir -Filter $ToolName -Recurse -ErrorAction SilentlyContinue |
+      $foundFiles = @(Get-ChildItem -Path $packagesDir -Filter $ToolName -Recurse -ErrorAction SilentlyContinue |
         Where-Object { $_.FullName -like "*$sub*" } |
         Sort-Object FullName -Descending)
-      if ($matches.Count -gt 0) {
-        return $matches[0].FullName
+      if ($foundFiles.Count -gt 0) {
+        return $foundFiles[0].FullName
       }
     }
-    $anyMatches = @(Get-ChildItem -Path $packagesDir -Filter $ToolName -Recurse -ErrorAction SilentlyContinue |
+    $anyFiles = @(Get-ChildItem -Path $packagesDir -Filter $ToolName -Recurse -ErrorAction SilentlyContinue |
       Sort-Object FullName -Descending)
-    if ($anyMatches.Count -gt 0) {
-      return $anyMatches[0].FullName
+    if ($anyFiles.Count -gt 0) {
+      return $anyFiles[0].FullName
     }
   }
 
   # 2. Check Windows Kits installation directory.
   $kitsRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin'
   if (Test-Path -LiteralPath $kitsRoot) {
-    $kitMatches = @(Get-ChildItem -Path $kitsRoot -Filter $ToolName -Recurse -ErrorAction SilentlyContinue |
+    $kitFiles = @(Get-ChildItem -Path $kitsRoot -Filter $ToolName -Recurse -ErrorAction SilentlyContinue |
       Where-Object { $_.FullName -match '\\x64\\' -or $_.FullName -match '\\x86\\' } |
       Sort-Object FullName -Descending)
-    if ($kitMatches.Count -gt 0) {
-      return $kitMatches[0].FullName
+    if ($kitFiles.Count -gt 0) {
+      return $kitFiles[0].FullName
     }
   }
 
@@ -173,11 +173,11 @@ if ($LASTEXITCODE -ne 0) {
   throw "MSBuild failed with exit code $LASTEXITCODE"
 }
 
-$dllMatches = @(Get-ChildItem -Path $buildOutDir -Filter 'SideLanternVDD.dll' -Recurse -File)
-if ($dllMatches.Count -eq 0) {
+$dllFiles = @(Get-ChildItem -Path $buildOutDir -Filter 'SideLanternVDD.dll' -Recurse -File)
+if ($dllFiles.Count -eq 0) {
   throw "SideLanternVDD.dll was not produced under $buildOutDir"
 }
-$builtDll = $dllMatches[0].FullName
+$builtDll = $dllFiles[0].FullName
 Copy-Item -LiteralPath $builtDll -Destination (Join-Path $stageDir 'SideLanternVDD.dll') -Force
 Copy-Item -LiteralPath (Join-Path $srcDir 'SideLanternVDD.inf') -Destination (Join-Path $stageDir 'SideLanternVDD.inf') -Force
 Copy-Item -LiteralPath (Join-Path $driverRoot 'LICENSE.txt') -Destination (Join-Path $stageDir 'LICENSE.txt') -Force
@@ -188,7 +188,8 @@ $stampinf = Find-WdkTool -ToolName 'stampinf.exe' -PreferredSubpaths @('\x64\', 
 $infPath = Join-Path $stageDir 'SideLanternVDD.inf'
 $infArch = if ($Platform -ieq 'x64') { 'amd64' } elseif ($Platform -ieq 'ARM64') { 'arm64' } else { $Platform }
 $infVer = if ($Version -match '^\d+\.\d+\.\d+\.\d+$') { $Version } elseif ($Version -match '^\d+\.\d+\.\d+$') { "$Version.0" } else { '1.0.0.0' }
-$stampDate = (Get-Date).ToUniversalTime().ToString('MM/dd/yyyy')
+# Align stampinf date with inf2cat /uselocaltime (local runner clock).
+$stampDate = (Get-Date).ToString('MM/dd/yyyy')
 
 Write-Host "Running stampinf ($stampinf) -a $infArch -d $stampDate -v $infVer..."
 & $stampinf -f $infPath -a $infArch -d $stampDate -v $infVer -u '2.25.0'
@@ -221,14 +222,18 @@ if (-not (Test-Path -LiteralPath $PfxPath -PathType Leaf)) {
 
 $securePassword = ConvertTo-SecureString -String $PfxPassword -Force -AsPlainText
 $pfxCert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($PfxPath, $securePassword)
-Assert-CodeSigningOnlyCert -Cert $pfxCert
-$thumbprint = $pfxCert.Thumbprint.ToUpperInvariant()
+try {
+  Assert-CodeSigningOnlyCert -Cert $pfxCert
+  $thumbprint = $pfxCert.Thumbprint.ToUpperInvariant()
 
-$stagedCerPath = Join-Path $stageDir 'SideLanternVDD.cer'
-if (-not [string]::IsNullOrWhiteSpace($CerPath) -and (Test-Path -LiteralPath $CerPath -PathType Leaf)) {
-  Copy-Item -LiteralPath $CerPath -Destination $stagedCerPath -Force
-} else {
-  Export-Certificate -Cert $pfxCert -FilePath $stagedCerPath -Type CERT | Out-Null
+  $stagedCerPath = Join-Path $stageDir 'SideLanternVDD.cer'
+  if (-not [string]::IsNullOrWhiteSpace($CerPath) -and (Test-Path -LiteralPath $CerPath -PathType Leaf)) {
+    Copy-Item -LiteralPath $CerPath -Destination $stagedCerPath -Force
+  } else {
+    Export-Certificate -Cert $pfxCert -FilePath $stagedCerPath -Type CERT | Out-Null
+  }
+} finally {
+  $pfxCert.Dispose()
 }
 
 $signtool = Find-WdkTool -ToolName 'signtool.exe' -PreferredSubpaths @('\x64\signtool.exe', '\x86\signtool.exe')
@@ -278,7 +283,8 @@ $manifest = [ordered]@{
 }
 
 $manifestPath = Join-Path $stageDir 'manifest.json'
-$manifest | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $manifestPath -Encoding utf8
+$manifestJson = $manifest | ConvertTo-Json -Depth 4
+[System.IO.File]::WriteAllText($manifestPath, $manifestJson + "`n", [System.Text.UTF8Encoding]::new($false))
 
 $archivePath = Join-Path $OutputDirectory $ArchiveName
 if (Test-Path -LiteralPath $archivePath) {

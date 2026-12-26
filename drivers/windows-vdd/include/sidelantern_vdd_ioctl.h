@@ -5,7 +5,6 @@
 #pragma once
 
 // standard includes
-#include <stdbool.h>
 #include <stdint.h>
 
 // platform includes

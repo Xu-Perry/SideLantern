@@ -1,8 +1,8 @@
 # SideLantern Windows Dynamic Virtual Display Driver (`SideLanternVDD`)
 
-Status: Stage 1 (PR A) — Driver, Protocol, Spec & CI Signing Pipeline  
-Target Platform: Windows 10/11 x64 (`macOS`, `iOS`, `Android` require **zero** changes)  
-Driver Base: MIT / CC0 `SudoMaker/SudoVDA` (Microsoft `IddSampleDriver` MS-PL base)  
+Status: Stage 1 (PR A) — Driver, Protocol, Spec & CI Signing Pipeline
+Target Platform: Windows 10/11 x64 (`macOS`, `iOS`, `Android` require **zero** changes)
+Driver Base: MIT / CC0 `SudoMaker/SudoVDA` (Microsoft `IddSampleDriver` MS-PL base)
 Related Docs: [2026-11-20-side-lantern-wireless-display.md](2026-11-20-side-lantern-wireless-display.md)
 
 ---
@@ -40,10 +40,10 @@ Related Docs: [2026-11-20-side-lantern-wireless-display.md](2026-11-20-side-lant
 | UMDF / IddCx Target | UMDF `2.25`, `UmdfExtensions = IddCx0102`, compiled against IddCx `1.10` headers | UMDF 2.x | UMDF `2.25`, `IddCx0102` / `1.10` |
 | Security Descriptor | `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)` | N/A | `D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;WD)` |
 
-> **Why `AU` instead of `WD`?**  
+> **Why `AU` instead of `WD`?**
 > Granting `GRGW` (Generic Read / Generic Write) to `AU` (Authenticated Users) instead of `WD` (Everyone) prevents unauthenticated/anonymous/guest tokens from opening the driver while still allowing standard-user `sunshine.exe` running in Session 1 to call `CreateFileW` and `DeviceIoControl`.
 
-> **Why `UmdfExtensions = IddCx0102` with `IDDCX_VERSION_MINOR = 10`?**  
+> **Why `UmdfExtensions = IddCx0102` with `IDDCX_VERSION_MINOR = 10`?**
 > Matches Microsoft's `IddSampleDriver` pattern: `IddCx0102` registers the minimum OS extension so the INF loads cleanly on Windows 10 21H2/22H2 and Windows 11 23H2/24H2+, while runtime feature detection (`IDD_IS_FIELD_AVAILABLE` / `IDD_IS_FUNCTION_AVAILABLE`) enables IddCx 1.10 FP16/HDR10 capabilities on Windows 11 24H2+.
 
 ---
@@ -126,9 +126,9 @@ Compatibility rule:
 
 ### Target Mode Budget
 Windows 11 IddCx enforces an effective target-mode cap (~96 modes; exceeding it caused `MttVDD` `IddCxMonitorArrival` failures in PR #113).
-`SideLanternVDD` keeps total modes strictly **<= 74**:
-- Curated base table `s_DefaultModes`: 6 common resolutions (`800×600`, `1280×720`, `1366×768`, `1920×1080`, `2560×1440`, `3840×2160`) × curated refresh rates (`30, 59.94, 60, 72, 90, 120, 144, 160, 165, 240` Hz, keeping `1280×720` ≤ 165Hz & dropping unused entries as needed) = **58 base modes** (or 60).
-- Dynamic per-monitor preferred mode scales: `{100%, 50%, 75%, 125%, 150%}` (even-aligned and clamped to valid dimensions, deduplicated) × `{vsync, vsync*2}` (capped at `500Hz`) = **≤ 10 dynamic modes**.
+`SideLanternVDD` keeps total modes strictly **<= 70**:
+- Curated base table `kDefaultModes`: 6 common resolutions (`800×600`, `1280×720`, `1366×768`, `1920×1080`, `2560×1440`, `3840×2160`) × 10 curated refresh rates (`30, 59.94, 60, 72, 90, 120, 144, 160, 165, 240` Hz) = **60 base modes**.
+- Dynamic per-monitor preferred mode scales: `{100%, 50%, 75%, 125%, 150%}` (even-aligned, clamped to `SLVDD_MAX_DIMENSION` and `SLVDD_MAX_PIXELS`, and deduplicated) × `{vsync, vsync*2}` (capped at `500Hz`) = **≤ 10 dynamic modes**.
 - `PreferredMonitorModeIdx` points directly to the client's exact requested `{Width, Height, RefreshRate}` so arbitrary client geometries work without pre-configuration.
 
 ### HDR10 & Win11 24H2 CCD Bounce Preservation

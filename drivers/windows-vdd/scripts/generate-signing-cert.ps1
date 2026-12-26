@@ -56,7 +56,7 @@ $notAfter = if ($Ephemeral) {
 # 2.5.29.37 = Enhanced Key Usage, 2.5.29.19 = Basic Constraints.
 $textExtensions = @(
   "2.5.29.37={text}$codeSigningEkuOid",
-  '2.5.29.19={text}CA=true&pathlength=0'
+  '2.5.29.19={critical}{text}CA=true&pathlength=0'
 )
 
 $cert = New-SelfSignedCertificate `
