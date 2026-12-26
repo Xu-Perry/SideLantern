@@ -5,14 +5,18 @@
 #pragma once
 
 // standard includes
+#include <array>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 // lib includes
@@ -179,9 +183,175 @@ namespace display_device {
     std::string display_name;  ///< Current platform capture name used for encoder probing.
     std::string_view reason;  ///< Empty for a valid target, otherwise the protocol failure reason.
     bool needs_activation {false};  ///< The target is available but not yet active in Windows.
-    bool is_mttvdd {false};  ///< The target was matched to the MttVDD hardware ID.
+    bool is_mttvdd {false};  ///< The target is a managed virtual display target (SideLanternVDD, MttVDD, or macOS virtual display).
     std::optional<Resolution> current_resolution;  ///< Current desktop resolution when the target is active and reports valid dimensions.
     bool already_sole {false};  ///< True when the target is already the sole active primary display and secondary recovery can restore the original monitor.
+    bool is_sidelantern_vdd {false};  ///< True when the target is backed by the dynamic on-demand SideLanternVDD driver.
+  };
+
+  /** @brief Synthetic stable display ID advertised when the dynamic SideLanternVDD driver is installed. */
+  inline constexpr std::string_view SIDELANTERN_VDD_DEVICE_ID {"sidelantern-vdd-dynamic"};
+  /** @brief Driver identifier reported in `/api/virtual-display` for SideLanternVDD. */
+  inline constexpr std::string_view SIDELANTERN_VDD_DRIVER_NAME {"sidelanternvdd"};
+  /** @brief Driver identifier reported in `/api/virtual-display` for legacy MttVDD. */
+  inline constexpr std::string_view MTTVDD_DRIVER_NAME {"mttvdd"};
+  /** @brief Minimum accepted SideLanternVDD width or height in pixels. */
+  inline constexpr std::uint32_t DYNAMIC_VDD_MIN_DIMENSION {320U};
+  /** @brief Maximum accepted SideLanternVDD width or height in pixels. */
+  inline constexpr std::uint32_t DYNAMIC_VDD_MAX_DIMENSION {7680U};
+  /** @brief Maximum accepted SideLanternVDD pixel budget (7680x4320). */
+  inline constexpr std::uint64_t DYNAMIC_VDD_MAX_PIXELS {7680ULL * 4320ULL};
+  /** @brief Minimum accepted SideLanternVDD refresh rate in millihertz (24 Hz). */
+  inline constexpr std::uint32_t DYNAMIC_VDD_MIN_REFRESH_MHZ {24000U};
+  /** @brief Maximum accepted SideLanternVDD refresh rate in millihertz (500 Hz). */
+  inline constexpr std::uint32_t DYNAMIC_VDD_MAX_REFRESH_MHZ {500000U};
+  /** @brief Default virtual monitor width when no mode is requested. */
+  inline constexpr std::uint32_t DYNAMIC_VDD_DEFAULT_WIDTH {1920U};
+  /** @brief Default virtual monitor height when no mode is requested. */
+  inline constexpr std::uint32_t DYNAMIC_VDD_DEFAULT_HEIGHT {1080U};
+  /** @brief Default virtual monitor refresh rate in millihertz (60 Hz). */
+  inline constexpr std::uint32_t DYNAMIC_VDD_DEFAULT_REFRESH_MHZ {60000U};
+  /** @brief Maximum printable ASCII characters accepted in SideLanternVDD EDID text fields (excluding NUL). */
+  inline constexpr std::size_t DYNAMIC_VDD_MAX_STRING_LEN {13U};
+
+  /** @brief Virtual display backend selection precedence for Windows streaming and status APIs. */
+  enum class virtual_display_backend_e {
+    none,  ///< No virtual display driver or physical secondary target is available.
+    sidelantern_vdd,  ///< Dynamic on-demand SideLanternVDD UMDF/IddCx driver (preferred).
+    mttvdd,  ///< Legacy static MttVDD virtual display driver.
+    physical,  ///< Physical secondary monitor.
+  };
+
+  /** @brief Normalized exact display mode parameters for SideLanternVDD monitor creation. */
+  struct dynamic_vdd_mode_t {
+    std::uint32_t width {DYNAMIC_VDD_DEFAULT_WIDTH};  ///< Even-aligned horizontal resolution within driver bounds.
+    std::uint32_t height {DYNAMIC_VDD_DEFAULT_HEIGHT};  ///< Even-aligned vertical resolution within driver bounds.
+    std::uint32_t refresh_mhz {DYNAMIC_VDD_DEFAULT_REFRESH_MHZ};  ///< Refresh rate in millihertz within [24000, 500000].
+
+    /** @brief Compare two normalized dynamic VDD modes for equality. */
+    bool operator==(const dynamic_vdd_mode_t &) const = default;
+  };
+
+  /**
+   * @brief Select the active virtual display backend using SideLantern precedence rules.
+   *
+   * Precedence: `sidelantern_vdd` > `mttvdd` > `physical` > `none`.
+   *
+   * @param sidelantern_vdd_ready True when SideLanternVDD is installed and protocol-compatible.
+   * @param mttvdd_present True when legacy MttVDD is present.
+   * @param has_physical_secondary True when a physical secondary display is available.
+   * @return Selected backend identifier.
+   */
+  [[nodiscard]] virtual_display_backend_e select_virtual_display_backend(
+    bool sidelantern_vdd_ready,
+    bool mttvdd_present,
+    bool has_physical_secondary
+  );
+
+  /**
+   * @brief Derive a deterministic RFC 4122 UUID v5 (SHA-1) for a client's dynamic virtual monitor.
+   *
+   * Uses the fixed SideLanternVDD namespace `{6C47B1A8-7A2F-4F36-9B83-1D74C3A5E2B1}` so each
+   * authenticated client receives a stable Windows display profile across reconnects. When
+   * @p client_id is empty or whitespace-only, derives a stable fallback UUID v5.
+   *
+   * @param client_id Authenticated client identifier (e.g., paired client UUID or Moonlight `uniqueid`).
+   * @return 16-byte UUID in RFC 4122 network byte order with version 5 and variant 1 bits set.
+   */
+  [[nodiscard]] std::array<std::uint8_t, 16> derive_client_virtual_monitor_guid(std::string_view client_id);
+
+  /**
+   * @brief Format a 16-byte RFC 4122 UUID as an uppercase braced GUID string.
+   * @param guid 16-byte UUID in network byte order.
+   * @return String formatted as `{XXXXXXXX-XXXX-XXXX-XXXX-XXXXXXXXXXXX}`.
+   */
+  [[nodiscard]] std::string format_virtual_monitor_guid(const std::array<std::uint8_t, 16> &guid);
+
+  /**
+   * @brief Build a deterministic EDID serial string (at most 13 ASCII characters) from a monitor GUID.
+   * @param guid 16-byte UUID in network byte order.
+   * @return Serial string `"SLV"` followed by the first 10 uppercase hex digits of @p guid.
+   */
+  [[nodiscard]] std::string make_virtual_monitor_serial(const std::array<std::uint8_t, 16> &guid);
+
+  /**
+   * @brief Sanitize an optional client name into a printable ASCII EDID product name (at most 13 characters).
+   * @param client_name Friendly client name supplied by pairing metadata.
+   * @return Sanitized ASCII name, or `"SideLantern"` when empty or containing no printable ASCII characters.
+   */
+  [[nodiscard]] std::string make_virtual_monitor_device_name(std::string_view client_name);
+
+  /**
+   * @brief Normalize a client-requested resolution and refresh rate for SideLanternVDD creation.
+   *
+   * Preserves portrait and ultrawide geometries while rounding odd dimensions down to even pixels,
+   * clamping each axis to `[320, 7680]`, scaling proportionally if `width * height > 7680 * 4320`,
+   * interpreting refresh rates `< 1000` as Hz and `>= 1000` as millihertz, and clamping refresh to
+   * `[24000, 500000]` mHz. Non-positive dimensions default to `1920x1080`; non-positive refresh
+   * defaults to `60000` mHz (60 Hz).
+   *
+   * @param req_w Requested width in pixels.
+   * @param req_h Requested height in pixels.
+   * @param req_fps Requested refresh rate in Hz (`< 1000`) or millihertz (`>= 1000`).
+   * @return Normalized mode safe to pass to `SLVDD_IOCTL_ADD_VIRTUAL_DISPLAY`.
+   */
+  [[nodiscard]] dynamic_vdd_mode_t normalize_dynamic_vdd_mode(int req_w, int req_h, int req_fps);
+
+  /** @brief Ordered teardown callbacks executed when releasing a dynamic SideLanternVDD monitor. */
+  struct dynamic_vdd_teardown_ops_t {
+    std::function<void()> restore_topology;  ///< Restore physical display topology first.
+    std::function<void()> remove_virtual_display;  ///< Detach/remove the virtual monitor via driver IOCTL.
+    std::function<void()> stop_watchdog_and_close;  ///< Stop/join the heartbeat thread, then close the driver handle.
+  };
+
+  /**
+   * @brief Execute dynamic SideLanternVDD teardown in strict safety order.
+   *
+   * Always invokes `restore_topology` before `remove_virtual_display` so the desktop is never
+   * stranded without an active display, then invokes `stop_watchdog_and_close`.
+   *
+   * @param ops Nullable teardown callback hooks.
+   */
+  void run_dynamic_vdd_teardown(const dynamic_vdd_teardown_ops_t &ops);
+
+  /**
+   * @brief Condition-variable-backed heartbeat thread keeping the SideLanternVDD watchdog alive.
+   *
+   * Stops and joins promptly on teardown instead of sleeping out the full ping interval.
+   */
+  class dynamic_vdd_watchdog_t {
+  public:
+    /** @brief Construct an idle watchdog timer. */
+    dynamic_vdd_watchdog_t() = default;
+
+    /** @brief Stop and join any active heartbeat thread on destruction. */
+    ~dynamic_vdd_watchdog_t();
+
+    dynamic_vdd_watchdog_t(const dynamic_vdd_watchdog_t &) = delete;
+    dynamic_vdd_watchdog_t &operator=(const dynamic_vdd_watchdog_t &) = delete;
+
+    /**
+     * @brief Start (or restart) sending keep-alive pings every @p interval.
+     *
+     * Any previously running thread is stopped and joined before starting the replacement.
+     *
+     * @param ping_fn Callback invoked on each interval; returning `false` ends the loop.
+     * @param interval Delay between consecutive pings.
+     */
+    void start(std::function<bool()> ping_fn, std::chrono::milliseconds interval);
+
+    /** @brief Wake and join the heartbeat thread if running. */
+    void stop();
+
+    /** @brief Report whether the heartbeat thread is currently running. */
+    [[nodiscard]] bool is_running() const;
+
+  private:
+    mutable std::mutex mutex {};  ///< Guards `stop_requested` and `running` state.
+    std::condition_variable cv {};  ///< Wakes the worker thread immediately on stop.
+    bool stop_requested {false};  ///< Signals the worker loop to exit.
+    bool running {false};  ///< True while the worker thread loop has not finished.
+    std::thread worker {};  ///< Background heartbeat thread.
   };
 
   /** @brief Find the IDs of available virtual display targets managed by SideLantern.
@@ -216,6 +386,8 @@ namespace display_device {
     int height {0};  ///< Client-requested stream height in pixels.
     int fps {0};  ///< Client-requested stream frame rate in Hz.
     std::optional<bool> enable_hdr;  ///< Optional client HDR request (`true` = HDR, `false` = SDR, `std::nullopt` = leave unchanged).
+    std::string client_id {};  ///< Persistent client identifier (`client_uuid` or Moonlight `uniqueid`) for deterministic MonitorGuid derivation.
+    std::string client_name {};  ///< Optional friendly client name for virtual monitor EDID product name.
   };
 
   /** @brief Claim the capture source and apply any temporary display changes required by the mode.
@@ -284,6 +456,7 @@ namespace display_device {
     virtual_display_state_e state {virtual_display_state_e::unavailable};  ///< Detailed control state.
     std::string output_id;  ///< Stable display device ID when a single target is selected.
     std::string display_name;  ///< Current platform display name when active.
+    std::string driver;  ///< Optional virtual display driver identifier (`"sidelanternvdd"` or `"mttvdd"`).
     std::optional<virtual_display_mode_t> current_mode;  ///< Active mode when enabled.
     std::vector<virtual_display_mode_t> modes;  ///< Deduplicated sorted supported modes.
   };

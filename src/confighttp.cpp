@@ -1529,7 +1529,7 @@ namespace confighttp {
           {"refreshRate", current.current_mode->refresh_rate},
         };
       }
-      return {
+      nlohmann::json result {
         {"status", true},
         {"available", current.available},
         {"controllable", current.controllable},
@@ -1542,6 +1542,10 @@ namespace confighttp {
         {"mode", std::move(active_mode)},
         {"modes", std::move(modes)},
       };
+      if (!current.driver.empty()) {
+        result["driver"] = current.driver;
+      }
+      return result;
 #else
       return {
         {"status", true},

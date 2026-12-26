@@ -8,6 +8,7 @@
 
 // standard includes
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <filesystem>
@@ -2976,4 +2977,194 @@ TEST(DisplayStreamMode, VirtualDisplayHdrSnapbackReappliesTopologyBeforeMode) {
     EXPECT_FALSE(display_device::test_has_secondary_recovery());
     EXPECT_FALSE(std::filesystem::exists(recovery_file));
   }
+}
+
+TEST(DisplayDeviceDynamicVdd, ClientGuidDerivationIsDeterministicUniqueAndRfc4122V5) {
+  const auto guid_a1 = display_device::derive_client_virtual_monitor_guid("client-iphone-16");
+  const auto guid_a2 = display_device::derive_client_virtual_monitor_guid("client-iphone-16");
+  const auto guid_b = display_device::derive_client_virtual_monitor_guid("client-ipad-pro-13");
+  const auto guid_empty = display_device::derive_client_virtual_monitor_guid("");
+  const auto guid_spaces = display_device::derive_client_virtual_monitor_guid("   \t\n ");
+
+  EXPECT_EQ(guid_a1, guid_a2);
+  EXPECT_NE(guid_a1, guid_b);
+  EXPECT_EQ(guid_empty, guid_spaces);
+  EXPECT_NE(guid_a1, guid_empty);
+
+  for (const auto &guid : {guid_a1, guid_b, guid_empty}) {
+    EXPECT_EQ(guid[6] & 0xF0U, 0x50U);
+    EXPECT_EQ(guid[8] & 0xC0U, 0x80U);
+    const auto formatted = display_device::format_virtual_monitor_guid(guid);
+    EXPECT_EQ(formatted.size(), 38U);
+    EXPECT_EQ(formatted.front(), '{');
+    EXPECT_EQ(formatted.back(), '}');
+    EXPECT_EQ(formatted[9], '-');
+    EXPECT_EQ(formatted[14], '-');
+    EXPECT_EQ(formatted[19], '-');
+    EXPECT_EQ(formatted[24], '-');
+
+    const auto serial = display_device::make_virtual_monitor_serial(guid);
+    EXPECT_EQ(serial.size(), 13U);
+    EXPECT_EQ(serial.substr(0, 3), "SLV");
+  }
+
+  EXPECT_EQ(display_device::make_virtual_monitor_device_name(""), "SideLantern");
+  EXPECT_EQ(display_device::make_virtual_monitor_device_name("   "), "SideLantern");
+  EXPECT_EQ(display_device::make_virtual_monitor_device_name("中文设备"), "SideLantern");
+  EXPECT_EQ(display_device::make_virtual_monitor_device_name("  iPad   Pro 13  "), "iPad Pro 13");
+  EXPECT_EQ(display_device::make_virtual_monitor_device_name("My Super Long Device Name").size(), display_device::DYNAMIC_VDD_MAX_STRING_LEN);
+  EXPECT_EQ(display_device::make_virtual_monitor_device_name("我的iPhone"), "iPhone");
+}
+
+TEST(DisplayDeviceDynamicVdd, RequestNormalizationPreservesPortraitHighRefreshAndEnforcesBounds) {
+  EXPECT_EQ(
+    display_device::normalize_dynamic_vdd_mode(1180, 2556, 120),
+    (display_device::dynamic_vdd_mode_t {1180, 2556, 120000})
+  );
+  EXPECT_EQ(
+    display_device::normalize_dynamic_vdd_mode(1921, 1081, 144),
+    (display_device::dynamic_vdd_mode_t {1920, 1080, 144000})
+  );
+  EXPECT_EQ(
+    display_device::normalize_dynamic_vdd_mode(3440, 1440, 165),
+    (display_device::dynamic_vdd_mode_t {3440, 1440, 165000})
+  );
+  EXPECT_EQ(
+    display_device::normalize_dynamic_vdd_mode(3840, 2160, 240),
+    (display_device::dynamic_vdd_mode_t {3840, 2160, 240000})
+  );
+  EXPECT_EQ(
+    display_device::normalize_dynamic_vdd_mode(2560, 1440, 160),
+    (display_device::dynamic_vdd_mode_t {2560, 1440, 160000})
+  );
+  EXPECT_EQ(
+    display_device::normalize_dynamic_vdd_mode(1920, 1080, 90),
+    (display_device::dynamic_vdd_mode_t {1920, 1080, 90000})
+  );
+  EXPECT_EQ(
+    display_device::normalize_dynamic_vdd_mode(1920, 1080, 60),
+    (display_device::dynamic_vdd_mode_t {1920, 1080, 60000})
+  );
+  EXPECT_EQ(
+    display_device::normalize_dynamic_vdd_mode(1920, 1080, 59940),
+    (display_device::dynamic_vdd_mode_t {1920, 1080, 59940})
+  );
+  EXPECT_EQ(
+    display_device::normalize_dynamic_vdd_mode(0, 0, 0),
+    (display_device::dynamic_vdd_mode_t {1920, 1080, 60000})
+  );
+  EXPECT_EQ(
+    display_device::normalize_dynamic_vdd_mode(100, 100, 10),
+    (display_device::dynamic_vdd_mode_t {320, 320, 24000})
+  );
+  EXPECT_EQ(
+    display_device::normalize_dynamic_vdd_mode(1920, 1080, 600),
+    (display_device::dynamic_vdd_mode_t {1920, 1080, 500000})
+  );
+
+  const auto capped = display_device::normalize_dynamic_vdd_mode(7680, 7680, 60);
+  EXPECT_EQ(capped.width % 2U, 0U);
+  EXPECT_EQ(capped.height % 2U, 0U);
+  EXPECT_GE(capped.width, display_device::DYNAMIC_VDD_MIN_DIMENSION);
+  EXPECT_GE(capped.height, display_device::DYNAMIC_VDD_MIN_DIMENSION);
+  EXPECT_LE(capped.width, display_device::DYNAMIC_VDD_MAX_DIMENSION);
+  EXPECT_LE(capped.height, display_device::DYNAMIC_VDD_MAX_DIMENSION);
+  EXPECT_LE(static_cast<std::uint64_t>(capped.width) * capped.height, display_device::DYNAMIC_VDD_MAX_PIXELS);
+  EXPECT_EQ(capped.width, capped.height);
+}
+
+TEST(DisplayDeviceDynamicVdd, BackendPrecedenceAndIdleAvailability) {
+  using enum display_device::virtual_display_backend_e;
+  EXPECT_EQ(display_device::select_virtual_display_backend(true, true, true), sidelantern_vdd);
+  EXPECT_EQ(display_device::select_virtual_display_backend(true, false, false), sidelantern_vdd);
+  EXPECT_EQ(display_device::select_virtual_display_backend(false, true, true), mttvdd);
+  EXPECT_EQ(display_device::select_virtual_display_backend(false, false, true), physical);
+  EXPECT_EQ(display_device::select_virtual_display_backend(false, false, false), none);
+
+  const std::string vdd_id {display_device::SIDELANTERN_VDD_DEVICE_ID};
+  const display_device::EnumeratedDeviceList idle_devices {
+    active_display("phys-1", true, 0),
+    {.m_device_id = vdd_id, .m_friendly_name = "SideLantern Virtual Display", .m_info = std::nullopt},
+  };
+  const display_device::StringSet virtual_targets {vdd_id};
+
+  const auto primary = display_device::select_stream_display(display_device::stream_mode_e::primary, idle_devices, "", virtual_targets);
+  EXPECT_TRUE(primary.reason.empty());
+  EXPECT_EQ(primary.device_id, "phys-1");
+  EXPECT_FALSE(primary.is_mttvdd);
+  EXPECT_FALSE(primary.is_sidelantern_vdd);
+
+  const auto extend = display_device::select_stream_display(display_device::stream_mode_e::extend, idle_devices, "", virtual_targets);
+  EXPECT_TRUE(extend.reason.empty());
+  EXPECT_EQ(extend.device_id, vdd_id);
+  EXPECT_TRUE(extend.needs_activation);
+  EXPECT_TRUE(extend.is_mttvdd);
+  EXPECT_TRUE(extend.is_sidelantern_vdd);
+
+  const auto secondary = display_device::select_stream_display(display_device::stream_mode_e::secondary, idle_devices, "", virtual_targets);
+  EXPECT_TRUE(secondary.reason.empty());
+  EXPECT_EQ(secondary.device_id, vdd_id);
+  EXPECT_TRUE(secondary.needs_activation);
+  EXPECT_TRUE(secondary.is_mttvdd);
+  EXPECT_TRUE(secondary.is_sidelantern_vdd);
+
+  const auto idle_status = display_device::evaluate_virtual_display_status(idle_devices, virtual_targets, "", {}, std::nullopt, true);
+  EXPECT_TRUE(idle_status.available);
+  EXPECT_TRUE(idle_status.detected);
+  EXPECT_TRUE(idle_status.controllable);
+  EXPECT_FALSE(idle_status.enabled);
+  EXPECT_EQ(idle_status.state, display_device::virtual_display_state_e::ready);
+  EXPECT_EQ(idle_status.output_id, vdd_id);
+}
+
+TEST(DisplayDeviceDynamicVdd, TeardownOrderRestoresTopologyBeforeRemovingVirtualDisplay) {
+  std::vector<std::string> events;
+  display_device::run_dynamic_vdd_teardown(display_device::dynamic_vdd_teardown_ops_t {
+    .restore_topology = [&] { events.emplace_back("restore_topology"); },
+    .remove_virtual_display = [&] { events.emplace_back("remove_virtual_display"); },
+    .stop_watchdog_and_close = [&] { events.emplace_back("stop_watchdog_and_close"); },
+  });
+  EXPECT_EQ(events, (std::vector<std::string> {"restore_topology", "remove_virtual_display", "stop_watchdog_and_close"}));
+
+  display_device::run_dynamic_vdd_teardown({});
+}
+
+TEST(DisplayDeviceDynamicVdd, WatchdogPingsPeriodicallyAndStopsPromptly) {
+  std::atomic<int> pings {0};
+  display_device::dynamic_vdd_watchdog_t watchdog;
+  watchdog.start([&] {
+    pings.fetch_add(1);
+    return true;
+  },
+                 std::chrono::milliseconds {15});
+  EXPECT_TRUE(watchdog.is_running());
+
+  const auto wait_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds {500};
+  while (pings.load() < 2 && std::chrono::steady_clock::now() < wait_deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds {5});
+  }
+  EXPECT_GE(pings.load(), 2);
+
+  watchdog.start([&] {
+    return false;
+  },
+                 std::chrono::milliseconds {5000});
+  const auto stop_start = std::chrono::steady_clock::now();
+  watchdog.stop();
+  const auto stop_elapsed = std::chrono::steady_clock::now() - stop_start;
+  EXPECT_FALSE(watchdog.is_running());
+  EXPECT_LT(stop_elapsed, std::chrono::milliseconds {250});
+
+  std::atomic<int> auto_stop_calls {0};
+  watchdog.start([&] {
+    auto_stop_calls.fetch_add(1);
+    return false;
+  },
+                 std::chrono::milliseconds {10});
+  const auto exit_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds {500};
+  while (watchdog.is_running() && std::chrono::steady_clock::now() < exit_deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds {5});
+  }
+  EXPECT_EQ(auto_stop_calls.load(), 1);
+  EXPECT_FALSE(watchdog.is_running());
 }

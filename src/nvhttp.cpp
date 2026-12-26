@@ -2433,10 +2433,20 @@ namespace nvhttp {
       if (!request.mode) {
         return true;
       }
+      const auto client_id = !ticket.client_uuid.empty() ?
+                               ticket.client_uuid :
+                               (ticket.unique_id != "unknown" ? ticket.unique_id : std::string {});
       ticket.display_claim = display_device::prepare_stream_display(
         *request.mode,
         request.display,
-        display_device::stream_request_mode_t {ticket.width, ticket.height, ticket.fps, ticket.enable_hdr}
+        display_device::stream_request_mode_t {
+          .width = ticket.width,
+          .height = ticket.height,
+          .fps = ticket.fps,
+          .enable_hdr = ticket.enable_hdr,
+          .client_id = client_id,
+          .client_name = ticket.client_name,
+        }
       );
       const auto capture_output = ticket.display_claim ? display_device::map_output_name(request.display.device_id) : std::string {};
       if (capture_output.empty() || video::probe_encoders(capture_output)) {
