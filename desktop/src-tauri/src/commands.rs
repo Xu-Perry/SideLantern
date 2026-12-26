@@ -45,7 +45,8 @@ use crate::sunshine_api::SunshineClient;
 use crate::tailscale::{is_allowed_auth_url, resolve_tsnet_binary, TailscaleController};
 use crate::update_manager::{UpdateActionResult, UpdateManager, UpdateState};
 use crate::virtual_display::{
-    format_mac_status, format_windows_managed_status, supported_modes, ProbeResult,
+    format_mac_status, format_windows_managed_status, is_device_uuid_braced,
+    is_windows_display_name, supported_modes, ProbeResult,
 };
 use crate::windows_service::ServiceSession;
 use crate::virtual_mic::{get_virtual_mic_status, DEFAULT_INSTALL_PATH};
@@ -197,6 +198,7 @@ pub struct PairingPopupState {
 }
 
 const ENGINE_STARTUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+const DISPLAY_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(8);
 
 enum ManagedEngineBackend {
     #[cfg_attr(target_os = "windows", allow(dead_code))]
@@ -604,54 +606,129 @@ pub fn resolve_probe_binary(resource_dir: Option<&Path>) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+fn format_windows_probe_status(
+    probe: &ProbeResult,
+    engine_outputs: Option<&[Value]>,
+    engine_stopped: bool,
+) -> Value {
+    if !probe.detected {
+        return json!({
+            "available": false,
+            "controllable": false,
+            "detected": false,
+            "enabled": false,
+            "modes": [],
+            "outputs": [],
+            "reason": "未检测到 MttVDD 虚拟显示驱动。"
+        });
+    }
+
+    let outputs: Vec<Value> = probe
+        .outputs
+        .iter()
+        .map(|o| {
+            let modes = supported_modes(&o.modes);
+            let mut entry = json!({
+                "windowsName": o.windows_name,
+                "modes": modes,
+            });
+            if let Some(ref m) = o.mode {
+                if m.is_valid() {
+                    entry.as_object_mut().unwrap().insert(
+                        "mode".to_owned(),
+                        serde_json::to_value(m).unwrap_or(Value::Null),
+                    );
+                }
+            }
+            if is_windows_display_name(&o.windows_name) {
+                if let Some(items) = engine_outputs {
+                    let mut matches = std::collections::BTreeSet::new();
+                    for item in items {
+                        let Some(dname) = item.get("display_name").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let Some(did) = item.get("device_id").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        if dname.eq_ignore_ascii_case(&o.windows_name) && is_device_uuid_braced(did)
+                        {
+                            matches.insert(did.to_ascii_lowercase());
+                        }
+                    }
+                    if matches.len() == 1 {
+                        if let Some(id) = matches.into_iter().next() {
+                            entry
+                                .as_object_mut()
+                                .unwrap()
+                                .insert("outputId".to_owned(), Value::String(id));
+                        }
+                    }
+                }
+            }
+            entry
+        })
+        .collect();
+
+    let single_output = (outputs.len() == 1).then(|| &outputs[0]);
+    let modes = single_output
+        .and_then(|o| o.get("modes"))
+        .cloned()
+        .unwrap_or_else(|| json!([]));
+    let reason = if engine_stopped {
+        "已检测到 MttVDD 虚拟显示驱动，启动服务后可在此启停和调整分辨率。"
+    } else if !outputs.is_empty() {
+        "已检测到共享虚拟显示器。请在 Windows 或驱动控制面板中启停和修改模式。"
+    } else {
+        "驱动已安装。支持无线副屏的客户端连接时会尝试自动启用虚拟屏。如果驱动尚未提供虚拟屏，请在驱动控制面板中启用一个。"
+    };
+    let mut out = json!({
+        "available": false,
+        "controllable": false,
+        "detected": true,
+        "enabled": !outputs.is_empty(),
+        "modes": modes,
+        "outputs": outputs,
+        "reason": reason,
+    });
+    if let Some(output_id) = single_output
+        .and_then(|o| o.get("outputId"))
+        .and_then(Value::as_str)
+    {
+        if !output_id.is_empty() {
+            out.as_object_mut()
+                .unwrap()
+                .insert("outputId".to_owned(), Value::String(output_id.to_owned()));
+        }
+    }
+    out
+}
+
 /// Formats virtual display status for the active platform (`darwin` or `win32`).
 pub fn format_virtual_display_status(
     platform: &str,
     managed: Option<&Value>,
     probe_result: Option<&ProbeResult>,
 ) -> Value {
+    format_virtual_display_status_detailed(platform, managed, probe_result, None, false)
+}
+
+/// Formats virtual display status with optional engine display mappings and stopped state.
+///
+/// Mirrors the JSON shape returned by Electron's `desktop/lib/virtual-display.cjs`:
+/// `{ available, controllable, detected, enabled, modes, outputs, reason, outputId?, syncResolution? }`.
+pub fn format_virtual_display_status_detailed(
+    platform: &str,
+    managed: Option<&Value>,
+    probe_result: Option<&ProbeResult>,
+    engine_outputs: Option<&[Value]>,
+    engine_stopped: bool,
+) -> Value {
     if platform == "win32" {
         if let Some(m) = managed {
             return format_windows_managed_status(m);
         }
         if let Some(probe) = probe_result {
-            let outputs: Vec<Value> = probe
-                .outputs
-                .iter()
-                .map(|o| {
-                    let modes = supported_modes(&o.modes);
-                    let mut entry = json!({
-                        "windowsName": o.windows_name,
-                        "displayName": o.windows_name,
-                        "modes": modes,
-                    });
-                    if let Some(ref m) = o.mode {
-                        entry
-                            .as_object_mut()
-                            .unwrap()
-                            .insert("mode".to_owned(), serde_json::to_value(m).unwrap_or(Value::Null));
-                    }
-                    entry
-                })
-                .collect();
-            let modes = probe
-                .outputs
-                .first()
-                .map(|o| supported_modes(&o.modes))
-                .unwrap_or_default();
-            return json!({
-                "available": false,
-                "controllable": false,
-                "detected": probe.detected,
-                "enabled": !outputs.is_empty(),
-                "modes": modes,
-                "outputs": outputs,
-                "reason": if probe.detected {
-                    "驱动已安装。支持无线副屏的客户端连接时会尝试自动启用虚拟屏。如果驱动尚未提供虚拟屏，请在驱动控制面板中启用一个。"
-                } else {
-                    "未检测到 MttVDD 虚拟显示驱动。"
-                }
-            });
+            return format_windows_probe_status(probe, engine_outputs, engine_stopped);
         }
         return format_windows_managed_status(&json!({
             "available": false,
@@ -659,6 +736,50 @@ pub fn format_virtual_display_status(
         }));
     }
     format_mac_status(managed)
+}
+
+fn format_windows_probe_error() -> Value {
+    json!({
+        "available": false,
+        "controllable": false,
+        "detected": false,
+        "enabled": false,
+        "modes": [],
+        "outputs": [],
+        "reason": "无法读取 Windows 虚拟显示器状态。"
+    })
+}
+
+/// Caches a Windows `ProbeVirtualDisplay.exe` result and updates `display` when no live managed
+/// virtual display status is active. Returns `true` when `display` changed.
+#[cfg(any(target_os = "windows", test))]
+fn apply_windows_probe_result(inner: &Arc<Mutex<RuntimeState>>, probe: ProbeResult) -> bool {
+    let Ok(mut g) = inner.lock() else {
+        return false;
+    };
+    g.last_windows_probe = Some(probe.clone());
+    let host_running = g.host_state.phase == "running";
+    let has_managed_display = g
+        .display
+        .get("available")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if host_running && has_managed_display {
+        return false;
+    }
+    let next = format_virtual_display_status_detailed(
+        "win32",
+        None,
+        Some(&probe),
+        None,
+        !host_running,
+    );
+    if g.display != next {
+        g.display = next;
+        true
+    } else {
+        false
+    }
 }
 
 /// Determines whether the executable is running inside an installed/packaged layout.
@@ -762,6 +883,8 @@ pub struct RuntimeState {
     pub player_state: PlayerState,
     pub host_port: u16,
     pub display: Value,
+    pub next_display_refresh: Option<std::time::Instant>,
+    pub last_windows_probe: Option<ProbeResult>,
     pub virtual_mic: Value,
     pub virtual_mic_needs_reboot: bool,
     pub last_copied_text: Option<String>,
@@ -822,6 +945,8 @@ impl RuntimeState {
             player_state,
             host_port,
             display,
+            next_display_refresh: None,
+            last_windows_probe: None,
             virtual_mic,
             virtual_mic_needs_reboot: false,
             last_copied_text: None,
@@ -1097,6 +1222,7 @@ pub struct SharedState {
     pub active_pair_abort: Arc<Mutex<Option<(u64, watch::Sender<bool>)>>>,
     pub pair_abort_seq: Arc<std::sync::atomic::AtomicU64>,
     pub resource_dir: Arc<Mutex<Option<PathBuf>>>,
+    pub display_refresh_lock: Arc<tokio::sync::Mutex<()>>,
     pub app_handle: Arc<Mutex<Option<AppHandle>>>,
     pub quit_in_progress: AtomicBool,
 }
@@ -1368,6 +1494,7 @@ impl SharedState {
             active_pair_abort: Arc::new(Mutex::new(None)),
             pair_abort_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             resource_dir,
+            display_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             app_handle,
             quit_in_progress: AtomicBool::new(false),
         }
@@ -1424,15 +1551,11 @@ impl SharedState {
             spawn_blocking_safe(move || {
                 match crate::virtual_display::run_windows_probe(&probe_exe) {
                     Ok(probe) => {
-                        let status = format_virtual_display_status("win32", None, Some(&probe));
-                        if let Ok(mut g) = inner_ref.lock() {
-                            if g.host_state.phase != "running" {
-                                g.display = status;
-                            }
-                        }
-                        if let Some(app) = app_ref.lock().ok().and_then(|g| g.clone()) {
-                            if let Some(st) = app.try_state::<SharedState>() {
-                                let _ = app.emit(EVENT_STATE, &st.build_snapshot());
+                        if apply_windows_probe_result(&inner_ref, probe) {
+                            if let Some(app) = app_ref.lock().ok().and_then(|g| g.clone()) {
+                                if let Some(st) = app.try_state::<SharedState>() {
+                                    let _ = app.emit(EVENT_STATE, &st.build_snapshot());
+                                }
                             }
                         }
                     }
@@ -1592,6 +1715,31 @@ impl SharedState {
         let _ = self.host.set_remote_access(payload).await;
     }
 
+    /// Refreshes virtual display state from the running engine (with Windows probe fallback).
+    ///
+    /// Mirrors Electron's `refreshDisplay(force)`: throttles unforced polls to 8 seconds,
+    /// skips unforced refreshes when the main window is hidden, and returns `true` only when
+    /// `display` actually changed so callers do not spam `EVENT_STATE`.
+    pub async fn refresh_display(&self, force: bool) -> bool {
+        let window_visible = force
+            || self
+                .app_handle
+                .lock()
+                .ok()
+                .and_then(|g| g.clone())
+                .is_some_and(|app| is_main_window_visible(&app));
+        refresh_display_impl(
+            &self.inner,
+            &self.host,
+            &self.resource_dir,
+            &self.display_refresh_lock,
+            node_platform_name(),
+            force,
+            window_visible,
+        )
+        .await
+    }
+
     /// Runs asynchronous startup parity tasks matching `desktop/main.cjs` `boot()`:
     /// logs startup metadata, eagerly loads client identity, applies persisted
     /// `allowRemoteControl` + `hostPort` to overlay hosting before `network_router.load()`,
@@ -1653,8 +1801,10 @@ impl SharedState {
             };
             tokio::join!(overlay_task, host_task);
             self.sync_remote_access_to_engine().await;
+            self.refresh_display(true).await;
         } else {
             overlay_task.await;
+            self.refresh_display(true).await;
         }
     }
 
@@ -1684,6 +1834,7 @@ impl SharedState {
             } else {
                 self.sync_remote_access_to_engine().await;
             }
+            self.refresh_display(true).await;
         } else if self.host.get_state().await.phase != "stopped"
             || self.host.is_desired_running().await
         {
@@ -1691,6 +1842,7 @@ impl SharedState {
             if let Ok(mut guard) = self.inner.lock() {
                 guard.host_state = host_state;
             }
+            self.refresh_display(true).await;
         }
         Ok(self.build_snapshot())
     }
@@ -1717,6 +1869,8 @@ impl SharedState {
             inner: Arc::clone(&self.inner),
             host: Arc::clone(&self.host),
             network_router: Arc::clone(&self.network_router),
+            resource_dir: Arc::clone(&self.resource_dir),
+            display_refresh_lock: Arc::clone(&self.display_refresh_lock),
             conf_path,
             initial_phase,
             player_active,
@@ -1796,6 +1950,9 @@ impl SharedState {
         }
         if is_main_window_visible(app) {
             let _ = self.host.refresh().await;
+            if self.refresh_display(false).await {
+                emit_state(app, &self.build_snapshot());
+            }
         } else if self.host.get_state().await.phase == "running" {
             let _ = self.host.refresh_pairings().await;
         }
@@ -1877,10 +2034,133 @@ fn resolve_player_binary(resource_dir: Option<&Path>) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_file())
 }
 
+async fn refresh_display_impl(
+    inner: &Arc<Mutex<RuntimeState>>,
+    host: &Arc<HostController>,
+    resource_dir: &Arc<Mutex<Option<PathBuf>>>,
+    refresh_lock: &Arc<tokio::sync::Mutex<()>>,
+    platform: &str,
+    force: bool,
+    window_visible: bool,
+) -> bool {
+    if !force && !window_visible {
+        return false;
+    }
+    let _guard = refresh_lock.lock().await;
+    if !force {
+        let should_skip = inner
+            .lock()
+            .ok()
+            .and_then(|g| g.next_display_refresh)
+            .is_some_and(|next| std::time::Instant::now() < next);
+        if should_skip {
+            return false;
+        }
+    }
+    if let Ok(mut g) = inner.lock() {
+        g.next_display_refresh = Some(std::time::Instant::now() + DISPLAY_REFRESH_INTERVAL);
+    }
+
+    let host_running = host.get_state().await.phase == "running";
+    let managed = if host_running {
+        host.get_virtual_display().await.ok().flatten()
+    } else {
+        None
+    };
+
+    let next = if platform == "darwin" {
+        format_mac_status(managed.as_ref())
+    } else if platform == "win32" {
+        if let Some(ref m) = managed {
+            format_windows_managed_status(m)
+        } else {
+            let res_dir = resource_dir.lock().ok().and_then(|g| g.clone());
+            #[cfg(target_os = "windows")]
+            let (mut probe, probe_err) = {
+                let mut err = false;
+                let mut found: Option<ProbeResult> = None;
+                if let Some(probe_exe) = resolve_probe_binary(res_dir.as_deref()) {
+                    match tokio::task::spawn_blocking(move || {
+                        crate::virtual_display::run_windows_probe(&probe_exe)
+                    })
+                    .await
+                    {
+                        Ok(Ok(p)) => {
+                            if let Ok(mut g) = inner.lock() {
+                                g.last_windows_probe = Some(p.clone());
+                            }
+                            found = Some(p);
+                        }
+                        Ok(Err(e)) => {
+                            if let Ok(g) = inner.lock() {
+                                g.diagnostics
+                                    .append("desktop", &format!("ProbeVirtualDisplay failed: {e}"));
+                            }
+                            err = true;
+                        }
+                        Err(e) => {
+                            if let Ok(g) = inner.lock() {
+                                g.diagnostics.append(
+                                    "desktop",
+                                    &format!("ProbeVirtualDisplay task failed: {e}"),
+                                );
+                            }
+                            err = true;
+                        }
+                    }
+                }
+                (found, err)
+            };
+            #[cfg(not(target_os = "windows"))]
+            let (mut probe, probe_err): (Option<ProbeResult>, bool) = {
+                let _ = res_dir;
+                (None, false)
+            };
+
+            if probe.is_none() && !probe_err {
+                probe = inner.lock().ok().and_then(|g| g.last_windows_probe.clone());
+            }
+
+            if probe_err {
+                format_windows_probe_error()
+            } else {
+                let engine_outputs = if host_running
+                    && probe.as_ref().is_some_and(|p| p.detected && !p.outputs.is_empty())
+                {
+                    host.get_displays().await.ok().flatten()
+                } else {
+                    None
+                };
+                format_virtual_display_status_detailed(
+                    "win32",
+                    None,
+                    probe.as_ref(),
+                    engine_outputs.as_deref(),
+                    !host_running,
+                )
+            }
+        }
+    } else {
+        format_virtual_display_status_detailed(platform, managed.as_ref(), None, None, !host_running)
+    };
+
+    let Ok(mut g) = inner.lock() else {
+        return false;
+    };
+    if g.display != next {
+        g.display = next;
+        true
+    } else {
+        false
+    }
+}
+
 struct AppHostPortHooks {
     inner: Arc<Mutex<RuntimeState>>,
     host: Arc<HostController>,
     network_router: Arc<NetworkRouter>,
+    resource_dir: Arc<Mutex<Option<PathBuf>>>,
+    display_refresh_lock: Arc<tokio::sync::Mutex<()>>,
     conf_path: PathBuf,
     initial_phase: String,
     language: String,
@@ -1953,7 +2233,17 @@ impl HostPortHooks for AppHostPortHooks {
         let _ = self.host.set_remote_access(payload).await;
         Ok(())
     }
-    async fn refresh_display(&self, _force: bool) -> Result<(), String> {
+    async fn refresh_display(&self, force: bool) -> Result<(), String> {
+        refresh_display_impl(
+            &self.inner,
+            &self.host,
+            &self.resource_dir,
+            &self.display_refresh_lock,
+            node_platform_name(),
+            force,
+            true,
+        )
+        .await;
         Ok(())
     }
     fn translate(&self, key: &str) -> String {
@@ -1965,6 +2255,8 @@ struct AppRemoteOnlyHooks {
     inner: Arc<Mutex<RuntimeState>>,
     host: Arc<HostController>,
     network_router: Arc<NetworkRouter>,
+    resource_dir: Arc<Mutex<Option<PathBuf>>>,
+    display_refresh_lock: Arc<tokio::sync::Mutex<()>>,
     conf_path: PathBuf,
     initial_phase: String,
     player_active: bool,
@@ -2044,7 +2336,17 @@ impl RemoteOnlyHooks for AppRemoteOnlyHooks {
         let _ = self.host.set_remote_access(payload).await;
         Ok(())
     }
-    async fn refresh_display(&self, _force: bool) -> Result<(), String> {
+    async fn refresh_display(&self, force: bool) -> Result<(), String> {
+        refresh_display_impl(
+            &self.inner,
+            &self.host,
+            &self.resource_dir,
+            &self.display_refresh_lock,
+            node_platform_name(),
+            force,
+            true,
+        )
+        .await;
         Ok(())
     }
     async fn persist_mode(
@@ -2192,6 +2494,7 @@ pub async fn get_state(state: State<'_, SharedState>) -> Result<AppState, String
     if state.host.get_state().await.phase == "running" {
         let _ = state.host.refresh().await;
     }
+    state.refresh_display(true).await;
     let mut snapshot = state.build_snapshot();
     snapshot.pending_pairing_prompt = take_pending_main_pairing_prompt(&state.inner);
     Ok(snapshot)
@@ -2216,6 +2519,7 @@ pub async fn start_host(
         guard.diagnostics.append("desktop", "host started");
     }
     state.sync_remote_access_to_engine().await;
+    state.refresh_display(true).await;
     let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     crate::tray::refresh_tray_menu(&app);
@@ -2240,6 +2544,7 @@ pub async fn stop_host(
         guard.host_state = host_state;
         guard.diagnostics.append("desktop", "host stopped");
     }
+    state.refresh_display(true).await;
     let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     crate::tray::refresh_tray_menu(&app);
@@ -2257,6 +2562,7 @@ pub async fn restart_host(
         guard.host_state = host_state;
     }
     state.sync_remote_access_to_engine().await;
+    state.refresh_display(true).await;
     let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
@@ -2322,6 +2628,7 @@ pub async fn save_settings(
         None => None,
         Some("primary") => Some(String::new()),
         Some("virtual") => {
+            state.refresh_display(true).await;
             let guard = lock_state(&state)?;
             let id = guard
                 .display
@@ -2339,6 +2646,7 @@ pub async fn save_settings(
         let mut guard = lock_state(&state)?;
         guard.host_state = host_state;
     }
+    state.refresh_display(true).await;
     let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
@@ -2370,6 +2678,8 @@ pub async fn set_host_port(
         inner: Arc::clone(&state.inner),
         host: Arc::clone(&state.host),
         network_router: Arc::clone(&state.network_router),
+        resource_dir: Arc::clone(&state.resource_dir),
+        display_refresh_lock: Arc::clone(&state.display_refresh_lock),
         conf_path,
         initial_phase,
         language: language.clone(),
@@ -2415,6 +2725,11 @@ pub async fn apply_virtual_display(
     {
         let mut guard = lock_state(&state)?;
         guard.display = format_virtual_display_status(node_platform_name(), Some(&updated), None);
+    }
+    // Re-read authoritative status when available (matching Electron's apply + refreshDisplay(true)).
+    if let Ok(Some(fresh)) = state.host.get_virtual_display().await {
+        let mut guard = lock_state(&state)?;
+        guard.display = format_virtual_display_status(node_platform_name(), Some(&fresh), None);
     }
     let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
@@ -4856,6 +5171,8 @@ mod tests {
             inner: Arc::clone(&shared.inner),
             host: Arc::clone(&shared.host),
             network_router: Arc::clone(&shared.network_router),
+            resource_dir: Arc::clone(&shared.resource_dir),
+            display_refresh_lock: Arc::clone(&shared.display_refresh_lock),
             conf_path: conf_path.clone(),
             initial_phase: "running".to_owned(),
             player_active: false,
@@ -4996,6 +5313,520 @@ mod tests {
         let snap2 = apply_focus_and_snapshot_popup(&inner, &recreate_actions, false);
         assert_eq!(snap2.get("focusNonce").and_then(Value::as_u64), Some(2));
         assert_eq!(take_pending_main_pairing_prompt(&inner), None);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn format_virtual_display_status_matches_electron_windows_and_mac_shapes() {
+        let win_id_upper = "{5EB52002-659F-5729-BDD8-9CDC4EFD1BF5}";
+        let win_id_lower = "{5eb52002-659f-5729-bdd8-9cdc4efd1bf5}";
+        let win_other = "{4d845f49-cfdb-59e3-9da4-529ceb2a8293}";
+
+        let win_managed = json!({
+            "available": true,
+            "controllable": true,
+            "detected": true,
+            "enabled": true,
+            "state": "active",
+            "outputId": win_id_upper,
+            "displayName": r"\\.\DISPLAY5",
+            "mode": { "width": 2560, "height": 1440, "refreshRate": 120 },
+            "modes": [
+                { "width": 2560, "height": 1440, "refreshRate": 120 },
+                { "width": 1920, "height": 1080, "refreshRate": 60 }
+            ],
+            "syncResolution": true
+        });
+        let win_status = format_virtual_display_status_detailed(
+            "win32",
+            Some(&win_managed),
+            None,
+            None,
+            false,
+        );
+        assert_eq!(win_status["available"], true);
+        assert_eq!(win_status["controllable"], true);
+        assert_eq!(win_status["detected"], true);
+        assert_eq!(win_status["enabled"], true);
+        assert_eq!(win_status["outputId"], win_id_lower);
+        assert_eq!(win_status["syncResolution"], true);
+        assert_eq!(win_status["outputs"][0]["windowsName"], r"\\.\DISPLAY5");
+        assert_eq!(win_status["outputs"][0]["outputId"], win_id_lower);
+        assert_eq!(win_status["modes"][0]["width"], 1920);
+        assert_eq!(win_status["modes"][1]["width"], 2560);
+        assert!(win_status["reason"].as_str().unwrap().contains("已启用"));
+
+        let win_driver_only = format_virtual_display_status_detailed(
+            "win32",
+            Some(&json!({ "available": false, "detected": true })),
+            None,
+            None,
+            false,
+        );
+        assert_eq!(win_driver_only["available"], false);
+        assert_eq!(win_driver_only["detected"], true);
+        assert!(win_driver_only["reason"].as_str().unwrap().contains("驱动已安装"));
+
+        let win_driver_missing = format_virtual_display_status_detailed(
+            "win32",
+            Some(&json!({ "available": false, "detected": false })),
+            None,
+            None,
+            false,
+        );
+        assert_eq!(win_driver_missing["detected"], false);
+        assert!(win_driver_missing["reason"].as_str().unwrap().contains("未检测到"));
+
+        // Probe fallback with host stopped reports start-service guidance.
+        let probe_idle = ProbeResult {
+            detected: true,
+            outputs: vec![],
+        };
+        let stopped_status =
+            format_virtual_display_status_detailed("win32", None, Some(&probe_idle), None, true);
+        assert_eq!(stopped_status["detected"], true);
+        assert_eq!(stopped_status["enabled"], false);
+        assert_eq!(stopped_status["controllable"], false);
+        assert!(stopped_status["reason"].as_str().unwrap().contains("启动服务后"));
+
+        // Probe fallback with running legacy engine matches outputId case-insensitively.
+        let mode_1080 = crate::virtual_display::DisplayMode {
+            width: 1920,
+            height: 1080,
+            refresh_rate: 60,
+        };
+        let probe_single = ProbeResult {
+            detected: true,
+            outputs: vec![crate::virtual_display::ProbeOutput {
+                windows_name: r"\\.\DISPLAY2".to_owned(),
+                mode: Some(mode_1080.clone()),
+                modes: vec![mode_1080.clone()],
+            }],
+        };
+        let engine_outputs = vec![
+            json!({ "display_name": r"\\.\DISPLAY1", "device_id": win_other }),
+            json!({ "display_name": r"\\.\display2", "device_id": win_id_upper }),
+        ];
+        let legacy_single = format_virtual_display_status_detailed(
+            "win32",
+            None,
+            Some(&probe_single),
+            Some(&engine_outputs),
+            false,
+        );
+        assert_eq!(legacy_single["outputId"], win_id_lower);
+        assert_eq!(legacy_single["outputs"][0]["outputId"], win_id_lower);
+        assert_eq!(legacy_single["modes"].as_array().unwrap().len(), 1);
+        assert!(legacy_single["reason"].as_str().unwrap().contains("共享虚拟显示器"));
+
+        // Multiple probe outputs leave top-level outputId unset and modes empty.
+        let probe_multi = ProbeResult {
+            detected: true,
+            outputs: vec![
+                crate::virtual_display::ProbeOutput {
+                    windows_name: r"\\.\DISPLAY2".to_owned(),
+                    mode: None,
+                    modes: vec![mode_1080.clone()],
+                },
+                crate::virtual_display::ProbeOutput {
+                    windows_name: r"\\.\DISPLAY3".to_owned(),
+                    mode: None,
+                    modes: vec![mode_1080],
+                },
+            ],
+        };
+        let legacy_multi = format_virtual_display_status_detailed(
+            "win32",
+            None,
+            Some(&probe_multi),
+            Some(&[
+                json!({ "display_name": r"\\.\DISPLAY2", "device_id": win_id_lower }),
+                json!({ "display_name": r"\\.\DISPLAY3", "device_id": win_other }),
+            ]),
+            false,
+        );
+        assert!(legacy_multi.get("outputId").is_none());
+        assert!(legacy_multi["modes"].as_array().unwrap().is_empty());
+        assert_eq!(legacy_multi["outputs"][0]["outputId"], win_id_lower);
+        assert_eq!(legacy_multi["outputs"][1]["outputId"], win_other);
+
+        let probe_err = format_windows_probe_error();
+        assert_eq!(probe_err["detected"], false);
+        assert_eq!(probe_err["reason"], "无法读取 Windows 虚拟显示器状态。");
+
+        let mac_enabled = format_virtual_display_status_detailed(
+            "darwin",
+            Some(&json!({
+                "available": true,
+                "controllable": true,
+                "enabled": true,
+                "outputId": "macos-virtual-sidelantern",
+                "displayName": "2",
+                "modes": [{ "width": 1920, "height": 1080, "refreshRate": 60 }]
+            })),
+            None,
+            None,
+            false,
+        );
+        assert_eq!(mac_enabled["available"], true);
+        assert_eq!(mac_enabled["controllable"], true);
+        assert_eq!(mac_enabled["outputId"], "macos-virtual-sidelantern");
+    }
+
+    #[tokio::test]
+    async fn refresh_display_tracks_managed_state_change_detection_and_throttling() {
+        struct DisplayStubSession {
+            managed: Arc<Mutex<Option<Value>>>,
+            displays: Arc<Mutex<Option<Vec<Value>>>>,
+            vd_calls: Arc<std::sync::atomic::AtomicUsize>,
+            displays_calls: Arc<std::sync::atomic::AtomicUsize>,
+        }
+
+        impl HostSession for DisplayStubSession {
+            fn initial_settings(&self) -> Value {
+                json!({})
+            }
+            fn initial_output_id(&self) -> String {
+                String::new()
+            }
+            fn get_devices(
+                &self,
+            ) -> crate::host_controller::BoxFuture<'_, Result<Vec<Value>, String>> {
+                Box::pin(async { Ok(vec![]) })
+            }
+            fn get_pairings(
+                &self,
+            ) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(Some(vec![])) })
+            }
+            fn get_sessions(
+                &self,
+            ) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(Some(vec![])) })
+            }
+            fn get_permissions(
+                &self,
+            ) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(Some(vec![])) })
+            }
+            fn get_displays(
+                &self,
+            ) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                let displays = Arc::clone(&self.displays);
+                let calls = Arc::clone(&self.displays_calls);
+                Box::pin(async move {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(displays.lock().unwrap().clone())
+                })
+            }
+            fn get_virtual_display(
+                &self,
+            ) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+                let managed = Arc::clone(&self.managed);
+                let calls = Arc::clone(&self.vd_calls);
+                Box::pin(async move {
+                    calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Ok(managed.lock().unwrap().clone())
+                })
+            }
+            fn set_virtual_display(
+                &self,
+                payload: Value,
+            ) -> crate::host_controller::BoxFuture<'_, Result<Value, String>> {
+                Box::pin(async move { Ok(payload) })
+            }
+            fn get_virtual_mic(
+                &self,
+            ) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn install_virtual_mic(
+                &self,
+            ) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn set_remote_access(
+                &self,
+                _payload: Value,
+            ) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn get_applications(
+                &self,
+            ) -> crate::host_controller::BoxFuture<'_, Result<Vec<Value>, String>> {
+                Box::pin(async { Ok(vec![]) })
+            }
+            fn save_application(
+                &self,
+                _input: Value,
+            ) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn delete_application(
+                &self,
+                _input: Value,
+            ) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn save_settings(
+                &self,
+                settings: Value,
+                _output_id: Option<String>,
+            ) -> crate::host_controller::BoxFuture<'_, Result<Value, String>> {
+                Box::pin(async move { Ok(settings) })
+            }
+            fn approve_pairing(
+                &self,
+                _payload: Value,
+            ) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn cancel_pairing(
+                &self,
+                _id: String,
+            ) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn unpair(
+                &self,
+                _id: String,
+            ) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn request_permission(
+                &self,
+                _id: String,
+            ) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn stop(&self) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        struct DisplayStubOpener(Arc<DisplayStubSession>);
+        impl HostOpener for DisplayStubOpener {
+            fn open(
+                &self,
+            ) -> crate::host_controller::BoxFuture<'_, Result<Arc<dyn HostSession>, HostError>>
+            {
+                let sess = Arc::clone(&self.0);
+                Box::pin(async move { Ok(sess as Arc<dyn HostSession>) })
+            }
+        }
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("sl-vd-refresh-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("client-state.json"),
+            r#"{"allowRemoteControl":true,"hosts":[]}"#,
+        )
+        .unwrap();
+
+        let managed = Arc::new(Mutex::new(Some(json!({
+            "available": true,
+            "controllable": true,
+            "detected": true,
+            "enabled": true,
+            "outputId": "macos-virtual-sidelantern",
+            "displayName": "2",
+            "modes": [{ "width": 1920, "height": 1080, "refreshRate": 60 }]
+        }))));
+        let displays = Arc::new(Mutex::new(Some(vec![json!({
+            "display_name": r"\\.\DISPLAY2",
+            "device_id": "{5EB52002-659F-5729-BDD8-9CDC4EFD1BF5}"
+        })])));
+        let vd_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let displays_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let shared = SharedState::new_with_opener_for_test(
+            dir.clone(),
+            "en",
+            true,
+            Arc::new(DisplayStubOpener(Arc::new(DisplayStubSession {
+                managed: Arc::clone(&managed),
+                displays: Arc::clone(&displays),
+                vd_calls: Arc::clone(&vd_calls),
+                displays_calls: Arc::clone(&displays_calls),
+            }))),
+        );
+
+        // run_startup_services populates display from get_virtual_display().
+        shared.run_startup_services().await;
+        assert_eq!(vd_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let initial_display = shared.inner.lock().unwrap().display.clone();
+        assert_eq!(initial_display["available"], true);
+        assert_eq!(initial_display["controllable"], true);
+        assert_eq!(initial_display["enabled"], true);
+
+        // Unforced refresh inside 8s throttle skips engine call and reports unchanged.
+        let throttled = refresh_display_impl(
+            &shared.inner,
+            &shared.host,
+            &shared.resource_dir,
+            &shared.display_refresh_lock,
+            node_platform_name(),
+            false,
+            true,
+        )
+        .await;
+        assert!(!throttled);
+        assert_eq!(vd_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+        // Forced refresh with identical payload does not report change (no EVENT_STATE spam).
+        assert!(!shared.refresh_display(true).await);
+        assert_eq!(vd_calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // AppHostPortHooks::refresh_display actually refreshes display state.
+        *managed.lock().unwrap() = Some(json!({
+            "available": true,
+            "controllable": true,
+            "detected": true,
+            "enabled": false,
+            "outputId": "macos-virtual-sidelantern",
+            "displayName": "",
+            "modes": []
+        }));
+        let port_hooks = AppHostPortHooks {
+            inner: Arc::clone(&shared.inner),
+            host: Arc::clone(&shared.host),
+            network_router: Arc::clone(&shared.network_router),
+            resource_dir: Arc::clone(&shared.resource_dir),
+            display_refresh_lock: Arc::clone(&shared.display_refresh_lock),
+            conf_path: dir.join("sunshine.conf"),
+            initial_phase: "running".to_owned(),
+            language: "en".to_owned(),
+        };
+        port_hooks.refresh_display(true).await.unwrap();
+        assert_eq!(shared.inner.lock().unwrap().display["enabled"], false);
+        assert_eq!(vd_calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+
+        // AppRemoteOnlyHooks::refresh_display actually refreshes display state.
+        *managed.lock().unwrap() = Some(json!({
+            "available": true,
+            "controllable": true,
+            "detected": true,
+            "enabled": true,
+            "outputId": "macos-virtual-sidelantern",
+            "displayName": "2",
+            "modes": [],
+            "syncResolution": false
+        }));
+        let ro_hooks = AppRemoteOnlyHooks {
+            inner: Arc::clone(&shared.inner),
+            host: Arc::clone(&shared.host),
+            network_router: Arc::clone(&shared.network_router),
+            resource_dir: Arc::clone(&shared.resource_dir),
+            display_refresh_lock: Arc::clone(&shared.display_refresh_lock),
+            conf_path: dir.join("sunshine.conf"),
+            initial_phase: "running".to_owned(),
+            player_active: false,
+            language: "en".to_owned(),
+            pending_token: 0,
+        };
+        ro_hooks.refresh_display(true).await.unwrap();
+        assert_eq!(shared.inner.lock().unwrap().display["enabled"], true);
+        assert_eq!(shared.inner.lock().unwrap().display["syncResolution"], false);
+        assert_eq!(vd_calls.load(std::sync::atomic::Ordering::SeqCst), 4);
+
+        // Windows legacy fallback uses cached probe + host.get_displays() when managed is None.
+        *managed.lock().unwrap() = None;
+        shared.inner.lock().unwrap().last_windows_probe = Some(ProbeResult {
+            detected: true,
+            outputs: vec![crate::virtual_display::ProbeOutput {
+                windows_name: r"\\.\DISPLAY2".to_owned(),
+                mode: Some(crate::virtual_display::DisplayMode {
+                    width: 1920,
+                    height: 1080,
+                    refresh_rate: 60,
+                }),
+                modes: vec![crate::virtual_display::DisplayMode {
+                    width: 1920,
+                    height: 1080,
+                    refresh_rate: 60,
+                }],
+            }],
+        });
+        let changed = refresh_display_impl(
+            &shared.inner,
+            &shared.host,
+            &shared.resource_dir,
+            &shared.display_refresh_lock,
+            "win32",
+            true,
+            true,
+        )
+        .await;
+        assert!(changed);
+        assert_eq!(displays_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let win_fallback = shared.inner.lock().unwrap().display.clone();
+        assert_eq!(win_fallback["detected"], true);
+        assert_eq!(win_fallback["enabled"], true);
+        assert_eq!(
+            win_fallback["outputId"],
+            "{5eb52002-659f-5729-bdd8-9cdc4efd1bf5}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_windows_probe_result_preserves_driver_presence_without_clobbering_managed_display() {
+        let (base, rt) = temp_runtime("vd-probe-preserve");
+        let inner = Arc::new(Mutex::new(rt));
+        let probe = ProbeResult {
+            detected: true,
+            outputs: vec![],
+        };
+
+        // Host stopped: records probe and sets start-service reason.
+        assert!(apply_windows_probe_result(&inner, probe.clone()));
+        {
+            let g = inner.lock().unwrap();
+            assert_eq!(g.display["detected"], true);
+            assert!(g.display["reason"].as_str().unwrap().contains("启动服务后"));
+            assert!(g.last_windows_probe.is_some());
+        }
+        // Repeating the identical probe returns false (no redundant emit).
+        assert!(!apply_windows_probe_result(&inner, probe.clone()));
+
+        // Host running WITHOUT managed display (e.g. legacy engine or before first refresh):
+        // probe MUST NOT be silently dropped!
+        {
+            let mut g = inner.lock().unwrap();
+            g.host_state.phase = "running".to_owned();
+            g.display = format_virtual_display_status_detailed("win32", None, None, None, false);
+        }
+        assert!(apply_windows_probe_result(&inner, probe.clone()));
+        assert_eq!(inner.lock().unwrap().display["detected"], true);
+        assert!(inner.lock().unwrap().display["reason"]
+            .as_str()
+            .unwrap()
+            .contains("驱动已安装"));
+
+        // Host running WITH live managed display (available=true): probe must NOT downgrade it.
+        let managed = format_virtual_display_status_detailed(
+            "win32",
+            Some(&json!({
+                "available": true,
+                "controllable": true,
+                "detected": true,
+                "enabled": true,
+                "state": "active",
+                "outputId": "{5eb52002-659f-5729-bdd8-9cdc4efd1bf5}",
+                "displayName": r"\\.\DISPLAY5"
+            })),
+            None,
+            None,
+            false,
+        );
+        inner.lock().unwrap().display = managed.clone();
+        assert!(!apply_windows_probe_result(&inner, probe));
+        assert_eq!(inner.lock().unwrap().display, managed);
 
         let _ = std::fs::remove_dir_all(&base);
     }
