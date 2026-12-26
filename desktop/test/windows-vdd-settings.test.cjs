@@ -110,3 +110,53 @@ test('InstallVirtualDisplay.cs repairs known-broken 156-mode digests safely and 
   assert.match(installVdd, /\/restart-device /);
   assert.match(nsi, /SetupSupport\.exe" vdd-repair/);
 });
+
+test('SideLantern.nsi balances compile-time !if*/!endif and LogicLib ${If*}/${EndIf} without cross-nesting', () => {
+  const stack = [];
+  const lines = nsi.split(/\r?\n/);
+
+  for (let idx = 0; idx < lines.length; idx++) {
+    const lineNo = idx + 1;
+    const trimmed = lines[idx].trim();
+    if (!trimmed || trimmed.startsWith(';') || trimmed.startsWith('#')) {
+      continue;
+    }
+
+    const ppMatch = trimmed.match(/^!(if|ifdef|ifndef|ifmacrodef|ifmacrondef|else|endif)\b/i);
+    if (ppMatch) {
+      const directive = ppMatch[1].toLowerCase();
+      if (directive === 'else') {
+        assert.ok(stack.length > 0 && stack[stack.length - 1].kind === 'pp', `Line ${lineNo}: !else without matching !if*`);
+      } else if (directive === 'endif') {
+        const top = stack.pop();
+        assert.ok(top && top.kind === 'pp', `Line ${lineNo}: !endif does not close a compile-time !if* (found ${top ? `${top.token} at line ${top.line}` : 'empty stack'})`);
+      } else {
+        stack.push({kind: 'pp', token: `!${directive}`, line: lineNo});
+      }
+      continue;
+    }
+
+    const logicMatch = trimmed.match(/^\$\{(If|IfNot|Unless|Else|ElseIf|ElseIfNot|ElseUnless|AndIf|AndIfNot|AndUnless|OrIf|OrIfNot|OrUnless|EndIf|EndUnless)\}/);
+    if (logicMatch) {
+      const directive = logicMatch[1];
+      if (directive === 'If' || directive === 'IfNot' || directive === 'Unless') {
+        stack.push({kind: 'logic', token: `\${${directive}}`, line: lineNo});
+      } else if (directive === 'EndIf' || directive === 'EndUnless') {
+        const expectedOpen = directive === 'EndUnless' ? '${Unless}' : null;
+        const top = stack.pop();
+        assert.ok(
+          top && top.kind === 'logic' && (!expectedOpen || top.token === expectedOpen),
+          `Line ${lineNo}: \${${directive}} cannot close ${top ? `${top.token} (line ${top.line})` : 'empty stack'}`
+        );
+      } else {
+        const top = stack[stack.length - 1];
+        assert.ok(
+          top && top.kind === 'logic',
+          `Line ${lineNo}: \${${directive}} without matching LogicLib conditional (top is ${top ? `${top.token} at line ${top.line}` : 'empty stack'})`
+        );
+      }
+    }
+  }
+
+  assert.deepEqual(stack, [], `Unclosed conditional directives in SideLantern.nsi: ${JSON.stringify(stack)}`);
+});
