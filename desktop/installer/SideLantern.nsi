@@ -4,6 +4,7 @@ RequestExecutionLevel admin
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !include "Sections.nsh"
+!include "nsDialogs.nsh"
 !include "x64.nsh"
 !include "${PAYLOAD_CLEANUP}"
 
@@ -22,6 +23,11 @@ Var SetupHelper
 Var IsUpgrade
 Var ExistingInstallDir
 Var DirectoryPageText
+Var MttVddClassify
+Var RemoveLegacyMttVdd
+Var LegacyMttDialog
+Var LegacyMttLabel
+Var LegacyMttCheckbox
 !define UNINSTALL_KEY "SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\SideLantern"
 !define SETUP_KEY "SOFTWARE\SideLantern"
 !define WEBVIEW2_WOW6432_KEY "SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
@@ -36,6 +42,7 @@ Var DirectoryPageText
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE VerifyDirectory
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_COMPONENTS
+Page custom LegacyMttVddPageCreate LegacyMttVddPageLeave
 !insertmacro MUI_PAGE_INSTFILES
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "Launch SideLantern"
@@ -44,6 +51,16 @@ Var DirectoryPageText
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
+!insertmacro MUI_LANGUAGE "SimpChinese"
+
+LangString LegacyMttTitle ${LANG_ENGLISH} "Legacy Virtual Display Driver"
+LangString LegacyMttTitle ${LANG_SIMPCHINESE} "旧版虚拟显示器驱动"
+LangString LegacyMttSubtitle ${LANG_ENGLISH} "Legacy MttVDD virtual display driver detected."
+LangString LegacyMttSubtitle ${LANG_SIMPCHINESE} "检测到旧版 MttVDD 虚拟显示器驱动。"
+LangString LegacyMttBody ${LANG_ENGLISH} "A legacy virtual display driver (MttVDD) was detected. The new SideLantern includes a built-in on-demand dynamic virtual display. If no other apps (such as VR/OBS) use the legacy driver, you can check the option below to remove it."
+LangString LegacyMttBody ${LANG_SIMPCHINESE} "检测到旧版虚拟显示器（MttVDD），新版 SideLantern 已内置按需动态虚拟屏。如无其他软件（如 VR/OBS）使用旧驱动，可勾选一并清理。"
+LangString LegacyMttCheckbox ${LANG_ENGLISH} "Uninstall legacy virtual display driver (MttVDD)"
+LangString LegacyMttCheckbox ${LANG_SIMPCHINESE} "卸载旧版虚拟显示器驱动（MttVDD）"
 
 !macro AcquireSetupMutex
   System::Call 'kernel32::CreateMutexW(p 0, i 0, w "Global\SideLantern.Windows.Setup") p .r0 ?e'
@@ -84,6 +101,40 @@ Function VerifyDirectory
   ${If} $0 != 0
     MessageBox MB_OK|MB_ICONEXCLAMATION "$1"
     Abort
+  ${EndIf}
+FunctionEnd
+
+Function LegacyMttVddPageCreate
+  ${If} $MttVddClassify != "11"
+    Abort
+  ${EndIf}
+  !insertmacro MUI_HEADER_TEXT "$(LegacyMttTitle)" "$(LegacyMttSubtitle)"
+  nsDialogs::Create 1018
+  Pop $LegacyMttDialog
+  ${If} $LegacyMttDialog == error
+    Abort
+  ${EndIf}
+
+  ${NSD_CreateLabel} 0 0 100% 48u "$(LegacyMttBody)"
+  Pop $LegacyMttLabel
+
+  ${NSD_CreateCheckbox} 0 56u 100% 14u "$(LegacyMttCheckbox)"
+  Pop $LegacyMttCheckbox
+  ${If} $RemoveLegacyMttVdd == "1"
+    ${NSD_Check} $LegacyMttCheckbox
+  ${Else}
+    ${NSD_Uncheck} $LegacyMttCheckbox
+  ${EndIf}
+
+  nsDialogs::Show
+FunctionEnd
+
+Function LegacyMttVddPageLeave
+  ${NSD_GetState} $LegacyMttCheckbox $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $RemoveLegacyMttVdd "1"
+  ${Else}
+    StrCpy $RemoveLegacyMttVdd "0"
   ${EndIf}
 FunctionEnd
 
@@ -219,16 +270,16 @@ Section "SideLantern host" HostComponent
     !insertmacro CleanLegacyElectronFiles
   ${EndIf}
 
-  !ifdef VDD_PACKAGE
-    SetOutPath "$INSTDIR\resources\vdd-driver"
-    File "${VDD_PACKAGE}\vdd_settings.xml"
-    nsExec::ExecToLog '"$INSTDIR\resources\SetupSupport.exe" vdd-repair'
+  ${If} $RemoveLegacyMttVdd == "1"
+    DetailPrint "Removing legacy MttVDD virtual display driver..."
+    nsExec::ExecToLog '"$INSTDIR\resources\SetupSupport.exe" mttvdd-cleanup'
     Pop $0
-    ${If} $0 != 0
-      DetailPrint "Virtual display settings repair check returned $0."
+    ${If} $0 == 3010
+      SetRebootFlag true
+    ${ElseIf} $0 != 0
+      DetailPrint "Legacy MttVDD cleanup returned $0."
     ${EndIf}
-    SetOutPath "$INSTDIR"
-  !endif
+  ${EndIf}
 
   CreateDirectory "$SMPROGRAMS\SideLantern"
   CreateShortCut "$SMPROGRAMS\SideLantern\SideLantern.lnk" "$INSTDIR\SideLantern.exe"
@@ -267,20 +318,22 @@ SectionEnd
 !endif
 
 !ifdef VDD_PACKAGE
-Section "Virtual display driver" VddComponent
+Section "Virtual display driver (SideLanternVDD)" VddComponent
   SetOutPath "$INSTDIR\resources\vdd-driver"
-  File "${VDD_PACKAGE}\MttVDD.inf"
-  File "${VDD_PACKAGE}\MttVDD.dll"
-  File /oname=MttVDD.cat "${VDD_PACKAGE}\mttvdd.cat"
-  File "${VDD_PACKAGE}\vdd_settings.xml"
+  File "${VDD_PACKAGE}\SideLanternVDD.inf"
+  File "${VDD_PACKAGE}\SideLanternVDD.dll"
+  File "${VDD_PACKAGE}\sidelanternvdd.cat"
+  File "${VDD_PACKAGE}\SideLanternVDD.cer"
+  File "${VDD_PACKAGE}\manifest.json"
   File "${VDD_PACKAGE}\LICENSE.txt"
-  nsExec::ExecToLog '"$INSTDIR\resources\SetupSupport.exe" vdd'
+  File "${VDD_PACKAGE}\NOTICE.txt"
+  nsExec::ExecToLog '"$INSTDIR\resources\SetupSupport.exe" vdd-install'
   Pop $0
   ${If} $0 == 3010
     SetRebootFlag true
   ${ElseIf} $0 != 0
-    DetailPrint "Virtual display driver setup returned $0. Windows may have blocked the installation or found an existing driver."
-    MessageBox MB_OK|MB_ICONEXCLAMATION "The virtual display driver could not be set up. SideLantern remains installed. See the Setup detail log." /SD IDOK
+    DetailPrint "SideLanternVDD virtual display driver setup returned $0."
+    MessageBox MB_OK|MB_ICONEXCLAMATION "The SideLantern virtual display driver could not be set up. SideLantern remains installed. See the Setup detail log." /SD IDOK
   ${EndIf}
   SetOutPath "$INSTDIR"
 SectionEnd
@@ -296,6 +349,8 @@ Function .onInit
   !insertmacro AcquireSetupMutex
   StrCpy $IsUpgrade "0"
   StrCpy $ExistingInstallDir ""
+  StrCpy $MttVddClassify "0"
+  StrCpy $RemoveLegacyMttVdd "0"
   ReadRegStr $0 HKLM "${SETUP_KEY}" "SetupIdentifier"
   ReadRegStr $1 HKLM "${SETUP_KEY}" "InstallLocation"
   ${If} $0 == "SideLantern.Windows.x64"
@@ -324,6 +379,11 @@ Function .onInit
     Delete "$SetupHelper"
     Abort "Setup could not extract its protected preflight helper."
   ${EndIf}
+  nsExec::ExecToLog '"$SetupHelper" mttvdd-classify'
+  Pop $MttVddClassify
+  ${If} $MttVddClassify == "10"
+    StrCpy $RemoveLegacyMttVdd "1"
+  ${EndIf}
   !ifdef VIGEM_SETUP
     nsExec::ExecToLog '"$SetupHelper" vigem-status'
     Pop $0
@@ -339,11 +399,9 @@ Function .onInit
     nsExec::ExecToLog '"$SetupHelper" vdd-status'
     Pop $0
     ${If} $0 == 0
-      SectionSetText ${VddComponent} "Virtual display driver (already installed, will be reused)"
-      SectionSetFlags ${VddComponent} ${SF_RO}
-    ${ElseIf} $0 != 10
-      SectionSetText ${VddComponent} "Virtual display driver (existing or unverified, preserved)"
-      SectionSetFlags ${VddComponent} ${SF_RO}
+      SectionSetText ${VddComponent} "Virtual display driver (SideLanternVDD, installed - will update)"
+    ${ElseIf} $0 == 21
+      SectionSetText ${VddComponent} "Virtual display driver (SideLanternVDD, disabled - will repair)"
     ${EndIf}
   !endif
 FunctionEnd
@@ -366,7 +424,7 @@ FunctionEnd
     !insertmacro MUI_DESCRIPTION_TEXT ${ViGemComponent} "Enables virtual gamepad input from Moonlight. A compatible installed copy is reused."
   !endif
   !ifdef VDD_PACKAGE
-    !insertmacro MUI_DESCRIPTION_TEXT ${VddComponent} "Adds a virtual Windows monitor for streaming a separate desktop, including wireless second-screen modes on supported clients."
+    !insertmacro MUI_DESCRIPTION_TEXT ${VddComponent} "Installs SideLanternVDD, an on-demand dynamic virtual Windows monitor for wireless second-screen streaming."
   !endif
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
@@ -377,15 +435,29 @@ Section "Uninstall"
     SetErrorLevel 1
     Abort "SideLantern could not be uninstalled. Exit SideLantern from the tray and see the Setup detail log."
   ${EndIf}
+  nsExec::ExecToLog '"$INSTDIR\resources\SetupSupport.exe" vdd-uninstall'
+  Pop $0
+  ${If} $0 == 3010
+    SetRebootFlag true
+  ${ElseIf} $0 != 0
+    DetailPrint "SideLanternVDD uninstall returned $0."
+  ${EndIf}
+  DeleteRegKey /ifempty HKLM "${SETUP_KEY}"
   DeleteRegKey HKLM "${UNINSTALL_KEY}"
   Delete "$SMPROGRAMS\SideLantern\SideLantern.lnk"
   RMDir "$SMPROGRAMS\SideLantern"
   Delete "$INSTDIR\resources\ViGEmBusSetup.exe"
+  Delete "$INSTDIR\resources\vdd-driver\SideLanternVDD.inf"
+  Delete "$INSTDIR\resources\vdd-driver\SideLanternVDD.dll"
+  Delete "$INSTDIR\resources\vdd-driver\sidelanternvdd.cat"
+  Delete "$INSTDIR\resources\vdd-driver\SideLanternVDD.cer"
+  Delete "$INSTDIR\resources\vdd-driver\manifest.json"
+  Delete "$INSTDIR\resources\vdd-driver\LICENSE.txt"
+  Delete "$INSTDIR\resources\vdd-driver\NOTICE.txt"
   Delete "$INSTDIR\resources\vdd-driver\MttVDD.inf"
   Delete "$INSTDIR\resources\vdd-driver\MttVDD.dll"
   Delete "$INSTDIR\resources\vdd-driver\MttVDD.cat"
   Delete "$INSTDIR\resources\vdd-driver\vdd_settings.xml"
-  Delete "$INSTDIR\resources\vdd-driver\LICENSE.txt"
   RMDir "$INSTDIR\resources\vdd-driver"
   Delete "$INSTDIR\Uninstall.exe"
   !insertmacro DeletePayload

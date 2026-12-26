@@ -1,4 +1,4 @@
-//! Virtual display discovery and control wrappers (macOS virtual screen & Windows MttVDD).
+//! Virtual display discovery and control wrappers (macOS virtual screen & Windows SideLanternVDD / legacy MttVDD).
 //!
 //! Mirrors `desktop/lib/virtual-display.cjs`.
 
@@ -35,7 +35,14 @@ pub struct ProbeOutput {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProbeResult {
     pub detected: bool,
+    pub driver: Option<String>,
     pub outputs: Vec<ProbeOutput>,
+}
+
+/// Returns `true` when the driver identifier refers to `SideLanternVDD`.
+pub(crate) fn is_sidelantern_vdd_driver(driver: &str) -> bool {
+    let lower = driver.trim().to_ascii_lowercase();
+    lower == "sidelantern-vdd" || lower == "sidelanternvdd"
 }
 
 pub(crate) fn is_windows_display_name(name: &str) -> bool {
@@ -74,6 +81,7 @@ pub fn parse_windows_probe_output(stdout: &str) -> Result<ProbeResult, String> {
         _ => return Err("Windows display probe returned invalid data.".to_owned()),
     };
 
+    let mut driver: Option<String> = None;
     let mut outputs: BTreeMap<String, ProbeOutput> = BTreeMap::new();
     for line in lines {
         let fields: Vec<&str> = line.split('\t').collect();
@@ -82,6 +90,17 @@ pub fn parse_windows_probe_output(stdout: &str) -> Result<ProbeResult, String> {
         }
         let tag = fields[0];
         let name = fields[1];
+        if tag == "driver" {
+            let normalized = name.trim().to_ascii_lowercase();
+            if matches!(normalized.as_str(), "sidelantern-vdd" | "sidelanternvdd") {
+                driver = Some("sidelantern-vdd".to_owned());
+            } else if normalized == "mttvdd" {
+                driver = Some("mttvdd".to_owned());
+            } else if normalized == "none" {
+                driver = Some("none".to_owned());
+            }
+            continue;
+        }
         if !is_windows_display_name(name) {
             continue;
         }
@@ -120,6 +139,7 @@ pub fn parse_windows_probe_output(stdout: &str) -> Result<ProbeResult, String> {
 
     Ok(ProbeResult {
         detected,
+        driver,
         outputs: outputs.into_values().collect(),
     })
 }
@@ -252,10 +272,27 @@ pub fn format_mac_status(managed: Option<&Value>) -> Value {
 
 /// Formats Windows virtual display status from the engine's `/api/virtual-display` response.
 pub fn format_windows_managed_status(managed: &Value) -> Value {
-    let available = managed.get("available").and_then(Value::as_bool).unwrap_or(false);
+    let raw_driver = managed
+        .get("driver")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let is_sidelantern = is_sidelantern_vdd_driver(raw_driver);
+    let driver_present = managed
+        .get("driverPresent")
+        .and_then(Value::as_bool)
+        .or_else(|| managed.get("installed").and_then(Value::as_bool))
+        .or_else(|| managed.get("detected").and_then(Value::as_bool))
+        .unwrap_or(false);
+    let raw_available = managed
+        .get("available")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    // SideLanternVDD creates monitors on demand, so an installed driver is available even when idle.
+    let available = raw_available || (is_sidelantern && driver_present);
     if !available {
         let detected = managed.get("detected").and_then(Value::as_bool).unwrap_or(false);
-        return json!({
+        let mut out = json!({
             "available": false,
             "controllable": false,
             "detected": detected,
@@ -268,6 +305,12 @@ pub fn format_windows_managed_status(managed: &Value) -> Value {
                 "未检测到 MttVDD 虚拟显示驱动。"
             }
         });
+        if !raw_driver.is_empty() {
+            out.as_object_mut()
+                .unwrap()
+                .insert("driver".to_owned(), Value::String(raw_driver.to_owned()));
+        }
+        return out;
     }
 
     let modes = parse_modes_value(managed.get("modes"));
@@ -308,6 +351,16 @@ pub fn format_windows_managed_status(managed: &Value) -> Value {
         },
         "reason": windows_managed_reason(state, enabled, controllable),
     });
+    if is_sidelantern {
+        let map = out.as_object_mut().unwrap();
+        map.insert("installed".to_owned(), Value::Bool(true));
+        map.insert("driverPresent".to_owned(), Value::Bool(true));
+        map.insert("driver".to_owned(), Value::String("sidelantern-vdd".to_owned()));
+    } else if !raw_driver.is_empty() {
+        out.as_object_mut()
+            .unwrap()
+            .insert("driver".to_owned(), Value::String(raw_driver.to_owned()));
+    }
     if identified && !output_id.is_empty() {
         out.as_object_mut()
             .unwrap()
@@ -341,14 +394,27 @@ mod tests {
 
     #[test]
     fn parses_probe_output_and_deduplicates_modes() {
-        let stdout = "present\t1\ndisplay\t\\\\.\\DISPLAY3\ncurrent\t\\\\.\\DISPLAY3\t1920\t1080\t60\nmode\t\\\\.\\DISPLAY3\t2560\t1440\t120\nmode\t\\\\.\\DISPLAY3\t1920\t1080\t60\nmode\t\\\\.\\DISPLAY3\t1920\t1080\t60\n";
+        let stdout = "present\t1\ndriver\tsidelantern-vdd\ndisplay\t\\\\.\\DISPLAY3\ncurrent\t\\\\.\\DISPLAY3\t1920\t1080\t60\nmode\t\\\\.\\DISPLAY3\t2560\t1440\t120\nmode\t\\\\.\\DISPLAY3\t1920\t1080\t60\nmode\t\\\\.\\DISPLAY3\t1920\t1080\t60\n";
         let parsed = parse_windows_probe_output(stdout).unwrap();
         assert!(parsed.detected);
+        assert_eq!(parsed.driver.as_deref(), Some("sidelantern-vdd"));
         assert_eq!(parsed.outputs.len(), 1);
         let deduped = supported_modes(&parsed.outputs[0].modes);
         assert_eq!(deduped.len(), 2);
         assert_eq!(deduped[0].width, 1920);
         assert_eq!(deduped[1].width, 2560);
+
+        let legacy_stdout = "present\t1\ndisplay\t\\\\.\\DISPLAY2\n";
+        let legacy = parse_windows_probe_output(legacy_stdout).unwrap();
+        assert!(legacy.detected);
+        assert_eq!(legacy.driver, None);
+        assert_eq!(legacy.outputs.len(), 1);
+
+        let absent_stdout = "present\t0\ndriver\tnone\n";
+        let absent = parse_windows_probe_output(absent_stdout).unwrap();
+        assert!(!absent.detected);
+        assert_eq!(absent.driver.as_deref(), Some("none"));
+
         assert!(parse_windows_probe_output("invalid").is_err());
     }
 
@@ -378,5 +444,19 @@ mod tests {
         }));
         assert_eq!(win_on["available"], true);
         assert_eq!(win_on["outputId"], "{11111111-2222-3333-4444-555555555555}");
+
+        let slvdd_idle = format_windows_managed_status(&json!({
+            "driver": "sidelantern-vdd",
+            "driverPresent": true,
+            "available": false,
+            "controllable": true,
+            "enabled": false,
+            "state": "ready"
+        }));
+        assert_eq!(slvdd_idle["available"], true);
+        assert_eq!(slvdd_idle["installed"], true);
+        assert_eq!(slvdd_idle["driverPresent"], true);
+        assert_eq!(slvdd_idle["driver"], "sidelantern-vdd");
+        assert_eq!(slvdd_idle["enabled"], false);
     }
 }

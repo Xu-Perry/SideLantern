@@ -12,8 +12,9 @@ param(
     [string] $ViGEmBusInstaller,
     [switch] $WithoutViGEmBus,
     [string] $VirtualDisplayArchive,
-    [string] $VirtualDisplayLicense,
+    [string] $VirtualDisplaySha256,
     [string] $VirtualDisplayDirectory,
+    [switch] $AllowEphemeralVddCert,
     [string] $SignTool,
     [switch] $KeepStaging
 )
@@ -67,17 +68,66 @@ function Copy-BundleItem([System.IO.FileSystemInfo] $Item, [string] $Destination
     Copy-Item -LiteralPath $Item.FullName -Destination $Destination
 }
 
-function Assert-TrustedDriverPackage([string] $Directory, [string] $Verifier) {
-    $catalog = Join-Path $Directory 'MttVDD.cat'
-    $signature = Get-AuthenticodeSignature -LiteralPath $catalog
-    if ($signature.Status -ne 'Valid') {
-        throw 'The optional MttVDD catalog does not have a trusted signature.'
+function Assert-SideLanternVddPackage([string] $Directory, [bool] $AllowEphemeral) {
+    $codeSigningEkuOid = '1.3.6.1.5.5.7.3.3'
+    $serverAuthEkuOid = '1.3.6.1.5.5.7.3.1'
+    $required = @('SideLanternVDD.inf', 'SideLanternVDD.dll', 'sidelanternvdd.cat', 'SideLanternVDD.cer', 'manifest.json', 'LICENSE.txt', 'NOTICE.txt')
+    foreach ($name in $required) {
+        $itemPath = Join-Path $Directory $name
+        if (-not (Test-Path -LiteralPath $itemPath -PathType Leaf)) {
+            throw "SideLanternVDD package is missing required file: $name"
+        }
+        $item = Get-Item -LiteralPath $itemPath
+        if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            throw "SideLanternVDD package file cannot be a reparse point: $name"
+        }
     }
-    foreach ($name in @('MttVDD.inf', 'MttVDD.dll')) {
-        & $Verifier verify /pa /c $catalog (Join-Path $Directory $name)
-        if ($LASTEXITCODE -ne 0) { throw "The MttVDD catalog does not verify $name." }
+
+    $manifest = Get-Content -LiteralPath (Join-Path $Directory 'manifest.json') -Raw | ConvertFrom-Json
+    if ($manifest.hardwareId -ne 'Root\SideLantern\VDD') {
+        throw "Unexpected SideLanternVDD hardwareId in manifest.json: $($manifest.hardwareId)"
     }
-    Write-Host 'MttVDD candidate verified. Shared virtual display support remains detection-only in this installer.'
+    if (-not $AllowEphemeral -and $manifest.ephemeralCert) {
+        throw 'Refusing to bundle an ephemerally signed SideLanternVDD package in a release installer build.'
+    }
+    if (-not $manifest.sha256) {
+        throw 'SideLanternVDD manifest.json is missing sha256 digests.'
+    }
+    foreach ($prop in $manifest.sha256.PSObject.Properties) {
+        $target = Join-Path $Directory $prop.Name
+        if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
+            throw "SideLanternVDD manifest references missing file: $($prop.Name)"
+        }
+        $actualHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToUpperInvariant()
+        $expectedHash = ([string]$prop.Value).ToUpperInvariant()
+        if ($actualHash -ne $expectedHash) {
+            throw "SideLanternVDD SHA-256 mismatch for $($prop.Name): expected $expectedHash, got $actualHash"
+        }
+    }
+
+    $cerPath = Join-Path $Directory 'SideLanternVDD.cer'
+    $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($cerPath)
+    try {
+        $manifestThumb = ([string]$manifest.certThumbprint).Replace(' ', '').ToUpperInvariant()
+        if ($cert.Thumbprint.ToUpperInvariant() -ne $manifestThumb) {
+            throw "SideLanternVDD certificate thumbprint mismatch: cert=$($cert.Thumbprint), manifest=$manifestThumb"
+        }
+        $ekuExt = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' }
+        if (-not $ekuExt) {
+            throw 'SideLanternVDD.cer is missing the Enhanced Key Usage extension.'
+        }
+        $ekus = @($ekuExt.EnhancedKeyUsages | ForEach-Object { $_.Value })
+        if ($ekus -contains $serverAuthEkuOid -or $ekus.Count -ne 1 -or $ekus[0] -ne $codeSigningEkuOid) {
+            throw "SideLanternVDD.cer EKU check failed. Expected strictly $codeSigningEkuOid, got: $($ekus -join ', ')"
+        }
+        $bcExt = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' }
+        if (-not $bcExt -or $bcExt.CertificateAuthority) {
+            throw 'SideLanternVDD.cer must be an end-entity certificate (BasicConstraints CA=false).'
+        }
+    } finally {
+        $cert.Reset()
+    }
+    Write-Host "SideLanternVDD package verified (version=$($manifest.version), thumbprint=$($manifest.certThumbprint), ephemeral=$($manifest.ephemeralCert))."
 }
 
 if ($WithoutViGEmBus -and $ViGEmBusInstaller) { throw 'Select either a ViGEmBus payload or -WithoutViGEmBus.' }
@@ -90,17 +140,21 @@ if (-not $WithoutViGEmBus) {
         throw 'The ViGEmBus setup must match the verified 1.22.0 release.'
     }
 }
-if ($VirtualDisplayDirectory) {
-    if (-not $SignTool) { throw 'Supply SignTool to verify the optional MttVDD package against its catalog.' }
-    Assert-TrustedDriverPackage (Resolve-Path -LiteralPath $VirtualDisplayDirectory).Path (Resolve-Path -LiteralPath $SignTool).Path
+if ($VirtualDisplayArchive -and $VirtualDisplayDirectory) {
+    throw 'Supply either -VirtualDisplayArchive or -VirtualDisplayDirectory, not both.'
 }
-if ([bool]$VirtualDisplayArchive -ne [bool]$VirtualDisplayLicense) { throw 'Supply both the MttVDD 25.7.23 archive and its license.' }
+if ($VirtualDisplayDirectory) {
+    $VirtualDisplayDirectory = (Resolve-Path -LiteralPath $VirtualDisplayDirectory).Path
+    Assert-SideLanternVddPackage $VirtualDisplayDirectory ([bool]$AllowEphemeralVddCert)
+}
 if ($VirtualDisplayArchive) {
     $VirtualDisplayArchive = (Resolve-Path -LiteralPath $VirtualDisplayArchive).Path
-    $VirtualDisplayLicense = (Resolve-Path -LiteralPath $VirtualDisplayLicense).Path
-    if ((Get-FileHash -LiteralPath $VirtualDisplayArchive -Algorithm SHA256).Hash -ne 'E24210692B442B39AF763536330CE78B423F19342B7A7792C26DE3944E418B3A' -or
-        (Get-FileHash -LiteralPath $VirtualDisplayLicense -Algorithm SHA256).Hash -ne 'C2285C867DDC9B88F43B4F8FA2C77A9EEC66207166C1217B37353A2CCD62AC03') {
-        throw 'The virtual display archive and license must match the official 25.7.23 release.'
+    if ($VirtualDisplaySha256) {
+        $expectedArchiveHash = $VirtualDisplaySha256.Trim().ToUpperInvariant()
+        $actualArchiveHash = (Get-FileHash -LiteralPath $VirtualDisplayArchive -Algorithm SHA256).Hash.ToUpperInvariant()
+        if ($actualArchiveHash -ne $expectedArchiveHash) {
+            throw "SideLanternVDD archive SHA-256 mismatch: expected $expectedArchiveHash, got $actualArchiveHash"
+        }
     }
 }
 
@@ -119,14 +173,20 @@ $engineStage = Join-Path $resources 'engine'
 New-Item -ItemType Directory -Path $engineStage | Out-Null
 
 try {
+    $driverPackage = $null
     if ($VirtualDisplayArchive) {
         $driverStage = Join-Path $stageDirectory 'vdd'
         Expand-Archive -LiteralPath $VirtualDisplayArchive -DestinationPath $driverStage
-        $driverPackage = Join-Path $driverStage 'VirtualDisplayDriver'
-        $catalog = Join-Path $driverPackage 'MttVDD.cat'
-        if ((Get-AuthenticodeSignature -LiteralPath $catalog).Status -ne 'Valid') { throw 'The MttVDD catalog signature is not trusted.' }
-        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'vdd_settings.xml') -Destination (Join-Path $driverPackage 'vdd_settings.xml')
-        Copy-Item -LiteralPath $VirtualDisplayLicense -Destination (Join-Path $driverPackage 'LICENSE.txt')
+        $driverPackage = $driverStage
+        if (-not (Test-Path -LiteralPath (Join-Path $driverPackage 'manifest.json') -PathType Leaf)) {
+            $nested = @(Get-ChildItem -LiteralPath $driverStage -Directory)
+            if ($nested.Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $nested[0].FullName 'manifest.json') -PathType Leaf)) {
+                $driverPackage = $nested[0].FullName
+            }
+        }
+        Assert-SideLanternVddPackage $driverPackage ([bool]$AllowEphemeralVddCert)
+    } elseif ($VirtualDisplayDirectory) {
+        $driverPackage = $VirtualDisplayDirectory
     }
     $appExecutable = Join-Path $payload 'SideLantern.exe'
     Copy-Item -LiteralPath $TauriExecutable -Destination $appExecutable
@@ -220,7 +280,7 @@ try {
     $argsForNsis = @('/V3', "/DPRODUCT_VERSION=$($package.version)", "/DVERSION_NUMBER=$version",
         "/DPAYLOAD=$payload", "/DPAYLOAD_CLEANUP=$cleanup", "/DSETUP_EXE=$setup", "/DAPP_ICON=$appIcon")
     if (-not $WithoutViGEmBus) { $argsForNsis += "/DVIGEM_SETUP=$ViGEmBusInstaller" }
-    if ($VirtualDisplayArchive) { $argsForNsis += "/DVDD_PACKAGE=$driverPackage" }
+    if ($driverPackage) { $argsForNsis += "/DVDD_PACKAGE=$driverPackage" }
     & $Makensis @argsForNsis (Join-Path $PSScriptRoot 'SideLantern.nsi')
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $setup -PathType Leaf)) {
         throw "NSIS setup could not be built (exit code $LASTEXITCODE)."
