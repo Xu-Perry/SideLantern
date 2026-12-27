@@ -43,34 +43,6 @@
       f5Desc: "统一「进入桌面」与右上角三模式切换（按主机记忆，快启跟随），支持多指手势与同包 TV。",
       f6Title: "开放兼容，同机共存",
       f6Desc: "兼容原版 Moonlight 客户端，可自定义端口与原版 Sunshine 共存。",
-      vdBlockEyebrow: "多设备与显示模式",
-      vdBlockTitle: "一台主机，多台设备各用各的屏",
-      vdBlockDesc: "支持多台设备同时串流：既可各自开启独立分辨率的无线副屏，也可同屏共享主屏或「只看副屏」玩本地合作。",
-      vdCapWinTitle: "Windows · SideLanternVDD",
-      vdCapWinDesc: "安装包可选内置动态虚拟显示驱动，按需创建虚拟屏并匹配分辨率、刷新率与 HDR，断开即自动移除，无需额外配置第三方驱动。",
-      vdCapMacTitle: "macOS · CGVirtualDisplay",
-      vdCapMacDesc: "原生虚拟显示器支持 Retina HiDPI 缩放，提供无线副屏与「只看副屏」模式，可将 MacBook 内置背光调至 0 并在退出、唤醒或异常后自动恢复。",
-      vdCapMobTitle: "移动端 · 统一三模式入口",
-      vdCapMobDesc: "iOS / iPadOS 与 Android 设备详情页整合为单个「进入桌面」入口，右上角切换无线副屏 / 只看副屏 / 主屏并按主机记忆，快速启动应用跟随当前模式。",
-      vdColCombo: "并发组合",
-      vdColStatus: "状态",
-      vdColBehavior: "并发行为",
-      vdTagMulti: "独立多屏",
-      vdTagCoexist: "干净共存",
-      vdTagShare: "同屏共享",
-      vdTagGuided: "自动引导",
-      vdR1Combo: "无线副屏 + 无线副屏",
-      vdR1Desc: "每台设备按自身分辨率与宽高比独立创建虚拟屏，支持串流中各自调节分辨率且互不干扰，断开后自动移除。",
-      vdR2Combo: "无线副屏 + 主屏",
-      vdR2Desc: "一台设备串流独立虚拟副屏，另一台设备继续观看或操作主机物理主屏，彼此互不干扰。",
-      vdR3Combo: "主屏 + 主屏",
-      vdR3Desc: "多台设备共享主机主屏，单一采集、独立编码并提供独立 1P/2P 虚拟手柄（适合《双人成行》等本地合作）；新设备接入时提示三选一：同屏一起看 / 改用无线副屏 / 接管。",
-      vdR4Combo: "只看副屏 + 只看副屏",
-      vdR4Desc: "主机物理主屏保持熄灭/调暗，多台设备共同观看同一虚拟屏，新设备接入时同样提供三选一提示。",
-      vdR5Combo: "只看副屏 + 无线副屏",
-      vdR5Desc: "任意连接与断开顺序均可共存；断开「只看副屏」后恢复主机物理主屏，且不会中断其他无线副屏。",
-      vdR6Combo: "主屏 ↔ 只看副屏",
-      vdR6Desc: "唯一的物理互斥组合（因「只看副屏」会熄灭主机主屏）；后连接的设备会自动引导改用无线副屏。",
       eyebrowDownload: "下载",
       downloadTitle: "选择你的平台",
       downloadDesc: "当前预发布版 {version}（{date}）· GPLv3 开源免费，Android 与 TV 共用同一 APK。",
@@ -178,34 +150,6 @@
       f5Desc: "Unified Enter Desktop with a per-host 3-mode switcher (Quick Launch follows), gestures & Android TV.",
       f6Title: "Open & Coexistent",
       f6Desc: "Works with standard Moonlight clients. Custom host port coexists with Sunshine.",
-      vdBlockEyebrow: "Multi-Device & Display Modes",
-      vdBlockTitle: "One host, multiple screens at once",
-      vdBlockDesc: "Stream to multiple paired devices simultaneously—each with its own independent Wireless Display, or sharing the Primary or Virtual Only screen for local co-op.",
-      vdCapWinTitle: "Windows · SideLanternVDD",
-      vdCapWinDesc: "Optional built-in dynamic virtual display driver during install. Creates per-device displays on demand with resolution, refresh-rate, and HDR matching—removed automatically on disconnect with zero third-party driver setup.",
-      vdCapMacTitle: "macOS · CGVirtualDisplay",
-      vdCapMacDesc: "Native virtual displays with Retina HiDPI scaling for Wireless Display and Virtual Only modes, dimming the built-in MacBook backlight to 0 and auto-restoring brightness on exit, wake, or crash.",
-      vdCapMobTitle: "Mobile · Unified 3-Mode Entry",
-      vdCapMobDesc: "iOS / iPadOS and Android use a single Enter Desktop entry with a top-right switcher for Wireless Display / Virtual Only / Primary—remembered per host, with Quick Launch apps following the active mode.",
-      vdColCombo: "Combination",
-      vdColStatus: "Status",
-      vdColBehavior: "Concurrent Behavior",
-      vdTagMulti: "Independent",
-      vdTagCoexist: "Coexist",
-      vdTagShare: "Shared",
-      vdTagGuided: "Guided",
-      vdR1Combo: "Wireless Display + Wireless Display",
-      vdR1Desc: "Each device gets its own virtual display matched to its resolution and aspect ratio, with independent mid-stream resolution switching, zero interference, and auto-removal on disconnect.",
-      vdR2Combo: "Wireless Display + Primary",
-      vdR2Desc: "One device streams an independent virtual display while another device uses or streams the host physical primary screen.",
-      vdR3Combo: "Primary + Primary",
-      vdR3Desc: "Multiple devices share the host primary screen with a single capture, independent encoders, and separate 1P/2P virtual gamepads for local co-op (e.g., It Takes Two). Additional devices see a 3-choice prompt: Join together / Switch to Wireless Display / Take over.",
-      vdR4Combo: "Virtual Only + Virtual Only",
-      vdR4Desc: "Keeps the host physical screen dimmed/off while multiple devices share the virtual screen together, with the same 3-choice prompt.",
-      vdR5Combo: "Virtual Only + Wireless Display",
-      vdR5Desc: "Coexists in any connect/disconnect order. Disconnecting Virtual Only restores the host physical screen without interrupting sibling Wireless Displays.",
-      vdR6Combo: "Primary ↔ Virtual Only",
-      vdR6Desc: "The sole physical conflict (Virtual Only dims/turns off the host primary screen). The second device is automatically guided to a Wireless Display.",
       eyebrowDownload: "Download",
       downloadTitle: "Download for your platform",
       downloadDesc: "Latest pre-release {version} ({date}) · Open source under GPLv3. One APK covers Android & TV.",
@@ -432,23 +376,6 @@
       .join("");
   }
 
-  function renderVdMatrix() {
-    const body = document.getElementById("vd-matrix-body");
-    if (!body) return;
-    const badge = (cls, label) => `<span class="vd-status-pill ${cls}">${label}</span>`;
-    const rows = [
-      [t("vdR1Combo"), badge("vd-status-multi", t("vdTagMulti")), t("vdR1Desc")],
-      [t("vdR2Combo"), badge("vd-status-coexist", t("vdTagCoexist")), t("vdR2Desc")],
-      [t("vdR3Combo"), badge("vd-status-share", t("vdTagShare")), t("vdR3Desc")],
-      [t("vdR4Combo"), badge("vd-status-share", t("vdTagShare")), t("vdR4Desc")],
-      [t("vdR5Combo"), badge("vd-status-coexist", t("vdTagCoexist")), t("vdR5Desc")],
-      [t("vdR6Combo"), badge("vd-status-guided", t("vdTagGuided")), t("vdR6Desc")]
-    ];
-    body.innerHTML = rows
-      .map(([combo, status, desc]) => `<tr><td>${combo}</td><td>${status}</td><td>${desc}</td></tr>`)
-      .join("");
-  }
-
   function applyLanguage(lang, persist) {
     currentLang = lang;
     if (persist !== false) localStorage.setItem("sl_lang", lang);
@@ -487,7 +414,6 @@
 
     renderDownloads();
     renderMatrix();
-    renderVdMatrix();
   }
 
   function initScrollEffects() {
