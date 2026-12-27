@@ -8,7 +8,7 @@ SideLantern 基于 [Sunshine](https://github.com/LizardByte/Sunshine) 与 [Moonl
 
 ## 下载
 
-最新预发布版本（`v0.0.5-rc.4`）的安装包发布在 [sidelantern.com](https://sidelantern.com/)（Cloudflare R2 加速），同时镜像到 [GitHub Releases](https://github.com/Xu-Perry/SideLantern/releases) 并附带 SHA-256 校验值；iOS / iPadOS 提供 [TestFlight](https://testflight.apple.com/join/xTmRE2n1) 与未签名 IPA。
+安装包发布在 [sidelantern.com](https://sidelantern.com/)（Cloudflare R2 加速），同时镜像到 [GitHub Releases](https://github.com/Xu-Perry/SideLantern/releases) 并附带 SHA-256 校验值；iOS / iPadOS 提供 [TestFlight](https://testflight.apple.com/join/xTmRE2n1) 与未签名 IPA。
 
 ---
 
@@ -16,8 +16,9 @@ SideLantern 基于 [Sunshine](https://github.com/LizardByte/Sunshine) 与 [Moonl
 
 - **桌面端双角色应用（Windows & macOS）**：一个安装包同时包含基于 Sunshine 的主机引擎与轻量纯 C++ **SDL3** 原生播放器（`sidelantern-player`，无 Qt 依赖）。支持 VideoToolbox（含 M3/M4 AV1）与 D3D11VA 硬件解码、原生 10-bit `P010` HDR10 输出、自定义偶数分辨率、**局域网与远程双码率独立配置**，以及 6 行实时性能 HUD（`Ctrl+Alt+Shift+S`）。
 - **虚拟显示器（macOS & Windows）**：
-  - **macOS**：支持扩展副屏与「仅虚拟屏」模式（将现有窗口与 Spaces 同步到虚拟屏，并把 MacBook 内置屏幕背光调至 0，休眠或异常退出后自动恢复亮度），同时支持原生 Retina HiDPI 缩放。
-  - **Windows**：安装时可选配置内置 MttVDD 虚拟屏（保留用户已有配置不覆盖），支持动态匹配客户端分辨率、刷新率与 HDR。
+  - **Windows**：内置 **SideLanternVDD** 动态虚拟显示驱动（安装时可选组件），按需为每个客户端创建虚拟显示器，并动态匹配分辨率、刷新率与 HDR。
+  - **macOS**：原生 **`CGVirtualDisplay`** 虚拟显示器，支持无线副屏与「只看副屏」模式（将现有窗口与 Spaces 同步到虚拟屏，并把 MacBook 内置屏幕背光调至 0，休眠或异常退出后自动恢复亮度），同时支持原生 Retina HiDPI 缩放。
+  - **按设备动态创建**：每个无线副屏客户端都会获得一块按自身屏幕分辨率与宽高比动态创建的虚拟显示器，独立编码并支持串流中独立切换分辨率，彼此零干扰，断开连接后自动移除。
 - **移动端触控板与 Android TV（iOS / iPadOS & Android）**：支持基于滑动速度的指针加速、可调指针速度、长按与双击拖拽、带惯性的双指横竖滚动与双指捏合缩放，以及跟随 macOS 主机系统偏好的三指 / 四指手势。同一份 Android APK 同时适配 Android TV（原生桌面横幅、方向键焦点与快捷侧栏）。
 - **跨端麦克风透传**：按需触发，仅在主机应用实际开始录音时开启客户端麦克风，录音结束立即释放，闲置期间完整保留 AirPods 等蓝牙耳机的 A2DP 立体声音质。适合语音通话、线上会议，或远程给 AI 编程工具口述输入。采用 Opus 48 kHz 编码并内置回声消除（AEC）与自动避让降音，直接复用现有 mTLS 加密连接（无需额外端口）。主机端在 macOS 上提供已公证的纯输入 CoreAudio 虚拟麦克风，在 Windows 上复用 `Steam Streaming Microphone`。
 - **剪贴板同步与文件传输**：支持跨端双向纯文本剪贴板同步（主机端可开关），以及移动端与 Windows 主机之间的目录浏览与双向文件传输（复用已配对设备证书，走证书固定 HTTPS）。
@@ -28,9 +29,27 @@ SideLantern 基于 [Sunshine](https://github.com/LizardByte/Sunshine) 与 [Moonl
 
 ---
 
+## 多设备与多虚拟显示器组合
+
+SideLantern 支持多台已配对设备同时从同一台主机串流。下表列出所有支持的并发组合：
+
+| 组合 | 并发行为 |
+| --- | --- |
+| **无线副屏 + 无线副屏**（Wireless Display + Wireless Display） | 每台设备各自获得一块按自身屏幕分辨率与宽高比动态创建的虚拟显示器，独立编码并支持串流中独立切换分辨率；彼此零干扰，断开连接后自动移除对应虚拟显示器。 |
+| **无线副屏 + 主屏**（Wireless Display + Primary） | 可干净共存：一台设备串流独立的虚拟显示器，另一台设备串流或使用主机物理主屏。 |
+| **主屏 + 主屏 — 同屏共享**（Primary + Primary） | 多台设备共享主机物理主屏：单一采集、独立编码，并为本地双人合作（例如《双人成行》）提供独立的 1P/2P 虚拟手柄。其他设备连接时会收到三选一提示：**同屏一起看** / **改用无线副屏** / **接管**（Join together / Switch to Wireless Display / Take over）。 |
+| **只看副屏 + 只看副屏 — 同屏共享**（Virtual Only + Virtual Only） | 与「主屏 + 主屏」对称：主机物理主屏保持熄灭/调暗，多台设备共同观看同一虚拟显示器，并显示相同的三选一提示。 |
+| **只看副屏 + 无线副屏 — 共存**（Virtual Only + Wireless Display） | 无论先连接还是先断开哪一方都可共存：主机物理主屏为「只看副屏」观看者保持熄灭/调暗，同时其他设备获得各自独立的无线副屏；断开「只看副屏」后恢复主机物理主屏，且不会中断同级的其他无线副屏。 |
+| **主屏 ↔ 只看副屏 — 唯一物理互斥**（Primary ↔ Virtual Only） | 两者不能同时运行，因为「只看副屏」会关闭/调暗主机物理主屏；后连接的设备会被自动引导改用无线副屏。 |
+
+**虚拟显示器后端**：Windows 使用内置 **SideLanternVDD** 动态虚拟显示驱动；macOS 使用原生 **`CGVirtualDisplay`**。
+
+**显示模式与移动端入口**：移动端（iOS / iPadOS & Android）的设备详情页使用统一的 **进入桌面**（Enter Desktop）入口，右上角提供三模式切换——**无线副屏**（Wireless Display）、**只看副屏**（Virtual Only）或 **主屏**（Primary）；所选模式按主机记忆，快速启动应用也会跟随当前所选模式。
+
+---
+
 ## 当前状态与限制
 
-- **预发布阶段（`-rc`）**：目前处于 `v0.0.5-rc.4` 预发布阶段，仍可能存在缺陷，不同 RC 版本之间也可能有配置或行为调整。
 - **macOS 系统要求**：仅支持 Apple Silicon（`arm64`）且需要 **macOS 15.0+**，不支持 Intel Mac。
 - **文件传输范围**：目前仅支持 **iOS / Android 客户端与 Windows 主机** 之间的双向文件传输，macOS 主机端与桌面客户端暂未实现。
 - **Windows 虚拟麦克风依赖**：主机端复用 `Steam Streaming Microphone`，因此 Windows 主机需要已安装 Steam 才能使用麦克风透传。
@@ -42,7 +61,7 @@ SideLantern 基于 [Sunshine](https://github.com/LizardByte/Sunshine) 与 [Moonl
 
 | 路径 | 模块 | 说明 |
 | --- | --- | --- |
-| `src/`、`CMakeLists.txt` | **主机串流引擎** | Windows（x64 + MttVDD 虚拟屏）与 macOS（ScreenCaptureKit + VideoToolbox + 虚拟屏）原生采集编码引擎。 |
+| `src/`、`CMakeLists.txt` | **主机串流引擎** | Windows（x64 + SideLanternVDD 虚拟屏）与 macOS（ScreenCaptureKit + VideoToolbox + CGVirtualDisplay 虚拟屏）原生采集编码引擎。 |
 | `desktop/` | **桌面端控制面** | Electron 双角色应用，管理主机被控、设备发现（LAN mDNS + Tailscale）、配对、显示器、权限与诊断日志。 |
 | `player/` | **桌面端原生播放器** | 轻量纯 C++ **SDL3** 播放器（`sidelantern-player`），支持 VideoToolbox / D3D11VA 硬解、原生 10-bit `P010` HDR10、自定义分辨率与 6 行实时性能 HUD（`Ctrl+Alt+Shift+S`）。 |
 | `desktop/native/tsnet/` | **桌面端内置 Tailscale** | 双向用户态 Go `tsnet` 模块（按主机名哈希选定 `UDP 41642–41649` 端口、4 MiB netstack UDP 缓冲、入站 6 端口转发 + 出站回环代理）。 |
@@ -120,3 +139,5 @@ git clone --recursive https://github.com/Xu-Perry/SideLantern.git
 ## 上游与协议
 
 基于 [LizardByte/Sunshine](https://github.com/LizardByte/Sunshine)、[moonlight-stream/moonlight-ios](https://github.com/moonlight-stream/moonlight-ios) 与 [moonlight-stream/moonlight-android](https://github.com/moonlight-stream/moonlight-android) 开发，遵循 **GNU General Public License v3.0** 协议，详见 [LICENSE](LICENSE)。
+
+Windows 虚拟显示驱动组件部分源自 [SudoMaker/SudoVDA](https://github.com/SudoMaker/SudoVDA) 与 [Microsoft Windows Indirect Display Driver 示例](https://github.com/microsoft/Windows-driver-samples/tree/master/video/IndirectDisplay)，详见 [drivers/windows-vdd/NOTICE.txt](drivers/windows-vdd/NOTICE.txt) 与 [drivers/windows-vdd/LICENSE.txt](drivers/windows-vdd/LICENSE.txt)。

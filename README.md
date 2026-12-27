@@ -8,7 +8,7 @@ SideLantern builds on [Sunshine](https://github.com/LizardByte/Sunshine) and [Mo
 
 ## Downloads
 
-Pre-built installers for the latest release (`v0.0.5-rc.4`) are hosted at [sidelantern.com](https://sidelantern.com/) (Cloudflare R2) and mirrored on [GitHub Releases](https://github.com/Xu-Perry/SideLantern/releases) with SHA-256 checksums. iOS / iPadOS builds are available via [TestFlight](https://testflight.apple.com/join/xTmRE2n1) or as an unsigned IPA.
+Pre-built installers are hosted at [sidelantern.com](https://sidelantern.com/) (Cloudflare R2) and mirrored on [GitHub Releases](https://github.com/Xu-Perry/SideLantern/releases) with SHA-256 checksums. iOS / iPadOS builds are available via [TestFlight](https://testflight.apple.com/join/xTmRE2n1) or as an unsigned IPA.
 
 ---
 
@@ -16,8 +16,9 @@ Pre-built installers for the latest release (`v0.0.5-rc.4`) are hosted at [sidel
 
 - **Dual-role desktop app (Windows & macOS)**: One installer runs both the Sunshine-based host engine and a lightweight C++ **SDL3** player (`sidelantern-player`, no Qt). Supports VideoToolbox (including M3/M4 AV1) and D3D11VA hardware decoding, native 10-bit `P010` HDR10, custom even resolutions, separate **LAN vs. Remote** bitrates, and a 6-line live HUD (`Ctrl+Alt+Shift+S`).
 - **Virtual displays**:
-  - **macOS**: Extended display mode and virtual-only mode (mirrors windows and Spaces onto the virtual display and dims the built-in MacBook backlight to 0, with brightness recovery after sleep or a crash), plus native Retina HiDPI scaling.
-  - **Windows**: Optional bundled MttVDD setup (leaves existing user configs untouched) with dynamic resolution, refresh rate, and HDR matching.
+  - **Windows**: Built-in **SideLanternVDD** dynamic virtual display driver (optional installer component) with on-demand per-client virtual displays and dynamic resolution, refresh rate, and HDR matching.
+  - **macOS**: Native **`CGVirtualDisplay`** support for Wireless Display and Virtual Only modes (mirrors windows and Spaces onto the virtual display and dims the built-in MacBook backlight to 0, with brightness recovery after sleep or a crash), plus native Retina HiDPI scaling.
+  - **Per-device virtual displays**: Each Wireless Display client gets its own dynamically created virtual display matched to its screen resolution and aspect ratio, with independent encoding and independent mid-stream resolution switching; displays are removed automatically on disconnect.
 - **Mobile trackpad & Android TV (iOS / iPadOS & Android)**: Velocity-based pointer acceleration, configurable pointer speed, long-press and double-tap drag, 2-finger horizontal and vertical scroll with inertia and pinch zoom, and 3-/4-finger gestures following macOS host preferences. The same Android APK also adapts to Android TV (Leanback banner, D-pad focus, and quick sidebar).
 - **Cross-platform mic forwarding**: On-demand capture activates only while a host app is recording and releases afterward, preserving Bluetooth A2DP stereo audio on AirPods and other headphones. Useful for voice chat, meetings, or dictating to AI coding tools remotely. Uses Opus 48 kHz with AEC and auto-ducking over the existing mTLS tunnel (no extra ports). Host side uses a notarized input-only CoreAudio virtual mic on macOS and reuses `Steam Streaming Microphone` on Windows.
 - **Clipboard sync & file transfer**: Bidirectional text clipboard sync (with a host-side toggle) across platforms, plus mobile-to-Windows directory browsing and bidirectional file transfer over certificate-pinned HTTPS using paired device certificates.
@@ -28,9 +29,27 @@ Pre-built installers for the latest release (`v0.0.5-rc.4`) are hosted at [sidel
 
 ---
 
+## Multi-Device & Multi-Virtual-Display Combinations
+
+SideLantern supports multiple paired devices streaming from one host at the same time. The concurrency matrix below covers every supported combination:
+
+| Combination | Concurrent behavior |
+| --- | --- |
+| **Wireless Display + Wireless Display** (无线副屏 + 无线副屏) | Each device gets its own dynamically created virtual display matched to its screen resolution and aspect ratio, with independent encoding and independent mid-stream resolution switching. Streams do not interfere with each other, and each virtual display is removed automatically on disconnect. |
+| **Wireless Display + Primary** (无线副屏 + 主屏) | Coexist cleanly: one device streams an independent virtual display while another device streams or uses the host physical primary display. |
+| **Primary + Primary — shared screen** (主屏 + 主屏，同屏共享) | Multiple devices share the host physical primary screen together with a single capture, independent encoders, and separate 1P/2P virtual gamepads for local co-op (for example, *It Takes Two*). When another device connects, it gets a 3-choice prompt: **Join together** / **Switch to Wireless Display** / **Take over** (同屏一起看 / 改用无线副屏 / 接管). |
+| **Virtual Only + Virtual Only — shared screen** (只看副屏 + 只看副屏，同屏共享) | Symmetric to Primary + Primary: keeps the host physical screen dimmed/off while multiple devices share the virtual display together, with the same 3-choice prompt. |
+| **Virtual Only + Wireless Display** (只看副屏 + 无线副屏，共存) | Coexist in either connect/disconnect order: the host physical primary stays dimmed for Virtual Only viewer(s) while additional devices get independent Wireless Displays. Disconnecting Virtual Only restores the host physical screen without interrupting sibling Wireless Displays. |
+| **Primary ↔ Virtual Only — sole physical conflict** (唯一互斥：主屏 ↔ 只看副屏) | Cannot run simultaneously because Virtual Only turns off/dims the host physical primary screen. The second device is automatically guided to switch to a Wireless Display instead. |
+
+**Virtual display backends**: Windows uses the built-in **SideLanternVDD** dynamic virtual display driver; macOS uses native **`CGVirtualDisplay`**.
+
+**Display modes & mobile entry**: On mobile (iOS / iPadOS & Android), the device detail page uses a single **Enter Desktop** (进入桌面) entry with a top-right 3-mode switcher — **Wireless Display** (无线副屏), **Virtual Only** (只看副屏), or **Primary** (主屏). The selected mode is remembered per host, and Quick Launch apps follow the selected mode.
+
+---
+
 ## Current Status & Limitations
 
-- **Pre-release (`-rc`)**: SideLantern is still in pre-release (`v0.0.5-rc.4`). Expect bugs and occasional changes between RC builds.
 - **macOS requirements**: Requires Apple Silicon (`arm64`) and **macOS 15.0+**. Intel Macs are not supported.
 - **File transfer scope**: Currently works between **iOS / Android clients and a Windows host** only. macOS host and desktop client file transfer is not implemented yet.
 - **Windows virtual mic**: Reuses `Steam Streaming Microphone`, so Steam must be installed on the Windows host for mic forwarding.
@@ -42,7 +61,7 @@ Pre-built installers for the latest release (`v0.0.5-rc.4`) are hosted at [sidel
 
 | Path | Component | Description |
 | --- | --- | --- |
-| `src/`, `CMakeLists.txt` | **Host Engine** | Native Windows (x64, MttVDD virtual display) and macOS (ScreenCaptureKit, VideoToolbox, virtual display) streaming host engine. |
+| `src/`, `CMakeLists.txt` | **Host Engine** | Native Windows (x64, SideLanternVDD virtual display) and macOS (ScreenCaptureKit, VideoToolbox, CGVirtualDisplay virtual display) streaming host engine. |
 | `desktop/` | **Desktop App** | Electron control plane managing dual-role Host + Client workflows, LAN mDNS discovery, pairing, displays, permissions, and diagnostic logs. |
 | `player/` | **Desktop Native Player** | Lightweight C++ **SDL3** client (`sidelantern-player`) with VideoToolbox / D3D11VA hardware decode, native 10-bit `P010` HDR10, custom resolution, and 6-line live HUD (`Ctrl+Alt+Shift+S`). |
 | `desktop/native/tsnet/` | **Desktop Embedded Tailscale** | Bidirectional userspace Go `tsnet` helper (`UDP 41642–41649` deterministic per-host port, 4 MiB netstack UDP buffers, inbound 6-port forwarding + outbound loopback proxy). |
@@ -120,3 +139,5 @@ Pull requests, bug reports, fixes, documentation, localization, and cross-platfo
 ## Upstream & License
 
 Derived from [LizardByte/Sunshine](https://github.com/LizardByte/Sunshine), [moonlight-stream/moonlight-ios](https://github.com/moonlight-stream/moonlight-ios), and [moonlight-stream/moonlight-android](https://github.com/moonlight-stream/moonlight-android), licensed under the **GNU General Public License v3.0**. See [LICENSE](LICENSE).
+
+Windows virtual display driver components derive in part from [SudoMaker/SudoVDA](https://github.com/SudoMaker/SudoVDA) and [Microsoft's Windows Indirect Display Driver sample](https://github.com/microsoft/Windows-driver-samples/tree/master/video/IndirectDisplay); see [drivers/windows-vdd/NOTICE.txt](drivers/windows-vdd/NOTICE.txt) and [drivers/windows-vdd/LICENSE.txt](drivers/windows-vdd/LICENSE.txt).
