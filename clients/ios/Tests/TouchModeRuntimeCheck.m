@@ -275,6 +275,32 @@ static void CheckDisplayEntry(void) {
         [host setValue:@2 forKey:@"state"];
         NSMutableDictionary *modesMap = [NSMutableDictionary dictionaryWithObject:idleModes forKey:hostUUID];
         [(id)main setValue:modesMap forKey:@"_streamModesByHostUUID"];
+
+        // Custom desktop cover artwork must remain visible in extend, secondary, and primary modes
+        // with fallback pine gradient and monitor watermarks hidden and bottom scrim enabled.
+        UIGraphicsBeginImageContextWithOptions(CGSizeMake(200, 120), YES, 1.0);
+        [UIColor.systemRedColor setFill];
+        UIRectFill(CGRectMake(0, 0, 200, 120));
+        UIImage *customCover = UIGraphicsGetImageFromCurrentImageContext();
+        UIGraphicsEndImageContext();
+        NSCache *artworkCache = [NSCache new];
+        [artworkCache setObject:customCover forKey:app];
+        UIView *cover = [(id)header valueForKey:@"cover"];
+        UIImageView *coverImage = [cover valueForKey:@"image"];
+        UIImageView *vdEmblem = [cover valueForKey:@"vdEmblem"];
+        UIImageView *computerIcon = [cover valueForKey:@"computer"];
+        CALayer *vdGradient = [cover valueForKey:@"vdGradient"];
+        CALayer *vdGlow = [cover valueForKey:@"vdGlow"];
+        CALayer *vdScrim = [cover valueForKey:@"vdScrim"];
+        for (NSString *mode in @[@"extend", @"secondary", @"primary"]) {
+            [defaults setObject:mode forKey:hostTargetKey];
+            [header configure:host cache:artworkCache allApps:NO];
+            Require(!coverImage.hidden && coverImage.image == customCover, @"Custom cover artwork must stay visible in all modes");
+            Require(vdEmblem.hidden && computerIcon.hidden && vdGradient.hidden && vdGlow.hidden, @"Fallback gradient and watermarks must hide when custom artwork is set");
+            Require(!vdScrim.hidden && cover.layer.sublayers.lastObject == vdScrim, @"Bottom scrim must remain visible above custom artwork");
+        }
+        [header configure:host cache:[NSCache new] allApps:NO];
+        Require(coverImage.hidden && !vdGradient.hidden && !computerIcon.hidden, @"Pine gradient fallback must reappear when no custom artwork is set");
         [defaults setObject:@"extend" forKey:hostTargetKey];
         displaySegueCount = 0;
         [main appClicked:game view:nil];

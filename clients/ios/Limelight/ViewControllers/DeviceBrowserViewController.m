@@ -309,19 +309,15 @@ static void DBResolveVirtualDisplayState(TemporaryHost *host,
     [self syncVisibility];
 }
 - (void)syncVisibility {
-    BOOL usePine = _virtualDisplay || _pineHero;
-    _gradient.hidden = usePine;
+    BOOL hasImage = (_image.image != nil);
+    BOOL usePine = !hasImage && (_virtualDisplay || _pineHero);
+    _gradient.hidden = hasImage || usePine;
     _vdGradient.hidden = !usePine;
     _vdGlow.hidden = !usePine;
-    _vdScrim.hidden = !(usePine || _showsBottomScrim);
-    _vdEmblem.hidden = !_virtualDisplay;
-    if (_virtualDisplay) {
-        _image.hidden = YES;
-        _computer.hidden = YES;
-    } else {
-        _image.hidden = _image.image == nil;
-        _computer.hidden = _image.image != nil;
-    }
+    _vdScrim.hidden = !(_virtualDisplay || _pineHero || _showsBottomScrim);
+    _vdEmblem.hidden = hasImage || !_virtualDisplay;
+    _image.hidden = !hasImage;
+    _computer.hidden = hasImage || _virtualDisplay;
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
@@ -1099,7 +1095,7 @@ static void DBResolveVirtualDisplayState(TemporaryHost *host,
     [_cover setVirtualDisplayStyle:showVDArtwork];
     [_cover setPineHeroStyle:YES];
     [_cover setShowsBottomScrim:YES];
-    [_cover showImage:showVDArtwork ? nil : DBArtwork(host, cache)];
+    [_cover showImage:DBArtwork(host, cache)];
     _coverBorder.hidden = !_showVD;
     _heroSubtitle.hidden = NO;
     _submodePill.hidden = !_showVD;
