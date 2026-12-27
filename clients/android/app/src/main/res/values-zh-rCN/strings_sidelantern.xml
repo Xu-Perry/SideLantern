@@ -367,6 +367,7 @@
     <string name="sl_app_display_pref_secondary">仅看副屏（熄灭主屏）</string>
     <string name="sl_feature_file_transfer">文件传输</string>
     <string name="sl_feature_all_apps">全部应用</string>
+    <string name="sl_feature_settings">设置</string>
     <string name="sl_settings_cat_video">画面与帧率</string>
     <string name="sl_settings_cat_audio">音频</string>
     <string name="sl_settings_cat_input">键鼠与触控</string>

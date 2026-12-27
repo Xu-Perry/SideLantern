@@ -526,7 +526,7 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         int divider = SideLanternTheme.divider(this);
         int blue = SideLanternTheme.accentBlue(this);
 
-        // Slim Top Bar: Back, Compact Status Dot, Host Name, More (···), Stream Settings (Gear)
+        // Slim Top Bar: Back, Compact Status Dot, Host Name, More (···)
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -573,27 +573,8 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         TvFocusHelper.applyFocusRing(moreBtn, 10f);
         TvFocusHelper.setFocusKey(moreBtn, "btn:more");
         moreBtn.setNextFocusLeftId(R.id.sl_appview_back_btn);
-        moreBtn.setNextFocusRightId(R.id.sl_appview_settings_btn);
         availableFocusKeys.add("btn:more");
-        topBar.addView(moreBtn, new LinearLayout.LayoutParams(dp(40), dp(44)));
-
-        ImageButton settingsBtn = new ImageButton(this);
-        settingsBtn.setId(R.id.sl_appview_settings_btn);
-        settingsBtn.setImageResource(R.drawable.ic_settings);
-        settingsBtn.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        settingsBtn.setPadding(dp(10), dp(10), dp(10), dp(10));
-        settingsBtn.setColorFilter(primary);
-        settingsBtn.setBackgroundColor(Color.TRANSPARENT);
-        settingsBtn.setContentDescription(getString(R.string.sl_settings));
-        settingsBtn.setOnClickListener(v -> {
-            LimeLog.info("AppView: opening StreamSettings");
-            startActivity(new Intent(AppView.this, StreamSettings.class));
-        });
-        TvFocusHelper.applyFocusRing(settingsBtn, 10f);
-        TvFocusHelper.setFocusKey(settingsBtn, "btn:settings");
-        settingsBtn.setNextFocusLeftId(R.id.sl_appview_more_btn);
-        availableFocusKeys.add("btn:settings");
-        topBar.addView(settingsBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
+        topBar.addView(moreBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
         contentStack.addView(topBar, topLp);
 
@@ -710,7 +691,7 @@ public class AppView extends Activity implements FileTransferManager.Listener {
                 pillHitArea.setOnClickListener(openPicker);
                 TvFocusHelper.applyFocusRing(submodePill, 999f);
                 TvFocusHelper.setFocusKey(submodePill, "hero:vd_mode");
-                submodePill.setNextFocusUpId(R.id.sl_appview_settings_btn);
+                submodePill.setNextFocusUpId(R.id.sl_appview_more_btn);
                 submodePill.setNextFocusDownId(R.id.sl_appview_hero_card);
                 submodePill.setNextFocusLeftId(R.id.sl_appview_hero_card);
                 availableFocusKeys.add("hero:vd_mode");
@@ -788,7 +769,7 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         coverArea.setAlpha(canStreamDesktop ? 1.0f : 0.65f);
         TvFocusHelper.applyFocusRing(coverArea, 14f);
         TvFocusHelper.setFocusKey(coverArea, "hero:desktop");
-        coverArea.setNextFocusUpId(R.id.sl_appview_settings_btn);
+        coverArea.setNextFocusUpId(R.id.sl_appview_more_btn);
         if (canStreamDesktop) {
             availableFocusKeys.add("hero:desktop");
             fallbackFocusKeys.add("hero:desktop");
@@ -797,8 +778,8 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         }
         heroCard.addView(coverArea, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, coverHeight));
 
-        // Bottom feature strip: 3-column (Primary | File Transfer | All Apps) on Virtual Display hero,
-        // or 2-column (File Transfer | All Apps) on legacy Primary Display fallback.
+        // Bottom feature strip: 3-column (Primary | File Transfer | Settings) on Virtual Display hero,
+        // or 2-column (File Transfer | Settings) on legacy Primary Display fallback.
         LinearLayout featureBar = new LinearLayout(this);
         featureBar.setOrientation(LinearLayout.HORIZONTAL);
         featureBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -819,6 +800,7 @@ public class AppView extends Activity implements FileTransferManager.Listener {
 
         LinearLayout filesItem = createFeatureItem(R.drawable.ic_sl_files, getString(R.string.sl_feature_file_transfer),
                 filesSupported, "feat:files", v -> openFileTransfer());
+        filesItem.setNextFocusUpId(R.id.sl_appview_hero_card);
         if (filesSupported) {
             availableFocusKeys.add("feat:files");
             fallbackFocusKeys.add("feat:files");
@@ -826,19 +808,17 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         featureBar.addView(filesItem);
         featureBar.addView(createVerticalDivider(divider));
 
-        boolean canToggleApps = !allApps.isEmpty();
-        LinearLayout appsItem = createFeatureItem(R.drawable.ic_sl_apps,
-                getString(showAllApps ? R.string.sl_apps_quick_launch : R.string.sl_feature_all_apps),
-                canToggleApps, "feat:apps", v -> {
-                    showAllApps = !showAllApps;
-                    lastRenderSignature = null;
-                    renderDetail();
+        LinearLayout settingsItem = createFeatureItem(R.drawable.ic_settings,
+                getString(R.string.sl_feature_settings),
+                true, "feat:settings", v -> {
+                    LimeLog.info("AppView: opening StreamSettings");
+                    startActivity(new Intent(AppView.this, StreamSettings.class));
                 });
-        if (canToggleApps) {
-            availableFocusKeys.add("feat:apps");
-            fallbackFocusKeys.add("feat:apps");
-        }
-        featureBar.addView(appsItem);
+        settingsItem.setNextFocusUpId(R.id.sl_appview_hero_card);
+        settingsItem.setContentDescription(getString(R.string.sl_settings));
+        availableFocusKeys.add("feat:settings");
+        fallbackFocusKeys.add("feat:settings");
+        featureBar.addView(settingsItem);
 
         heroCard.addView(featureBar, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(showVirtualHero && primaryActive ? 74 : 68)));
@@ -916,7 +896,8 @@ public class AppView extends Activity implements FileTransferManager.Listener {
             }
         }
 
-        fallbackFocusKeys.add("btn:settings");
+        fallbackFocusKeys.add("feat:settings");
+        fallbackFocusKeys.add("btn:more");
         fallbackFocusKeys.add("btn:back");
 
         final String targetFocusKey;
@@ -1580,6 +1561,15 @@ public class AppView extends Activity implements FileTransferManager.Listener {
 
         boolean onlinePaired = computer.state == ComputerDetails.State.ONLINE
                 && computer.pairState == PairingManager.PairState.PAIRED;
+
+        if (!allApps.isEmpty()) {
+            labels.add(getString(showAllApps ? R.string.sl_apps_quick_launch : R.string.sl_feature_all_apps));
+            actions.add(() -> {
+                showAllApps = !showAllApps;
+                lastRenderSignature = null;
+                renderDetail();
+            });
+        }
 
         if (onlinePaired && managerBinder != null) {
             labels.add(getString(R.string.pcview_menu_unpair_pc));

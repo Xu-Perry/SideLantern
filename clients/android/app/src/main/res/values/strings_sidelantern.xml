@@ -367,6 +367,7 @@
     <string name="sl_app_display_pref_secondary">Virtual Only (Dim Primary)</string>
     <string name="sl_feature_file_transfer">File Transfer</string>
     <string name="sl_feature_all_apps">All Apps</string>
+    <string name="sl_feature_settings">Settings</string>
     <string name="sl_settings_cat_video">Video &amp; Frame Rate</string>
     <string name="sl_settings_cat_audio">Audio</string>
     <string name="sl_settings_cat_input">Input &amp; Touch</string>
