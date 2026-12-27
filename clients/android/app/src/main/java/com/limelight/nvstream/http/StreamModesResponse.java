@@ -24,6 +24,9 @@ public class StreamModesResponse {
     public static final String MODE_SECONDARY = "secondary";
     public static final String MODE_EXTEND = "extend";
 
+    public static final String JOIN_POLICY_JOIN = "join";
+    public static final String JOIN_POLICY_TAKEOVER = "takeover";
+
     private static final Set<String> VALID_MODES = new HashSet<>(
             Arrays.asList(MODE_PRIMARY, MODE_SECONDARY, MODE_EXTEND));
 
@@ -40,15 +43,25 @@ public class StreamModesResponse {
     private boolean micEnabled;
     private boolean micDriverReady;
     private boolean micAutoTrigger;
+    private boolean multiVirtualDisplay;
+    private int activeSessions;
+    private boolean primaryActive;
+    private String primaryViewers = "";
     private final Map<String, ModeInfo> modes = new HashMap<>();
 
     private static final class ModeInfo {
         final boolean available;
         final String reason;
+        final boolean isVirtual;
+        final int width;
+        final int height;
 
-        ModeInfo(boolean available, String reason) {
+        ModeInfo(boolean available, String reason, boolean isVirtual, int width, int height) {
             this.available = available;
             this.reason = reason;
+            this.isVirtual = isVirtual;
+            this.width = width;
+            this.height = height;
         }
     }
 
@@ -69,6 +82,10 @@ public class StreamModesResponse {
         micEnabled = false;
         micDriverReady = false;
         micAutoTrigger = false;
+        multiVirtualDisplay = false;
+        activeSessions = 0;
+        primaryActive = false;
+        primaryViewers = "";
         statusCode = 0;
         statusMessage = null;
 
@@ -120,6 +137,11 @@ public class StreamModesResponse {
                         micEnabled = "1".equals(xpp.getAttributeValue(null, "mic_enabled"));
                         micDriverReady = "1".equals(xpp.getAttributeValue(null, "mic_driver_ready"));
                         micAutoTrigger = "1".equals(xpp.getAttributeValue(null, "mic_auto_trigger"));
+                        multiVirtualDisplay = "1".equals(xpp.getAttributeValue(null, "multi_virtual_display"));
+                        activeSessions = parseUnsignedInt(xpp.getAttributeValue(null, "active_sessions"));
+                        primaryActive = "1".equals(xpp.getAttributeValue(null, "primary_active"));
+                        String viewersAttr = xpp.getAttributeValue(null, "primary_viewers");
+                        primaryViewers = viewersAttr != null ? viewersAttr.trim() : "";
                         String msg = xpp.getAttributeValue(null, "status_message");
                         if (msg != null && !msg.isEmpty()) {
                             statusMessage = msg;
@@ -135,7 +157,10 @@ public class StreamModesResponse {
                                     ("1".equals(available) && !reason.isEmpty())) {
                                 valid = false;
                             } else {
-                                modes.put(id, new ModeInfo("1".equals(available), reason));
+                                boolean isVirtual = "1".equals(xpp.getAttributeValue(null, "is_virtual"));
+                                int width = parseUnsignedInt(xpp.getAttributeValue(null, "width"));
+                                int height = parseUnsignedInt(xpp.getAttributeValue(null, "height"));
+                                modes.put(id, new ModeInfo("1".equals(available), reason, isVirtual, width, height));
                             }
                         }
                     }
@@ -209,6 +234,77 @@ public class StreamModesResponse {
         }
         ModeInfo info = modes.get(mode);
         return info != null && info.available;
+    }
+
+    public boolean supportsAnyVirtualDisplay() {
+        return supportsDisplayModes()
+                && (isModeAvailable(MODE_EXTEND) || isModeAvailable(MODE_SECONDARY));
+    }
+
+    public boolean isMultiVirtualDisplay() {
+        return supportsDisplayModes() && multiVirtualDisplay;
+    }
+
+    public int getActiveSessions() {
+        return supportsDisplayModes() ? activeSessions : 0;
+    }
+
+    public boolean isPrimaryActive() {
+        return supportsDisplayModes() && primaryActive;
+    }
+
+    public String getPrimaryViewers() {
+        return supportsDisplayModes() && primaryViewers != null ? primaryViewers : "";
+    }
+
+    public boolean isModeVirtual(String mode) {
+        if (!supportsDisplayModes() || mode == null) {
+            return false;
+        }
+        ModeInfo info = modes.get(mode);
+        return info != null && info.isVirtual;
+    }
+
+    public int getModeWidth(String mode) {
+        if (!supportsDisplayModes() || mode == null) {
+            return 0;
+        }
+        ModeInfo info = modes.get(mode);
+        return info != null ? info.width : 0;
+    }
+
+    public int getModeHeight(String mode) {
+        if (!supportsDisplayModes() || mode == null) {
+            return 0;
+        }
+        ModeInfo info = modes.get(mode);
+        return info != null ? info.height : 0;
+    }
+
+    public static String normalizeJoinPolicy(String policy) {
+        if (policy == null) {
+            return null;
+        }
+        String trimmed = policy.trim();
+        if (JOIN_POLICY_JOIN.equals(trimmed)) {
+            return JOIN_POLICY_JOIN;
+        }
+        if (JOIN_POLICY_TAKEOVER.equals(trimmed)) {
+            return JOIN_POLICY_TAKEOVER;
+        }
+        return null;
+    }
+
+    private static int parseUnsignedInt(String value) {
+        if (value == null || value.isEmpty()) {
+            return 0;
+        }
+        try {
+            int parsed = Integer.parseInt(value.trim());
+            return Math.max(0, parsed);
+        } catch (NumberFormatException ignored) {
+            return 0;
+        }
     }
 
     public String reasonForMode(String mode) {

@@ -29,6 +29,7 @@ public class StreamConfiguration {
     private int colorSpace;
     private boolean persistGamepadsAfterDisconnect;
     private String sideLanternMode;
+    private String sideLanternJoinPolicy;
     private boolean resumeAnyRunningSession;
 
     public static class Builder {
@@ -135,6 +136,11 @@ public class StreamConfiguration {
             return this;
         }
 
+        public StreamConfiguration.Builder setSideLanternJoinPolicy(String joinPolicy) {
+            config.sideLanternJoinPolicy = joinPolicy;
+            return this;
+        }
+
         public StreamConfiguration.Builder setResumeAnyRunningSession(boolean resumeAny) {
             config.resumeAnyRunningSession = resumeAny;
             return this;
@@ -236,6 +242,10 @@ public class StreamConfiguration {
 
     public String getSideLanternMode() {
         return sideLanternMode;
+    }
+
+    public String getSideLanternJoinPolicy() {
+        return sideLanternJoinPolicy;
     }
 
     public boolean getResumeAnyRunningSession() {

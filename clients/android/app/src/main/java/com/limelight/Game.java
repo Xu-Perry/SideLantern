@@ -257,6 +257,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     public static final String EXTRA_APP_HDR = "HDR";
     public static final String EXTRA_SERVER_CERT = "ServerCert";
     public static final String EXTRA_SIDELANTERN_MODE = "SideLanternMode";
+    public static final String EXTRA_SIDELANTERN_JOIN_POLICY = "SideLanternJoinPolicy";
     public static final String EXTRA_RESUME_ANY_SESSION = "ResumeAnySession";
     public static final String EXTRA_HOST_PLATFORM = "HostPlatform";
     public static final String EXTRA_HOST_TRACKPAD_THREE_FINGER_DRAG = "HostTrackpadThreeFingerDrag";
@@ -284,6 +285,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     private Boolean hostNaturalScroll;
     private String hostPcUuid;
     private String hostSideLanternMode = StreamModesResponse.MODE_PRIMARY;
+    private String hostSideLanternJoinPolicy = null;
     private boolean hostResumeAnySession = false;
     private String remoteTargetIp = "";
     private boolean isRemoteRoute = false;
@@ -1354,11 +1356,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         String newPcUuid = intent.getStringExtra(EXTRA_PC_UUID);
         int newPort = intent.getIntExtra(EXTRA_PORT, NvHTTP.DEFAULT_HTTP_PORT);
         String newMode = intent.getStringExtra(EXTRA_SIDELANTERN_MODE);
+        String newJoinPolicy = StreamModesResponse.normalizeJoinPolicy(intent.getStringExtra(EXTRA_SIDELANTERN_JOIN_POLICY));
         int currentAppId = app != null ? app.getAppId() : StreamConfiguration.INVALID_APP_ID;
 
         setIntent(intent);
 
-        if (isSameStreamTarget(hostPcUuid, hostAddress, hostPort, currentAppId, hostSideLanternMode,
+        boolean sameJoinPolicy = newJoinPolicy == null || Objects.equals(hostSideLanternJoinPolicy, newJoinPolicy);
+        if (sameJoinPolicy && isSameStreamTarget(hostPcUuid, hostAddress, hostPort, currentAppId, hostSideLanternMode,
                 newPcUuid, newHost, newPort, newAppId, newMode)) {
             mainHandler.removeCallbacks(graceTimeoutRunnable);
             StreamBackgroundStateMachine.Action action = backgroundStateMachine.onExplicitRelaunchSameTarget();
@@ -7811,6 +7815,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (sideLanternMode == null || sideLanternMode.isEmpty()) {
             sideLanternMode = StreamModesResponse.MODE_PRIMARY;
         }
+        String sideLanternJoinPolicy = StreamModesResponse.normalizeJoinPolicy(
+                intent.getStringExtra(EXTRA_SIDELANTERN_JOIN_POLICY));
         boolean resumeAnySession = intent.getBooleanExtra(EXTRA_RESUME_ANY_SESSION, false);
         hostPlatform = intent.getStringExtra(EXTRA_HOST_PLATFORM);
         hostTrackpadThreeFingerDrag = intent.hasExtra(EXTRA_HOST_TRACKPAD_THREE_FINGER_DRAG)
@@ -7829,6 +7835,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         hostUniqueId = uniqueId;
         hostPcUuid = pcUuid;
         hostSideLanternMode = sideLanternMode;
+        hostSideLanternJoinPolicy = sideLanternJoinPolicy;
         hostResumeAnySession = resumeAnySession;
         remoteTargetIp = isRemoteRoute ? networkRouter.resolveTargetIpForHost(pcUuid, host) : "";
 
@@ -7899,6 +7906,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 .setColorRange(decoderRenderer.getPreferredColorRange())
                 .setPersistGamepadsAfterDisconnect(!prefConfig.multiController)
                 .setSideLanternMode(hostSideLanternMode)
+                .setSideLanternJoinPolicy(hostSideLanternJoinPolicy)
                 .setResumeAnyRunningSession(hostResumeAnySession)
                 .build();
     }

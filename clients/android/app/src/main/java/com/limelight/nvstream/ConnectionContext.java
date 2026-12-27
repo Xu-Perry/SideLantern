@@ -33,6 +33,7 @@ public class ConnectionContext {
     public int videoCapabilities;
 
     public String effectiveSideLanternMode;
+    public String effectiveSideLanternJoinPolicy;
     public boolean manualVideoEnabled;
 
     public String hostPlatform;

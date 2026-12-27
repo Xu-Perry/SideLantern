@@ -499,7 +499,9 @@ public class NvConnection {
 
         String requestedMode = context.streamConfig.getSideLanternMode();
         context.effectiveSideLanternMode = null;
+        context.effectiveSideLanternJoinPolicy = null;
         context.manualVideoEnabled = false;
+        boolean multiVirtualDisplay = false;
         if (requestedMode != null) {
             StreamModesResponse modes = h.getStreamModes();
             if (!modes.supportsDisplayModes()) {
@@ -519,7 +521,10 @@ public class NvConnection {
                 return false;
             } else {
                 context.effectiveSideLanternMode = requestedMode;
+                context.effectiveSideLanternJoinPolicy =
+                        StreamModesResponse.normalizeJoinPolicy(context.streamConfig.getSideLanternJoinPolicy());
                 context.manualVideoEnabled = modes.supportsManualVideo();
+                multiVirtualDisplay = modes.isMultiVirtualDisplay();
             }
         }
 
@@ -596,9 +601,16 @@ public class NvConnection {
         }
         
         // If there's a game running, resume it
-        if (h.getCurrentGame(serverInfo) != 0) {
+        int runningGameId = h.getCurrentGame(serverInfo);
+        if (runningGameId != 0) {
             try {
-                if (h.getCurrentGame(serverInfo) == app.getAppId() || context.streamConfig.getResumeAnyRunningSession()) {
+                if (shouldResumeExistingSession(
+                        runningGameId,
+                        app.getAppId(),
+                        context.streamConfig.getResumeAnyRunningSession(),
+                        multiVirtualDisplay,
+                        context.effectiveSideLanternMode,
+                        context.effectiveSideLanternJoinPolicy)) {
                     if (!h.launchApp(context, "resume", app.getAppId(), context.negotiatedHdr)) {
                         context.connListener.displayMessage("Failed to resume existing session");
                         return false;
@@ -630,6 +642,22 @@ public class NvConnection {
         else {
             return launchNotRunningApp(h, context);
         }
+    }
+
+    public static boolean shouldResumeExistingSession(int runningAppId,
+                                                      int targetAppId,
+                                                      boolean resumeAnyRunningSession,
+                                                      boolean multiVirtualDisplay,
+                                                      String effectiveSideLanternMode,
+                                                      String effectiveJoinPolicy) {
+        if (runningAppId == targetAppId || resumeAnyRunningSession) {
+            return true;
+        }
+        if (multiVirtualDisplay && StreamModesResponse.MODE_EXTEND.equals(effectiveSideLanternMode)) {
+            return true;
+        }
+        return StreamModesResponse.MODE_PRIMARY.equals(effectiveSideLanternMode)
+                && StreamModesResponse.normalizeJoinPolicy(effectiveJoinPolicy) != null;
     }
 
     protected boolean quitAndLaunch(NvHTTP h, ConnectionContext context) throws IOException,

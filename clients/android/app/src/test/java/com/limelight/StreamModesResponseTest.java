@@ -1,11 +1,14 @@
 package com.limelight;
 
+import com.limelight.nvstream.NvConnection;
+import com.limelight.nvstream.http.NvHTTP;
 import com.limelight.nvstream.http.StreamModesResponse;
 
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public class StreamModesResponseTest {
@@ -164,5 +167,104 @@ public class StreamModesResponseTest {
         assertEquals(2, v2Resp.getMicVersion());
         assertFalse(v2Resp.supportsMicForwarding());
         assertFalse(v2Resp.isMicEnabled());
+    }
+
+    @Test
+    public void parsesMultiVirtualDisplayAndPerModeMetadataAttributes() {
+        String multiXml =
+                "<root status_code=\"200\" version=\"1\" manual_video_version=\"1\""
+                        + " multi_virtual_display=\"1\" active_sessions=\"3\""
+                        + " primary_active=\"1\" primary_viewers=\"iPhone,MacBook\">"
+                        + "<mode id=\"primary\" available=\"1\" reason=\"\" is_virtual=\"0\" width=\"3840\" height=\"2160\"/>"
+                        + "<mode id=\"secondary\" available=\"1\" reason=\"\" is_virtual=\"1\" width=\"2400\" height=\"1080\"/>"
+                        + "<mode id=\"extend\" available=\"1\" reason=\"\" is_virtual=\"1\" width=\"2560\" height=\"1600\"/>"
+                        + "</root>";
+        StreamModesResponse resp = new StreamModesResponse(200, multiXml);
+        assertTrue(resp.supportsDisplayModes());
+        assertTrue(resp.supportsAnyVirtualDisplay());
+        assertTrue(resp.isMultiVirtualDisplay());
+        assertEquals(3, resp.getActiveSessions());
+        assertTrue(resp.isPrimaryActive());
+        assertEquals("iPhone,MacBook", resp.getPrimaryViewers());
+
+        assertFalse(resp.isModeVirtual(StreamModesResponse.MODE_PRIMARY));
+        assertEquals(3840, resp.getModeWidth(StreamModesResponse.MODE_PRIMARY));
+        assertEquals(2160, resp.getModeHeight(StreamModesResponse.MODE_PRIMARY));
+
+        assertTrue(resp.isModeVirtual(StreamModesResponse.MODE_SECONDARY));
+        assertEquals(2400, resp.getModeWidth(StreamModesResponse.MODE_SECONDARY));
+        assertEquals(1080, resp.getModeHeight(StreamModesResponse.MODE_SECONDARY));
+
+        assertTrue(resp.isModeVirtual(StreamModesResponse.MODE_EXTEND));
+        assertEquals(2560, resp.getModeWidth(StreamModesResponse.MODE_EXTEND));
+        assertEquals(1600, resp.getModeHeight(StreamModesResponse.MODE_EXTEND));
+    }
+
+    @Test
+    public void defaultsOptionalMultiDisplayAttributesForLegacyV1Host() {
+        String legacyV1Xml =
+                "<root status_code=\"200\" version=\"1\" active_sessions=\"-2\">"
+                        + "<mode id=\"primary\" available=\"1\" reason=\"\" width=\"bad\" height=\"-5\"/>"
+                        + "<mode id=\"secondary\" available=\"0\" reason=\"secondary_display_unavailable\"/>"
+                        + "<mode id=\"extend\" available=\"0\" reason=\"unsupported_platform\"/>"
+                        + "</root>";
+        StreamModesResponse resp = new StreamModesResponse(200, legacyV1Xml);
+        assertTrue(resp.supportsDisplayModes());
+        assertFalse(resp.supportsAnyVirtualDisplay());
+        assertFalse(resp.isMultiVirtualDisplay());
+        assertEquals(0, resp.getActiveSessions());
+        assertFalse(resp.isPrimaryActive());
+        assertEquals("", resp.getPrimaryViewers());
+        assertFalse(resp.isModeVirtual(StreamModesResponse.MODE_PRIMARY));
+        assertEquals(0, resp.getModeWidth(StreamModesResponse.MODE_PRIMARY));
+        assertEquals(0, resp.getModeHeight(StreamModesResponse.MODE_PRIMARY));
+
+        // 404/501 legacy hosts return safe defaults
+        StreamModesResponse legacy404 = new StreamModesResponse(404, "");
+        assertFalse(legacy404.supportsAnyVirtualDisplay());
+        assertFalse(legacy404.isMultiVirtualDisplay());
+        assertEquals(0, legacy404.getActiveSessions());
+        assertFalse(legacy404.isPrimaryActive());
+        assertEquals("", legacy404.getPrimaryViewers());
+    }
+
+    @Test
+    public void normalizesJoinPolicyAndBuildsLaunchQueryParams() {
+        assertEquals("join", StreamModesResponse.normalizeJoinPolicy("join"));
+        assertEquals("join", StreamModesResponse.normalizeJoinPolicy(" join "));
+        assertEquals("takeover", StreamModesResponse.normalizeJoinPolicy("takeover"));
+        assertNull(StreamModesResponse.normalizeJoinPolicy(null));
+        assertNull(StreamModesResponse.normalizeJoinPolicy(""));
+        assertNull(StreamModesResponse.normalizeJoinPolicy("replace"));
+
+        StringBuilder q1 = new StringBuilder("appid=1");
+        NvHTTP.appendSideLanternLaunchQueryParams(q1, "primary", "join", true);
+        assertEquals("appid=1&sidelantern_mode=primary&sidelantern_join_policy=join&sidelantern_manual_video=1",
+                q1.toString());
+
+        StringBuilder q2 = new StringBuilder("appid=1");
+        NvHTTP.appendSideLanternLaunchQueryParams(q2, "extend", null, false);
+        assertEquals("appid=1&sidelantern_mode=extend", q2.toString());
+
+        StringBuilder q3 = new StringBuilder("appid=1");
+        NvHTTP.appendSideLanternLaunchQueryParams(q3, "primary", "invalid", false);
+        assertEquals("appid=1&sidelantern_mode=primary", q3.toString());
+    }
+
+    @Test
+    public void resumesExistingSessionWithoutCancelForMultiVirtualExtendAndJoinPolicy() {
+        // Same app resumes
+        assertTrue(NvConnection.shouldResumeExistingSession(10, 10, false, false, "primary", null));
+        // Explicit resumeAnyRunningSession resumes
+        assertTrue(NvConnection.shouldResumeExistingSession(10, 20, true, false, "primary", null));
+        // Extend on multiVirtualDisplay host MUST resume and never cancel another session
+        assertTrue(NvConnection.shouldResumeExistingSession(10, 20, false, true, "extend", null));
+        // Extend on non-multiVirtualDisplay host without resumeAny keeps legacy cancel behavior
+        assertFalse(NvConnection.shouldResumeExistingSession(10, 20, false, false, "extend", null));
+        // Primary with join or takeover policy resumes without cancelling
+        assertTrue(NvConnection.shouldResumeExistingSession(10, 20, false, true, "primary", "join"));
+        assertTrue(NvConnection.shouldResumeExistingSession(10, 20, false, false, "primary", "takeover"));
+        // Primary without join policy or resumeAny keeps legacy cancel behavior
+        assertFalse(NvConnection.shouldResumeExistingSession(10, 20, false, true, "primary", null));
     }
 }

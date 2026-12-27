@@ -61,6 +61,14 @@ public class ServerHelper {
     public static Intent createStartIntent(Activity parent, NvApp app, ComputerDetails computer,
                                            ComputerManagerService.ComputerManagerBinder managerBinder,
                                            String sideLanternMode, boolean resumeAnyRunningSession) {
+        return createStartIntent(parent, app, computer, managerBinder,
+                sideLanternMode, resumeAnyRunningSession, null);
+    }
+
+    public static Intent createStartIntent(Activity parent, NvApp app, ComputerDetails computer,
+                                           ComputerManagerService.ComputerManagerBinder managerBinder,
+                                           String sideLanternMode, boolean resumeAnyRunningSession,
+                                           String sideLanternJoinPolicy) {
         Intent intent = new Intent(parent, Game.class);
         intent.putExtra(Game.EXTRA_HOST, computer.activeAddress.address);
         intent.putExtra(Game.EXTRA_PORT, computer.activeAddress.port);
@@ -76,6 +84,10 @@ public class ServerHelper {
         intent.putExtra(Game.EXTRA_IS_REMOTE_ROUTE, isRemoteRoute);
         if (sideLanternMode != null) {
             intent.putExtra(Game.EXTRA_SIDELANTERN_MODE, sideLanternMode);
+        }
+        String normalizedJoinPolicy = StreamModesResponse.normalizeJoinPolicy(sideLanternJoinPolicy);
+        if (normalizedJoinPolicy != null) {
+            intent.putExtra(Game.EXTRA_SIDELANTERN_JOIN_POLICY, normalizedJoinPolicy);
         }
         if (computer.hostPlatform != null && !computer.hostPlatform.isEmpty()) {
             intent.putExtra(Game.EXTRA_HOST_PLATFORM, computer.hostPlatform);
@@ -99,17 +111,25 @@ public class ServerHelper {
 
     public static void doStart(Activity parent, NvApp app, ComputerDetails computer,
                                ComputerManagerService.ComputerManagerBinder managerBinder) {
-        doStart(parent, app, computer, managerBinder, StreamModesResponse.MODE_PRIMARY, false);
+        doStart(parent, app, computer, managerBinder, StreamModesResponse.MODE_PRIMARY, false, null);
     }
 
     public static void doStart(Activity parent, NvApp app, ComputerDetails computer,
                                ComputerManagerService.ComputerManagerBinder managerBinder,
                                String sideLanternMode, boolean resumeAnyRunningSession) {
+        doStart(parent, app, computer, managerBinder, sideLanternMode, resumeAnyRunningSession, null);
+    }
+
+    public static void doStart(Activity parent, NvApp app, ComputerDetails computer,
+                               ComputerManagerService.ComputerManagerBinder managerBinder,
+                               String sideLanternMode, boolean resumeAnyRunningSession,
+                               String sideLanternJoinPolicy) {
         if (computer.state == ComputerDetails.State.OFFLINE || computer.activeAddress == null) {
             Toast.makeText(parent, parent.getResources().getString(R.string.pair_pc_offline), Toast.LENGTH_SHORT).show();
             return;
         }
-        parent.startActivity(createStartIntent(parent, app, computer, managerBinder, sideLanternMode, resumeAnyRunningSession));
+        parent.startActivity(createStartIntent(parent, app, computer, managerBinder,
+                sideLanternMode, resumeAnyRunningSession, sideLanternJoinPolicy));
     }
 
     public static void doNetworkTest(final Activity parent) {

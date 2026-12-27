@@ -1128,12 +1128,11 @@ public class NvHTTP {
                 .append("&gcmap=").append(context.streamConfig.getAttachedGamepadMask())
                 .append("&gcpersist=").append(context.streamConfig.getPersistGamepadsAfterDisconnect() ? 1 : 0)
                 .append(MoonBridge.getLaunchUrlQueryParameters());
-        if (context.effectiveSideLanternMode != null) {
-            query.append("&sidelantern_mode=").append(DeviceNameHelper.percentEncodeQueryValue(context.effectiveSideLanternMode));
-            if (context.manualVideoEnabled) {
-                query.append("&sidelantern_manual_video=1");
-            }
-        }
+        appendSideLanternLaunchQueryParams(
+                query,
+                context.effectiveSideLanternMode,
+                context.effectiveSideLanternJoinPolicy,
+                context.manualVideoEnabled);
 
         String xmlStr = openHttpConnectionToString(httpClientLongConnectNoReadTimeout, getHttpsUrl(true), verb, query.toString());
         try {
@@ -1152,6 +1151,28 @@ public class NvHTTP {
                 throw new HostHttpResponseException(e.getErrorCode(), e.getErrorMessage(), reason);
             }
             throw e;
+        }
+    }
+
+    /**
+     * Appends optional SideLantern query parameters for {@code /launch} and {@code /resume}.
+     */
+    public static void appendSideLanternLaunchQueryParams(StringBuilder query,
+                                                          String effectiveSideLanternMode,
+                                                          String effectiveSideLanternJoinPolicy,
+                                                          boolean manualVideoEnabled) {
+        if (query == null || effectiveSideLanternMode == null || effectiveSideLanternMode.isEmpty()) {
+            return;
+        }
+        query.append("&sidelantern_mode=")
+                .append(DeviceNameHelper.percentEncodeQueryValue(effectiveSideLanternMode));
+        String joinPolicy = StreamModesResponse.normalizeJoinPolicy(effectiveSideLanternJoinPolicy);
+        if (joinPolicy != null) {
+            query.append("&sidelantern_join_policy=")
+                    .append(DeviceNameHelper.percentEncodeQueryValue(joinPolicy));
+        }
+        if (manualVideoEnabled) {
+            query.append("&sidelantern_manual_video=1");
         }
     }
 
