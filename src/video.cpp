@@ -1111,7 +1111,7 @@ namespace video {
           disp = entry->ctx.display_wp->lock();
         }
         if (disp) {
-          disp->capture_subscribers.store(remaining_subscribers, std::memory_order_release);
+          disp->capture_subscribers.store(entry->subscriber_count.load(std::memory_order_acquire), std::memory_order_release);
         }
       }
       entry.reset();
