@@ -3392,8 +3392,7 @@ namespace video {
     BOOST_LOG(info) << "Minimum FPS target set to ~"sv << 1000.0 / max_frametime.count() << "fps ("sv << max_frametime.count() << "ms)"sv;
 
     auto shutdown_event = mail->event<bool>(mail::shutdown);
-    auto probe_mail = std::make_shared<safe::mail_raw_t>();
-    auto packets = probe_mail->queue<packet_t>(mail::video_packets);
+    auto packets = mail::man->queue<packet_t>(mail::video_packets);
     auto idr_events = mail->event<bool>(mail::idr);
     auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
 

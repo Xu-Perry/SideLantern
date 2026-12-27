@@ -5,6 +5,7 @@
 // standard includes
 #include <array>
 #include <cmath>
+#include <mutex>
 #include <thread>
 #include <utility>
 
