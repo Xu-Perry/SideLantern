@@ -273,7 +273,10 @@ namespace sidelantern::player {
             force_redraw = true;
           }
           handle_sdl_event(ev);
+          drain_windows_captured_keys();
         } while (running_ && SDL_PollEvent(&ev));
+      } else {
+        drain_windows_captured_keys();
       }
 
       if (!running_) {
@@ -442,7 +445,11 @@ namespace sidelantern::player {
 #if defined(__APPLE__)
     macos_key_capture_.reset();
     macos_key_capture_attempted_ = false;
+#elif defined(_WIN32)
+    windows_key_capture_.reset();
+    windows_key_capture_attempted_ = false;
 #endif
+    synthesized_gui_scancode_ = SDL_SCANCODE_UNKNOWN;
     rel_mouse_x_acc_ = 0.0f;
     rel_mouse_y_acc_ = 0.0f;
     initial_grab_applied_ = false;
@@ -486,7 +493,14 @@ namespace sidelantern::player {
       macos_key_capture_.reset();
     }
     macos_key_capture_attempted_ = false;
+#elif defined(_WIN32)
+    if (windows_key_capture_) {
+      windows_key_capture_->stop();
+      windows_key_capture_.reset();
+    }
+    windows_key_capture_attempted_ = false;
 #endif
+    synthesized_gui_scancode_ = SDL_SCANCODE_UNKNOWN;
     {
       std::lock_guard<std::mutex> lock(shared_->sdl_mutex);
       shared_->sdl_alive = false;
@@ -687,9 +701,43 @@ namespace sidelantern::player {
     if (window_ == nullptr) {
       return;
     }
+#if defined(_WIN32)
+    HWND hwnd = static_cast<HWND>(
+      SDL_GetPointerProperty(SDL_GetWindowProperties(window_), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr)
+    );
+    const bool is_foreground = hwnd != nullptr && GetForegroundWindow() == hwnd;
+    const bool is_minimized = hwnd != nullptr && IsIconic(hwnd) != FALSE;
+    const bool should_capture_win = windows_should_capture_system_keys(
+      capture_system_keys_,
+      streaming_.load(std::memory_order_acquire),
+      hwnd != nullptr,
+      is_foreground,
+      is_minimized
+    );
+    if (should_capture_win) {
+      if (!windows_key_capture_attempted_) {
+        windows_key_capture_attempted_ = true;
+        windows_key_capture_ = std::make_unique<WindowsKeyCapture>();
+        if (!windows_key_capture_->start(hwnd)) {
+          windows_key_capture_.reset();
+        }
+      }
+      if (windows_key_capture_) {
+        windows_key_capture_->set_hwnd(hwnd);
+        windows_key_capture_->set_active(true);
+      }
+    } else if (windows_key_capture_) {
+      windows_key_capture_->set_active(false);
+    }
+    // Avoid installing SDL3's internal WH_KEYBOARD_LL hook alongside ours; fall back to
+    // SDL keyboard grab only if our native Windows hook is unavailable.
+    const bool use_sdl_grab = capture_system_keys_ && !(windows_key_capture_ && windows_key_capture_->is_available());
+    SDL_SetWindowKeyboardGrab(window_, use_sdl_grab);
+#else
     // Only grab OS system shortcuts (Alt+Tab, Win, Alt+F4) when captureSystemKeys is explicitly enabled;
     // relative mouse capture must never trap Windows users who left captureSystemKeys disabled.
     SDL_SetWindowKeyboardGrab(window_, capture_system_keys_);
+#endif
     SDL_SetWindowRelativeMouseMode(window_, mouse_captured_);
     if (!mouse_captured_) {
       rel_mouse_x_acc_ = 0.0f;
@@ -736,7 +784,12 @@ namespace sidelantern::player {
     if (macos_key_capture_) {
       macos_key_capture_->clear_intercepted_keys();
     }
+#elif defined(_WIN32)
+    if (windows_key_capture_) {
+      windows_key_capture_->clear_state();
+    }
 #endif
+    synthesized_gui_scancode_ = SDL_SCANCODE_UNKNOWN;
     if (pressed_keys_.empty()) {
       return;
     }
@@ -887,6 +940,38 @@ namespace sidelantern::player {
     });
   }
 
+  void PlayerApp::drain_windows_captured_keys() {
+#if defined(_WIN32)
+    if (!windows_key_capture_) {
+      return;
+    }
+    if (windows_key_capture_->check_focus_lost()) {
+      release_pressed_keys();
+      windows_key_capture_->set_active(false);
+      apply_input_grab();
+      return;
+    }
+    WindowsCapturedKeyEvent key_ev {};
+    while (running_ && windows_key_capture_ && windows_key_capture_->pop_event(key_ev)) {
+      handle_windows_captured_key_event(key_ev);
+    }
+#endif
+  }
+
+  void PlayerApp::handle_windows_captured_key_event(const WindowsCapturedKeyEvent &key_ev) {
+    if (key_ev.action == WindowsCapturedKeyAction::Down) {
+      if (handle_local_hotkey(key_ev.scancode, key_ev.sdl_mod)) {
+        return;
+      }
+      sync_missing_modifiers_down(key_ev.sdl_mod);
+      send_key_event(key_ev.scancode, true, key_ev.sdl_mod);
+      return;
+    }
+    release_captured_key_up(key_ev.scancode, key_ev.sdl_mod, [this](SDL_Scancode sc, uint16_t mod) {
+      send_key_event(sc, false, mod);
+    });
+  }
+
   void PlayerApp::handle_sdl_event(const SDL_Event &ev) {
     if (sdl_wake_event_ != 0 && ev.type == sdl_wake_event_) {
       if (streaming_.load(std::memory_order_acquire)) {
@@ -925,10 +1010,15 @@ namespace sidelantern::player {
         return;
 
       case SDL_EVENT_WINDOW_FOCUS_LOST:
+      case SDL_EVENT_WINDOW_MINIMIZED:
         window_focused_ = false;
 #if defined(__APPLE__)
         if (macos_key_capture_) {
           macos_key_capture_->set_active(false);
+        }
+#elif defined(_WIN32)
+        if (windows_key_capture_) {
+          windows_key_capture_->set_active(false);
         }
 #endif
         release_pressed_keys();
@@ -973,7 +1063,29 @@ namespace sidelantern::player {
           }
 #endif
 
-          send_key_event(ev.key.scancode, is_down, static_cast<uint16_t>(ev.key.mod));
+          const uint16_t ev_mod = static_cast<uint16_t>(ev.key.mod);
+          if (is_down) {
+            const SDL_Scancode synced_gui = sync_missing_gui_modifier_down(
+              ev.key.scancode,
+              ev_mod,
+              [this](SDL_Scancode sc) {
+                return pressed_keys_.find(static_cast<int>(sc)) != pressed_keys_.end();
+              },
+              [this](SDL_Scancode sc, uint16_t mod) {
+                send_key_event(sc, true, mod);
+              }
+            );
+            if (synced_gui != SDL_SCANCODE_UNKNOWN) {
+              synthesized_gui_scancode_ = synced_gui;
+            }
+          }
+          send_key_event(ev.key.scancode, is_down, ev_mod);
+          if (!is_down && synthesized_gui_scancode_ != SDL_SCANCODE_UNKNOWN &&
+              (ev_mod & SDL_KMOD_GUI) == 0) {
+            const SDL_Scancode gui_sc = synthesized_gui_scancode_;
+            synthesized_gui_scancode_ = SDL_SCANCODE_UNKNOWN;
+            send_key_event(gui_sc, false, ev_mod);
+          }
           return;
         }
 

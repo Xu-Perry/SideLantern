@@ -187,6 +187,8 @@ add_library(sidelantern_player_core STATIC
 
 if(APPLE)
     target_sources(sidelantern_player_core PRIVATE src/macos_key_capture.mm)
+elseif(WIN32)
+    target_sources(sidelantern_player_core PRIVATE src/windows_key_capture.cpp)
 endif()
 
 target_include_directories(sidelantern_player_core
@@ -247,6 +249,7 @@ elseif(WIN32)
     target_link_libraries(sidelantern_player_core PUBLIC
         ws2_32
         winmm
+        user32
         bcrypt
         mfplat
         ole32

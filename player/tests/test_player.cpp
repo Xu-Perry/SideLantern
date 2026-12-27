@@ -11,6 +11,7 @@
 #include "stats_overlay.h"
 #include "stream_config.h"
 #include "video_decoder.h"
+#include "windows_key_capture_logic.h"
 
 #if defined(__APPLE__)
   #include "macos_key_capture.h"
@@ -1402,6 +1403,314 @@ namespace {
   }
 
   /**
+   * @brief Verify Windows WH_KEYBOARD_LL key mapping, interception policy, Win+C ordering,
+   *        modifier tracking, ring buffer, and GUI modifier sync hardening.
+   */
+  void test_windows_key_capture_logic() {
+    // 1. Exhaustive 32-case truth table for windows_should_capture_system_keys().
+    for (int mask = 0; mask < 32; ++mask) {
+      const bool enabled = (mask & 1) != 0;
+      const bool streaming = (mask & 2) != 0;
+      const bool has_hwnd = (mask & 4) != 0;
+      const bool is_foreground = (mask & 8) != 0;
+      const bool is_minimized = (mask & 16) != 0;
+      const bool expected = enabled && streaming && has_hwnd && is_foreground && !is_minimized;
+      CHECK(
+        windows_should_capture_system_keys(enabled, streaming, has_hwnd, is_foreground, is_minimized) == expected
+      );
+    }
+
+    // 2. Message helpers.
+    CHECK(is_windows_key_message(kWinMsgKeyDown));
+    CHECK(is_windows_key_message(kWinMsgKeyUp));
+    CHECK(is_windows_key_message(kWinMsgSysKeyDown));
+    CHECK(is_windows_key_message(kWinMsgSysKeyUp));
+    CHECK(!is_windows_key_message(0x0200U));
+    CHECK(!is_windows_key_up_message(kWinMsgKeyDown, 0));
+    CHECK(!is_windows_key_up_message(kWinMsgSysKeyDown, kWinLlkhfAltDown));
+    CHECK(is_windows_key_up_message(kWinMsgKeyUp, 0));
+    CHECK(is_windows_key_up_message(kWinMsgSysKeyUp, 0));
+    CHECK(is_windows_key_up_message(kWinMsgKeyDown, kWinLlkhfUp));
+
+    // 3. VK -> SDL_Scancode mapping (including extended flag, generic modifiers, invalid codes).
+    CHECK(windows_vk_to_sdl_scancode(0, 0, false) == SDL_SCANCODE_UNKNOWN);
+    CHECK(windows_vk_to_sdl_scancode(0xE7U, 0, false) == SDL_SCANCODE_UNKNOWN);
+    CHECK(windows_vk_to_sdl_scancode(0xFFU, 0, false) == SDL_SCANCODE_UNKNOWN);
+    CHECK(windows_vk_to_sdl_scancode(0x41U, 0, false) == SDL_SCANCODE_A);
+    CHECK(windows_vk_to_sdl_scancode(0x43U, 0, false) == SDL_SCANCODE_C);
+    CHECK(windows_vk_to_sdl_scancode(0x5AU, 0, false) == SDL_SCANCODE_Z);
+    CHECK(windows_vk_to_sdl_scancode(0x30U, 0, false) == SDL_SCANCODE_0);
+    CHECK(windows_vk_to_sdl_scancode(0x31U, 0, false) == SDL_SCANCODE_1);
+    CHECK(windows_vk_to_sdl_scancode(0x39U, 0, false) == SDL_SCANCODE_9);
+    CHECK(windows_vk_to_sdl_scancode(0x70U, 0, false) == SDL_SCANCODE_F1);
+    CHECK(windows_vk_to_sdl_scancode(0x7BU, 0, false) == SDL_SCANCODE_F12);
+    CHECK(windows_vk_to_sdl_scancode(0x7CU, 0, false) == SDL_SCANCODE_F13);
+    CHECK(windows_vk_to_sdl_scancode(0x87U, 0, false) == SDL_SCANCODE_F24);
+    CHECK(windows_vk_to_sdl_scancode(kWinVkReturn, 0x1CU, false) == SDL_SCANCODE_RETURN);
+    CHECK(windows_vk_to_sdl_scancode(kWinVkReturn, 0x1CU, true) == SDL_SCANCODE_KP_ENTER);
+    CHECK(windows_vk_to_sdl_scancode(kWinVkLWin, 0x5BU, true) == SDL_SCANCODE_LGUI);
+    CHECK(windows_vk_to_sdl_scancode(kWinVkRWin, 0x5CU, true) == SDL_SCANCODE_RGUI);
+    CHECK(windows_vk_to_sdl_scancode(kWinVkApps, 0x5DU, true) == SDL_SCANCODE_APPLICATION);
+    CHECK(windows_vk_to_sdl_scancode(kWinVkShift, 0x2AU, false) == SDL_SCANCODE_LSHIFT);
+    CHECK(windows_vk_to_sdl_scancode(kWinVkShift, 0x36U, false) == SDL_SCANCODE_RSHIFT);
+    CHECK(windows_vk_to_sdl_scancode(kWinVkControl, 0x1DU, false) == SDL_SCANCODE_LCTRL);
+    CHECK(windows_vk_to_sdl_scancode(kWinVkControl, 0x1DU, true) == SDL_SCANCODE_RCTRL);
+    CHECK(windows_vk_to_sdl_scancode(kWinVkMenu, 0x38U, false) == SDL_SCANCODE_LALT);
+    CHECK(windows_vk_to_sdl_scancode(kWinVkMenu, 0x38U, true) == SDL_SCANCODE_RALT);
+    CHECK(windows_vk_to_sdl_scancode(kWinVkSnapshot, 0x37U, true) == SDL_SCANCODE_PRINTSCREEN);
+    CHECK(windows_vk_to_sdl_scancode(0x25U, 0, true) == SDL_SCANCODE_LEFT);
+    CHECK(windows_vk_to_sdl_scancode(0x27U, 0, true) == SDL_SCANCODE_RIGHT);
+    CHECK(windows_vk_to_sdl_scancode(0x60U, 0, false) == SDL_SCANCODE_KP_0);
+    CHECK(windows_vk_to_sdl_scancode(0x69U, 0, false) == SDL_SCANCODE_KP_9);
+    CHECK(windows_vk_to_sdl_scancode(0xBDU, 0, false) == SDL_SCANCODE_MINUS);
+    CHECK(windows_vk_to_sdl_scancode(0xBBU, 0, false) == SDL_SCANCODE_EQUALS);
+    CHECK(windows_vk_to_sdl_scancode(0xBCU, 0, false) == SDL_SCANCODE_COMMA);
+    CHECK(windows_vk_to_sdl_scancode(0xBEU, 0, false) == SDL_SCANCODE_PERIOD);
+
+    struct LiEvent {
+      short key_code;
+      char action;
+      char modifiers;
+    };
+
+    const auto to_li_event = [](const WindowsCapturedKeyEvent &ev) -> LiEvent {
+      const KeyMapping mapping = sdl_scancode_to_vk(ev.scancode);
+      const char mods = sdl_keymod_to_li_modifiers(ev.sdl_mod, mapping.extended);
+      const char action = (ev.action == WindowsCapturedKeyAction::Down) ? KEY_ACTION_DOWN : KEY_ACTION_UP;
+      return {static_cast<short>(0x8000 | mapping.vk), action, mods};
+    };
+
+    // 4. Full Win+C down/repeat/up sequence matches Moonlight VK_LWIN -> VK_C -> VK_C UP -> VK_LWIN UP.
+    {
+      WindowsKeyCaptureState state;
+      std::vector<LiEvent> emitted;
+      const auto feed = [&](const WindowsRawKeyEvent &raw, bool active = true) -> WindowsHookDecision {
+        const WindowsHookDecision d = state.process_event(raw, active);
+        if (d.emit) {
+          emitted.push_back(to_li_event(d.event));
+        }
+        return d;
+      };
+
+      // LWin DOWN + auto-repeat
+      auto d1 = feed({kWinMsgKeyDown, kWinVkLWin, 0x5BU, kWinLlkhfExtended});
+      CHECK(d1.swallow && d1.emit);
+      auto d1_rep = feed({kWinMsgKeyDown, kWinVkLWin, 0x5BU, kWinLlkhfExtended});
+      CHECK(d1_rep.swallow && !d1_rep.emit);
+
+      // C DOWN + auto-repeat
+      auto d2 = feed({kWinMsgKeyDown, 0x43U, 0x2EU, 0});
+      CHECK(d2.swallow && d2.emit);
+      auto d2_rep = feed({kWinMsgKeyDown, 0x43U, 0x2EU, 0});
+      CHECK(d2_rep.swallow && !d2_rep.emit);
+
+      // C UP
+      auto d3 = feed({kWinMsgKeyUp, 0x43U, 0x2EU, kWinLlkhfUp});
+      CHECK(d3.swallow && d3.emit);
+
+      // LWin UP
+      auto d4 = feed({kWinMsgKeyUp, kWinVkLWin, 0x5BU, kWinLlkhfExtended | kWinLlkhfUp});
+      CHECK(d4.swallow && d4.emit);
+      CHECK(!state.has_swallowed_keys());
+      CHECK(state.tracked_modifiers() == 0);
+
+      CHECK(emitted.size() == 4);
+      CHECK(emitted[0].key_code == static_cast<short>(0x805B));
+      CHECK(emitted[0].action == KEY_ACTION_DOWN);
+      CHECK(emitted[0].modifiers == static_cast<char>(MODIFIER_META | MODIFIER_EXTENDED));
+      CHECK(emitted[1].key_code == static_cast<short>(0x8043));
+      CHECK(emitted[1].action == KEY_ACTION_DOWN);
+      CHECK(emitted[1].modifiers == static_cast<char>(MODIFIER_META));
+      CHECK(emitted[2].key_code == static_cast<short>(0x8043));
+      CHECK(emitted[2].action == KEY_ACTION_UP);
+      CHECK(emitted[2].modifiers == static_cast<char>(MODIFIER_META));
+      CHECK(emitted[3].key_code == static_cast<short>(0x805B));
+      CHECK(emitted[3].action == KEY_ACTION_UP);
+      CHECK(emitted[3].modifiers == static_cast<char>(MODIFIER_EXTENDED));
+    }
+
+    // 5. Win released BEFORE C still emits C UP cleanly with zero stuck keys.
+    {
+      WindowsKeyCaptureState state;
+      CHECK(state.process_event({kWinMsgKeyDown, kWinVkLWin, 0x5BU, kWinLlkhfExtended}, true).emit);
+      CHECK(state.process_event({kWinMsgKeyDown, 0x43U, 0x2EU, 0}, true).emit);
+      const auto win_up = state.process_event({kWinMsgKeyUp, kWinVkLWin, 0x5BU, kWinLlkhfExtended | kWinLlkhfUp}, true);
+      CHECK(win_up.swallow && win_up.emit && win_up.event.scancode == SDL_SCANCODE_LGUI);
+      CHECK(state.is_swallowed(SDL_SCANCODE_C));
+      const auto c_up = state.process_event({kWinMsgKeyUp, 0x43U, 0x2EU, kWinLlkhfUp}, true);
+      CHECK(c_up.swallow && c_up.emit && c_up.event.scancode == SDL_SCANCODE_C);
+      CHECK(c_up.event.action == WindowsCapturedKeyAction::Up);
+      CHECK(!state.has_swallowed_keys());
+    }
+
+    // 6. Common Windows system chords: Win+V, Win+Tab, Win+L, Win+Shift+S, Alt+Tab, Alt+Esc, Alt+F4, Ctrl+Esc, PrintScreen.
+    {
+      WindowsKeyCaptureState state;
+      // Win+V, Win+Tab, Win+L (including LLKHF_INJECTED)
+      CHECK(state.process_event({kWinMsgKeyDown, kWinVkLWin, 0x5BU, kWinLlkhfExtended | kWinLlkhfInjected}, true).swallow);
+      for (const uint32_t vk : {0x56U, kWinVkTab, 0x4CU}) {
+        const auto down = state.process_event({kWinMsgKeyDown, vk, 0, kWinLlkhfInjected}, true);
+        CHECK(down.swallow && down.emit && (down.event.sdl_mod & SDL_KMOD_LGUI) != 0);
+        const auto up = state.process_event({kWinMsgKeyUp, vk, 0, kWinLlkhfUp | kWinLlkhfInjected}, true);
+        CHECK(up.swallow && up.emit && up.event.action == WindowsCapturedKeyAction::Up);
+      }
+      // Win+Shift+S (LShift passes through, S is swallowed with LGUI|LSHIFT)
+      const auto shift_down = state.process_event({kWinMsgKeyDown, kWinVkLShift, 0x2AU, 0}, true);
+      CHECK(!shift_down.swallow && !shift_down.emit);
+      const auto s_down = state.process_event({kWinMsgKeyDown, 0x53U, 0x1FU, 0}, true);
+      CHECK(s_down.swallow && s_down.emit);
+      CHECK((s_down.event.sdl_mod & (SDL_KMOD_LGUI | SDL_KMOD_LSHIFT)) == (SDL_KMOD_LGUI | SDL_KMOD_LSHIFT));
+      CHECK(state.process_event({kWinMsgKeyUp, 0x53U, 0x1FU, kWinLlkhfUp}, true).swallow);
+      CHECK(!state.process_event({kWinMsgKeyUp, kWinVkLShift, 0x2AU, kWinLlkhfUp}, true).swallow);
+      CHECK(state.process_event({kWinMsgKeyUp, kWinVkLWin, 0x5BU, kWinLlkhfExtended | kWinLlkhfUp}, true).swallow);
+      CHECK(!state.has_swallowed_keys());
+
+      // Alt+Tab via WM_SYSKEYDOWN/LLKHF_ALTDOWN with Alt released before Tab.
+      CHECK(!state.process_event({kWinMsgSysKeyDown, kWinVkLMenu, 0x38U, kWinLlkhfAltDown}, true).swallow);
+      const auto tab_down = state.process_event({kWinMsgSysKeyDown, kWinVkTab, 0x0FU, kWinLlkhfAltDown}, true);
+      CHECK(tab_down.swallow && tab_down.emit && (tab_down.event.sdl_mod & SDL_KMOD_LALT) != 0);
+      CHECK(!state.process_event({kWinMsgKeyUp, kWinVkLMenu, 0x38U, kWinLlkhfUp}, true).swallow);
+      const auto tab_up = state.process_event({kWinMsgKeyUp, kWinVkTab, 0x0FU, kWinLlkhfUp}, true);
+      CHECK(tab_up.swallow && tab_up.emit && tab_up.event.scancode == SDL_SCANCODE_TAB);
+
+      // Alt+Esc, Alt+Space, Alt+F4
+      CHECK(!state.process_event({kWinMsgSysKeyDown, kWinVkLMenu, 0x38U, kWinLlkhfAltDown}, true).swallow);
+      for (const uint32_t vk : {kWinVkEscape, kWinVkSpace, kWinVkF4}) {
+        CHECK(state.process_event({kWinMsgSysKeyDown, vk, 0, kWinLlkhfAltDown}, true).swallow);
+        CHECK(state.process_event({kWinMsgSysKeyUp, vk, 0, kWinLlkhfUp}, true).swallow);
+      }
+      CHECK(!state.process_event({kWinMsgKeyUp, kWinVkLMenu, 0x38U, kWinLlkhfUp}, true).swallow);
+
+      // Ctrl+Esc
+      CHECK(!state.process_event({kWinMsgKeyDown, kWinVkLControl, 0x1DU, 0}, true).swallow);
+      CHECK(state.process_event({kWinMsgKeyDown, kWinVkEscape, 0x01U, 0}, true).swallow);
+      CHECK(state.process_event({kWinMsgKeyUp, kWinVkEscape, 0x01U, kWinLlkhfUp}, true).swallow);
+      CHECK(!state.process_event({kWinMsgKeyUp, kWinVkLControl, 0x1DU, kWinLlkhfUp}, true).swallow);
+
+      // PrintScreen
+      CHECK(state.process_event({kWinMsgKeyDown, kWinVkSnapshot, 0x37U, kWinLlkhfExtended}, true).swallow);
+      CHECK(state.process_event({kWinMsgKeyUp, kWinVkSnapshot, 0x37U, kWinLlkhfExtended | kWinLlkhfUp}, true).swallow);
+      CHECK(!state.has_swallowed_keys());
+    }
+
+    // 7. Key held BEFORE pressing Win keeps SDL KeyUp ownership (zero duplicates / stolen KeyUp).
+    {
+      WindowsKeyCaptureState state;
+      CHECK(!state.process_event({kWinMsgKeyDown, kWinVkSpace, 0x39U, 0}, true).swallow);
+      CHECK(state.process_event({kWinMsgKeyDown, kWinVkLWin, 0x5BU, kWinLlkhfExtended}, true).swallow);
+      // Space auto-repeat while Win is held must still pass through.
+      const auto space_rep = state.process_event({kWinMsgKeyDown, kWinVkSpace, 0x39U, 0}, true);
+      CHECK(!space_rep.swallow && !space_rep.emit);
+      const auto space_up = state.process_event({kWinMsgKeyUp, kWinVkSpace, 0x39U, kWinLlkhfUp}, true);
+      CHECK(!space_up.swallow && !space_up.emit);
+      CHECK(state.process_event({kWinMsgKeyUp, kWinVkLWin, 0x5BU, kWinLlkhfExtended | kWinLlkhfUp}, true).swallow);
+      CHECK(!state.has_swallowed_keys());
+    }
+
+    // 8. Local escape hotkeys Ctrl+Alt+Shift+{Q,Z,F,S,M} are NEVER swallowed (with or without Win).
+    {
+      WindowsKeyCaptureState state;
+      CHECK(!state.process_event({kWinMsgKeyDown, kWinVkLControl, 0x1DU, 0}, true).swallow);
+      CHECK(!state.process_event({kWinMsgKeyDown, kWinVkLMenu, 0x38U, kWinLlkhfAltDown}, true).swallow);
+      CHECK(!state.process_event({kWinMsgKeyDown, kWinVkLShift, 0x2AU, 0}, true).swallow);
+      for (const uint32_t vk : {0x51U, 0x5AU, 0x46U, 0x53U, 0x4DU}) {
+        const auto d = state.process_event({kWinMsgKeyDown, vk, 0, kWinLlkhfAltDown}, true);
+        CHECK(!d.swallow && !d.emit);
+        CHECK(!state.process_event({kWinMsgKeyUp, vk, 0, kWinLlkhfUp}, true).swallow);
+      }
+      // Still never swallowed even while Win is also held.
+      CHECK(state.process_event({kWinMsgKeyDown, kWinVkLWin, 0x5BU, kWinLlkhfExtended}, true).swallow);
+      for (const uint32_t vk : {0x51U, 0x5AU, 0x46U, 0x53U, 0x4DU}) {
+        const auto d = state.process_event({kWinMsgKeyDown, vk, 0, kWinLlkhfAltDown}, true);
+        CHECK(!d.swallow && !d.emit);
+        CHECK(!state.process_event({kWinMsgKeyUp, vk, 0, kWinLlkhfUp}, true).swallow);
+      }
+      state.reset();
+    }
+
+    // 9. Focus loss / inactive capture passes keys through, finishes orphaned swallowed Up, and resets cleanly.
+    {
+      WindowsKeyCaptureState state;
+      CHECK(!state.process_event({kWinMsgKeyDown, kWinVkLWin, 0x5BU, kWinLlkhfExtended}, false).swallow);
+      CHECK(!state.process_event({kWinMsgKeyDown, 0x43U, 0x2EU, 0}, false).swallow);
+      state.reset();
+
+      CHECK(state.process_event({kWinMsgKeyDown, kWinVkLWin, 0x5BU, kWinLlkhfExtended}, true).swallow);
+      // Focus drops before LWin UP arrives -> UP still emits to release remote key cleanly.
+      const auto orphan_up = state.process_event({kWinMsgKeyUp, kWinVkLWin, 0x5BU, kWinLlkhfExtended | kWinLlkhfUp}, false);
+      CHECK(orphan_up.swallow && orphan_up.emit && orphan_up.event.action == WindowsCapturedKeyAction::Up);
+      CHECK(!state.has_swallowed_keys());
+
+      CHECK(state.process_event({kWinMsgKeyDown, kWinVkLWin, 0x5BU, kWinLlkhfExtended}, true).swallow);
+      state.reset(0);
+      CHECK(!state.has_swallowed_keys());
+      CHECK(state.tracked_modifiers() == 0);
+      // After reset, LWin UP passes through untouched.
+      CHECK(!state.process_event({kWinMsgKeyUp, kWinVkLWin, 0x5BU, kWinLlkhfExtended | kWinLlkhfUp}, false).swallow);
+    }
+
+    // 10. WindowsCapturedKeyRingBuffer FIFO, full capacity, wraparound, and clear.
+    {
+      WindowsCapturedKeyRingBuffer ring;
+      WindowsCapturedKeyEvent out {};
+      CHECK(ring.empty());
+      CHECK(!ring.pop(out));
+      for (size_t i = 0; i < WindowsCapturedKeyRingBuffer::kCapacity - 1; ++i) {
+        CHECK(ring.push({SDL_SCANCODE_C, (i % 2 == 0) ? WindowsCapturedKeyAction::Down : WindowsCapturedKeyAction::Up, static_cast<uint16_t>(i)}));
+      }
+      CHECK(!ring.push({SDL_SCANCODE_V, WindowsCapturedKeyAction::Down, 0}));
+      for (size_t i = 0; i < 10; ++i) {
+        CHECK(ring.pop(out));
+        CHECK(out.sdl_mod == static_cast<uint16_t>(i));
+      }
+      for (size_t i = 0; i < 10; ++i) {
+        CHECK(ring.push({SDL_SCANCODE_A, WindowsCapturedKeyAction::Down, static_cast<uint16_t>(1000 + i)}));
+      }
+      ring.clear();
+      CHECK(ring.empty());
+      CHECK(!ring.pop(out));
+    }
+
+    // 11. sync_missing_gui_modifier_down() hardens regular SDL_EVENT_KEY_DOWN path.
+    {
+      std::vector<SDL_Scancode> pressed_seq;
+      std::unordered_map<int, bool> held;
+      const auto is_pressed = [&](SDL_Scancode sc) {
+        return held.count(static_cast<int>(sc)) > 0;
+      };
+      const auto press_key = [&](SDL_Scancode sc, uint16_t /*mod*/) {
+        held[static_cast<int>(sc)] = true;
+        pressed_seq.push_back(sc);
+      };
+
+      // Missing GUI modifier on C chord -> synthesizes LGUI.
+      CHECK(sync_missing_gui_modifier_down(SDL_SCANCODE_C, SDL_KMOD_LGUI, is_pressed, press_key) == SDL_SCANCODE_LGUI);
+      CHECK(pressed_seq.size() == 1 && pressed_seq[0] == SDL_SCANCODE_LGUI);
+      // Subsequent chord while LGUI is held -> no duplicate.
+      CHECK(sync_missing_gui_modifier_down(SDL_SCANCODE_V, SDL_KMOD_LGUI, is_pressed, press_key) == SDL_SCANCODE_UNKNOWN);
+      CHECK(pressed_seq.size() == 1);
+
+      // Right GUI only -> synthesizes RGUI.
+      held.clear();
+      pressed_seq.clear();
+      CHECK(sync_missing_gui_modifier_down(SDL_SCANCODE_C, SDL_KMOD_RGUI, is_pressed, press_key) == SDL_SCANCODE_RGUI);
+      CHECK(pressed_seq.size() == 1 && pressed_seq[0] == SDL_SCANCODE_RGUI);
+
+      // LGUI/RGUI events themselves and events without SDL_KMOD_GUI -> no synthesis.
+      held.clear();
+      pressed_seq.clear();
+      CHECK(sync_missing_gui_modifier_down(SDL_SCANCODE_LGUI, SDL_KMOD_LGUI, is_pressed, press_key) == SDL_SCANCODE_UNKNOWN);
+      CHECK(sync_missing_gui_modifier_down(SDL_SCANCODE_RGUI, SDL_KMOD_RGUI, is_pressed, press_key) == SDL_SCANCODE_UNKNOWN);
+      CHECK(sync_missing_gui_modifier_down(SDL_SCANCODE_C, SDL_KMOD_LCTRL, is_pressed, press_key) == SDL_SCANCODE_UNKNOWN);
+      CHECK(pressed_seq.empty());
+    }
+
+    if (g_failures == 0) {
+      std::cout << "PASS: windows_key_capture_logic\n";
+    }
+  }
+
+  /**
    * @brief Verify MicForwarder protocol framing, stream-modes parsing, hold window, ducking, and mic IPC.
    */
   void test_mic_forwarding_and_ducking() {
@@ -2000,6 +2309,7 @@ int main() {
   test_video_decoder_recovery();
   test_stats_overlay();
   test_macos_key_capture_logic();
+  test_windows_key_capture_logic();
   test_mic_forwarding_and_ducking();
 
   if (g_failures == 0) {

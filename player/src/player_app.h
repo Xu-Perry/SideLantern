@@ -10,9 +10,12 @@
 #include "macos_key_capture_logic.h"
 #include "mic_forwarder.h"
 #include "video_decoder.h"
+#include "windows_key_capture_logic.h"
 
 #if defined(__APPLE__)
   #include "macos_key_capture.h"
+#elif defined(_WIN32)
+  #include "windows_key_capture.h"
 #endif
 
 #include <array>
@@ -172,6 +175,18 @@ namespace sidelantern::player {
     void handle_captured_key_event(const CapturedKeyEvent &key_ev);
 
     /**
+     * @brief Drain queued Windows `WH_KEYBOARD_LL` events and handle focus-loss cleanup.
+     */
+    void drain_windows_captured_keys();
+
+    /**
+     * @brief Process a keyboard event captured by the Windows `WH_KEYBOARD_LL` hook on the main thread.
+     *
+     * @param key_ev Intercepted key payload.
+     */
+    void handle_windows_captured_key_event(const WindowsCapturedKeyEvent &key_ev);
+
+    /**
      * @brief Apply keyboard grab and relative mouse mode based on current capture state.
      */
     void apply_input_grab();
@@ -324,7 +339,11 @@ namespace sidelantern::player {
 #if defined(__APPLE__)
     std::unique_ptr<MacosKeyCapture> macos_key_capture_;  ///< Native macOS `CGEventTap` shortcut/CapsLock capture.
     bool macos_key_capture_attempted_ = false;  ///< Ensures Accessibility warning is only triggered once per session.
+#elif defined(_WIN32)
+    std::unique_ptr<WindowsKeyCapture> windows_key_capture_;  ///< Native Windows `WH_KEYBOARD_LL` shortcut capture.
+    bool windows_key_capture_attempted_ = false;  ///< Avoids repeating failed hook installation attempts per session.
 #endif
+    SDL_Scancode synthesized_gui_scancode_ = SDL_SCANCODE_UNKNOWN;  ///< Tracks GUI modifier synthesized for regular SDL events.
     float rel_mouse_x_acc_ = 0.0f;  ///< Sub-pixel fractional X delta accumulator for relative mouse motion.
     float rel_mouse_y_acc_ = 0.0f;  ///< Sub-pixel fractional Y delta accumulator for relative mouse motion.
     bool initial_grab_applied_ = false;  ///< Ensures auto-capture runs only once on stream start.
