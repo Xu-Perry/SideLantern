@@ -4,16 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SideLantern | 低延迟远程桌面、游戏串流与无线副屏</title>
-  <meta name="description" content="SideLantern 基于 Sunshine 与 Moonlight 构建，支持 Windows、macOS、iOS / iPadOS 与 Android / Android TV，自带虚拟屏、可选内置 Tailscale / EasyTier 与麦克风透传。">
+  <meta name="description" content="SideLantern 基于 Sunshine 与 Moonlight 构建，支持 Windows、macOS、iOS / iPadOS 与 Android / Android TV，自带多块动态虚拟屏、多设备同屏协作、可选内置 Tailscale / EasyTier 与麦克风透传。">
   <meta property="og:title" content="SideLantern | 低延迟远程桌面、游戏串流与无线副屏">
-  <meta property="og:description" content="基于 Sunshine 与 Moonlight 构建，单应用覆盖桌面主机与客户端，支持虚拟屏、远程 P2P 组网与麦克风透传。">
+  <meta property="og:description" content="基于 Sunshine 与 Moonlight 构建，单应用覆盖桌面主机与客户端，支持按设备动态创建多块无线副屏、同屏协作、远程 P2P 组网与麦克风透传。">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://sidelantern.com/">
   <link rel="canonical" href="https://sidelantern.com/">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
-  <link rel="stylesheet" href="./styles.css?v=6">
+  <link rel="stylesheet" href="./styles.css?v=7">
   <script src="./releases.js?v=20" defer></script>
-  <script src="./app.js?v=5" defer></script>
+  <script src="./app.js?v=6" defer></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" class="svg-defs" aria-hidden="true">
@@ -67,7 +67,7 @@
         <div class="hero-copy">
           <div class="pill-badge">
             <span class="pill-dot" aria-hidden="true"></span>
-            <span data-i18n="heroPill">v0.0.5-rc.4 · 开源免费 · GPLv3</span>
+            <span data-i18n="heroPill">v0.0.6-rc.3 · 开源免费 · GPLv3</span>
           </div>
           <h1 class="hero-title">
             <span data-i18n="heroTitlePrefix">远程桌面、游戏串流与</span><span class="accent-word" data-i18n="heroTitleAccent">无线副屏</span>
@@ -143,10 +143,19 @@
                 <span class="vd-arrow">
                   <svg viewBox="0 0 24 12" width="24" height="12"><path d="M2 6h18m0 0-4-4m4 4-4 4"/></svg>
                 </span>
-                <div class="vd-ipad">
-                  <span class="vd-ipad-cam"></span>
-                  <div class="vd-ipad-screen">
-                    <span class="vd-hidpi">2x</span>
+                <div class="vd-screens">
+                  <div class="vd-ipad">
+                    <span class="vd-ipad-cam"></span>
+                    <div class="vd-ipad-screen">
+                      <span class="vd-hidpi">2x</span>
+                    </div>
+                  </div>
+                  <div class="vd-phone">
+                    <span class="vd-phone-pill"></span>
+                    <div class="vd-phone-screen">
+                      <span class="vd-phone-bar"></span>
+                      <span class="vd-phone-bar short"></span>
+                    </div>
                   </div>
                 </div>
                 <div class="vd-window">
@@ -317,6 +326,49 @@
             <p data-i18n="f6Desc"></p>
           </article>
         </div>
+
+        <div class="vd-block" id="virtual-displays">
+          <div class="vd-block-head">
+            <span class="section-eyebrow" data-i18n="vdBlockEyebrow"></span>
+            <h3 class="vd-block-title" data-i18n="vdBlockTitle"></h3>
+            <p class="vd-block-desc" data-i18n="vdBlockDesc"></p>
+          </div>
+          <div class="vd-caps-grid">
+            <article class="vd-cap-card">
+              <div class="vd-cap-head">
+                <svg class="icon" aria-hidden="true"><use href="#i-windows"/></svg>
+                <h4 data-i18n="vdCapWinTitle"></h4>
+              </div>
+              <p data-i18n="vdCapWinDesc"></p>
+            </article>
+            <article class="vd-cap-card">
+              <div class="vd-cap-head">
+                <svg class="icon" aria-hidden="true"><use href="#i-apple"/></svg>
+                <h4 data-i18n="vdCapMacTitle"></h4>
+              </div>
+              <p data-i18n="vdCapMacDesc"></p>
+            </article>
+            <article class="vd-cap-card">
+              <div class="vd-cap-head">
+                <svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg>
+                <h4 data-i18n="vdCapMobTitle"></h4>
+              </div>
+              <p data-i18n="vdCapMobDesc"></p>
+            </article>
+          </div>
+          <div class="matrix-wrap vd-matrix-wrap">
+            <table class="matrix-table vd-matrix-table">
+              <thead>
+                <tr>
+                  <th data-i18n="vdColCombo"></th>
+                  <th data-i18n="vdColStatus"></th>
+                  <th data-i18n="vdColBehavior"></th>
+                </tr>
+              </thead>
+              <tbody id="vd-matrix-body"></tbody>
+            </table>
+          </div>
+        </div>
       </div>
     </section>
 
@@ -406,6 +458,10 @@
           <details class="faq-item">
             <summary data-i18n="q5"></summary>
             <div class="faq-body" data-i18n-html="a5"></div>
+          </details>
+          <details class="faq-item">
+            <summary data-i18n="q6"></summary>
+            <div class="faq-body" data-i18n-html="a6"></div>
           </details>
         </div>
       </div>
