@@ -2631,7 +2631,7 @@ namespace nvhttp {
               available = false;
               reason = "capture_busy";
               is_virtual = false;
-            } else if (!virtual_targets.empty()) {
+            } else if (!available && (summary.active_sessions > 0 || summary.primary_active) && !virtual_targets.empty()) {
               available = true;
               reason = {};
               is_virtual = true;
@@ -2830,6 +2830,10 @@ namespace nvhttp {
       launch_session->overlay_max_packetsize = overlay->max_packetsize;
     }
 
+    if (!stream_request->display_woken) {
+      wake_display_for_stream();
+    }
+
     auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
     if (!launch_session->rtsp_cipher && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
       BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
@@ -2846,9 +2850,6 @@ namespace nvhttp {
       (void) rtsp_stream::terminate_primary_sessions();
     }
 
-    if (!stream_request->display_woken) {
-      wake_display_for_stream();
-    }
     if (!stream_request->mode && !stream_request->current_display && rtsp_stream::session_count() == 0) {
       // The display should be restored in case something fails as there are no other sessions.
       revert_display_configuration = true;
@@ -2976,6 +2977,10 @@ namespace nvhttp {
       launch_session->overlay_max_packetsize = overlay->max_packetsize;
     }
 
+    if (!stream_request->display_woken) {
+      wake_display_for_stream();
+    }
+
     auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
     if (!launch_session->rtsp_cipher && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
       BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
@@ -2992,9 +2997,6 @@ namespace nvhttp {
       (void) rtsp_stream::terminate_primary_sessions();
     }
 
-    if (!stream_request->display_woken) {
-      wake_display_for_stream();
-    }
     if (no_active_sessions && !stream_request->mode) {
       // We want to prepare display only if there are no active sessions at
       // the moment. This should be done before probing encoders as it could
