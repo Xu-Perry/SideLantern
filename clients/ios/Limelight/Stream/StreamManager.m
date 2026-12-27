@@ -181,6 +181,7 @@ _Static_assert(SCM_AV1_HIGH10_444 == SL_SCM_AV1_HIGH10_444, "SCM_AV1_HIGH10_444 
                     // Preserve normal GameStream on hosts without explicit display selection.
                     @synchronized(self) {
                         _config.sideLanternMode = nil;
+                        _config.sideLanternJoinPolicy = nil;
                     }
                 }
                 else {
@@ -189,8 +190,14 @@ _Static_assert(SCM_AV1_HIGH10_444 == SL_SCM_AV1_HIGH10_444, "SCM_AV1_HIGH10_444 
                 }
             }
             else if (![modes isModeAvailable:_config.sideLanternMode]) {
-                [self notifyLaunchFailed:StreamModeFailureMessage([modes reasonForMode:_config.sideLanternMode])];
-                return;
+                BOOL allowPrimaryJoinOrTakeover = ([_config.sideLanternMode isEqualToString:@"primary"] &&
+                    ([_config.sideLanternJoinPolicy isEqualToString:@"join"] ||
+                     [_config.sideLanternJoinPolicy isEqualToString:@"takeover"]) &&
+                    [[modes reasonForMode:@"primary"] isEqualToString:@"capture_busy"]);
+                if (!allowPrimaryJoinOrTakeover) {
+                    [self notifyLaunchFailed:StreamModeFailureMessage([modes reasonForMode:_config.sideLanternMode])];
+                    return;
+                }
             }
             @synchronized(self) {
                 _config.manualVideoEnabled = _config.sideLanternMode != nil && modes.supportsManualVideo;

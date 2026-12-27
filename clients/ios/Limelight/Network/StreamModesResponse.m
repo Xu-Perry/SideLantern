@@ -29,6 +29,25 @@ NSString *StreamModeFailureMessage(NSString *reason) {
     BOOL _micEnabled;
     BOOL _micDriverReady;
     BOOL _micAutoTrigger;
+    BOOL _multiVirtualDisplay;
+    NSInteger _activeSessions;
+    BOOL _primaryActive;
+    NSString *_primaryViewers;
+}
+
+static NSInteger StreamModeUnsignedInt(NSString *text) {
+    if (text.length == 0 || text.length > 10) {
+        return 0;
+    }
+    NSCharacterSet *digits = [NSCharacterSet characterSetWithCharactersInString:@"0123456789"];
+    if ([text rangeOfCharacterFromSet:digits.invertedSet].location != NSNotFound) {
+        return 0;
+    }
+    unsigned long long value = (unsigned long long)text.longLongValue;
+    if (value > UINT32_MAX || value > (unsigned long long)NSIntegerMax) {
+        return 0;
+    }
+    return (NSInteger)value;
 }
 
 - (void)parseData {
@@ -44,6 +63,10 @@ NSString *StreamModeFailureMessage(NSString *reason) {
     _micEnabled = NO;
     _micDriverReady = NO;
     _micAutoTrigger = NO;
+    _multiVirtualDisplay = NO;
+    _activeSessions = 0;
+    _primaryActive = NO;
+    _primaryViewers = @"";
     self.statusCode = 0;
     self.statusMessage = NSLocalizedStringFromTable(@"target.error.discovery", @"StreamTarget", nil);
     NSXMLParser *parser = [[NSXMLParser alloc] initWithData:self.data ?: [NSData data]];
@@ -73,6 +96,11 @@ NSString *StreamModeFailureMessage(NSString *reason) {
         _micEnabled = [attributes[@"mic_enabled"] isEqualToString:@"1"];
         _micDriverReady = [attributes[@"mic_driver_ready"] isEqualToString:@"1"];
         _micAutoTrigger = [attributes[@"mic_auto_trigger"] isEqualToString:@"1"];
+        _multiVirtualDisplay = [attributes[@"multi_virtual_display"] isEqualToString:@"1"];
+        _activeSessions = StreamModeUnsignedInt(attributes[@"active_sessions"]);
+        _primaryActive = [attributes[@"primary_active"] isEqualToString:@"1"];
+        NSString *viewers = [attributes[@"primary_viewers"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        _primaryViewers = viewers.length > 0 ? viewers : @"";
         if (attributes[@"status_message"].length > 0) {
             self.statusMessage = attributes[@"status_message"];
         }
@@ -122,6 +150,14 @@ NSString *StreamModeFailureMessage(NSString *reason) {
 - (BOOL)micDriverReady { return self.supportsMicForwarding && _micDriverReady; }
 
 - (BOOL)micAutoTrigger { return self.supportsMicForwarding && _micAutoTrigger; }
+
+- (BOOL)multiVirtualDisplay { return self.supportsDisplayModes && _multiVirtualDisplay; }
+
+- (NSInteger)activeSessions { return self.supportsDisplayModes ? _activeSessions : 0; }
+
+- (BOOL)primaryActive { return self.supportsDisplayModes && _primaryActive; }
+
+- (NSString *)primaryViewers { return self.supportsDisplayModes ? (_primaryViewers ?: @"") : @""; }
 
 static NSInteger StreamModeDimension(NSString *text) {
     if (text.length == 0 || text.length > 10) {

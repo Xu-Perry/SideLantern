@@ -114,6 +114,82 @@ int main(void) {
         [rejection populateWithData:[@"<root status_code=\"409\"><sidelantern_reason>capture_busy</sidelantern_reason><gamesession>0</gamesession></root>" dataUsingEncoding:NSUTF8StringEncoding]];
         assert(!rejection.isStatusOk);
         assert([[rejection getStringTag:@"sidelantern_reason"] isEqualToString:@"capture_busy"]);
+
+        // Multi virtual display & session status optional attributes
+        assert(!response.multiVirtualDisplay);
+        assert(response.activeSessions == 0);
+        assert(!response.primaryActive);
+        assert([response.primaryViewers isEqualToString:@""]);
+
+        NSString *multiVDXml = @"<root status_code=\"200\" version=\"1\" multi_virtual_display=\"1\" active_sessions=\"3\" primary_active=\"1\" primary_viewers=\" MacBook Pro, iPad \">"
+            "<mode id=\"primary\" available=\"1\" reason=\"\" width=\"2560\" height=\"1440\"/>"
+            "<mode id=\"secondary\" available=\"1\" reason=\"\" is_virtual=\"1\"/>"
+            "<mode id=\"extend\" available=\"1\" reason=\"\" is_virtual=\"1\"/></root>";
+        StreamModesResponse *multiVD = Modes(multiVDXml);
+        assert(multiVD.supportsDisplayModes);
+        assert(multiVD.multiVirtualDisplay);
+        assert(multiVD.activeSessions == 3);
+        assert(multiVD.primaryActive);
+        assert([multiVD.primaryViewers isEqualToString:@"MacBook Pro, iPad"]);
+
+        NSString *badMultiVDXml = @"<root status_code=\"200\" version=\"1\" multi_virtual_display=\"yes\" active_sessions=\"-2\" primary_active=\"2\" primary_viewers=\"   \">"
+            "<mode id=\"primary\" available=\"1\" reason=\"\"/>"
+            "<mode id=\"secondary\" available=\"1\" reason=\"\"/>"
+            "<mode id=\"extend\" available=\"1\" reason=\"\"/></root>";
+        StreamModesResponse *badMultiVD = Modes(badMultiVDXml);
+        assert(badMultiVD.supportsDisplayModes);
+        assert(!badMultiVD.multiVirtualDisplay);
+        assert(badMultiVD.activeSessions == 0);
+        assert(!badMultiVD.primaryActive);
+        assert([badMultiVD.primaryViewers isEqualToString:@""]);
+
+        NSString *overflowSessionsXml = [multiVDXml stringByReplacingOccurrencesOfString:@"active_sessions=\"3\"" withString:@"active_sessions=\"4294967296\""];
+        assert(Modes(overflowSessionsXml).activeSessions == 0);
+
+        StreamModesResponse *wrongVerMultiVD = Modes([multiVDXml stringByReplacingOccurrencesOfString:@"version=\"1\"" withString:@"version=\"2\""]);
+        assert(!wrongVerMultiVD.supportsDisplayModes);
+        assert(!wrongVerMultiVD.multiVirtualDisplay);
+        assert(wrongVerMultiVD.activeSessions == 0);
+        assert(!wrongVerMultiVD.primaryActive);
+        assert([wrongVerMultiVD.primaryViewers isEqualToString:@""]);
+
+        // Per-host virtual display submode and per-host+app display target preferences
+        NSString *prefSuite = [@"SideLantern.VDPrefsCheck." stringByAppendingString:NSUUID.UUID.UUIDString];
+        NSUserDefaults *prefDefaults = [[NSUserDefaults alloc] initWithSuiteName:prefSuite];
+        @try {
+            assert([StreamTargetPreferences virtualDisplaySubmodeForHostUUID:@"host-a" userDefaults:prefDefaults] == SLVirtualDisplaySubmodeExtend);
+            [StreamTargetPreferences setVirtualDisplaySubmode:SLVirtualDisplaySubmodeSecondary forHostUUID:@"host-a" userDefaults:prefDefaults];
+            assert([StreamTargetPreferences virtualDisplaySubmodeForHostUUID:@"host-a" userDefaults:prefDefaults] == SLVirtualDisplaySubmodeSecondary);
+            assert([StreamTargetPreferences virtualDisplaySubmodeForHostUUID:@"host-b" userDefaults:prefDefaults] == SLVirtualDisplaySubmodeExtend);
+            [prefDefaults setObject:@"invalid" forKey:@"SideLantern.VirtualDisplaySubmode.host-a"];
+            assert([StreamTargetPreferences virtualDisplaySubmodeForHostUUID:@"host-a" userDefaults:prefDefaults] == SLVirtualDisplaySubmodeExtend);
+
+            assert([StreamTargetPreferences appDisplayTargetForHostUUID:@"host-a" appID:@"10" userDefaults:prefDefaults] == AppDisplayTargetAuto);
+            [StreamTargetPreferences setAppDisplayTarget:AppDisplayTargetPrimary forHostUUID:@"host-a" appID:@"10" userDefaults:prefDefaults];
+            [StreamTargetPreferences setAppDisplayTarget:AppDisplayTargetExtend forHostUUID:@"host-a" appID:@"20" userDefaults:prefDefaults];
+            [StreamTargetPreferences setAppDisplayTarget:AppDisplayTargetSecondary forHostUUID:@"host-b" appID:@"10" userDefaults:prefDefaults];
+            assert([StreamTargetPreferences appDisplayTargetForHostUUID:@"host-a" appID:@"10" userDefaults:prefDefaults] == AppDisplayTargetPrimary);
+            assert([StreamTargetPreferences appDisplayTargetForHostUUID:@"host-a" appID:@"20" userDefaults:prefDefaults] == AppDisplayTargetExtend);
+            assert([StreamTargetPreferences appDisplayTargetForHostUUID:@"host-b" appID:@"10" userDefaults:prefDefaults] == AppDisplayTargetSecondary);
+            [prefDefaults setObject:@"bogus" forKey:@"SideLantern.AppDisplayTarget.host-a.10"];
+            assert([StreamTargetPreferences appDisplayTargetForHostUUID:@"host-a" appID:@"10" userDefaults:prefDefaults] == AppDisplayTargetAuto);
+        } @finally {
+            [prefDefaults removePersistentDomainForName:prefSuite];
+        }
+
+        // SLResolveAppLaunch decision matrix
+        assert(SLResolveAppLaunch(AppDisplayTargetAuto, YES, YES, NO) == AppLaunchResolutionLaunchSecondary);
+        assert(SLResolveAppLaunch(AppDisplayTargetAuto, YES, YES, YES) == AppLaunchResolutionConfirmSharedPrimary);
+        assert(SLResolveAppLaunch(AppDisplayTargetAuto, NO, YES, YES) == AppLaunchResolutionConfirmSharedPrimary);
+        assert(SLResolveAppLaunch(AppDisplayTargetAuto, NO, NO, NO) == AppLaunchResolutionLaunchPrimary);
+        assert(SLResolveAppLaunch(AppDisplayTargetPrimary, YES, YES, YES) == AppLaunchResolutionLaunchPrimary);
+        assert(SLResolveAppLaunch(AppDisplayTargetExtend, YES, YES, YES) == AppLaunchResolutionLaunchExtend);
+        assert(SLResolveAppLaunch(AppDisplayTargetExtend, YES, NO, NO) == AppLaunchResolutionLaunchPrimary);
+        assert(SLResolveAppLaunch(AppDisplayTargetExtend, YES, NO, YES) == AppLaunchResolutionConfirmSharedPrimary);
+        assert(SLResolveAppLaunch(AppDisplayTargetSecondary, YES, YES, NO) == AppLaunchResolutionLaunchSecondary);
+        assert(SLResolveAppLaunch(AppDisplayTargetSecondary, NO, YES, NO) == AppLaunchResolutionLaunchPrimary);
+        assert(SLResolveAppLaunch(AppDisplayTargetSecondary, NO, YES, YES) == AppLaunchResolutionConfirmSharedPrimary);
+
         puts("Stream target preferences and API protocol checks passed.");
     }
     return 0;

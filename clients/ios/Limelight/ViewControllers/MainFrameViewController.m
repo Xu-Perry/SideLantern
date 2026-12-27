@@ -88,6 +88,9 @@ _Static_assert(CODEC_PREF_AV1 == SLVideoCodecPrefAv1, "CODEC_PREF_AV1 mismatch")
     NSUInteger _selectedHostRefreshGeneration;
 #if !TARGET_OS_TV
     DeviceBrowserViewController *_deviceBrowser;
+    NSMutableDictionary<NSString *, StreamModesResponse *> *_streamModesByHostUUID;
+    NSMutableDictionary<NSString *, NSDate *> *_streamModesLastFetchAt;
+    NSMutableSet<NSString *> *_streamModesFetchInFlight;
     NSUInteger _foregroundRecoveryGeneration;
     TailscalePhase _lastTailscalePhase;
     SLEasyTierPhase _lastEasyTierPhase;
@@ -541,30 +544,167 @@ static NSMutableSet* hostList;
     }];
 }
 
+- (StreamModesResponse *)streamModesForHost:(TemporaryHost *)host {
+    if (host.uuid.length == 0) return nil;
+    StreamModesResponse *cached = _streamModesByHostUUID[host.uuid];
+    if (cached != nil) return cached;
+    return [_deviceBrowser streamModesForHostUUID:host.uuid];
+}
+
+- (void)refreshStreamModesForHost:(TemporaryHost *)host force:(BOOL)force {
+    if (host == nil || host.uuid.length == 0 || host.state != StateOnline ||
+        host.pairState != PairStatePaired || host.serverCert == nil || host.activeAddress.length == 0) {
+        return;
+    }
+    if (!_streamModesByHostUUID) _streamModesByHostUUID = [NSMutableDictionary dictionary];
+    if (!_streamModesLastFetchAt) _streamModesLastFetchAt = [NSMutableDictionary dictionary];
+    if (!_streamModesFetchInFlight) _streamModesFetchInFlight = [NSMutableSet set];
+    NSString *uuid = host.uuid;
+    if ([_streamModesFetchInFlight containsObject:uuid]) {
+        return;
+    }
+    NSDate *lastFetch = _streamModesLastFetchAt[uuid];
+    if (!force && lastFetch != nil && [[NSDate date] timeIntervalSinceDate:lastFetch] < 5.0) {
+        return;
+    }
+    [_streamModesFetchInFlight addObject:uuid];
+    _streamModesLastFetchAt[uuid] = [NSDate date];
+    TemporaryHost *snapshotHost = host;
+    dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        HttpManager *http = [[HttpManager alloc] initWithHost:snapshotHost];
+        NSURLRequest *request = [http newStreamModesRequest];
+        StreamModesResponse *modes = nil;
+        if (request != nil) {
+            modes = [[StreamModesResponse alloc] init];
+            [http executeRequestSynchronously:[HttpRequest requestForResponse:modes withUrlRequest:request]];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self->_streamModesFetchInFlight removeObject:uuid];
+            if (modes != nil && (modes.supportsDisplayModes || modes.isLegacyHost)) {
+                self->_streamModesByHostUUID[uuid] = modes;
+                [self->_deviceBrowser updateStreamModes:modes forHostUUID:uuid];
+            } else if (modes != nil && modes.statusCode != 0 && self->_streamModesByHostUUID[uuid] == nil) {
+                // Only cache negative non-legacy failure if we don't already have a valid response.
+                [self->_deviceBrowser updateStreamModes:modes forHostUUID:uuid];
+            }
+        });
+    });
+}
+
+- (NSString *)displayPreferenceLabel:(AppDisplayTarget)target {
+    switch (target) {
+        case AppDisplayTargetPrimary:
+            return NSLocalizedStringFromTable(@"app.display_pref.primary", @"Devices", nil);
+        case AppDisplayTargetExtend:
+            return NSLocalizedStringFromTable(@"app.display_pref.extend", @"Devices", nil);
+        case AppDisplayTargetSecondary:
+        case AppDisplayTargetAuto:
+        default:
+            return NSLocalizedStringFromTable(@"app.display_pref.auto", @"Devices", nil);
+    }
+}
+
+- (void)presentAppDisplayPreferenceSheetForApp:(TemporaryApp *)app source:(UIView *)source {
+    UIViewController *presenter = [self activeViewController];
+    if (presenter == nil || app == nil || app.host.uuid.length == 0 || app.id.length == 0) return;
+    AppDisplayTarget current = [StreamTargetPreferences appDisplayTargetForHostUUID:app.host.uuid appID:app.id];
+    if (current == AppDisplayTargetSecondary) current = AppDisplayTargetAuto;
+
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"app.display_pref", @"Devices", nil)
+                                                                   message:app.name
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    NSArray<NSNumber *> *options = @[@(AppDisplayTargetAuto), @(AppDisplayTargetPrimary), @(AppDisplayTargetExtend)];
+    for (NSNumber *optNum in options) {
+        AppDisplayTarget option = (AppDisplayTarget)optNum.integerValue;
+        NSString *label = [self displayPreferenceLabel:option];
+        NSString *title = (option == current) ? [@"✓ " stringByAppendingString:label] : label;
+        [sheet addAction:[UIAlertAction actionWithTitle:title
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *action) {
+            [StreamTargetPreferences setAppDisplayTarget:option forHostUUID:app.host.uuid appID:app.id];
+            [self->_deviceBrowser refreshArtwork];
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"cancel", @"Devices", nil) style:UIAlertActionStyleCancel handler:nil]];
+    UIView *anchor = (source != nil && source.window != nil) ? source : self.view;
+    sheet.popoverPresentationController.sourceView = anchor;
+    sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(anchor.bounds), CGRectGetMidY(anchor.bounds), 1.0, 1.0);
+    [presenter presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)presentSharedPrimaryConfirmForApp:(TemporaryApp *)app modes:(StreamModesResponse *)modes source:(UIView *)source {
+    UIViewController *presenter = [self activeViewController];
+    if (presenter == nil || app == nil) return;
+    NSString *message = modes.primaryViewers.length > 0
+        ? [NSString stringWithFormat:NSLocalizedStringFromTable(@"app.shared_primary.message_viewers", @"Devices", nil), modes.primaryViewers, app.name]
+        : [NSString stringWithFormat:NSLocalizedStringFromTable(@"app.shared_primary.message_generic", @"Devices", nil), app.name];
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"app.shared_primary.title", @"Devices", nil)
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"app.shared_primary.open", @"Devices", nil)
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *action) {
+        [self startApp:app mode:@"primary" joinPolicy:@"join"];
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"cancel", @"Devices", nil) style:UIAlertActionStyleCancel handler:nil]];
+    UIView *anchor = (source != nil && source.window != nil) ? source : self.view;
+    sheet.popoverPresentationController.sourceView = anchor;
+    sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(anchor.bounds), CGRectGetMidY(anchor.bounds), 1.0, 1.0);
+    [presenter presentViewController:sheet animated:YES completion:nil];
+}
+
+- (void)startApp:(TemporaryApp *)app mode:(NSString *)mode joinPolicy:(NSString *)joinPolicy {
+    [_appManager stopRetrieving];
+    if (currentPosition != FrontViewPositionLeft) [[self revealViewController] revealToggleAnimated:NO];
+    [self prepareToStreamApp:app];
+    _streamConfig.sideLanternMode = mode ?: StreamModeIdentifierForTarget(StreamTargetPrimaryDisplay);
+    _streamConfig.sideLanternJoinPolicy = joinPolicy;
+    [self launchPreparedStream];
+}
+
 - (void)openDesktopForHost:(TemporaryHost *)host source:(UIView *)source {
-    [self openDesktopForHost:host source:source target:StreamTargetPrimaryDisplay];
+    [self openDesktopForHost:host source:source target:StreamTargetPrimaryDisplay joinPolicy:nil];
+}
+
+- (void)openDesktopForHost:(TemporaryHost *)host source:(UIView *)source target:(StreamTarget)target {
+    [self openDesktopForHost:host source:source target:target joinPolicy:nil];
 }
 
 - (void)startDesktopApp:(TemporaryApp *)app source:(UIView *)source target:(StreamTarget)target {
-    if (target == StreamTargetPrimaryDisplay) { [self appClicked:app view:source]; return; }
+    [self startDesktopApp:app source:source target:target joinPolicy:nil];
+}
+
+- (void)startDesktopApp:(TemporaryApp *)app source:(UIView *)source target:(StreamTarget)target joinPolicy:(NSString *)joinPolicy {
+    if (target == StreamTargetPrimaryDisplay && joinPolicy == nil) {
+        [_appManager stopRetrieving];
+        if (currentPosition != FrontViewPositionLeft) [[self revealViewController] revealToggleAnimated:NO];
+        [self prepareToStreamApp:app];
+        _streamConfig.sideLanternMode = StreamModeIdentifierForTarget(StreamTargetPrimaryDisplay);
+        _streamConfig.sideLanternJoinPolicy = nil;
+        [self launchPreparedStream];
+        return;
+    }
     [_appManager stopRetrieving];
     if (currentPosition != FrontViewPositionLeft) [[self revealViewController] revealToggleAnimated:NO];
     [self prepareToStreamApp:app];
     _streamConfig.sideLanternMode = StreamModeIdentifierForTarget(target);
-    _streamConfig.appName = NSLocalizedStringFromTable(target == StreamTargetSecondaryDisplay ? @"secondary_display" : @"wireless_display", @"Devices", nil);
+    _streamConfig.sideLanternJoinPolicy = joinPolicy;
+    if (target != StreamTargetPrimaryDisplay) {
+        _streamConfig.appName = NSLocalizedStringFromTable(target == StreamTargetSecondaryDisplay ? @"secondary_display" : @"wireless_display", @"Devices", nil);
+    }
     [self launchPreparedStream];
 }
 
-- (void)openDesktopForHost:(TemporaryHost *)host source:(UIView *)source target:(StreamTarget)target {
+- (void)openDesktopForHost:(TemporaryHost *)host source:(UIView *)source target:(StreamTarget)target joinPolicy:(NSString *)joinPolicy {
     TemporaryApp *desktop = [DeviceBrowserViewController desktopApplicationForHost:host];
-    if (desktop) { [self startDesktopApp:desktop source:source target:target]; return; }
+    if (desktop) { [self startDesktopApp:desktop source:source target:target joinPolicy:joinPolicy]; return; }
     UIAlertController *picker = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"desktop.choose", @"Devices", nil)
         message:nil preferredStyle:UIAlertControllerStyleActionSheet];
     for (TemporaryApp *app in [[host.appList allObjects] sortedArrayUsingSelector:@selector(compareName:)]) {
         [picker addAction:[UIAlertAction actionWithTitle:app.name style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
             [DeviceBrowserViewController setDesktopApplication:app forHost:host];
             [self->_deviceBrowser refreshArtwork];
-            [self startDesktopApp:app source:source target:target];
+            [self startDesktopApp:app source:source target:target joinPolicy:joinPolicy];
         }]];
     }
     [picker addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"cancel", @"Devices", nil) style:UIAlertActionStyleCancel handler:nil]];
@@ -578,9 +718,10 @@ static NSMutableSet* hostList;
     _deviceBrowser.hostDelegate = self; _deviceBrowser.appDelegate = self;
     __weak typeof(self) weakSelf = self;
     _deviceBrowser.openSettings = ^(TemporaryHost *host) { [weakSelf openStreamSettingsForHost:host]; };
-    _deviceBrowser.openDesktop = ^(TemporaryHost *host, UIView *source) { [weakSelf openDesktopForHost:host source:source]; };
-    _deviceBrowser.openSecondaryDisplay = ^(TemporaryHost *host, UIView *source) { [weakSelf openDesktopForHost:host source:source target:StreamTargetSecondaryDisplay]; };
-    _deviceBrowser.openWirelessDisplay = ^(TemporaryHost *host, UIView *source) { [weakSelf openDesktopForHost:host source:source target:StreamTargetWirelessDisplay]; };
+    _deviceBrowser.openDesktop = ^(TemporaryHost *host, UIView *source) { [weakSelf openDesktopForHost:host source:source target:StreamTargetPrimaryDisplay joinPolicy:nil]; };
+    _deviceBrowser.openPrimaryDisplay = ^(TemporaryHost *host, UIView *source, NSString *joinPolicy) { [weakSelf openDesktopForHost:host source:source target:StreamTargetPrimaryDisplay joinPolicy:joinPolicy]; };
+    _deviceBrowser.openSecondaryDisplay = ^(TemporaryHost *host, UIView *source) { [weakSelf openDesktopForHost:host source:source target:StreamTargetSecondaryDisplay joinPolicy:nil]; };
+    _deviceBrowser.openWirelessDisplay = ^(TemporaryHost *host, UIView *source) { [weakSelf openDesktopForHost:host source:source target:StreamTargetWirelessDisplay joinPolicy:nil]; };
     _deviceBrowser.openFiles = ^(TemporaryHost *host) { [weakSelf openFileTransfersForHost:host]; };
     _deviceBrowser.openAllApps = ^(TemporaryHost *host) {
         MainFrameViewController *controller = weakSelf;
@@ -651,6 +792,9 @@ static NSMutableSet* hostList;
         });
     }
     Log(LOG_I, @"Using cached app list: %d", usingCachedAppList);
+#if !TARGET_OS_TV
+    [self refreshStreamModesForHost:host force:YES];
+#endif
     dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         // Exempt this host from discovery while handling the applist query
         [self->_discMan pauseDiscoveryForHost:host];
@@ -1410,6 +1554,9 @@ static NSMutableSet* hostList;
 #if !TARGET_OS_TV
         [TailscaleManager.sharedManager removeBindingForHostUUID:host.uuid];
         [SLNetworkRouter.sharedRouter removeBindingsForHostUUID:host.uuid];
+        [self->_streamModesByHostUUID removeObjectForKey:host.uuid];
+        [self->_streamModesLastFetchAt removeObjectForKey:host.uuid];
+        [self->_deviceBrowser updateStreamModes:nil forHostUUID:host.uuid];
 #endif
         DataManager* dataMan = [[DataManager alloc] init];
         [dataMan removeHost:host];
@@ -1496,6 +1643,7 @@ static NSMutableSet* hostList;
     _streamConfig.serverCert = app.host.serverCert;
 #if !TARGET_OS_TV
     _streamConfig.sideLanternMode = StreamModeIdentifierForTarget(StreamTargetPrimaryDisplay);
+    _streamConfig.sideLanternJoinPolicy = nil;
 #endif
     
     DataManager* dataMan = [[DataManager alloc] init];
@@ -1718,6 +1866,23 @@ static NSMutableSet* hostList;
                                     }]];
     }
 
+#if !TARGET_OS_TV
+    StreamModesResponse *hostModes = [self streamModesForHost:app.host];
+    BOOL showDisplayPref = (hostModes == nil)
+        ? !app.host.isNvidiaServerSoftware
+        : (hostModes.supportsDisplayModes && ([hostModes isModeAvailable:@"extend"] || [hostModes isModeAvailable:@"secondary"]));
+    if (showDisplayPref) {
+        AppDisplayTarget currentPref = [StreamTargetPreferences appDisplayTargetForHostUUID:app.host.uuid appID:app.id];
+        NSString *prefTitle = [NSString stringWithFormat:NSLocalizedStringFromTable(@"app.display_pref_value", @"Devices", nil),
+                               [self displayPreferenceLabel:currentPref]];
+        [alertController addAction:[UIAlertAction actionWithTitle:prefTitle
+                                                            style:UIAlertActionStyleDefault
+                                                          handler:^(UIAlertAction *action) {
+            [self presentAppDisplayPreferenceSheetForApp:app source:view];
+        }]];
+    }
+#endif
+
     [alertController addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"cancel", @"Devices", nil) style:UIAlertActionStyleCancel handler:nil]];
 
     // Safe popover anchor for iPad and unfolded iPhoneDuo (Regular width).
@@ -1749,6 +1914,47 @@ static NSMutableSet* hostList;
     // and chooses launch or resume without stopping its running application.
     TemporaryApp *desktop = [DeviceBrowserViewController desktopApplicationForHost:app.host];
     if ([app.id isEqualToString:desktop.id]) showRunningAppMenu = NO;
+
+    StreamModesResponse *hostModes = [self streamModesForHost:app.host];
+    BOOL supportsSecondary = (hostModes != nil && hostModes.supportsDisplayModes && [hostModes isModeAvailable:@"secondary"]);
+    BOOL supportsExtend = (hostModes != nil && hostModes.supportsDisplayModes && [hostModes isModeAvailable:@"extend"]);
+    BOOL primaryActive = (hostModes != nil && hostModes.supportsDisplayModes && hostModes.primaryActive);
+    AppDisplayTarget pref = [StreamTargetPreferences appDisplayTargetForHostUUID:app.host.uuid appID:app.id];
+    AppLaunchResolutionKind resolution = SLResolveAppLaunch(pref, supportsSecondary, supportsExtend, primaryActive);
+
+    if (resolution == AppLaunchResolutionConfirmSharedPrimary) {
+        [self presentSharedPrimaryConfirmForApp:app modes:hostModes source:view];
+        return;
+    }
+    if (resolution == AppLaunchResolutionLaunchSecondary) {
+        if (primaryActive) {
+            NSString *message = hostModes.primaryViewers.length > 0
+                ? [NSString stringWithFormat:NSLocalizedStringFromTable(@"vd.secondary_conflict.message_viewers", @"Devices", nil), hostModes.primaryViewers]
+                : NSLocalizedStringFromTable(@"vd.secondary_conflict.message_generic", @"Devices", nil);
+            UIAlertController *sheet = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"vd.secondary_conflict.title", @"Devices", nil)
+                                                                           message:message
+                                                                    preferredStyle:UIAlertControllerStyleActionSheet];
+            if (supportsExtend) {
+                [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"vd.secondary_conflict.switch_extend", @"Devices", nil)
+                                                          style:UIAlertActionStyleDefault
+                                                        handler:^(UIAlertAction *a) {
+                    [self startApp:app mode:@"extend" joinPolicy:nil];
+                }]];
+            }
+            [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"cancel", @"Devices", nil) style:UIAlertActionStyleCancel handler:nil]];
+            UIView *anchor = (view != nil && view.window != nil) ? view : self.view;
+            sheet.popoverPresentationController.sourceView = anchor;
+            sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(anchor.bounds), CGRectGetMidY(anchor.bounds), 1.0, 1.0);
+            [[self activeViewController] presentViewController:sheet animated:YES completion:nil];
+            return;
+        }
+        [self startApp:app mode:@"secondary" joinPolicy:nil];
+        return;
+    }
+    if (resolution == AppLaunchResolutionLaunchExtend) {
+        [self startApp:app mode:@"extend" joinPolicy:nil];
+        return;
+    }
 #endif
     if (showRunningAppMenu) {
         // If there's a running app, display a menu

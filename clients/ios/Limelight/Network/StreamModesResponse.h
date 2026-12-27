@@ -15,6 +15,10 @@ NSString *StreamModeFailureMessage(NSString *reason);
 @property (nonatomic, readonly) BOOL micEnabled;
 @property (nonatomic, readonly) BOOL micDriverReady;
 @property (nonatomic, readonly) BOOL micAutoTrigger;
+@property (nonatomic, readonly) BOOL multiVirtualDisplay;
+@property (nonatomic, readonly) NSInteger activeSessions;
+@property (nonatomic, readonly) BOOL primaryActive;
+@property (nonatomic, readonly, copy) NSString *primaryViewers;
 @property (nonatomic, readonly) BOOL isLegacyHost;
 
 - (BOOL)isModeAvailable:(NSString *)mode;

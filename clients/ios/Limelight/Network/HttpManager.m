@@ -507,6 +507,10 @@ _Static_assert(VIDEO_FORMAT_MASK_10BIT == SL_VIDEO_FORMAT_MASK_10BIT, "MASK_10BI
         NSMutableArray<NSURLQueryItem *> *items = [components.queryItems mutableCopy];
         [items addObject:[NSURLQueryItem queryItemWithName:@"sidelantern_mode" value:config.sideLanternMode]];
         if (config.manualVideoEnabled) [items addObject:[NSURLQueryItem queryItemWithName:@"sidelantern_manual_video" value:@"1"]];
+        if ([config.sideLanternJoinPolicy isEqualToString:@"join"] ||
+            [config.sideLanternJoinPolicy isEqualToString:@"takeover"]) {
+            [items addObject:[NSURLQueryItem queryItemWithName:@"sidelantern_join_policy" value:config.sideLanternJoinPolicy]];
+        }
         components.queryItems = items;
         urlString = components.URL.absoluteString;
     }

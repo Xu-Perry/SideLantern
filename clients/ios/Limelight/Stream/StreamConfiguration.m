@@ -20,6 +20,7 @@
     copy.appID = [self.appID copy];
     copy.appName = [self.appName copy];
     copy.sideLanternMode = [self.sideLanternMode copy];
+    copy.sideLanternJoinPolicy = [self.sideLanternJoinPolicy copy];
     copy.manualVideoEnabled = self.manualVideoEnabled;
     copy.remoteRoute = self.remoteRoute;
     copy.remoteTargetIP = [self.remoteTargetIP copy];

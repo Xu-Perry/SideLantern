@@ -2,11 +2,14 @@
 #import "UIComputerView.h"
 #import "UIAppView.h"
 
+@class StreamModesResponse;
+
 @interface DeviceBrowserViewController : UIViewController
 @property (nonatomic, weak) id<HostCallback> hostDelegate;
 @property (nonatomic, weak) id<AppCallback> appDelegate;
 @property (nonatomic, copy) void (^openSettings)(TemporaryHost *host);
 @property (nonatomic, copy) void (^openDesktop)(TemporaryHost *host, UIView *source);
+@property (nonatomic, copy) void (^openPrimaryDisplay)(TemporaryHost *host, UIView *source, NSString *joinPolicy);
 @property (nonatomic, copy) void (^openSecondaryDisplay)(TemporaryHost *host, UIView *source);
 @property (nonatomic, copy) void (^openWirelessDisplay)(TemporaryHost *host, UIView *source);
 @property (nonatomic, copy) void (^openFiles)(TemporaryHost *host);
@@ -14,11 +17,14 @@
 @property (nonatomic, copy) void (^openRemoteAccess)(void);
 @property (nonatomic, copy) void (^onTapAppSettings)(void);
 @property (nonatomic, copy) void (^onTapCheckForUpdates)(void);
+@property (nonatomic, copy) void (^onShowActiveSessions)(TemporaryHost *host, StreamModesResponse *modes, UIView *source);
 @property (nonatomic, copy) BOOL (^supportsFiles)(TemporaryHost *host);
 @property (nonatomic, copy) void (^backToHosts)(void);
 @property (nonatomic, copy) void (^didManageApps)(void);
 - (instancetype)initWithArtworkCache:(NSCache *)cache;
 - (void)updateHosts:(NSArray<TemporaryHost *> *)hosts;
+- (void)updateStreamModes:(StreamModesResponse *)modes forHostUUID:(NSString *)hostUUID;
+- (StreamModesResponse *)streamModesForHostUUID:(NSString *)hostUUID;
 - (void)showHosts;
 - (void)showHostsAnimated:(BOOL)animated;
 - (void)showHost:(TemporaryHost *)host allApps:(BOOL)allApps;

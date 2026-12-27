@@ -33,10 +33,13 @@
     UIStoryboard *storyboard = [UIStoryboard storyboardWithName:storyboardName bundle:nil];
     self.window.rootViewController = [storyboard instantiateInitialViewController];
 #if DEBUG && TARGET_OS_SIMULATOR
-    if ([NSProcessInfo.processInfo.arguments containsObject:@"--sidelantern-device-list-preview"] ||
-        [NSProcessInfo.processInfo.arguments containsObject:@"--sidelantern-device-detail-preview"]) {
-        self.window.rootViewController = DeviceBrowserPreview([NSProcessInfo.processInfo.arguments containsObject:@"--sidelantern-device-detail-preview"],
-            [NSProcessInfo.processInfo.arguments containsObject:@"--sidelantern-device-empty-preview"]);
+    NSArray<NSString *> *launchArgs = NSProcessInfo.processInfo.arguments;
+    BOOL showDetailPreview = [launchArgs containsObject:@"--sidelantern-device-detail-preview"] ||
+                             [launchArgs containsObject:@"--sidelantern-device-detail-busy-preview"] ||
+                             [launchArgs containsObject:@"--sidelantern-device-detail-legacy-preview"];
+    if ([launchArgs containsObject:@"--sidelantern-device-list-preview"] || showDetailPreview) {
+        self.window.rootViewController = DeviceBrowserPreview(showDetailPreview,
+            [launchArgs containsObject:@"--sidelantern-device-empty-preview"]);
     }
     if ([NSProcessInfo.processInfo.arguments containsObject:@"--sidelantern-file-transfer-preview"] ||
         [NSProcessInfo.processInfo.arguments containsObject:@"--sidelantern-file-browser-preview"]) {

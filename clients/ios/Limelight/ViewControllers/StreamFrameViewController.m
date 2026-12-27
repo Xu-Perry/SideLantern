@@ -3103,6 +3103,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     self.streamConfig.appVersion = snapshot.appVersion;
     self.streamConfig.gfeVersion = snapshot.gfeVersion;
     self.streamConfig.sideLanternMode = snapshot.sideLanternMode;
+    self.streamConfig.sideLanternJoinPolicy = snapshot.sideLanternJoinPolicy;
     self.streamConfig.manualVideoEnabled = snapshot.manualVideoEnabled;
     self.streamConfig.remoteTargetIP = snapshot.remoteTargetIP;
     self.streamConfig.relayBitrateCapped = snapshot.relayBitrateCapped;
