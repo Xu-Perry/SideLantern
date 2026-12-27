@@ -91,6 +91,7 @@ _Static_assert(CODEC_PREF_AV1 == SLVideoCodecPrefAv1, "CODEC_PREF_AV1 mismatch")
     NSMutableDictionary<NSString *, StreamModesResponse *> *_streamModesByHostUUID;
     NSMutableDictionary<NSString *, NSDate *> *_streamModesLastFetchAt;
     NSMutableSet<NSString *> *_streamModesFetchInFlight;
+    NSMutableDictionary<NSString *, NSMutableArray<void (^)(StreamModesResponse *)> *> *_streamModesCompletionsByHostUUID;
     NSUInteger _foregroundRecoveryGeneration;
     TailscalePhase _lastTailscalePhase;
     SLEasyTierPhase _lastEasyTierPhase;
@@ -552,19 +553,43 @@ static NSMutableSet* hostList;
 }
 
 - (void)refreshStreamModesForHost:(TemporaryHost *)host force:(BOOL)force {
+    [self refreshStreamModesForHost:host force:force completion:nil];
+}
+
+- (void)refreshStreamModesForHost:(TemporaryHost *)host
+                            force:(BOOL)force
+                       completion:(void (^)(StreamModesResponse *modes))completion {
     if (host == nil || host.uuid.length == 0 || host.state != StateOnline ||
         host.pairState != PairStatePaired || host.serverCert == nil || host.activeAddress.length == 0) {
+        if (completion != nil) {
+            completion([self streamModesForHost:host]);
+        }
         return;
     }
     if (!_streamModesByHostUUID) _streamModesByHostUUID = [NSMutableDictionary dictionary];
     if (!_streamModesLastFetchAt) _streamModesLastFetchAt = [NSMutableDictionary dictionary];
     if (!_streamModesFetchInFlight) _streamModesFetchInFlight = [NSMutableSet set];
+    if (!_streamModesCompletionsByHostUUID) _streamModesCompletionsByHostUUID = [NSMutableDictionary dictionary];
     NSString *uuid = host.uuid;
+    if (completion != nil) {
+        NSMutableArray *list = _streamModesCompletionsByHostUUID[uuid];
+        if (!list) {
+            list = [NSMutableArray array];
+            _streamModesCompletionsByHostUUID[uuid] = list;
+        }
+        [list addObject:[completion copy]];
+    }
     if ([_streamModesFetchInFlight containsObject:uuid]) {
         return;
     }
     NSDate *lastFetch = _streamModesLastFetchAt[uuid];
     if (!force && lastFetch != nil && [[NSDate date] timeIntervalSinceDate:lastFetch] < 5.0) {
+        NSArray<void (^)(StreamModesResponse *)> *callbacks = [_streamModesCompletionsByHostUUID[uuid] copy];
+        [_streamModesCompletionsByHostUUID removeObjectForKey:uuid];
+        StreamModesResponse *cached = [self streamModesForHost:host];
+        for (void (^cb)(StreamModesResponse *) in callbacks) {
+            cb(cached);
+        }
         return;
     }
     [_streamModesFetchInFlight addObject:uuid];
@@ -580,12 +605,19 @@ static NSMutableSet* hostList;
         }
         dispatch_async(dispatch_get_main_queue(), ^{
             [self->_streamModesFetchInFlight removeObject:uuid];
+            StreamModesResponse *resolved = nil;
             if (modes != nil && (modes.supportsDisplayModes || modes.isLegacyHost)) {
                 self->_streamModesByHostUUID[uuid] = modes;
                 [self->_deviceBrowser updateStreamModes:modes forHostUUID:uuid];
-            } else if (modes != nil && modes.statusCode != 0 && self->_streamModesByHostUUID[uuid] == nil) {
-                // Only cache negative non-legacy failure if we don't already have a valid response.
-                [self->_deviceBrowser updateStreamModes:modes forHostUUID:uuid];
+                resolved = modes;
+            } else {
+                // Keep both caches consistent: never persist transient non-legacy errors into UI state.
+                resolved = self->_streamModesByHostUUID[uuid];
+            }
+            NSArray<void (^)(StreamModesResponse *)> *callbacks = [self->_streamModesCompletionsByHostUUID[uuid] copy];
+            [self->_streamModesCompletionsByHostUUID removeObjectForKey:uuid];
+            for (void (^cb)(StreamModesResponse *) in callbacks) {
+                cb(resolved);
             }
         });
     });
@@ -675,20 +707,11 @@ static NSMutableSet* hostList;
 }
 
 - (void)startDesktopApp:(TemporaryApp *)app source:(UIView *)source target:(StreamTarget)target joinPolicy:(NSString *)joinPolicy {
-    if (target == StreamTargetPrimaryDisplay && joinPolicy == nil) {
-        [_appManager stopRetrieving];
-        if (currentPosition != FrontViewPositionLeft) [[self revealViewController] revealToggleAnimated:NO];
-        [self prepareToStreamApp:app];
-        _streamConfig.sideLanternMode = StreamModeIdentifierForTarget(StreamTargetPrimaryDisplay);
-        _streamConfig.sideLanternJoinPolicy = nil;
-        [self launchPreparedStream];
-        return;
-    }
     [_appManager stopRetrieving];
     if (currentPosition != FrontViewPositionLeft) [[self revealViewController] revealToggleAnimated:NO];
     [self prepareToStreamApp:app];
     _streamConfig.sideLanternMode = StreamModeIdentifierForTarget(target);
-    _streamConfig.sideLanternJoinPolicy = joinPolicy;
+    _streamConfig.sideLanternJoinPolicy = (target == StreamTargetPrimaryDisplay) ? joinPolicy : nil;
     if (target != StreamTargetPrimaryDisplay) {
         _streamConfig.appName = NSLocalizedStringFromTable(target == StreamTargetSecondaryDisplay ? @"secondary_display" : @"wireless_display", @"Devices", nil);
     }
@@ -732,6 +755,12 @@ static NSMutableSet* hostList;
     _deviceBrowser.openRemoteAccess = ^{ [weakSelf openRemoteAccess]; };
     _deviceBrowser.onTapAppSettings = ^{ [weakSelf openAppSettings]; };
     _deviceBrowser.onTapCheckForUpdates = ^{ [weakSelf checkForUpdatesManually]; };
+    _deviceBrowser.ensureStreamModes = ^(TemporaryHost *host, void (^completion)(StreamModesResponse *modes)) {
+        [weakSelf refreshStreamModesForHost:host force:NO completion:completion];
+    };
+    _deviceBrowser.refreshHostStreamModes = ^(TemporaryHost *host) {
+        [weakSelf refreshStreamModesForHost:host force:NO];
+    };
     _deviceBrowser.backToHosts = ^{ [weakSelf showHostSelectionView]; };
     [SLNetworkRouter.sharedRouter registerProvider:SLTailscaleProvider.sharedProvider];
     [SLNetworkRouter.sharedRouter registerProvider:SLEasyTierProvider.sharedProvider];
@@ -1556,6 +1585,7 @@ static NSMutableSet* hostList;
         [SLNetworkRouter.sharedRouter removeBindingsForHostUUID:host.uuid];
         [self->_streamModesByHostUUID removeObjectForKey:host.uuid];
         [self->_streamModesLastFetchAt removeObjectForKey:host.uuid];
+        [self->_streamModesCompletionsByHostUUID removeObjectForKey:host.uuid];
         [self->_deviceBrowser updateStreamModes:nil forHostUUID:host.uuid];
 #endif
         DataManager* dataMan = [[DataManager alloc] init];
@@ -1787,83 +1817,115 @@ static NSMutableSet* hostList;
             : NSLocalizedStringFromTable(@"app.resume_running", @"Devices", nil));
     [alertController addAction:[UIAlertAction
                                 actionWithTitle:launchTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction* action){
-        if (currentApp != nil) {
-            Log(LOG_I, @"Resuming application: %@", currentApp.name);
-            [self prepareToStreamApp:currentApp];
-        }
-        else {
-            Log(LOG_I, @"Launching application: %@", app.name);
-            [self prepareToStreamApp:app];
-        }
-
+        TemporaryApp *targetApp = currentApp ?: app;
+        Log(LOG_I, @"%@ application: %@", currentApp != nil ? @"Resuming" : @"Launching", targetApp.name);
+#if !TARGET_OS_TV
+        [self launchAppWithDisplayGuard:targetApp view:view skipRunningAppMenu:YES];
+#else
+        [self prepareToStreamApp:targetApp];
         [self launchPreparedStream];
+#endif
     }]];
     
     if (currentApp != nil) {
         NSString *quitTitle = [app.id isEqualToString:currentApp.id]
             ? NSLocalizedStringFromTable(@"app.quit", @"Devices", nil)
             : NSLocalizedStringFromTable(@"app.quit_and_start", @"Devices", nil);
-        [alertController addAction:[UIAlertAction actionWithTitle:quitTitle style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action){
-                                        Log(LOG_I, @"Quitting application: %@", currentApp.name);
-                                        [self showLoadingFrame: ^{
-                                            dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-                                                HttpManager* hMan = [[HttpManager alloc] initWithHost:app.host];
-                                                HttpResponse* quitResponse = [[HttpResponse alloc] init];
-                                                HttpRequest* quitRequest = [HttpRequest requestForResponse: quitResponse withUrlRequest:[hMan newQuitAppRequest]];
-                                                
-                                                // Exempt this host from discovery while handling the quit operation
-                                                [self->_discMan pauseDiscoveryForHost:app.host];
-                                                [hMan executeRequestSynchronously:quitRequest];
-                                                if (quitResponse.statusCode == 200) {
-                                                    ServerInfoResponse* serverInfoResp = [[ServerInfoResponse alloc] init];
-                                                    [hMan executeRequestSynchronously:[HttpRequest requestForResponse:serverInfoResp withUrlRequest:[hMan newServerInfoRequest:false]
-                                                                                                        fallbackError:401 fallbackRequest:[hMan newHttpServerInfoRequest]]];
-                                                    if (![serverInfoResp isStatusOk] || [[serverInfoResp getStringTag:@"state"] hasSuffix:@"_SERVER_BUSY"]) {
-                                                        // On newer GFE versions, the quit request succeeds even though the app doesn't
-                                                        // really quit if another client tries to kill your app. We'll patch the response
-                                                        // to look like the old error in that case, so the UI behaves.
-                                                        quitResponse.statusCode = 599;
-                                                    }
-                                                    else if ([serverInfoResp isStatusOk]) {
-                                                        // Update the host object with this info
-                                                        [serverInfoResp populateHost:app.host];
-                                                    }
-                                                }
-                                                [self->_discMan resumeDiscoveryForHost:app.host];
+        void (^executeQuit)(void) = ^{
+            Log(LOG_I, @"Quitting application: %@", currentApp.name);
+            [self showLoadingFrame: ^{
+                dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+                    HttpManager* hMan = [[HttpManager alloc] initWithHost:app.host];
+                    HttpResponse* quitResponse = [[HttpResponse alloc] init];
+                    HttpRequest* quitRequest = [HttpRequest requestForResponse: quitResponse withUrlRequest:[hMan newQuitAppRequest]];
 
-                                                // If it fails, display an error and stop the current operation
-                                                if (quitResponse.statusCode != 200) {
-                                                    UIAlertController* alert = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"app.quit_failed_title", @"Devices", nil)
-                                                                                                message:NSLocalizedStringFromTable(@"app.quit_failed_message", @"Devices", nil)
-                                                                                         preferredStyle:UIAlertControllerStyleAlert];
-                                                    [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"done", @"Devices", nil) style:UIAlertActionStyleDefault handler:nil]];
-                                                    dispatch_async(dispatch_get_main_queue(), ^{
-                                                        [self updateAppsForHost:app.host];
-                                                        [self hideLoadingFrame: ^{
-                                                            [[self activeViewController] presentViewController:alert animated:YES completion:nil];
-                                                        }];
-                                                    });
-                                                }
-                                                else {
-                                                    app.host.currentGame = @"0";
-                                                    dispatch_async(dispatch_get_main_queue(), ^{
-                                                        // If it succeeds and we're to start streaming, segue to the stream
-                                                        if (![app.id isEqualToString:currentApp.id]) {
-                                                            [self prepareToStreamApp:app];
-                                                            [self hideLoadingFrame: ^{
-                                                                [self launchPreparedStream];
-                                                            }];
-                                                        }
-                                                        else {
-                                                            // Otherwise, just hide the loading icon
-                                                            [self hideLoadingFrame:nil];
-                                                        }
-                                                    });
-                                                }
-                                            });
-                                        }];
-                                        
-                                    }]];
+                    // Exempt this host from discovery while handling the quit operation
+                    [self->_discMan pauseDiscoveryForHost:app.host];
+                    [hMan executeRequestSynchronously:quitRequest];
+                    if (quitResponse.statusCode == 200) {
+                        ServerInfoResponse* serverInfoResp = [[ServerInfoResponse alloc] init];
+                        [hMan executeRequestSynchronously:[HttpRequest requestForResponse:serverInfoResp withUrlRequest:[hMan newServerInfoRequest:false]
+                                                                            fallbackError:401 fallbackRequest:[hMan newHttpServerInfoRequest]]];
+                        if (![serverInfoResp isStatusOk] || [[serverInfoResp getStringTag:@"state"] hasSuffix:@"_SERVER_BUSY"]) {
+                            // On newer GFE versions, the quit request succeeds even though the app doesn't
+                            // really quit if another client tries to kill your app. We'll patch the response
+                            // to look like the old error in that case, so the UI behaves.
+                            quitResponse.statusCode = 599;
+                        }
+                        else if ([serverInfoResp isStatusOk]) {
+                            // Update the host object with this info
+                            [serverInfoResp populateHost:app.host];
+                        }
+                    }
+                    [self->_discMan resumeDiscoveryForHost:app.host];
+
+                    // If it fails, display an error and stop the current operation
+                    if (quitResponse.statusCode != 200) {
+                        UIAlertController* alert = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"app.quit_failed_title", @"Devices", nil)
+                                                                    message:NSLocalizedStringFromTable(@"app.quit_failed_message", @"Devices", nil)
+                                                             preferredStyle:UIAlertControllerStyleAlert];
+                        [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"done", @"Devices", nil) style:UIAlertActionStyleDefault handler:nil]];
+                        dispatch_async(dispatch_get_main_queue(), ^{
+#if !TARGET_OS_TV
+                            [self refreshStreamModesForHost:app.host force:YES];
+#endif
+                            [self updateAppsForHost:app.host];
+                            [self hideLoadingFrame: ^{
+                                [[self activeViewController] presentViewController:alert animated:YES completion:nil];
+                            }];
+                        });
+                    }
+                    else {
+                        app.host.currentGame = @"0";
+                        dispatch_async(dispatch_get_main_queue(), ^{
+#if !TARGET_OS_TV
+                            [self refreshStreamModesForHost:app.host force:YES];
+#endif
+                            // If it succeeds and we're to start streaming, segue to the stream
+                            if (![app.id isEqualToString:currentApp.id]) {
+                                [self prepareToStreamApp:app];
+                                [self hideLoadingFrame: ^{
+                                    [self launchPreparedStream];
+                                }];
+                            }
+                            else {
+                                // Otherwise, just hide the loading icon
+                                [self hideLoadingFrame:nil];
+                            }
+                        });
+                    }
+                });
+            }];
+        };
+        [alertController addAction:[UIAlertAction actionWithTitle:quitTitle style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action){
+#if !TARGET_OS_TV
+            void (^confirmOrQuit)(StreamModesResponse *) = ^(StreamModesResponse *modes) {
+                if (modes != nil && modes.supportsDisplayModes && (modes.primaryActive || modes.activeSessions > 0)) {
+                    NSString *confirmMsg = modes.primaryViewers.length > 0
+                        ? [NSString stringWithFormat:NSLocalizedStringFromTable(@"app.quit_confirm.message_viewers", @"Devices", nil), modes.primaryViewers, (long)MAX(1, modes.activeSessions)]
+                        : [NSString stringWithFormat:NSLocalizedStringFromTable(@"app.quit_confirm.message_sessions", @"Devices", nil), (long)MAX(1, modes.activeSessions)];
+                    UIAlertController *confirm = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"app.quit_confirm.title", @"Devices", nil)
+                                                                                   message:confirmMsg
+                                                                            preferredStyle:UIAlertControllerStyleAlert];
+                    [confirm addAction:[UIAlertAction actionWithTitle:quitTitle style:UIAlertActionStyleDestructive handler:^(UIAlertAction *a) {
+                        executeQuit();
+                    }]];
+                    [confirm addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"cancel", @"Devices", nil) style:UIAlertActionStyleCancel handler:nil]];
+                    [[self activeViewController] presentViewController:confirm animated:YES completion:nil];
+                    return;
+                }
+                executeQuit();
+            };
+            StreamModesResponse *cachedModes = [self streamModesForHost:app.host];
+            if (cachedModes == nil && !app.host.isNvidiaServerSoftware) {
+                [self refreshStreamModesForHost:app.host force:NO completion:confirmOrQuit];
+            } else {
+                confirmOrQuit(cachedModes);
+            }
+#else
+            executeQuit();
+#endif
+        }]];
     }
 
 #if !TARGET_OS_TV
@@ -1894,28 +1956,41 @@ static NSMutableSet* hostList;
     [presenter presentViewController:alertController animated:YES completion:nil];
 }
 
-- (void) appClicked:(TemporaryApp *)app view:(UIView *)view {
-    Log(LOG_D, @"Clicked app: %@", app.name);
-    
-    [_appManager stopRetrieving];
-    
 #if !TARGET_OS_TV
-    if (currentPosition != FrontViewPositionLeft) {
-        // This must not be animated because we need the position
-        // to change (and notify our callback to save settings data)
-        // before we call prepareToStreamApp.
-        [[self revealViewController] revealToggleAnimated:NO];
+- (void)launchAppWithDisplayGuard:(TemporaryApp *)app
+                             view:(UIView *)view
+               skipRunningAppMenu:(BOOL)skipRunningAppMenu {
+    if (app == nil) return;
+    StreamModesResponse *hostModes = [self streamModesForHost:app.host];
+    if (hostModes == nil && !app.host.isNvidiaServerSoftware &&
+        app.host.state == StateOnline && app.host.pairState == PairStatePaired &&
+        app.host.serverCert != nil && app.host.activeAddress.length > 0) {
+        [self refreshStreamModesForHost:app.host force:NO completion:^(StreamModesResponse *resolvedModes) {
+            if (resolvedModes == nil || (!resolvedModes.supportsDisplayModes && !resolvedModes.isLegacyHost)) {
+                UIAlertController *alert = [UIAlertController alertControllerWithTitle:app.name
+                                                                               message:NSLocalizedStringFromTable(@"target.error.discovery", @"StreamTarget", nil)
+                                                                        preferredStyle:UIAlertControllerStyleAlert];
+                [alert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"ok", @"Devices", nil) style:UIAlertActionStyleDefault handler:nil]];
+                [[self activeViewController] presentViewController:alert animated:YES completion:nil];
+                return;
+            }
+            [self launchAppWithDisplayGuard:app view:view modes:resolvedModes skipRunningAppMenu:skipRunningAppMenu];
+        }];
+        return;
     }
-#endif
-    
-    BOOL showRunningAppMenu = [self findRunningApp:app.host] != nil;
-#if !TARGET_OS_TV
+    [self launchAppWithDisplayGuard:app view:view modes:hostModes skipRunningAppMenu:skipRunningAppMenu];
+}
+
+- (void)launchAppWithDisplayGuard:(TemporaryApp *)app
+                             view:(UIView *)view
+                            modes:(StreamModesResponse *)hostModes
+               skipRunningAppMenu:(BOOL)skipRunningAppMenu {
+    BOOL showRunningAppMenu = !skipRunningAppMenu && [self findRunningApp:app.host] != nil;
     // The desktop entry connects immediately. StreamManager queries the host
     // and chooses launch or resume without stopping its running application.
     TemporaryApp *desktop = [DeviceBrowserViewController desktopApplicationForHost:app.host];
     if ([app.id isEqualToString:desktop.id]) showRunningAppMenu = NO;
 
-    StreamModesResponse *hostModes = [self streamModesForHost:app.host];
     BOOL supportsSecondary = (hostModes != nil && hostModes.supportsDisplayModes && [hostModes isModeAvailable:@"secondary"]);
     BOOL supportsExtend = (hostModes != nil && hostModes.supportsDisplayModes && [hostModes isModeAvailable:@"extend"]);
     BOOL primaryActive = (hostModes != nil && hostModes.supportsDisplayModes && hostModes.primaryActive);
@@ -1955,14 +2030,37 @@ static NSMutableSet* hostList;
         [self startApp:app mode:@"extend" joinPolicy:nil];
         return;
     }
-#endif
     if (showRunningAppMenu) {
+        // If there's a running app, display a menu
+        [self appLongClicked:app view:view];
+    } else {
+        [self startApp:app mode:@"primary" joinPolicy:nil];
+    }
+}
+#endif
+
+- (void) appClicked:(TemporaryApp *)app view:(UIView *)view {
+    Log(LOG_D, @"Clicked app: %@", app.name);
+
+    [_appManager stopRetrieving];
+
+#if !TARGET_OS_TV
+    if (currentPosition != FrontViewPositionLeft) {
+        // This must not be animated because we need the position
+        // to change (and notify our callback to save settings data)
+        // before we call prepareToStreamApp.
+        [[self revealViewController] revealToggleAnimated:NO];
+    }
+    [self launchAppWithDisplayGuard:app view:view skipRunningAppMenu:NO];
+#else
+    if ([self findRunningApp:app.host] != nil) {
         // If there's a running app, display a menu
         [self appLongClicked:app view:view];
     } else {
         [self prepareToStreamApp:app];
         [self launchPreparedStream];
     }
+#endif
 }
 
 - (void)launchPreparedStream {

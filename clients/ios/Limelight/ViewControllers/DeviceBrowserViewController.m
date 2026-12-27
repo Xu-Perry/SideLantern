@@ -217,11 +217,13 @@ static UIColor *DBLanternAmber(void) {
 @interface DBCoverView : UIView
 - (void)showImage:(UIImage *)image;
 - (void)setVirtualDisplayStyle:(BOOL)virtualDisplay;
+- (void)setShowsBottomScrim:(BOOL)shows;
 @end
 @implementation DBCoverView {
     UIImageView *_image, *_computer, *_vdEmblem;
     CAGradientLayer *_gradient, *_vdGradient, *_vdGlow, *_vdScrim;
     BOOL _virtualDisplay;
+    BOOL _showsBottomScrim;
 }
 - (instancetype)init {
     if ((self = [super init])) {
@@ -286,6 +288,9 @@ static UIColor *DBLanternAmber(void) {
         _image.contentMode = UIViewContentModeScaleAspectFill;
         _image.clipsToBounds = YES;
         [self addSubview:_image];
+        // Place bottom scrim above artwork so white hero titles stay legible over bright images.
+        [_vdScrim removeFromSuperlayer];
+        [self.layer addSublayer:_vdScrim];
     } return self;
 }
 - (void)showImage:(UIImage *)image {
@@ -298,11 +303,16 @@ static UIColor *DBLanternAmber(void) {
     [self syncVisibility];
     [self setNeedsLayout];
 }
+- (void)setShowsBottomScrim:(BOOL)shows {
+    if (_showsBottomScrim == shows) return;
+    _showsBottomScrim = shows;
+    [self syncVisibility];
+}
 - (void)syncVisibility {
     _gradient.hidden = _virtualDisplay;
     _vdGradient.hidden = !_virtualDisplay;
     _vdGlow.hidden = !_virtualDisplay;
-    _vdScrim.hidden = !_virtualDisplay;
+    _vdScrim.hidden = !(_virtualDisplay || _showsBottomScrim);
     _vdEmblem.hidden = !_virtualDisplay;
     if (_virtualDisplay) {
         _image.hidden = YES;
@@ -625,6 +635,18 @@ static UIColor *DBLanternAmber(void) {
 }
 @end
 
+@interface DBSubmodePillButton : UIButton
+@end
+@implementation DBSubmodePillButton
+- (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent *)event {
+    CGFloat minSide = 44.0;
+    CGFloat dx = MAX(0.0, (minSide - self.bounds.size.width) / 2.0);
+    CGFloat dy = MAX(0.0, (minSide - self.bounds.size.height) / 2.0);
+    CGRect expanded = CGRectInset(self.bounds, -dx, -dy);
+    return CGRectContainsPoint(expanded, point);
+}
+@end
+
 @interface DBDetailHeader : UICollectionReusableView
 @property (nonatomic, weak) DeviceBrowserViewController *owner;
 @property (nonatomic, copy) void (^manageApps)(void);
@@ -782,7 +804,7 @@ static UIColor *DBLanternAmber(void) {
         _desktop.accessibilityIdentifier = @"device-connect-virtual-display";
         [_card addSubview:_desktop];
 
-        _submodePill = [UIButton buttonWithType:UIButtonTypeSystem];
+        _submodePill = [DBSubmodePillButton buttonWithType:UIButtonTypeSystem];
         _submodePill.backgroundColor = [UIColor colorWithRed:0.08 green:0.06 blue:0.04 alpha:0.56];
         _submodePill.layer.cornerRadius = 14;
         _submodePill.layer.borderWidth = 0.85;
@@ -927,6 +949,84 @@ static UIColor *DBLanternAmber(void) {
     [alert addAction:[UIAlertAction actionWithTitle:DBText(@"ok") style:UIAlertActionStyleDefault handler:nil]];
     [self.owner presentViewController:alert animated:YES completion:nil];
 }
+- (void)presentSecondaryConflictSheetForModes:(StreamModesResponse *)modes allowExtendFallback:(BOOL)allowExtendFallback {
+    if (!self.owner || !_host) return;
+    NSString *message = modes.primaryViewers.length > 0
+        ? [NSString stringWithFormat:DBText(@"vd.secondary_conflict.message_viewers"), modes.primaryViewers]
+        : DBText(@"vd.secondary_conflict.message_generic");
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:DBText(@"vd.secondary_conflict.title")
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    if (allowExtendFallback) {
+        [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"vd.secondary_conflict.switch_extend")
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *a) {
+            DBDetailHeader *header = weakSelf;
+            if (header && header.owner.openWirelessDisplay) {
+                header.owner.openWirelessDisplay(header->_host, header->_desktop);
+            }
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"cancel") style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = _desktop;
+    sheet.popoverPresentationController.sourceRect = _desktop.bounds;
+    [self.owner presentViewController:sheet animated:YES completion:nil];
+}
+- (void)presentDiscoveryErrorAlert {
+    if (!self.owner) return;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:DBText(@"vd.connect_title")
+                                                                   message:NSLocalizedStringFromTable(@"target.error.discovery", @"StreamTarget", nil)
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:DBText(@"ok") style:UIAlertActionStyleDefault handler:nil]];
+    [self.owner presentViewController:alert animated:YES completion:nil];
+}
+- (void)presentPrimaryConflictSheetForModes:(StreamModesResponse *)modes supportsExtend:(BOOL)supportsExtend {
+    if (!self.owner || !_host) return;
+    NSString *message = modes.primaryViewers.length > 0
+        ? [NSString stringWithFormat:DBText(@"vd.primary_conflict.message_viewers"), modes.primaryViewers]
+        : DBText(@"vd.primary_conflict.message_generic");
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:DBText(@"vd.primary_conflict.title")
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"vd.primary_conflict.join")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *a) {
+        DBDetailHeader *header = weakSelf;
+        if (!header) return;
+        if (header.owner.openPrimaryDisplay) {
+            header.owner.openPrimaryDisplay(header->_host, header->_primaryRow, @"join");
+        } else if (header.owner.openDesktop) {
+            header.owner.openDesktop(header->_host, header->_primaryRow);
+        }
+    }]];
+    if (supportsExtend) {
+        [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"vd.primary_conflict.use_vd")
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *a) {
+            DBDetailHeader *header = weakSelf;
+            if (header && header.owner.openWirelessDisplay) {
+                header.owner.openWirelessDisplay(header->_host, header->_primaryRow);
+            }
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"vd.primary_conflict.takeover")
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *a) {
+        DBDetailHeader *header = weakSelf;
+        if (!header) return;
+        if (header.owner.openPrimaryDisplay) {
+            header.owner.openPrimaryDisplay(header->_host, header->_primaryRow, @"takeover");
+        } else if (header.owner.openDesktop) {
+            header.owner.openDesktop(header->_host, header->_primaryRow);
+        }
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"cancel") style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = _primaryRow;
+    sheet.popoverPresentationController.sourceRect = _primaryRow.bounds;
+    [self.owner presentViewController:sheet animated:YES completion:nil];
+}
 - (void)handleHeroTap {
     if (!self.owner || !_host) return;
     if (!_showVD) {
@@ -938,28 +1038,31 @@ static UIColor *DBLanternAmber(void) {
         return;
     }
     if (_selectedSubmode == SLVirtualDisplaySubmodeSecondary && _supportsSecondary) {
-        if (_modes.primaryActive) {
-            NSString *message = _modes.primaryViewers.length > 0
-                ? [NSString stringWithFormat:DBText(@"vd.secondary_conflict.message_viewers"), _modes.primaryViewers]
-                : DBText(@"vd.secondary_conflict.message_generic");
-            UIAlertController *sheet = [UIAlertController alertControllerWithTitle:DBText(@"vd.secondary_conflict.title")
-                                                                           message:message
-                                                                    preferredStyle:UIAlertControllerStyleActionSheet];
+        if (_modes == nil && self.owner.ensureStreamModes) {
+            TemporaryHost *probedHost = _host;
             __weak typeof(self) weakSelf = self;
-            if (_supportsExtend) {
-                [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"vd.secondary_conflict.switch_extend")
-                                                          style:UIAlertActionStyleDefault
-                                                        handler:^(UIAlertAction *a) {
-                    DBDetailHeader *header = weakSelf;
-                    if (header && header.owner.openWirelessDisplay) {
-                        header.owner.openWirelessDisplay(header->_host, header->_desktop);
-                    }
-                }]];
-            }
-            [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"cancel") style:UIAlertActionStyleCancel handler:nil]];
-            sheet.popoverPresentationController.sourceView = _desktop;
-            sheet.popoverPresentationController.sourceRect = _desktop.bounds;
-            [self.owner presentViewController:sheet animated:YES completion:nil];
+            self.owner.ensureStreamModes(probedHost, ^(StreamModesResponse *resolvedModes) {
+                DBDetailHeader *header = weakSelf;
+                if (!header || ![header->_host.uuid isEqualToString:probedHost.uuid]) return;
+                if (resolvedModes == nil || !resolvedModes.supportsDisplayModes) {
+                    [header presentDiscoveryErrorAlert];
+                    return;
+                }
+                [header configure:header->_host cache:header->_cache allApps:header->_allApps];
+                if (resolvedModes.primaryActive) {
+                    [header presentSecondaryConflictSheetForModes:resolvedModes allowExtendFallback:[resolvedModes isModeAvailable:@"extend"]];
+                } else if ([resolvedModes isModeAvailable:@"secondary"]) {
+                    if (header.owner.openSecondaryDisplay) header.owner.openSecondaryDisplay(header->_host, header->_desktop);
+                } else if ([resolvedModes isModeAvailable:@"extend"]) {
+                    if (header.owner.openWirelessDisplay) header.owner.openWirelessDisplay(header->_host, header->_desktop);
+                } else {
+                    [header presentDiscoveryErrorAlert];
+                }
+            });
+            return;
+        }
+        if (_modes.primaryActive) {
+            [self presentSecondaryConflictSheetForModes:_modes allowExtendFallback:_supportsExtend];
             return;
         }
         if (self.owner.openSecondaryDisplay) {
@@ -973,50 +1076,31 @@ static UIColor *DBLanternAmber(void) {
 }
 - (void)handlePrimaryRowTap {
     if (!self.owner || !_host) return;
-    if (_modes.primaryActive) {
-        NSString *message = _modes.primaryViewers.length > 0
-            ? [NSString stringWithFormat:DBText(@"vd.primary_conflict.message_viewers"), _modes.primaryViewers]
-            : DBText(@"vd.primary_conflict.message_generic");
-        UIAlertController *sheet = [UIAlertController alertControllerWithTitle:DBText(@"vd.primary_conflict.title")
-                                                                       message:message
-                                                                preferredStyle:UIAlertControllerStyleActionSheet];
+    if (_modes == nil && self.owner.ensureStreamModes) {
+        TemporaryHost *probedHost = _host;
         __weak typeof(self) weakSelf = self;
-        [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"vd.primary_conflict.join")
-                                                  style:UIAlertActionStyleDefault
-                                                handler:^(UIAlertAction *a) {
+        self.owner.ensureStreamModes(probedHost, ^(StreamModesResponse *resolvedModes) {
             DBDetailHeader *header = weakSelf;
-            if (!header) return;
+            if (!header || ![header->_host.uuid isEqualToString:probedHost.uuid]) return;
+            if (resolvedModes == nil || (!resolvedModes.supportsDisplayModes && !resolvedModes.isLegacyHost)) {
+                [header presentDiscoveryErrorAlert];
+                return;
+            }
+            [header configure:header->_host cache:header->_cache allApps:header->_allApps];
+            if (resolvedModes.supportsDisplayModes && resolvedModes.primaryActive) {
+                [header presentPrimaryConflictSheetForModes:resolvedModes supportsExtend:[resolvedModes isModeAvailable:@"extend"]];
+                return;
+            }
             if (header.owner.openPrimaryDisplay) {
-                header.owner.openPrimaryDisplay(header->_host, header->_primaryRow, @"join");
+                header.owner.openPrimaryDisplay(header->_host, header->_primaryRow, nil);
             } else if (header.owner.openDesktop) {
                 header.owner.openDesktop(header->_host, header->_primaryRow);
             }
-        }]];
-        if (_supportsExtend) {
-            [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"vd.primary_conflict.use_vd")
-                                                      style:UIAlertActionStyleDefault
-                                                    handler:^(UIAlertAction *a) {
-                DBDetailHeader *header = weakSelf;
-                if (header && header.owner.openWirelessDisplay) {
-                    header.owner.openWirelessDisplay(header->_host, header->_primaryRow);
-                }
-            }]];
-        }
-        [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"vd.primary_conflict.takeover")
-                                                  style:UIAlertActionStyleDestructive
-                                                handler:^(UIAlertAction *a) {
-            DBDetailHeader *header = weakSelf;
-            if (!header) return;
-            if (header.owner.openPrimaryDisplay) {
-                header.owner.openPrimaryDisplay(header->_host, header->_primaryRow, @"takeover");
-            } else if (header.owner.openDesktop) {
-                header.owner.openDesktop(header->_host, header->_primaryRow);
-            }
-        }]];
-        [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"cancel") style:UIAlertActionStyleCancel handler:nil]];
-        sheet.popoverPresentationController.sourceView = _primaryRow;
-        sheet.popoverPresentationController.sourceRect = _primaryRow.bounds;
-        [self.owner presentViewController:sheet animated:YES completion:nil];
+        });
+        return;
+    }
+    if (_modes.primaryActive) {
+        [self presentPrimaryConflictSheetForModes:_modes supportsExtend:_supportsExtend];
         return;
     }
     if (self.owner.openPrimaryDisplay) {
@@ -1119,6 +1203,7 @@ static UIColor *DBLanternAmber(void) {
     _showFilesButton = _showVD || filesSupported;
 
     [_cover setVirtualDisplayStyle:_showVD];
+    [_cover setShowsBottomScrim:YES];
     [_cover showImage:_showVD ? nil : DBArtwork(host, cache)];
     _coverBorder.hidden = !_showVD;
     _heroIconWrap.hidden = !_showVD;
@@ -1800,7 +1885,17 @@ shouldBeRequiredToFailByGestureRecognizer:(UIGestureRecognizer *)otherGestureRec
         [self syncInteractivePopGestureEnabled];
     }
 }
-- (void)refreshArtwork { if (_detail && !_programmaticPopInProgress) [_detail refresh]; else [_list refresh]; }
+- (void)refreshArtwork {
+    if (_detail && !_programmaticPopInProgress) {
+        if (self.refreshHostStreamModes && _detail.host != nil &&
+            UIApplication.sharedApplication.applicationState == UIApplicationStateActive) {
+            self.refreshHostStreamModes(_detail.host);
+        }
+        [_detail refresh];
+    } else {
+        [_list refresh];
+    }
+}
 - (void)setInteractionEnabled:(BOOL)enabled { self.view.userInteractionEnabled = enabled; }
 + (TemporaryApp *)desktopApplicationForHost:(TemporaryHost *)host {
     NSString *selected = [NSUserDefaults.standardUserDefaults stringForKey:[@"SideLantern.DesktopApp." stringByAppendingString:host.uuid]];

@@ -18,6 +18,8 @@
 @property (nonatomic, copy) void (^onTapAppSettings)(void);
 @property (nonatomic, copy) void (^onTapCheckForUpdates)(void);
 @property (nonatomic, copy) void (^onShowActiveSessions)(TemporaryHost *host, StreamModesResponse *modes, UIView *source);
+@property (nonatomic, copy) void (^ensureStreamModes)(TemporaryHost *host, void (^completion)(StreamModesResponse *modes));
+@property (nonatomic, copy) void (^refreshHostStreamModes)(TemporaryHost *host);
 @property (nonatomic, copy) BOOL (^supportsFiles)(TemporaryHost *host);
 @property (nonatomic, copy) void (^backToHosts)(void);
 @property (nonatomic, copy) void (^didManageApps)(void);

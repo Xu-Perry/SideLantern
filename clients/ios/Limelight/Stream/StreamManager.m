@@ -199,6 +199,13 @@ _Static_assert(SCM_AV1_HIGH10_444 == SL_SCM_AV1_HIGH10_444, "SCM_AV1_HIGH10_444 
                     return;
                 }
             }
+            if ([_config.sideLanternMode isEqualToString:@"secondary"] && modes.primaryActive) {
+                NSString *conflictMessage = modes.primaryViewers.length > 0
+                    ? [NSString stringWithFormat:NSLocalizedStringFromTable(@"vd.secondary_conflict.message_viewers", @"Devices", nil), modes.primaryViewers]
+                    : NSLocalizedStringFromTable(@"vd.secondary_conflict.message_generic", @"Devices", nil);
+                [self notifyLaunchFailed:conflictMessage];
+                return;
+            }
             @synchronized(self) {
                 _config.manualVideoEnabled = _config.sideLanternMode != nil && modes.supportsManualVideo;
             }
@@ -221,9 +228,11 @@ _Static_assert(SCM_AV1_HIGH10_444 == SL_SCM_AV1_HIGH10_444, "SCM_AV1_HIGH10_444 
             return;
         }
 
-        // Populate RTSP session URL from launch/resume response
+        // Populate RTSP session URL from launch/resume response and clear one-shot
+        // join/takeover policy so later auto-resumes never silently kick another viewer.
         @synchronized(self) {
             _config.rtspSessionUrl = sessionUrl;
+            _config.sideLanternJoinPolicy = nil;
         }
 
 #if !TARGET_OS_TV

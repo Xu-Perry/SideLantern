@@ -182,7 +182,8 @@ int main(void) {
         assert(SLResolveAppLaunch(AppDisplayTargetAuto, YES, YES, YES) == AppLaunchResolutionConfirmSharedPrimary);
         assert(SLResolveAppLaunch(AppDisplayTargetAuto, NO, YES, YES) == AppLaunchResolutionConfirmSharedPrimary);
         assert(SLResolveAppLaunch(AppDisplayTargetAuto, NO, NO, NO) == AppLaunchResolutionLaunchPrimary);
-        assert(SLResolveAppLaunch(AppDisplayTargetPrimary, YES, YES, YES) == AppLaunchResolutionLaunchPrimary);
+        assert(SLResolveAppLaunch(AppDisplayTargetPrimary, YES, YES, NO) == AppLaunchResolutionLaunchPrimary);
+        assert(SLResolveAppLaunch(AppDisplayTargetPrimary, YES, YES, YES) == AppLaunchResolutionConfirmSharedPrimary);
         assert(SLResolveAppLaunch(AppDisplayTargetExtend, YES, YES, YES) == AppLaunchResolutionLaunchExtend);
         assert(SLResolveAppLaunch(AppDisplayTargetExtend, YES, NO, NO) == AppLaunchResolutionLaunchPrimary);
         assert(SLResolveAppLaunch(AppDisplayTargetExtend, YES, NO, YES) == AppLaunchResolutionConfirmSharedPrimary);

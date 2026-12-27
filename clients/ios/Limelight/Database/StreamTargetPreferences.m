@@ -20,7 +20,7 @@ AppLaunchResolutionKind SLResolveAppLaunch(AppDisplayTarget preference,
                                            BOOL primaryActive) {
     switch (preference) {
         case AppDisplayTargetPrimary:
-            return AppLaunchResolutionLaunchPrimary;
+            return primaryActive ? AppLaunchResolutionConfirmSharedPrimary : AppLaunchResolutionLaunchPrimary;
         case AppDisplayTargetExtend:
             if (supportsExtend) {
                 return AppLaunchResolutionLaunchExtend;

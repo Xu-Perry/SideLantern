@@ -190,6 +190,7 @@ static void CheckDisplayEntry(void) {
 
         Require([hero.accessibilityIdentifier isEqualToString:@"device-connect-virtual-display"], @"Option A hero button should target virtual display");
         Require(!submodePill.hidden && !primaryRow.hidden, @"Option A submode pill and primary row must be visible");
+        Require([submodePill pointInside:CGPointMake(CGRectGetMidX(submodePill.bounds), -6) withEvent:nil], @"Submode pill touch target must expand to >= 44pt");
         Require(sessionsPill.hidden, @"Sessions pill must be hidden when active_sessions == 0");
         Require(features.count == 2 &&
                 [features[0].accessibilityIdentifier isEqualToString:@"device-feature-files"] &&
@@ -284,6 +285,19 @@ static void CheckDisplayEntry(void) {
         [main appClicked:game view:nil];
         config = [(id)main valueForKey:@"streamConfig"];
         Require(displaySegueCount == 2 && [[config valueForKey:@"sideLanternMode"] isEqualToString:@"primary"], @"Per-app primary override failed");
+
+        // 9) Pre-probe nil modes triggers ensureStreamModes before guarded secondary/primary taps
+        [(id<DisplayCheckBrowser>)owner updateStreamModes:nil forHostUUID:hostUUID];
+        [defaults setObject:@"secondary" forKey:vdSubmodeKey];
+        [header configure:host cache:[NSCache new] allApps:NO];
+        __block NSUInteger probeCalls = 0;
+        [owner setValue:^(id probedHost, void (^completion)(id)) {
+            probeCalls++;
+            completion(busyModes);
+        } forKey:@"ensureStreamModes"];
+        displaySegueCount = 0;
+        [hero sendActionsForControlEvents:UIControlEventTouchUpInside];
+        Require(probeCalls == 1 && displaySegueCount == 0, @"Pre-probe secondary hero tap must await stream modes and block when primaryActive");
 
         Require([[defaults objectForKey:@"SideLantern.StreamTarget"] isEqualToString:@"wireless_display"], @"An independent display entry changed the global preference");
         NSString *storyboard = UIDevice.currentDevice.userInterfaceIdiom == UIUserInterfaceIdiomPad ? @"iPad" : @"iPhone";
