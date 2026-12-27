@@ -295,6 +295,18 @@ public class StreamModesResponse {
         return null;
     }
 
+    /**
+     * Downgrades a one-shot {@code takeover} policy to {@code join} after the initial session
+     * starts so transient reconnects do not disconnect a subsequent viewer.
+     */
+    public static String downgradeJoinPolicyAfterStart(String policy) {
+        String normalized = normalizeJoinPolicy(policy);
+        if (JOIN_POLICY_TAKEOVER.equals(normalized)) {
+            return JOIN_POLICY_JOIN;
+        }
+        return normalized;
+    }
+
     private static int parseUnsignedInt(String value) {
         if (value == null || value.isEmpty()) {
             return 0;

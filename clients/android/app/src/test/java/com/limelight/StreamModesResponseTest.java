@@ -237,6 +237,13 @@ public class StreamModesResponseTest {
         assertNull(StreamModesResponse.normalizeJoinPolicy(""));
         assertNull(StreamModesResponse.normalizeJoinPolicy("replace"));
 
+        // P2-1: one-shot takeover downgrades to join after initial session starts
+        assertEquals("join", StreamModesResponse.downgradeJoinPolicyAfterStart("takeover"));
+        assertEquals("join", StreamModesResponse.downgradeJoinPolicyAfterStart(" takeover "));
+        assertEquals("join", StreamModesResponse.downgradeJoinPolicyAfterStart("join"));
+        assertNull(StreamModesResponse.downgradeJoinPolicyAfterStart(null));
+        assertNull(StreamModesResponse.downgradeJoinPolicyAfterStart("invalid"));
+
         StringBuilder q1 = new StringBuilder("appid=1");
         NvHTTP.appendSideLanternLaunchQueryParams(q1, "primary", "join", true);
         assertEquals("appid=1&sidelantern_mode=primary&sidelantern_join_policy=join&sidelantern_manual_video=1",

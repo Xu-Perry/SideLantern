@@ -1,5 +1,6 @@
 package com.limelight;
 
+import com.limelight.AppView;
 import com.limelight.nvstream.http.StreamModesResponse;
 import com.limelight.ui.DeviceBrowserPrefs;
 
@@ -82,12 +83,26 @@ public class DeviceBrowserPrefsTest {
                 secondaryGuard.action);
         assertEquals(StreamModesResponse.MODE_SECONDARY, secondaryGuard.mode);
 
-        // Explicit primary launches primary directly
+        // Explicit primary launches primary directly when idle
         DeviceBrowserPrefs.AppLaunchDecision primaryDecision = DeviceBrowserPrefs.resolveAppLaunchDecision(
                 DeviceBrowserPrefs.APP_TARGET_PRIMARY, false, true, true, true, false);
         assertEquals(DeviceBrowserPrefs.AppLaunchDecision.Action.LAUNCH, primaryDecision.action);
         assertEquals(StreamModesResponse.MODE_PRIMARY, primaryDecision.mode);
         assertFalse(primaryDecision.resumeAnyRunningSession);
+
+        // Explicit primary MUST confirm shared primary when primaryActive=true (P1-3)
+        DeviceBrowserPrefs.AppLaunchDecision primaryActiveDecision = DeviceBrowserPrefs.resolveAppLaunchDecision(
+                DeviceBrowserPrefs.APP_TARGET_PRIMARY, false, true, true, true, true);
+        assertEquals(DeviceBrowserPrefs.AppLaunchDecision.Action.CONFIRM_SHARED_PRIMARY, primaryActiveDecision.action);
+        assertEquals(StreamModesResponse.MODE_PRIMARY, primaryActiveDecision.mode);
+        assertTrue(primaryActiveDecision.resumeAnyRunningSession);
+
+        // Explicit primary on desktop with primaryActive=true also confirms shared primary
+        DeviceBrowserPrefs.AppLaunchDecision primaryDesktopActive = DeviceBrowserPrefs.resolveAppLaunchDecision(
+                DeviceBrowserPrefs.APP_TARGET_PRIMARY, true, true, true, true, true);
+        assertEquals(DeviceBrowserPrefs.AppLaunchDecision.Action.CONFIRM_SHARED_PRIMARY, primaryDesktopActive.action);
+        assertEquals(StreamModesResponse.MODE_PRIMARY, primaryDesktopActive.mode);
+        assertTrue(primaryDesktopActive.resumeAnyRunningSession);
 
         // Explicit extend on legacy host with primary active asks to confirm shared primary
         DeviceBrowserPrefs.AppLaunchDecision extendFallback = DeviceBrowserPrefs.resolveAppLaunchDecision(
@@ -131,5 +146,28 @@ public class DeviceBrowserPrefsTest {
         assertEquals("", DeviceBrowserPrefs.formatViewerSummary("  , , "));
         assertEquals("iPhone, MacBook", DeviceBrowserPrefs.formatViewerSummary("iPhone,MacBook"));
         assertEquals("iPhone, iPad, MacBook", DeviceBrowserPrefs.formatViewerSummary(" iPhone , , iPad,MacBook "));
+    }
+
+    @Test
+    public void refreshesStreamModesOnTransitionsAndRunningAppChanges() {
+        // Offline / unpaired never probes
+        assertFalse(AppView.shouldRefreshStreamModes(false, false, false, 0, 0));
+        assertFalse(AppView.shouldForceStreamModesRefresh(false, true, 0, 0));
+
+        // Transition back online/paired forces immediate refresh even if streamModes exists
+        assertTrue(AppView.shouldForceStreamModesRefresh(true, false, 10, 10));
+        assertTrue(AppView.shouldRefreshStreamModes(true, false, true, 10, 10));
+
+        // Running game change while online/paired forces immediate refresh even with cached streamModes
+        assertTrue(AppView.shouldForceStreamModesRefresh(true, true, 42, 0));
+        assertTrue(AppView.shouldRefreshStreamModes(true, true, true, 42, 0));
+        assertTrue(AppView.shouldForceStreamModesRefresh(true, true, 0, 42));
+
+        // Missing streamModes triggers refresh
+        assertTrue(AppView.shouldRefreshStreamModes(true, true, false, 0, 0));
+
+        // Steady state does not force-bypass throttle (periodic poll still refreshes with force=false)
+        assertFalse(AppView.shouldForceStreamModesRefresh(true, true, 42, 42));
+        assertFalse(AppView.shouldRefreshStreamModes(true, true, true, 42, 42));
     }
 }

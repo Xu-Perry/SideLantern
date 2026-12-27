@@ -3889,6 +3889,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
                 connected = true;
                 connecting = false;
+                hostSideLanternJoinPolicy = StreamModesResponse.downgradeJoinPolicyAfterStart(hostSideLanternJoinPolicy);
                 updatePipAutoEnter();
 
                 refreshHostMetadataFromConnection();

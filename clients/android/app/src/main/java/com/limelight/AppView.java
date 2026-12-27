@@ -110,7 +110,40 @@ public class AppView extends Activity implements FileTransferManager.Listener {
     private StreamModesResponse streamModes;
     private boolean streamModesProbeInFlight;
     private long lastStreamModesProbeMs;
+    private ComputerDetails.State lastObservedState = ComputerDetails.State.UNKNOWN;
+    private PairingManager.PairState lastObservedPairState = PairingManager.PairState.NOT_PAIRED;
+    private SpinnerDialog streamModesProbeSpinner;
+    private final List<StreamModesCallback> streamModesWaiters = new ArrayList<>();
     private static final long STREAM_MODES_PROBE_INTERVAL_MS = 2000L;
+
+    private interface StreamModesCallback {
+        void onComplete(StreamModesResponse probed);
+    }
+
+    /**
+     * Pure policy helper deciding whether {@code notifyComputerUpdated} should trigger a
+     * {@code /sidelantern/v1/stream-modes} refresh and whether it should bypass throttling.
+     */
+    public static boolean shouldForceStreamModesRefresh(boolean onlinePaired,
+                                                        boolean wasOnlinePaired,
+                                                        int runningGameId,
+                                                        int previousRunningGameId) {
+        if (!onlinePaired) {
+            return false;
+        }
+        return !wasOnlinePaired || runningGameId != previousRunningGameId;
+    }
+
+    public static boolean shouldRefreshStreamModes(boolean onlinePaired,
+                                                   boolean wasOnlinePaired,
+                                                   boolean hasStreamModes,
+                                                   int runningGameId,
+                                                   int previousRunningGameId) {
+        if (!onlinePaired) {
+            return false;
+        }
+        return !wasOnlinePaired || !hasStreamModes || runningGameId != previousRunningGameId;
+    }
 
     private ScrollView scrollView;
     private LinearLayout contentStack;
@@ -285,17 +318,29 @@ public class AppView extends Activity implements FileTransferManager.Listener {
                     return;
                 }
 
-                if (details.state == ComputerDetails.State.ONLINE
-                        && details.pairState == PairingManager.PairState.PAIRED
+                boolean onlinePaired = details.state == ComputerDetails.State.ONLINE
+                        && details.pairState == PairingManager.PairState.PAIRED;
+                boolean wasOnlinePaired = lastObservedState == ComputerDetails.State.ONLINE
+                        && lastObservedPairState == PairingManager.PairState.PAIRED;
+                boolean forceModesRefresh = shouldForceStreamModesRefresh(
+                        onlinePaired, wasOnlinePaired, details.runningGameId, lastRunningAppId);
+                boolean needsModesRefresh = shouldRefreshStreamModes(
+                        onlinePaired, wasOnlinePaired, streamModes != null, details.runningGameId, lastRunningAppId);
+                lastObservedState = details.state;
+                lastObservedPairState = details.pairState;
+
+                if (onlinePaired
                         && fileTransferManager != null
                         && !fileTransferManager.isCapabilitiesProbed()) {
                     fileTransferManager.refreshCapabilities(null);
                 }
 
-                if (details.state == ComputerDetails.State.ONLINE
-                        && details.pairState == PairingManager.PairState.PAIRED
-                        && streamModes == null) {
-                    probeStreamModesAsync(false);
+                if (onlinePaired) {
+                    // Always force refresh on state/runningGameId transitions; otherwise throttle periodic refreshes
+                    // so primaryActive / primaryViewers / activeSessions remain fresh while AppView stays open.
+                    probeStreamModesAsync(forceModesRefresh || needsModesRefresh && streamModes == null, null);
+                } else {
+                    streamModes = null;
                 }
 
                 if (details.rawAppList != null && !details.rawAppList.equals(lastRawApplist)) {
@@ -652,7 +697,8 @@ public class AppView extends Activity implements FileTransferManager.Listener {
             coverArea.addView(vdTextStack, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
 
-            // Top-right compact interactive submode pill
+            // Top-right compact interactive submode pill wrapped in a >=48dp touch hit area
+            // so slightly off-center taps do not fall through and launch the hero stream.
             TextView submodePill = new TextView(this);
             submodePill.setId(R.id.sl_appview_vd_mode_pill);
             boolean canToggleSubmode = extendAvailable && secondaryAvailable;
@@ -667,22 +713,36 @@ public class AppView extends Activity implements FileTransferManager.Listener {
             int pillFill = isSecondarySelected ? 0x993D280C : 0x77000000;
             int pillStroke = isSecondarySelected ? 0xB8FFE29E : 0x66FFFFFF;
             submodePill.setBackground(SideLanternTheme.roundedRectBordered(pillFill, pillStroke, dp(1), dp(999)));
+
+            FrameLayout pillHitArea = new FrameLayout(this);
+            pillHitArea.setMinimumHeight(dp(48));
+            pillHitArea.setMinimumWidth(dp(48));
+            pillHitArea.setPadding(dp(12), dp(12), dp(12), dp(12));
+            pillHitArea.setFocusable(false);
+            pillHitArea.addView(submodePill, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.TOP | Gravity.END));
+
             FrameLayout.LayoutParams subLp = new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                     Gravity.TOP | Gravity.END);
-            subLp.setMargins(dp(12), dp(12), dp(12), 0);
             if (canToggleSubmode) {
-                submodePill.setOnClickListener(v -> showVirtualSubmodePicker(effectiveVirtualSubmode, extendAvailable, secondaryAvailable));
+                View.OnClickListener openPicker = v -> showVirtualSubmodePicker(
+                        effectiveVirtualSubmode, extendAvailable, secondaryAvailable);
+                submodePill.setOnClickListener(openPicker);
+                pillHitArea.setOnClickListener(openPicker);
                 TvFocusHelper.applyFocusRing(submodePill, 999f);
                 TvFocusHelper.setFocusKey(submodePill, "hero:vd_mode");
                 submodePill.setNextFocusUpId(R.id.sl_appview_settings_btn);
                 submodePill.setNextFocusDownId(R.id.sl_appview_hero_card);
+                submodePill.setNextFocusLeftId(R.id.sl_appview_hero_card);
                 availableFocusKeys.add("hero:vd_mode");
             } else {
                 submodePill.setFocusable(false);
                 submodePill.setClickable(false);
+                pillHitArea.setClickable(false);
             }
-            coverArea.addView(submodePill, subLp);
+            coverArea.addView(pillHitArea, subLp);
 
             final String chosenMode = effectiveVirtualSubmode;
             final boolean isPrimaryNow = primaryActive;
@@ -1062,11 +1122,11 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         row.addView(chevron);
 
         row.setOnClickListener(v -> {
-            if (primaryActive) {
-                showPrimaryConflictDialog(extendAvailable);
-            } else {
-                launchDesktopEntry(StreamModesResponse.MODE_PRIMARY, true, null);
+            if (needsStreamModesProbeBeforeLaunch()) {
+                runWithFreshStreamModes(() -> handlePrimaryRowTapAfterProbe());
+                return;
             }
+            handlePrimaryRowTapAfterProbe();
         });
         TvFocusHelper.applyCardFocus(row, 14f);
         TvFocusHelper.setFocusKey(row, "row:primary");
@@ -1103,7 +1163,41 @@ public class AppView extends Activity implements FileTransferManager.Listener {
                 .show();
     }
 
+    private void handlePrimaryRowTapAfterProbe() {
+        boolean displayModesConfirmed = streamModes != null && streamModes.supportsDisplayModes();
+        boolean primaryActiveNow = displayModesConfirmed && streamModes.isPrimaryActive();
+        boolean extendAvailableNow = displayModesConfirmed && streamModes.isModeAvailable(StreamModesResponse.MODE_EXTEND);
+        if (primaryActiveNow) {
+            showPrimaryConflictDialog(extendAvailableNow);
+        } else {
+            launchDesktopEntry(StreamModesResponse.MODE_PRIMARY, true, null);
+        }
+    }
+
     private void onVirtualDisplayHeroClicked(String mode, boolean primaryActive, boolean extendAvailable) {
+        if (StreamModesResponse.MODE_SECONDARY.equals(mode) && needsStreamModesProbeBeforeLaunch()) {
+            runWithFreshStreamModes(() -> {
+                boolean displayModesConfirmed = streamModes != null && streamModes.supportsDisplayModes();
+                boolean freshPrimaryActive = displayModesConfirmed && streamModes.isPrimaryActive();
+                boolean freshExtend = displayModesConfirmed && streamModes.isModeAvailable(StreamModesResponse.MODE_EXTEND);
+                boolean freshSecondary = displayModesConfirmed && streamModes.isModeAvailable(StreamModesResponse.MODE_SECONDARY);
+                if (!freshSecondary) {
+                    if (freshExtend) {
+                        launchDesktopEntry(StreamModesResponse.MODE_EXTEND, true, null);
+                    } else {
+                        Toast.makeText(AppView.this, R.string.sl_target_error_secondary_display_unavailable, Toast.LENGTH_SHORT).show();
+                    }
+                    return;
+                }
+                if (freshPrimaryActive) {
+                    showSecondaryGuardDialog(freshExtend, () ->
+                            launchDesktopEntry(StreamModesResponse.MODE_EXTEND, true, null));
+                    return;
+                }
+                launchDesktopEntry(StreamModesResponse.MODE_SECONDARY, true, null);
+            });
+            return;
+        }
         if (StreamModesResponse.MODE_SECONDARY.equals(mode) && primaryActive) {
             showSecondaryGuardDialog(extendAvailable, () ->
                     launchDesktopEntry(StreamModesResponse.MODE_EXTEND, true, null));
@@ -1113,9 +1207,12 @@ public class AppView extends Activity implements FileTransferManager.Listener {
     }
 
     private void showSecondaryGuardDialog(boolean extendAvailable, Runnable onUseExtend) {
+        int msgRes = extendAvailable
+                ? R.string.sl_vd_secondary_guard_msg
+                : R.string.sl_vd_secondary_guard_msg_no_extend;
         AlertDialog.Builder builder = new AlertDialog.Builder(this)
                 .setTitle(R.string.sl_vd_secondary_guard_title)
-                .setMessage(R.string.sl_vd_secondary_guard_msg)
+                .setMessage(msgRes)
                 .setNegativeButton(R.string.sl_cancel, null);
         if (extendAvailable && onUseExtend != null) {
             builder.setPositiveButton(R.string.sl_vd_use_extend_no_disturb, (d, which) -> onUseExtend.run());
@@ -1339,6 +1436,24 @@ public class AppView extends Activity implements FileTransferManager.Listener {
 
     private void onAppClicked(NvApp app) {
         if (computer == null || managerBinder == null) return;
+        if (needsStreamModesProbeBeforeLaunch()) {
+            runWithFreshStreamModes(() -> dispatchAppLaunchWithFreshModes(app, false, false));
+            return;
+        }
+        dispatchAppLaunchWithFreshModes(app, false, false);
+    }
+
+    private void launchAppFromMenu(NvApp app, boolean confirmQuitOtherAppWhenIdlePrimary) {
+        if (computer == null || managerBinder == null) return;
+        if (needsStreamModesProbeBeforeLaunch()) {
+            runWithFreshStreamModes(() -> dispatchAppLaunchWithFreshModes(app, true, confirmQuitOtherAppWhenIdlePrimary));
+            return;
+        }
+        dispatchAppLaunchWithFreshModes(app, true, confirmQuitOtherAppWhenIdlePrimary);
+    }
+
+    private void dispatchAppLaunchWithFreshModes(NvApp app, boolean fromMenu, boolean confirmQuitOtherAppWhenIdlePrimary) {
+        if (computer == null || managerBinder == null) return;
         NvApp desktop = DeviceBrowserPrefs.findDesktopApp(this, uuidString, allApps);
         boolean isDesktop = desktop != null && desktop.getAppId() == app.getAppId();
         boolean displayModesConfirmed = streamModes != null && streamModes.supportsDisplayModes();
@@ -1368,16 +1483,26 @@ public class AppView extends Activity implements FileTransferManager.Listener {
             return;
         }
 
-        if (lastRunningAppId != 0 && !isDesktop && !decision.resumeAnyRunningSession
-                && !StreamModesResponse.MODE_EXTEND.equals(decision.mode)) {
+        boolean resumeAny = decision.resumeAnyRunningSession
+                || StreamModesResponse.MODE_EXTEND.equals(decision.mode)
+                || (fromMenu && lastRunningAppId == app.getAppId());
+
+        if (confirmQuitOtherAppWhenIdlePrimary && lastRunningAppId != 0 && lastRunningAppId != app.getAppId()
+                && !resumeAny) {
+            UiHelper.displayQuitConfirmationDialog(AppView.this,
+                    () -> ServerHelper.doStart(AppView.this, app, computer, managerBinder,
+                            decision.mode, false, null), null);
+            return;
+        }
+
+        if (!fromMenu && lastRunningAppId != 0 && !isDesktop && !resumeAny) {
             showAppActionMenu(app);
         } else {
-            ServerHelper.doStart(this, app, computer, managerBinder, decision.mode,
-                    decision.resumeAnyRunningSession || StreamModesResponse.MODE_EXTEND.equals(decision.mode), null);
+            ServerHelper.doStart(this, app, computer, managerBinder, decision.mode, resumeAny, null);
         }
     }
 
-    private String getAppDisplayTargetLabel(String target) {
+    private String getAppDisplayTargetLabel(String target, boolean secondaryAvailable) {
         String normalized = DeviceBrowserPrefs.normalizeAppDisplayTarget(target);
         if (DeviceBrowserPrefs.APP_TARGET_PRIMARY.equals(normalized)) {
             return getString(R.string.sl_app_display_pref_primary);
@@ -1385,21 +1510,45 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         if (DeviceBrowserPrefs.APP_TARGET_EXTEND.equals(normalized)) {
             return getString(R.string.sl_app_display_pref_extend);
         }
-        return getString(R.string.sl_app_display_pref_auto);
+        if (DeviceBrowserPrefs.APP_TARGET_SECONDARY.equals(normalized)) {
+            return getString(R.string.sl_app_display_pref_secondary);
+        }
+        return getString(secondaryAvailable
+                ? R.string.sl_app_display_pref_auto
+                : R.string.sl_app_display_pref_auto_primary);
     }
 
     private void showAppDisplayTargetDialog(final NvApp app) {
-        final String[] values = new String[]{
-                DeviceBrowserPrefs.APP_TARGET_AUTO,
-                DeviceBrowserPrefs.APP_TARGET_PRIMARY,
-                DeviceBrowserPrefs.APP_TARGET_EXTEND
-        };
-        final String[] labels = new String[]{
-                getString(R.string.sl_app_display_pref_auto),
-                getString(R.string.sl_app_display_pref_primary),
-                getString(R.string.sl_app_display_pref_extend)
-        };
+        boolean displayModesConfirmed = streamModes != null && streamModes.supportsDisplayModes();
+        boolean extendAvailable = displayModesConfirmed
+                ? streamModes.isModeAvailable(StreamModesResponse.MODE_EXTEND)
+                : (computer == null || !computer.nvidiaServer);
+        boolean secondaryAvailable = displayModesConfirmed
+                && streamModes.isModeAvailable(StreamModesResponse.MODE_SECONDARY);
         String current = DeviceBrowserPrefs.getAppDisplayTarget(this, uuidString, app.getAppId());
+
+        List<String> valuesList = new ArrayList<>();
+        List<String> labelsList = new ArrayList<>();
+
+        valuesList.add(DeviceBrowserPrefs.APP_TARGET_AUTO);
+        labelsList.add(getString(secondaryAvailable
+                ? R.string.sl_app_display_pref_auto
+                : R.string.sl_app_display_pref_auto_primary));
+
+        valuesList.add(DeviceBrowserPrefs.APP_TARGET_PRIMARY);
+        labelsList.add(getString(R.string.sl_app_display_pref_primary));
+
+        if (extendAvailable || DeviceBrowserPrefs.APP_TARGET_EXTEND.equals(current)) {
+            valuesList.add(DeviceBrowserPrefs.APP_TARGET_EXTEND);
+            labelsList.add(getString(R.string.sl_app_display_pref_extend));
+        }
+        if (DeviceBrowserPrefs.APP_TARGET_SECONDARY.equals(current)) {
+            valuesList.add(DeviceBrowserPrefs.APP_TARGET_SECONDARY);
+            labelsList.add(getString(R.string.sl_app_display_pref_secondary));
+        }
+
+        final String[] values = valuesList.toArray(new String[0]);
+        final String[] labels = labelsList.toArray(new String[0]);
         int checked = 0;
         for (int i = 0; i < values.length; i++) {
             if (values[i].equals(current)) {
@@ -1427,7 +1576,7 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         if (lastRunningAppId != 0) {
             if (lastRunningAppId == app.getAppId()) {
                 labels.add(getString(R.string.applist_menu_resume));
-                actions.add(() -> ServerHelper.doStart(AppView.this, app, computer, managerBinder));
+                actions.add(() -> launchAppFromMenu(app, false));
                 labels.add(getString(R.string.applist_menu_quit));
                 actions.add(() -> UiHelper.displayQuitConfirmationDialog(AppView.this, () -> {
                     suspendGridUpdates = true;
@@ -1438,16 +1587,19 @@ public class AppView extends Activity implements FileTransferManager.Listener {
                 }, null));
             } else {
                 labels.add(getString(R.string.applist_menu_quit_and_start));
-                actions.add(() -> UiHelper.displayQuitConfirmationDialog(AppView.this,
-                        () -> ServerHelper.doStart(AppView.this, app, computer, managerBinder), null));
+                actions.add(() -> launchAppFromMenu(app, true));
             }
         } else {
             labels.add(getString(R.string.applist_menu_resume));
-            actions.add(() -> ServerHelper.doStart(AppView.this, app, computer, managerBinder));
+            actions.add(() -> onAppClicked(app));
         }
 
+        boolean displayModesConfirmed = streamModes != null && streamModes.supportsDisplayModes();
+        boolean secondaryAvailable = displayModesConfirmed
+                && streamModes.isModeAvailable(StreamModesResponse.MODE_SECONDARY);
         String currentTarget = DeviceBrowserPrefs.getAppDisplayTarget(this, uuidString, app.getAppId());
-        labels.add(getString(R.string.sl_app_display_pref_menu) + " · " + getAppDisplayTargetLabel(currentTarget));
+        labels.add(getString(R.string.sl_app_display_pref_menu) + " · "
+                + getAppDisplayTargetLabel(currentTarget, secondaryAvailable));
         actions.add(() -> showAppDisplayTargetDialog(app));
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && artCache.containsKey(app.getAppId())) {
@@ -1627,11 +1779,66 @@ public class AppView extends Activity implements FileTransferManager.Listener {
     protected void onPause() {
         super.onPause();
         inForeground = false;
+        clearPendingStreamModesWaiters();
         TailscaleManager.getInstance(this).removeListener(tailscaleListener);
         stopComputerUpdates();
     }
 
+    private boolean needsStreamModesProbeBeforeLaunch() {
+        return computer != null
+                && !computer.nvidiaServer
+                && computer.state == ComputerDetails.State.ONLINE
+                && computer.pairState == PairingManager.PairState.PAIRED
+                && streamModes == null;
+    }
+
+    private void runWithFreshStreamModes(final Runnable onReady) {
+        if (!needsStreamModesProbeBeforeLaunch()) {
+            if (onReady != null) {
+                onReady.run();
+            }
+            return;
+        }
+        dismissStreamModesProbeSpinner();
+        streamModesProbeSpinner = SpinnerDialog.displayDialog(
+                this,
+                getString(R.string.sl_display_modes),
+                getString(R.string.sl_checking_display_modes),
+                false);
+        probeStreamModesAsync(true, probed -> {
+            dismissStreamModesProbeSpinner();
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            if (probed == null || probed.getHttpStatusCode() == 0) {
+                Toast.makeText(AppView.this, R.string.sl_target_error_discovery, Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (onReady != null) {
+                onReady.run();
+            }
+        });
+    }
+
+    private void dismissStreamModesProbeSpinner() {
+        if (streamModesProbeSpinner != null) {
+            streamModesProbeSpinner.dismiss();
+            streamModesProbeSpinner = null;
+        }
+    }
+
+    private void clearPendingStreamModesWaiters() {
+        synchronized (this) {
+            streamModesWaiters.clear();
+        }
+        dismissStreamModesProbeSpinner();
+    }
+
     private void probeStreamModesAsync(boolean force) {
+        probeStreamModesAsync(force, null);
+    }
+
+    private void probeStreamModesAsync(boolean force, StreamModesCallback callback) {
         final ComputerDetails host = computer;
         final ComputerManagerService.ComputerManagerBinder binder = managerBinder;
         if (host == null || binder == null
@@ -1639,51 +1846,69 @@ public class AppView extends Activity implements FileTransferManager.Listener {
                 || host.pairState != PairingManager.PairState.PAIRED
                 || host.activeAddress == null
                 || host.nvidiaServer) {
+            if (callback != null) {
+                runOnUiThread(() -> callback.onComplete(null));
+            }
             return;
         }
         long now = android.os.SystemClock.elapsedRealtime();
         synchronized (this) {
+            if (callback != null) {
+                streamModesWaiters.add(callback);
+            }
             if (streamModesProbeInFlight) {
                 return;
             }
             if (!force && lastStreamModesProbeMs > 0 && (now - lastStreamModesProbeMs) < STREAM_MODES_PROBE_INTERVAL_MS) {
+                if (callback != null) {
+                    streamModesWaiters.remove(callback);
+                    final StreamModesResponse cached = streamModes;
+                    runOnUiThread(() -> callback.onComplete(cached));
+                }
                 return;
             }
             streamModesProbeInFlight = true;
             lastStreamModesProbeMs = now;
         }
+        final Context appContext = getApplicationContext();
         final String targetUuid = host.uuid;
+        final ComputerDetails.AddressTuple activeAddress = host.activeAddress;
+        final int httpsPort = host.httpsPort;
+        final String uniqueId = binder.getUniqueId();
+        final java.security.cert.X509Certificate serverCert = host.serverCert;
         new Thread(() -> {
             StreamModesResponse result = null;
             try {
                 NvHTTP http = new NvHTTP(
-                        AppView.this,
-                        host.activeAddress,
-                        host.httpsPort,
-                        binder.getUniqueId(),
-                        host.serverCert,
-                        PlatformBinding.getCryptoProvider(AppView.this));
+                        appContext,
+                        activeAddress,
+                        httpsPort,
+                        uniqueId,
+                        serverCert,
+                        PlatformBinding.getCryptoProvider(appContext));
                 result = http.getStreamModes();
             } catch (Exception ignored) {
-            } finally {
-                synchronized (AppView.this) {
-                    streamModesProbeInFlight = false;
-                }
+            }
+            final List<StreamModesCallback> waiters;
+            synchronized (AppView.this) {
+                streamModesProbeInFlight = false;
+                waiters = new ArrayList<>(streamModesWaiters);
+                streamModesWaiters.clear();
             }
             final StreamModesResponse probed = result;
-            if (probed == null || probed.getHttpStatusCode() == 0) {
-                return;
-            }
+            final boolean hasValidHttp = probed != null && probed.getHttpStatusCode() != 0;
             runOnUiThread(() -> {
                 if (isFinishing() || isDestroyed()) {
                     return;
                 }
-                if (targetUuid != null && uuidString != null && !targetUuid.equalsIgnoreCase(uuidString)) {
-                    return;
+                if (hasValidHttp && (targetUuid == null || uuidString == null || targetUuid.equalsIgnoreCase(uuidString))) {
+                    streamModes = probed;
+                    lastRenderSignature = null;
+                    renderDetail();
                 }
-                streamModes = probed;
-                lastRenderSignature = null;
-                renderDetail();
+                for (StreamModesCallback waiter : waiters) {
+                    waiter.onComplete(hasValidHttp ? probed : null);
+                }
             });
         }, "StreamModesProbe").start();
     }
@@ -1737,6 +1962,7 @@ public class AppView extends Activity implements FileTransferManager.Listener {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        clearPendingStreamModesWaiters();
         SpinnerDialog.closeDialogs(this);
         Dialog.closeDialogs();
         if (fileTransferManager != null) {

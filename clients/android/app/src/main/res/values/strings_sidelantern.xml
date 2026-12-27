@@ -338,7 +338,9 @@
     <string name="sl_vd_option_secondary_full">Virtual Only (Dim Primary)</string>
     <string name="sl_vd_secondary_guard_title">Primary Display Is In Use</string>
     <string name="sl_vd_secondary_guard_msg">Virtual Only dims the host primary display. To avoid interrupting other viewers, switch to Extended Display instead.</string>
+    <string name="sl_vd_secondary_guard_msg_no_extend">Virtual Only dims the host primary display. Another device is currently viewing it, so this action is paused to avoid interrupting them.</string>
     <string name="sl_vd_use_extend_no_disturb">Use Extended Display (Keep primary undisturbed)</string>
+    <string name="sl_checking_display_modes">Checking host display status…</string>
     <string name="sl_primary_row_title">Primary Display (Desktop)</string>
     <string name="sl_primary_row_subtitle">Direct connection to host primary monitor</string>
     <string name="sl_primary_row_subtitle_active_viewers">%1$s watching · tap to join or take over</string>
@@ -358,8 +360,10 @@
     <string name="sl_app_shared_primary_confirm">Open on Shared Primary</string>
     <string name="sl_app_display_pref_menu">Launch Display Preference</string>
     <string name="sl_app_display_pref_auto">Default (Full-screen Virtual Display)</string>
+    <string name="sl_app_display_pref_auto_primary">Default (Primary Display)</string>
     <string name="sl_app_display_pref_primary">Primary Display</string>
     <string name="sl_app_display_pref_extend">Extended Display</string>
+    <string name="sl_app_display_pref_secondary">Virtual Only (Dim Primary)</string>
     <string name="sl_feature_file_transfer">File Transfer</string>
     <string name="sl_feature_all_apps">All Apps</string>
     <string name="sl_settings_cat_video">Video &amp; Frame Rate</string>

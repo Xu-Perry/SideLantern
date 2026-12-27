@@ -338,7 +338,9 @@
     <string name="sl_vd_option_secondary_full">仅看副屏（熄灭主屏）</string>
     <string name="sl_vd_secondary_guard_title">主机主屏正在观看中</string>
     <string name="sl_vd_secondary_guard_msg">仅看副屏会熄灭主机主屏。为避免打扰其他设备，您可以改用扩展副屏。</string>
+    <string name="sl_vd_secondary_guard_msg_no_extend">仅看副屏会熄灭主机主屏。当前已有其他设备正在观看，已暂停此操作以避免打扰对方。</string>
     <string name="sl_vd_use_extend_no_disturb">改用扩展副屏（不打扰主屏）</string>
+    <string name="sl_checking_display_modes">正在检测主机显示状态…</string>
     <string name="sl_primary_row_title">物理主屏（进入桌面）</string>
     <string name="sl_primary_row_subtitle">直连主机主显示器</string>
     <string name="sl_primary_row_subtitle_active_viewers">%1$s 正在观看 · 点击可同屏加入或接管</string>
@@ -358,8 +360,10 @@
     <string name="sl_app_shared_primary_confirm">在共享主屏打开</string>
     <string name="sl_app_display_pref_menu">启动屏幕偏好</string>
     <string name="sl_app_display_pref_auto">默认（虚拟显示器满屏）</string>
+    <string name="sl_app_display_pref_auto_primary">默认（物理主屏）</string>
     <string name="sl_app_display_pref_primary">物理主屏</string>
     <string name="sl_app_display_pref_extend">扩展副屏</string>
+    <string name="sl_app_display_pref_secondary">仅看副屏（熄灭主屏）</string>
     <string name="sl_feature_file_transfer">文件传输</string>
     <string name="sl_feature_all_apps">全部应用</string>
     <string name="sl_settings_cat_video">画面与帧率</string>

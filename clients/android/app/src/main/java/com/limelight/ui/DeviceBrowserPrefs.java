@@ -264,6 +264,12 @@ public final class DeviceBrowserPrefs {
                     isDesktop);
         }
         if (APP_TARGET_PRIMARY.equals(target)) {
+            if (primaryActive) {
+                return new AppLaunchDecision(
+                        AppLaunchDecision.Action.CONFIRM_SHARED_PRIMARY,
+                        StreamModesResponse.MODE_PRIMARY,
+                        true);
+            }
             return new AppLaunchDecision(
                     AppLaunchDecision.Action.LAUNCH,
                     StreamModesResponse.MODE_PRIMARY,
