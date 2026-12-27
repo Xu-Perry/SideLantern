@@ -5,7 +5,6 @@
     <item name="sl_appview_more_btn" type="id" />
     <item name="sl_appview_hero_card" type="id" />
     <item name="sl_appview_vd_mode_pill" type="id" />
-    <item name="sl_appview_primary_row" type="id" />
     <item name="sl_pcview_remote_btn" type="id" />
     <item name="sl_pcview_more_btn" type="id" />
 </resources>

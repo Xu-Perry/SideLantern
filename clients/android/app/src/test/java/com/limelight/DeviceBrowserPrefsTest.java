@@ -1,6 +1,5 @@
 package com.limelight;
 
-import com.limelight.AppView;
 import com.limelight.nvstream.http.StreamModesResponse;
 import com.limelight.ui.DeviceBrowserPrefs;
 
@@ -13,103 +12,104 @@ import static org.junit.Assert.assertTrue;
 public class DeviceBrowserPrefsTest {
 
     @Test
-    public void normalizesAndResolvesVirtualSubmode() {
-        assertEquals(StreamModesResponse.MODE_EXTEND, DeviceBrowserPrefs.normalizeVirtualSubmode(null));
-        assertEquals(StreamModesResponse.MODE_EXTEND, DeviceBrowserPrefs.normalizeVirtualSubmode("primary"));
-        assertEquals(StreamModesResponse.MODE_EXTEND, DeviceBrowserPrefs.normalizeVirtualSubmode("extend"));
-        assertEquals(StreamModesResponse.MODE_SECONDARY, DeviceBrowserPrefs.normalizeVirtualSubmode("secondary"));
+    public void normalizesAndResolvesUnifiedDisplayMode() {
+        assertEquals(StreamModesResponse.MODE_EXTEND, DeviceBrowserPrefs.normalizeDisplayMode(null));
+        assertEquals(StreamModesResponse.MODE_EXTEND, DeviceBrowserPrefs.normalizeDisplayMode("unknown"));
+        assertEquals(StreamModesResponse.MODE_EXTEND, DeviceBrowserPrefs.normalizeDisplayMode("extend"));
+        assertEquals(StreamModesResponse.MODE_SECONDARY, DeviceBrowserPrefs.normalizeDisplayMode("secondary"));
+        assertEquals(StreamModesResponse.MODE_PRIMARY, DeviceBrowserPrefs.normalizeDisplayMode("primary"));
 
-        // Honors secondary when supported
-        assertEquals(StreamModesResponse.MODE_SECONDARY,
-                DeviceBrowserPrefs.resolveEffectiveVirtualSubmode("secondary", true, true));
-        // Falls back to extend when secondary is unsupported
+        // Legacy / primary-only host always forces primary
+        assertEquals(StreamModesResponse.MODE_PRIMARY,
+                DeviceBrowserPrefs.resolveEffectiveDisplayMode("extend", false, false));
+        assertEquals(StreamModesResponse.MODE_PRIMARY,
+                DeviceBrowserPrefs.resolveEffectiveDisplayMode("secondary", false, false));
+
+        // Honors each supported mode when available
         assertEquals(StreamModesResponse.MODE_EXTEND,
-                DeviceBrowserPrefs.resolveEffectiveVirtualSubmode("secondary", true, false));
-        // Falls back to secondary when only secondary is supported
+                DeviceBrowserPrefs.resolveEffectiveDisplayMode("extend", true, true));
         assertEquals(StreamModesResponse.MODE_SECONDARY,
-                DeviceBrowserPrefs.resolveEffectiveVirtualSubmode("extend", false, true));
-        // Defaults to extend when both available
+                DeviceBrowserPrefs.resolveEffectiveDisplayMode("secondary", true, true));
+        assertEquals(StreamModesResponse.MODE_PRIMARY,
+                DeviceBrowserPrefs.resolveEffectiveDisplayMode("primary", true, true));
+        assertEquals(StreamModesResponse.MODE_PRIMARY,
+                DeviceBrowserPrefs.resolveEffectiveDisplayMode("primary", true, false));
+
+        // Graceful fallbacks when preferred virtual mode is unavailable
         assertEquals(StreamModesResponse.MODE_EXTEND,
-                DeviceBrowserPrefs.resolveEffectiveVirtualSubmode("extend", true, true));
+                DeviceBrowserPrefs.resolveEffectiveDisplayMode("secondary", true, false));
+        assertEquals(StreamModesResponse.MODE_SECONDARY,
+                DeviceBrowserPrefs.resolveEffectiveDisplayMode("extend", false, true));
     }
 
     @Test
-    public void normalizesAppDisplayTarget() {
-        assertEquals(DeviceBrowserPrefs.APP_TARGET_AUTO, DeviceBrowserPrefs.normalizeAppDisplayTarget(null));
-        assertEquals(DeviceBrowserPrefs.APP_TARGET_AUTO, DeviceBrowserPrefs.normalizeAppDisplayTarget("unknown"));
-        assertEquals(DeviceBrowserPrefs.APP_TARGET_AUTO, DeviceBrowserPrefs.normalizeAppDisplayTarget("auto"));
-        assertEquals(DeviceBrowserPrefs.APP_TARGET_PRIMARY, DeviceBrowserPrefs.normalizeAppDisplayTarget("primary"));
-        assertEquals(DeviceBrowserPrefs.APP_TARGET_EXTEND, DeviceBrowserPrefs.normalizeAppDisplayTarget("extend"));
-        assertEquals(DeviceBrowserPrefs.APP_TARGET_SECONDARY, DeviceBrowserPrefs.normalizeAppDisplayTarget("secondary"));
-    }
+    public void resolvesUnifiedStreamLaunchDecisionForDesktopAndApps() {
+        // Selected extend: 0-popup instant launch, always resumeAnyRunningSession=true (never cancels)
+        for (boolean isDesktop : new boolean[]{true, false}) {
+            DeviceBrowserPrefs.StreamLaunchDecision extendIdle = DeviceBrowserPrefs.resolveStreamLaunchDecision(
+                    StreamModesResponse.MODE_EXTEND, isDesktop, true, true, true, false);
+            assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.LAUNCH, extendIdle.action);
+            assertEquals(StreamModesResponse.MODE_EXTEND, extendIdle.mode);
+            assertTrue(extendIdle.resumeAnyRunningSession);
 
-    @Test
-    public void resolvesAutoAppLaunchDecision() {
-        // Secondary available and primary idle -> 1-tap full-screen virtual display (secondary)
-        DeviceBrowserPrefs.AppLaunchDecision d1 = DeviceBrowserPrefs.resolveAppLaunchDecision(
-                DeviceBrowserPrefs.APP_TARGET_AUTO, false, true, true, true, false);
-        assertEquals(DeviceBrowserPrefs.AppLaunchDecision.Action.LAUNCH, d1.action);
-        assertEquals(StreamModesResponse.MODE_SECONDARY, d1.mode);
-        assertFalse(d1.resumeAnyRunningSession);
+            DeviceBrowserPrefs.StreamLaunchDecision extendActive = DeviceBrowserPrefs.resolveStreamLaunchDecision(
+                    StreamModesResponse.MODE_EXTEND, isDesktop, true, true, true, true);
+            assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.LAUNCH, extendActive.action);
+            assertEquals(StreamModesResponse.MODE_EXTEND, extendActive.mode);
+            assertTrue(extendActive.resumeAnyRunningSession);
+        }
 
-        // Primary active -> confirm shared primary instead of dimming someone else's screen
-        DeviceBrowserPrefs.AppLaunchDecision d2 = DeviceBrowserPrefs.resolveAppLaunchDecision(
-                DeviceBrowserPrefs.APP_TARGET_AUTO, false, true, true, true, true);
-        assertEquals(DeviceBrowserPrefs.AppLaunchDecision.Action.CONFIRM_SHARED_PRIMARY, d2.action);
-        assertEquals(StreamModesResponse.MODE_PRIMARY, d2.mode);
-        assertTrue(d2.resumeAnyRunningSession);
+        // Selected secondary: 0-popup when primary idle, safety guard when primaryActive=true
+        DeviceBrowserPrefs.StreamLaunchDecision secAppIdle = DeviceBrowserPrefs.resolveStreamLaunchDecision(
+                StreamModesResponse.MODE_SECONDARY, false, true, true, true, false);
+        assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.LAUNCH, secAppIdle.action);
+        assertEquals(StreamModesResponse.MODE_SECONDARY, secAppIdle.mode);
+        assertFalse(secAppIdle.resumeAnyRunningSession);
 
-        // Secondary unavailable and primary idle -> legacy primary launch
-        DeviceBrowserPrefs.AppLaunchDecision d3 = DeviceBrowserPrefs.resolveAppLaunchDecision(
-                DeviceBrowserPrefs.APP_TARGET_AUTO, false, true, false, true, false);
-        assertEquals(DeviceBrowserPrefs.AppLaunchDecision.Action.LAUNCH, d3.action);
-        assertEquals(StreamModesResponse.MODE_PRIMARY, d3.mode);
-        assertFalse(d3.resumeAnyRunningSession);
-    }
+        DeviceBrowserPrefs.StreamLaunchDecision secDesktopIdle = DeviceBrowserPrefs.resolveStreamLaunchDecision(
+                StreamModesResponse.MODE_SECONDARY, true, true, true, true, false);
+        assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.LAUNCH, secDesktopIdle.action);
+        assertEquals(StreamModesResponse.MODE_SECONDARY, secDesktopIdle.mode);
+        assertTrue(secDesktopIdle.resumeAnyRunningSession);
 
-    @Test
-    public void resolvesExplicitAppDisplayTargetPreferences() {
-        // Explicit extend uses extend with resumeAnyRunningSession=true
-        DeviceBrowserPrefs.AppLaunchDecision extendDecision = DeviceBrowserPrefs.resolveAppLaunchDecision(
-                DeviceBrowserPrefs.APP_TARGET_EXTEND, false, true, true, true, true);
-        assertEquals(DeviceBrowserPrefs.AppLaunchDecision.Action.LAUNCH, extendDecision.action);
-        assertEquals(StreamModesResponse.MODE_EXTEND, extendDecision.mode);
-        assertTrue(extendDecision.resumeAnyRunningSession);
+        DeviceBrowserPrefs.StreamLaunchDecision secActive = DeviceBrowserPrefs.resolveStreamLaunchDecision(
+                StreamModesResponse.MODE_SECONDARY, false, true, true, true, true);
+        assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.GUARD_SECONDARY_WHILE_PRIMARY_ACTIVE,
+                secActive.action);
+        assertEquals(StreamModesResponse.MODE_SECONDARY, secActive.mode);
+        assertTrue(secActive.resumeAnyRunningSession);
 
-        // Explicit secondary while primary active triggers safety guard
-        DeviceBrowserPrefs.AppLaunchDecision secondaryGuard = DeviceBrowserPrefs.resolveAppLaunchDecision(
-                DeviceBrowserPrefs.APP_TARGET_SECONDARY, false, true, true, true, true);
-        assertEquals(DeviceBrowserPrefs.AppLaunchDecision.Action.GUARD_SECONDARY_WHILE_PRIMARY_ACTIVE,
-                secondaryGuard.action);
-        assertEquals(StreamModesResponse.MODE_SECONDARY, secondaryGuard.mode);
+        // Selected primary: 0-popup when idle, 3-choice conflict dialog when primaryActive=true
+        DeviceBrowserPrefs.StreamLaunchDecision primAppIdle = DeviceBrowserPrefs.resolveStreamLaunchDecision(
+                StreamModesResponse.MODE_PRIMARY, false, true, true, true, false);
+        assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.LAUNCH, primAppIdle.action);
+        assertEquals(StreamModesResponse.MODE_PRIMARY, primAppIdle.mode);
+        assertFalse(primAppIdle.resumeAnyRunningSession);
 
-        // Explicit primary launches primary directly when idle
-        DeviceBrowserPrefs.AppLaunchDecision primaryDecision = DeviceBrowserPrefs.resolveAppLaunchDecision(
-                DeviceBrowserPrefs.APP_TARGET_PRIMARY, false, true, true, true, false);
-        assertEquals(DeviceBrowserPrefs.AppLaunchDecision.Action.LAUNCH, primaryDecision.action);
-        assertEquals(StreamModesResponse.MODE_PRIMARY, primaryDecision.mode);
-        assertFalse(primaryDecision.resumeAnyRunningSession);
+        DeviceBrowserPrefs.StreamLaunchDecision primAppActive = DeviceBrowserPrefs.resolveStreamLaunchDecision(
+                StreamModesResponse.MODE_PRIMARY, false, true, true, true, true);
+        assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.PRIMARY_CONFLICT, primAppActive.action);
+        assertEquals(StreamModesResponse.MODE_PRIMARY, primAppActive.mode);
+        assertTrue(primAppActive.resumeAnyRunningSession);
 
-        // Explicit primary MUST confirm shared primary when primaryActive=true (P1-3)
-        DeviceBrowserPrefs.AppLaunchDecision primaryActiveDecision = DeviceBrowserPrefs.resolveAppLaunchDecision(
-                DeviceBrowserPrefs.APP_TARGET_PRIMARY, false, true, true, true, true);
-        assertEquals(DeviceBrowserPrefs.AppLaunchDecision.Action.CONFIRM_SHARED_PRIMARY, primaryActiveDecision.action);
-        assertEquals(StreamModesResponse.MODE_PRIMARY, primaryActiveDecision.mode);
-        assertTrue(primaryActiveDecision.resumeAnyRunningSession);
+        DeviceBrowserPrefs.StreamLaunchDecision primDesktopActive = DeviceBrowserPrefs.resolveStreamLaunchDecision(
+                StreamModesResponse.MODE_PRIMARY, true, true, true, true, true);
+        assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.PRIMARY_CONFLICT, primDesktopActive.action);
+        assertEquals(StreamModesResponse.MODE_PRIMARY, primDesktopActive.mode);
+        assertTrue(primDesktopActive.resumeAnyRunningSession);
 
-        // Explicit primary on desktop with primaryActive=true also confirms shared primary
-        DeviceBrowserPrefs.AppLaunchDecision primaryDesktopActive = DeviceBrowserPrefs.resolveAppLaunchDecision(
-                DeviceBrowserPrefs.APP_TARGET_PRIMARY, true, true, true, true, true);
-        assertEquals(DeviceBrowserPrefs.AppLaunchDecision.Action.CONFIRM_SHARED_PRIMARY, primaryDesktopActive.action);
-        assertEquals(StreamModesResponse.MODE_PRIMARY, primaryDesktopActive.mode);
-        assertTrue(primaryDesktopActive.resumeAnyRunningSession);
+        // Unconfirmed / legacy host forces primary and still respects primaryActive guard
+        DeviceBrowserPrefs.StreamLaunchDecision legacyIdle = DeviceBrowserPrefs.resolveStreamLaunchDecision(
+                StreamModesResponse.MODE_EXTEND, false, false, false, false, false);
+        assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.LAUNCH, legacyIdle.action);
+        assertEquals(StreamModesResponse.MODE_PRIMARY, legacyIdle.mode);
+        assertFalse(legacyIdle.resumeAnyRunningSession);
 
-        // Explicit extend on legacy host with primary active asks to confirm shared primary
-        DeviceBrowserPrefs.AppLaunchDecision extendFallback = DeviceBrowserPrefs.resolveAppLaunchDecision(
-                DeviceBrowserPrefs.APP_TARGET_EXTEND, false, false, false, false, true);
-        assertEquals(DeviceBrowserPrefs.AppLaunchDecision.Action.CONFIRM_SHARED_PRIMARY, extendFallback.action);
-        assertEquals(StreamModesResponse.MODE_PRIMARY, extendFallback.mode);
-        assertTrue(extendFallback.resumeAnyRunningSession);
+        DeviceBrowserPrefs.StreamLaunchDecision legacyActive = DeviceBrowserPrefs.resolveStreamLaunchDecision(
+                StreamModesResponse.MODE_EXTEND, false, false, false, false, true);
+        assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.PRIMARY_CONFLICT, legacyActive.action);
+        assertEquals(StreamModesResponse.MODE_PRIMARY, legacyActive.mode);
+        assertTrue(legacyActive.resumeAnyRunningSession);
     }
 
     @Test

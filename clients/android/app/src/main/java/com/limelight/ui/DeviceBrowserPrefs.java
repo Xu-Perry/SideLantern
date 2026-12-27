@@ -21,33 +21,28 @@ import java.util.Set;
  * Per-host preferences for SideLantern device browser:
  * - Selected desktop application ID (or auto-matched by common desktop names)
  * - Selected quick-launch application IDs
- * - Preferred virtual display submode (extend / secondary)
- * - Per-app display target preference (auto / primary / extend / secondary)
+ * - Selected unified display mode (extend / secondary / primary)
  */
 public final class DeviceBrowserPrefs {
-    public static final String APP_TARGET_AUTO = "auto";
-    public static final String APP_TARGET_PRIMARY = StreamModesResponse.MODE_PRIMARY;
-    public static final String APP_TARGET_EXTEND = StreamModesResponse.MODE_EXTEND;
-    public static final String APP_TARGET_SECONDARY = StreamModesResponse.MODE_SECONDARY;
-
     private static final String PREF_FILE = "SideLanternDeviceBrowser";
     private static final String DESKTOP_KEY_PREFIX = "SideLantern.DesktopApp.";
     private static final String QUICK_KEY_PREFIX = "SideLantern.QuickLaunch.";
-    private static final String VIRTUAL_SUBMODE_KEY_PREFIX = "SideLantern.VirtualSubmode.";
-    private static final String APP_DISPLAY_TARGET_KEY_PREFIX = "SideLantern.AppDisplayTarget.";
+    private static final String DISPLAY_MODE_KEY_PREFIX = "SideLantern.DisplayMode.";
+    private static final String LEGACY_VIRTUAL_SUBMODE_KEY_PREFIX = "SideLantern.VirtualSubmode.";
+    private static final String LEGACY_APP_DISPLAY_TARGET_KEY_PREFIX = "SideLantern.AppDisplayTarget.";
 
-    public static final class AppLaunchDecision {
+    public static final class StreamLaunchDecision {
         public enum Action {
             LAUNCH,
-            CONFIRM_SHARED_PRIMARY,
-            GUARD_SECONDARY_WHILE_PRIMARY_ACTIVE
+            GUARD_SECONDARY_WHILE_PRIMARY_ACTIVE,
+            PRIMARY_CONFLICT
         }
 
         public final Action action;
         public final String mode;
         public final boolean resumeAnyRunningSession;
 
-        public AppLaunchDecision(Action action, String mode, boolean resumeAnyRunningSession) {
+        public StreamLaunchDecision(Action action, String mode, boolean resumeAnyRunningSession) {
             this.action = action;
             this.mode = mode;
             this.resumeAnyRunningSession = resumeAnyRunningSession;
@@ -139,157 +134,95 @@ public final class DeviceBrowserPrefs {
                 .apply();
     }
 
-    public static String normalizeVirtualSubmode(String raw) {
+    public static String normalizeDisplayMode(String raw) {
+        if (StreamModesResponse.MODE_PRIMARY.equals(raw)) {
+            return StreamModesResponse.MODE_PRIMARY;
+        }
         if (StreamModesResponse.MODE_SECONDARY.equals(raw)) {
             return StreamModesResponse.MODE_SECONDARY;
         }
         return StreamModesResponse.MODE_EXTEND;
     }
 
-    public static String resolveEffectiveVirtualSubmode(String preferred,
-                                                        boolean extendAvailable,
-                                                        boolean secondaryAvailable) {
-        String normalized = normalizeVirtualSubmode(preferred);
+    public static String resolveEffectiveDisplayMode(String preferred,
+                                                     boolean extendAvailable,
+                                                     boolean secondaryAvailable) {
+        if (!extendAvailable && !secondaryAvailable) {
+            return StreamModesResponse.MODE_PRIMARY;
+        }
+        String normalized = normalizeDisplayMode(preferred);
+        if (StreamModesResponse.MODE_PRIMARY.equals(normalized)) {
+            return StreamModesResponse.MODE_PRIMARY;
+        }
         if (StreamModesResponse.MODE_SECONDARY.equals(normalized) && secondaryAvailable) {
             return StreamModesResponse.MODE_SECONDARY;
+        }
+        if (StreamModesResponse.MODE_EXTEND.equals(normalized) && extendAvailable) {
+            return StreamModesResponse.MODE_EXTEND;
         }
         if (extendAvailable) {
             return StreamModesResponse.MODE_EXTEND;
         }
-        if (secondaryAvailable) {
-            return StreamModesResponse.MODE_SECONDARY;
-        }
-        return normalized;
+        return StreamModesResponse.MODE_SECONDARY;
     }
 
-    public static String getVirtualDisplaySubmode(Context context, String hostUuid) {
+    public static String getSelectedDisplayMode(Context context, String hostUuid) {
         if (hostUuid == null) {
             return StreamModesResponse.MODE_EXTEND;
         }
-        return normalizeVirtualSubmode(prefs(context).getString(VIRTUAL_SUBMODE_KEY_PREFIX + hostUuid, null));
+        SharedPreferences shared = prefs(context);
+        String saved = shared.getString(DISPLAY_MODE_KEY_PREFIX + hostUuid, null);
+        if (saved == null) {
+            saved = shared.getString(LEGACY_VIRTUAL_SUBMODE_KEY_PREFIX + hostUuid, null);
+        }
+        return normalizeDisplayMode(saved);
     }
 
-    public static void setVirtualDisplaySubmode(Context context, String hostUuid, String mode) {
+    public static void setSelectedDisplayMode(Context context, String hostUuid, String mode) {
         if (hostUuid == null) {
             return;
         }
         prefs(context).edit()
-                .putString(VIRTUAL_SUBMODE_KEY_PREFIX + hostUuid, normalizeVirtualSubmode(mode))
+                .putString(DISPLAY_MODE_KEY_PREFIX + hostUuid, normalizeDisplayMode(mode))
                 .apply();
     }
 
-    public static String normalizeAppDisplayTarget(String raw) {
-        if (APP_TARGET_PRIMARY.equals(raw)) {
-            return APP_TARGET_PRIMARY;
-        }
-        if (APP_TARGET_EXTEND.equals(raw)) {
-            return APP_TARGET_EXTEND;
-        }
-        if (APP_TARGET_SECONDARY.equals(raw)) {
-            return APP_TARGET_SECONDARY;
-        }
-        return APP_TARGET_AUTO;
-    }
+    public static StreamLaunchDecision resolveStreamLaunchDecision(String selectedMode,
+                                                                   boolean isDesktop,
+                                                                   boolean supportsDisplayModes,
+                                                                   boolean extendAvailable,
+                                                                   boolean secondaryAvailable,
+                                                                   boolean primaryActive) {
+        String effectiveMode = supportsDisplayModes
+                ? resolveEffectiveDisplayMode(selectedMode, extendAvailable, secondaryAvailable)
+                : StreamModesResponse.MODE_PRIMARY;
 
-    public static String getAppDisplayTarget(Context context, String hostUuid, int appId) {
-        if (hostUuid == null) {
-            return APP_TARGET_AUTO;
+        if (StreamModesResponse.MODE_EXTEND.equals(effectiveMode)) {
+            return new StreamLaunchDecision(
+                    StreamLaunchDecision.Action.LAUNCH,
+                    StreamModesResponse.MODE_EXTEND,
+                    true);
         }
-        return normalizeAppDisplayTarget(
-                prefs(context).getString(APP_DISPLAY_TARGET_KEY_PREFIX + hostUuid + "." + appId, null));
-    }
-
-    public static void setAppDisplayTarget(Context context, String hostUuid, int appId, String target) {
-        if (hostUuid == null) {
-            return;
-        }
-        String normalized = normalizeAppDisplayTarget(target);
-        SharedPreferences.Editor editor = prefs(context).edit();
-        String key = APP_DISPLAY_TARGET_KEY_PREFIX + hostUuid + "." + appId;
-        if (APP_TARGET_AUTO.equals(normalized)) {
-            editor.remove(key);
-        } else {
-            editor.putString(key, normalized);
-        }
-        editor.apply();
-    }
-
-    public static AppLaunchDecision resolveAppLaunchDecision(String preference,
-                                                             boolean isDesktop,
-                                                             boolean supportsDisplayModes,
-                                                             boolean secondaryAvailable,
-                                                             boolean extendAvailable,
-                                                             boolean primaryActive) {
-        String target = normalizeAppDisplayTarget(preference);
-        if (APP_TARGET_EXTEND.equals(target)) {
-            if (supportsDisplayModes && extendAvailable) {
-                return new AppLaunchDecision(
-                        AppLaunchDecision.Action.LAUNCH,
-                        StreamModesResponse.MODE_EXTEND,
-                        true);
-            }
+        if (StreamModesResponse.MODE_SECONDARY.equals(effectiveMode)) {
             if (primaryActive) {
-                return new AppLaunchDecision(
-                        AppLaunchDecision.Action.CONFIRM_SHARED_PRIMARY,
-                        StreamModesResponse.MODE_PRIMARY,
-                        true);
-            }
-            return new AppLaunchDecision(
-                    AppLaunchDecision.Action.LAUNCH,
-                    StreamModesResponse.MODE_PRIMARY,
-                    isDesktop);
-        }
-        if (APP_TARGET_SECONDARY.equals(target)) {
-            if (supportsDisplayModes && secondaryAvailable) {
-                if (primaryActive) {
-                    return new AppLaunchDecision(
-                            AppLaunchDecision.Action.GUARD_SECONDARY_WHILE_PRIMARY_ACTIVE,
-                            StreamModesResponse.MODE_SECONDARY,
-                            true);
-                }
-                return new AppLaunchDecision(
-                        AppLaunchDecision.Action.LAUNCH,
+                return new StreamLaunchDecision(
+                        StreamLaunchDecision.Action.GUARD_SECONDARY_WHILE_PRIMARY_ACTIVE,
                         StreamModesResponse.MODE_SECONDARY,
-                        isDesktop);
-            }
-            if (primaryActive) {
-                return new AppLaunchDecision(
-                        AppLaunchDecision.Action.CONFIRM_SHARED_PRIMARY,
-                        StreamModesResponse.MODE_PRIMARY,
                         true);
             }
-            return new AppLaunchDecision(
-                    AppLaunchDecision.Action.LAUNCH,
-                    StreamModesResponse.MODE_PRIMARY,
-                    isDesktop);
-        }
-        if (APP_TARGET_PRIMARY.equals(target)) {
-            if (primaryActive) {
-                return new AppLaunchDecision(
-                        AppLaunchDecision.Action.CONFIRM_SHARED_PRIMARY,
-                        StreamModesResponse.MODE_PRIMARY,
-                        true);
-            }
-            return new AppLaunchDecision(
-                    AppLaunchDecision.Action.LAUNCH,
-                    StreamModesResponse.MODE_PRIMARY,
-                    isDesktop);
-        }
-        // Default: APP_TARGET_AUTO
-        if (supportsDisplayModes && secondaryAvailable && !primaryActive) {
-            return new AppLaunchDecision(
-                    AppLaunchDecision.Action.LAUNCH,
+            return new StreamLaunchDecision(
+                    StreamLaunchDecision.Action.LAUNCH,
                     StreamModesResponse.MODE_SECONDARY,
                     isDesktop);
         }
         if (primaryActive) {
-            return new AppLaunchDecision(
-                    AppLaunchDecision.Action.CONFIRM_SHARED_PRIMARY,
+            return new StreamLaunchDecision(
+                    StreamLaunchDecision.Action.PRIMARY_CONFLICT,
                     StreamModesResponse.MODE_PRIMARY,
                     true);
         }
-        return new AppLaunchDecision(
-                AppLaunchDecision.Action.LAUNCH,
+        return new StreamLaunchDecision(
+                StreamLaunchDecision.Action.LAUNCH,
                 StreamModesResponse.MODE_PRIMARY,
                 isDesktop);
     }
@@ -329,8 +262,9 @@ public final class DeviceBrowserPrefs {
         SharedPreferences.Editor editor = shared.edit()
                 .remove(DESKTOP_KEY_PREFIX + hostUuid)
                 .remove(QUICK_KEY_PREFIX + hostUuid)
-                .remove(VIRTUAL_SUBMODE_KEY_PREFIX + hostUuid);
-        String appTargetPrefix = APP_DISPLAY_TARGET_KEY_PREFIX + hostUuid + ".";
+                .remove(DISPLAY_MODE_KEY_PREFIX + hostUuid)
+                .remove(LEGACY_VIRTUAL_SUBMODE_KEY_PREFIX + hostUuid);
+        String appTargetPrefix = LEGACY_APP_DISPLAY_TARGET_KEY_PREFIX + hostUuid + ".";
         Map<String, ?> all = shared.getAll();
         if (all != null) {
             for (String key : all.keySet()) {
