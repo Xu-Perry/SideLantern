@@ -184,18 +184,19 @@ static void CheckDisplayEntry(void) {
 
         UIButton *hero = [(id)header valueForKey:@"desktop"];
         UIButton *submodePill = [(id)header valueForKey:@"submodePill"];
-        UIButton *primaryRow = [(id)header valueForKey:@"primaryRow"];
-        UIButton *sessionsPill = [(id)header valueForKey:@"sessionsPill"];
+        UIButton *primaryButton = [(id)header valueForKey:@"primaryButton"];
+        UIView *statusDot = [(id)header valueForKey:@"statusDot"];
         NSArray<UIButton *> *features = [(id)header valueForKey:@"features"];
 
         Require([hero.accessibilityIdentifier isEqualToString:@"device-connect-virtual-display"], @"Option A hero button should target virtual display");
-        Require(!submodePill.hidden && !primaryRow.hidden, @"Option A submode pill and primary row must be visible");
+        Require(!submodePill.hidden && !primaryButton.hidden, @"Option A submode pill and primary strip button must be visible");
         Require([submodePill pointInside:CGPointMake(CGRectGetMidX(submodePill.bounds), -6) withEvent:nil], @"Submode pill touch target must expand to >= 44pt");
-        Require(sessionsPill.hidden, @"Sessions pill must be hidden when active_sessions == 0");
-        Require(features.count == 2 &&
-                [features[0].accessibilityIdentifier isEqualToString:@"device-feature-files"] &&
-                [features[1].accessibilityIdentifier isEqualToString:@"device-feature-apps.all"],
-                @"Option A feature strip must be clean 2-column Files | All apps");
+        Require(!statusDot.hidden && [statusDot.accessibilityIdentifier isEqualToString:@"device-status-dot"], @"Slim top bar must render compact status dot");
+        Require(features.count == 3 &&
+                [features[0].accessibilityIdentifier isEqualToString:@"device-feature-primary_display"] &&
+                [features[1].accessibilityIdentifier isEqualToString:@"device-feature-files"] &&
+                [features[2].accessibilityIdentifier isEqualToString:@"device-feature-apps.all"],
+                @"Option A feature strip must be clean 3-column Primary | Files | All apps");
 
         id<DisplayCheckHTTP> http = [(id<DisplayCheckHTTP>)[NSClassFromString(@"HttpManager") alloc] initWithAddress:@"127.0.0.1" httpsPort:47984 serverCert:nil];
         // 1) Default hero tap -> extend (no join policy)
@@ -212,10 +213,10 @@ static void CheckDisplayEntry(void) {
         config = [(id)main valueForKey:@"streamConfig"];
         Require(displaySegueCount == 2 && [[config valueForKey:@"sideLanternMode"] isEqualToString:@"secondary"], @"Secondary hero tap must launch secondary mode");
 
-        // 3) Primary row tap when idle -> instant 1-tap primary launch (no join policy)
-        [primaryRow sendActionsForControlEvents:UIControlEventTouchUpInside];
+        // 3) Primary strip tap when idle -> instant 1-tap primary launch (no join policy)
+        [primaryButton sendActionsForControlEvents:UIControlEventTouchUpInside];
         config = [(id)main valueForKey:@"streamConfig"];
-        Require(displaySegueCount == 3 && [[config valueForKey:@"sideLanternMode"] isEqualToString:@"primary"], @"Idle primary row tap must launch primary mode");
+        Require(displaySegueCount == 3 && [[config valueForKey:@"sideLanternMode"] isEqualToString:@"primary"], @"Idle primary strip tap must launch primary mode");
         Require([config valueForKey:@"sideLanternJoinPolicy"] == nil, @"Idle primary launch must omit join policy");
 
         // 4) joinPolicy=join and takeover query param serialization & no leakage
@@ -242,7 +243,7 @@ static void CheckDisplayEntry(void) {
         [main openDesktopForHost:host source:nil target:0];
         Require([[(id)main valueForKey:@"streamConfig"] valueForKey:@"sideLanternJoinPolicy"] == nil, @"joinPolicy leaked into subsequent primary launch");
 
-        // 5) Busy primary + active sessions pill
+        // 5) Busy primary badge inside Primary strip button
         NSString *busyXml = @"<root status_code=\"200\" version=\"1\" multi_virtual_display=\"1\" active_sessions=\"2\" primary_active=\"1\" primary_viewers=\"MacBook Pro\">"
             "<mode id=\"primary\" available=\"1\" reason=\"\" width=\"2560\" height=\"1440\"/>"
             "<mode id=\"secondary\" available=\"1\" reason=\"\" is_virtual=\"1\"/>"
@@ -253,25 +254,24 @@ static void CheckDisplayEntry(void) {
         Require([[(id)busyModes valueForKey:@"primaryViewers"] isEqualToString:@"MacBook Pro"], @"primaryViewers parse mismatch");
         [(id<DisplayCheckBrowser>)owner updateStreamModes:busyModes forHostUUID:hostUUID];
         [header configure:host cache:[NSCache new] allApps:NO];
-        Require(!sessionsPill.hidden, @"Sessions pill must be visible when active_sessions > 0");
         UILabel *watchingBadge = [(id)header valueForKey:@"primaryWatchingBadge"];
-        Require(!watchingBadge.hidden, @"Watching badge must be visible when primary_active == 1");
+        Require(!watchingBadge.hidden, @"Watching badge must be visible on Primary strip item when primary_active == 1");
 
-        // 6) Legacy host fallback (404) hides virtual display completely & hides files when unsupported
+        // 6) Legacy host fallback (404) hides virtual display & duplicate primary strip item & files when unsupported
         id legacyModes = [NSClassFromString(@"StreamModesResponse") new];
         [legacyModes setValue:@404 forKey:@"httpStatusCode"];
         [(id<DisplayCheckBrowser>)owner updateStreamModes:legacyModes forHostUUID:hostUUID];
         [owner setValue:^BOOL(id selectedHost) { return NO; } forKey:@"supportsFiles"];
         [header configure:host cache:[NSCache new] allApps:NO];
         Require([hero.accessibilityIdentifier isEqualToString:@"device-enter-desktop"], @"Legacy fallback must restore desktop hero button");
-        Require(submodePill.hidden && primaryRow.hidden && sessionsPill.hidden, @"Legacy fallback must hide virtual display controls and sessions pill");
-        Require(features[0].hidden, @"Legacy fallback must hide Files button when host does not support file transfer");
+        Require(submodePill.hidden && primaryButton.hidden && watchingBadge.hidden, @"Legacy fallback must hide virtual display controls and duplicate primary button");
+        Require(features[1].hidden, @"Legacy fallback must hide Files button when host does not support file transfer");
 
-        // 7) Offline host disables hero and primary row
+        // 7) Offline host disables hero and primary strip button
         [(id<DisplayCheckBrowser>)owner updateStreamModes:idleModes forHostUUID:hostUUID];
         [host setValue:@1 forKey:@"state"];
         [header configure:host cache:[NSCache new] allApps:NO];
-        Require(!hero.enabled && !primaryRow.enabled, @"Offline host retained enabled display entries");
+        Require(!hero.enabled && !primaryButton.enabled, @"Offline host retained enabled display entries");
 
         // 8) App launch target resolution with auto mode (secondary when idle & supported)
         [host setValue:@2 forKey:@"state"];

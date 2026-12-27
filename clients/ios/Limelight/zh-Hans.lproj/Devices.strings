@@ -27,6 +27,7 @@
 "more" = "更多";
 "files" = "文件";
 "files.transfer" = "文件传输";
+"primary_display.short" = "物理主屏";
 "secondary_display" = "仅看副屏（熄灭主屏）";
 "wireless_display" = "扩展副屏";
 "vd.connect_title" = "连接虚拟显示器";

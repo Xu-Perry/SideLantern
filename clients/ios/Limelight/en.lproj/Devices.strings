@@ -27,6 +27,7 @@
 "more" = "More";
 "files" = "Files";
 "files.transfer" = "Files";
+"primary_display.short" = "Primary";
 "secondary_display" = "Virtual Only (Dim Primary)";
 "wireless_display" = "Extended";
 "vd.connect_title" = "Connect Virtual Display";

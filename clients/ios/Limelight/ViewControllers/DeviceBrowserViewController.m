@@ -217,12 +217,14 @@ static UIColor *DBLanternAmber(void) {
 @interface DBCoverView : UIView
 - (void)showImage:(UIImage *)image;
 - (void)setVirtualDisplayStyle:(BOOL)virtualDisplay;
+- (void)setPineHeroStyle:(BOOL)pineHero;
 - (void)setShowsBottomScrim:(BOOL)shows;
 @end
 @implementation DBCoverView {
     UIImageView *_image, *_computer, *_vdEmblem;
     CAGradientLayer *_gradient, *_vdGradient, *_vdGlow, *_vdScrim;
     BOOL _virtualDisplay;
+    BOOL _pineHero;
     BOOL _showsBottomScrim;
 }
 - (instancetype)init {
@@ -235,11 +237,12 @@ static UIColor *DBLanternAmber(void) {
         [self.layer addSublayer:_gradient];
 
         _vdGradient = [CAGradientLayer layer];
+        // SideLantern native pine green (松绿) gradient harmonizing with #206247 / #9BD5AD.
         _vdGradient.colors = @[
-            (id)[UIColor colorWithRed:0.094 green:0.071 blue:0.055 alpha:1.0].CGColor, // #18120E
-            (id)[UIColor colorWithRed:0.208 green:0.125 blue:0.063 alpha:1.0].CGColor, // #352010
-            (id)[UIColor colorWithRed:0.420 green:0.216 blue:0.067 alpha:1.0].CGColor, // #6B3711
-            (id)[UIColor colorWithRed:0.145 green:0.098 blue:0.067 alpha:1.0].CGColor  // #251911
+            (id)[UIColor colorWithRed:0.047 green:0.122 blue:0.094 alpha:1.0].CGColor, // #0C1F18
+            (id)[UIColor colorWithRed:0.082 green:0.239 blue:0.180 alpha:1.0].CGColor, // #153D2E
+            (id)[UIColor colorWithRed:0.125 green:0.384 blue:0.278 alpha:1.0].CGColor, // #206247
+            (id)[UIColor colorWithRed:0.063 green:0.169 blue:0.129 alpha:1.0].CGColor  // #102B21
         ];
         _vdGradient.locations = @[@0.0, @0.38, @0.72, @1.0];
         _vdGradient.startPoint = CGPointMake(0.0, 0.0);
@@ -250,11 +253,11 @@ static UIColor *DBLanternAmber(void) {
         _vdGlow = [CAGradientLayer layer];
         _vdGlow.type = kCAGradientLayerRadial;
         _vdGlow.colors = @[
-            (id)[UIColor colorWithRed:0.961 green:0.620 blue:0.043 alpha:0.38].CGColor, // #F59E0B
-            (id)[UIColor colorWithRed:0.851 green:0.467 blue:0.024 alpha:0.14].CGColor, // #D97706
-            (id)[UIColor colorWithRed:0.851 green:0.467 blue:0.024 alpha:0.0].CGColor
+            (id)[UIColor colorWithRed:0.322 green:0.718 blue:0.533 alpha:0.36].CGColor, // #52B788
+            (id)[UIColor colorWithRed:0.204 green:0.639 blue:0.447 alpha:0.14].CGColor, // #34A372
+            (id)[UIColor colorWithRed:0.204 green:0.639 blue:0.447 alpha:0.0].CGColor
         ];
-        _vdGlow.locations = @[@0.0, @0.48, @1.0];
+        _vdGlow.locations = @[@0.0, @0.50, @1.0];
         _vdGlow.startPoint = CGPointMake(0.76, 0.24);
         _vdGlow.endPoint = CGPointMake(1.42, 0.96);
         _vdGlow.hidden = YES;
@@ -263,8 +266,8 @@ static UIColor *DBLanternAmber(void) {
         _vdScrim = [CAGradientLayer layer];
         _vdScrim.colors = @[
             (id)[UIColor colorWithWhite:0 alpha:0.0].CGColor,
-            (id)[UIColor colorWithRed:0.05 green:0.035 blue:0.025 alpha:0.45].CGColor,
-            (id)[UIColor colorWithRed:0.05 green:0.035 blue:0.025 alpha:0.82].CGColor
+            (id)[UIColor colorWithRed:0.024 green:0.063 blue:0.047 alpha:0.42].CGColor,
+            (id)[UIColor colorWithRed:0.024 green:0.063 blue:0.047 alpha:0.78].CGColor
         ];
         _vdScrim.locations = @[@0.28, @0.65, @1.0];
         _vdScrim.startPoint = CGPointMake(0.5, 0.0);
@@ -279,7 +282,7 @@ static UIColor *DBLanternAmber(void) {
 
         UIImageSymbolConfiguration *emblemCfg = [UIImageSymbolConfiguration configurationWithPointSize:72 weight:UIImageSymbolWeightThin];
         _vdEmblem = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"display.2" withConfiguration:emblemCfg]];
-        _vdEmblem.tintColor = [UIColor colorWithRed:0.992 green:0.902 blue:0.541 alpha:0.24]; // #FDE68A
+        _vdEmblem.tintColor = [UIColor colorWithRed:0.608 green:0.835 blue:0.678 alpha:0.24]; // #9BD5AD
         _vdEmblem.contentMode = UIViewContentModeScaleAspectFit;
         _vdEmblem.hidden = YES;
         [self addSubview:_vdEmblem];
@@ -303,16 +306,23 @@ static UIColor *DBLanternAmber(void) {
     [self syncVisibility];
     [self setNeedsLayout];
 }
+- (void)setPineHeroStyle:(BOOL)pineHero {
+    if (_pineHero == pineHero) return;
+    _pineHero = pineHero;
+    [self syncVisibility];
+    [self setNeedsLayout];
+}
 - (void)setShowsBottomScrim:(BOOL)shows {
     if (_showsBottomScrim == shows) return;
     _showsBottomScrim = shows;
     [self syncVisibility];
 }
 - (void)syncVisibility {
-    _gradient.hidden = _virtualDisplay;
-    _vdGradient.hidden = !_virtualDisplay;
-    _vdGlow.hidden = !_virtualDisplay;
-    _vdScrim.hidden = !(_virtualDisplay || _showsBottomScrim);
+    BOOL usePine = _virtualDisplay || _pineHero;
+    _gradient.hidden = usePine;
+    _vdGradient.hidden = !usePine;
+    _vdGlow.hidden = !usePine;
+    _vdScrim.hidden = !(usePine || _showsBottomScrim);
     _vdEmblem.hidden = !_virtualDisplay;
     if (_virtualDisplay) {
         _image.hidden = YES;
@@ -664,29 +674,23 @@ static UIColor *DBLanternAmber(void) {
     BOOL _showFilesButton;
     SLVirtualDisplaySubmode _selectedSubmode;
 
+    UIView *_statusDot;
     UILabel *_name, *_quickTitle;
-    DBStatusView *_status;
-    UIButton *_sessionsPill;
     UIButton *_back, *_more, *_settings, *_manage;
 
     UIView *_card;
     DBCoverView *_cover;
     UIView *_coverBorder;
     UIButton *_desktop;
-    UIView *_heroIconWrap;
-    UIImageView *_heroIcon;
     UILabel *_heroTitle, *_heroSubtitle;
     UIView *_heroChevronWrap;
     UIImageView *_heroChevron;
     UIButton *_submodePill;
     UIView *_featureTopSeparator;
+    UIButton *_primaryButton;
+    UILabel *_primaryWatchingBadge;
     NSArray<UIButton *> *_features;
     NSArray<UIView *> *_separators;
-
-    UIButton *_primaryRow;
-    UIView *_primaryIconWrap;
-    UIImageView *_primaryIcon, *_primaryChevron;
-    UILabel *_primaryTitle, *_primarySubtitle, *_primaryWatchingBadge;
 }
 + (CGFloat)coverHeightForWidth:(CGFloat)width {
     CGFloat padding = width < 380 ? 14 : 18;
@@ -694,9 +698,10 @@ static UIColor *DBLanternAmber(void) {
     return MIN(290, MAX(172, floor(cardWidth * 9.0 / 16.0)));
 }
 + (CGFloat)preferredHeightForWidth:(CGFloat)width showVirtualDisplay:(BOOL)showVD {
+    (void)showVD;
     CGFloat photo = [self coverHeightForWidth:width];
-    // 56 (nav+gap) + photo + 60 (2-col strip) + (vd ? 12+74 : 0) + 20 (gap) + 44 (quickTitle) + 10 (bottom)
-    return (showVD ? 276.0 : 190.0) + photo;
+    // 56 (nav+gap) + photo + 68 (strip) + 20 (gap) + 44 (quickTitle) + 10 (bottom)
+    return 198.0 + photo;
 }
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
@@ -707,29 +712,15 @@ static UIColor *DBLanternAmber(void) {
         _settings.accessibilityIdentifier = @"device-stream-settings";
         _back.accessibilityIdentifier = @"device-back-to-list";
 
+        _statusDot = [[UIView alloc] init];
+        _statusDot.layer.cornerRadius = 4.5;
+        _statusDot.isAccessibilityElement = YES;
+        _statusDot.accessibilityIdentifier = @"device-status-dot";
+
         _name = [[UILabel alloc] init];
         _name.font = [UIFont systemFontOfSize:26 weight:UIFontWeightBold];
         _name.textColor = UIColor.labelColor;
         _name.lineBreakMode = NSLineBreakByTruncatingTail;
-
-        _status = [[DBStatusView alloc] init];
-
-        _sessionsPill = [UIButton buttonWithType:UIButtonTypeSystem];
-        _sessionsPill.backgroundColor = [UIColor colorWithRed:0.078 green:0.545 blue:0.651 alpha:0.18];
-        _sessionsPill.layer.cornerRadius = 12;
-        _sessionsPill.layer.borderWidth = 0.75;
-        _sessionsPill.layer.borderColor = [UIColor colorWithRed:0.149 green:0.706 blue:0.808 alpha:0.42].CGColor;
-        UIButtonConfiguration *sessionsCfg = UIButtonConfiguration.plainButtonConfiguration;
-        sessionsCfg.contentInsets = NSDirectionalEdgeInsetsMake(3, 6.5, 3, 6.5);
-        sessionsCfg.baseForegroundColor = [UIColor colorWithDynamicProvider:^UIColor *(UITraitCollection *traits) {
-            return traits.userInterfaceStyle == UIUserInterfaceStyleDark
-                ? [UIColor colorWithRed:0.45 green:0.85 blue:0.93 alpha:1.0]
-                : [UIColor colorWithRed:0.05 green:0.44 blue:0.54 alpha:1.0];
-        }];
-        _sessionsPill.configuration = sessionsCfg;
-        _sessionsPill.hidden = YES;
-        _sessionsPill.accessibilityIdentifier = @"device-active-sessions-pill";
-        [_sessionsPill addTarget:self action:@selector(handleSessionsPillTap) forControlEvents:UIControlEventTouchUpInside];
 
         _card = [[UIView alloc] init];
         _card.layer.cornerRadius = 16;
@@ -744,23 +735,10 @@ static UIColor *DBLanternAmber(void) {
         _coverBorder = [[UIView alloc] init];
         _coverBorder.userInteractionEnabled = NO;
         _coverBorder.layer.borderWidth = 1.0;
-        _coverBorder.layer.borderColor = [UIColor colorWithRed:0.984 green:0.749 blue:0.141 alpha:0.24].CGColor;
+        _coverBorder.layer.borderColor = [UIColor colorWithRed:0.608 green:0.835 blue:0.678 alpha:0.25].CGColor;
         _coverBorder.layer.cornerRadius = 16;
         _coverBorder.layer.maskedCorners = kCALayerMinXMinYCorner | kCALayerMaxXMinYCorner;
         [_card addSubview:_coverBorder];
-
-        _heroIconWrap = [[UIView alloc] init];
-        _heroIconWrap.userInteractionEnabled = NO;
-        _heroIconWrap.backgroundColor = [UIColor colorWithRed:0.961 green:0.620 blue:0.043 alpha:0.22];
-        _heroIconWrap.layer.cornerRadius = 9;
-        _heroIconWrap.layer.borderWidth = 0.75;
-        _heroIconWrap.layer.borderColor = [UIColor colorWithRed:0.984 green:0.749 blue:0.141 alpha:0.45].CGColor;
-        UIImageSymbolConfiguration *heroIconCfg = [UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightSemibold];
-        _heroIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"display.2" withConfiguration:heroIconCfg]];
-        _heroIcon.tintColor = [UIColor colorWithRed:0.992 green:0.878 blue:0.467 alpha:1.0];
-        _heroIcon.contentMode = UIViewContentModeScaleAspectFit;
-        [_heroIconWrap addSubview:_heroIcon];
-        [_card addSubview:_heroIconWrap];
 
         _heroTitle = [[UILabel alloc] init];
         _heroTitle.userInteractionEnabled = NO;
@@ -778,7 +756,7 @@ static UIColor *DBLanternAmber(void) {
         _heroSubtitle = [[UILabel alloc] init];
         _heroSubtitle.userInteractionEnabled = NO;
         _heroSubtitle.font = [UIFont systemFontOfSize:13 weight:UIFontWeightRegular];
-        _heroSubtitle.textColor = [UIColor colorWithWhite:1.0 alpha:0.82];
+        _heroSubtitle.textColor = [UIColor colorWithWhite:1.0 alpha:0.84];
         _heroSubtitle.numberOfLines = 2;
         _heroSubtitle.lineBreakMode = NSLineBreakByTruncatingTail;
         [_card addSubview:_heroSubtitle];
@@ -788,7 +766,7 @@ static UIColor *DBLanternAmber(void) {
         _heroChevronWrap.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.16];
         _heroChevronWrap.layer.cornerRadius = 15;
         _heroChevronWrap.layer.borderWidth = 0.75;
-        _heroChevronWrap.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.25].CGColor;
+        _heroChevronWrap.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.26].CGColor;
         UIImageSymbolConfiguration *chevCfg = [UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightBold];
         _heroChevron = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right" withConfiguration:chevCfg]];
         _heroChevron.tintColor = UIColor.whiteColor;
@@ -805,10 +783,10 @@ static UIColor *DBLanternAmber(void) {
         [_card addSubview:_desktop];
 
         _submodePill = [DBSubmodePillButton buttonWithType:UIButtonTypeSystem];
-        _submodePill.backgroundColor = [UIColor colorWithRed:0.08 green:0.06 blue:0.04 alpha:0.56];
+        _submodePill.backgroundColor = [UIColor colorWithRed:0.031 green:0.078 blue:0.059 alpha:0.50];
         _submodePill.layer.cornerRadius = 14;
         _submodePill.layer.borderWidth = 0.85;
-        _submodePill.layer.borderColor = [UIColor colorWithRed:0.984 green:0.749 blue:0.141 alpha:0.42].CGColor;
+        _submodePill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
         _submodePill.clipsToBounds = YES;
         _submodePill.accessibilityIdentifier = @"device-vd-submode-pill";
         [_card addSubview:_submodePill];
@@ -818,17 +796,18 @@ static UIColor *DBLanternAmber(void) {
         [_card addSubview:_featureTopSeparator];
 
         NSMutableArray *buttons = [NSMutableArray array], *lines = [NSMutableArray array];
-        NSArray *icons = @[@"folder.badge.plus", @"square.grid.2x2"];
-        NSArray *titleKeys = @[@"files.transfer", @"apps.all"];
-        NSArray *ids = @[@"files", @"apps.all"];
+        NSArray *icons = @[@"display", @"folder.badge.plus", @"square.grid.2x2"];
+        NSArray *titleKeys = @[@"primary_display.short", @"files.transfer", @"apps.all"];
+        NSArray *ids = @[@"primary_display", @"files", @"apps.all"];
         for (NSUInteger i = 0; i < icons.count; i++) {
             UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
             UIButtonConfiguration *configuration = UIButtonConfiguration.plainButtonConfiguration;
-            configuration.image = [UIImage systemImageNamed:icons[i]];
-            configuration.imagePlacement = NSDirectionalRectEdgeLeading;
-            configuration.imagePadding = 7;
-            configuration.contentInsets = NSDirectionalEdgeInsetsMake(8, 8, 8, 8);
-            configuration.attributedTitle = [[NSAttributedString alloc] initWithString:DBText(titleKeys[i]) attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:14 weight:UIFontWeightMedium]}];
+            UIImageSymbolConfiguration *symCfg = [UIImageSymbolConfiguration configurationWithPointSize:16 weight:UIImageSymbolWeightMedium];
+            configuration.image = [UIImage systemImageNamed:icons[i] withConfiguration:symCfg];
+            configuration.imagePlacement = NSDirectionalRectEdgeTop;
+            configuration.imagePadding = 5;
+            configuration.contentInsets = NSDirectionalEdgeInsetsMake(8, 4, 8, 4);
+            configuration.attributedTitle = [[NSAttributedString alloc] initWithString:DBText(titleKeys[i]) attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:13 weight:UIFontWeightMedium]}];
             configuration.baseForegroundColor = UIColor.labelColor;
             button.configuration = configuration;
             button.titleLabel.numberOfLines = 1;
@@ -836,6 +815,9 @@ static UIColor *DBLanternAmber(void) {
             button.titleLabel.minimumScaleFactor = 0.8;
             button.accessibilityIdentifier = [@"device-feature-" stringByAppendingString:ids[i]];
             if (i == 0) {
+                _primaryButton = button;
+                [button addTarget:self action:@selector(handlePrimaryRowTap) forControlEvents:UIControlEventTouchUpInside];
+            } else if (i == 1) {
                 [button addAction:[UIAction actionWithHandler:^(UIAction *action) {
                     DBDetailHeader *header = weakSelf;
                     if (header && header.owner.openFiles) header.owner.openFiles(header->_host);
@@ -858,55 +840,15 @@ static UIColor *DBLanternAmber(void) {
         _features = buttons;
         _separators = lines;
 
-        _primaryRow = [UIButton buttonWithType:UIButtonTypeCustom];
-        _primaryRow.backgroundColor = UIColor.secondarySystemGroupedBackgroundColor;
-        _primaryRow.layer.cornerRadius = 14;
-        _primaryRow.layer.borderWidth = 0.5;
-        _primaryRow.layer.borderColor = [UIColor colorWithWhite:0.5 alpha:0.18].CGColor;
-        _primaryRow.clipsToBounds = YES;
-        _primaryRow.accessibilityIdentifier = @"device-primary-display-row";
-        [_primaryRow addTarget:self action:@selector(handlePrimaryRowTap) forControlEvents:UIControlEventTouchUpInside];
-        [_primaryRow addTarget:self action:@selector(handlePrimaryTouchDown) forControlEvents:UIControlEventTouchDown];
-        [_primaryRow addTarget:self action:@selector(handlePrimaryTouchUp) forControlEvents:UIControlEventTouchUpInside | UIControlEventTouchUpOutside | UIControlEventTouchCancel];
-
-        _primaryIconWrap = [[UIView alloc] init];
-        _primaryIconWrap.userInteractionEnabled = NO;
-        _primaryIconWrap.layer.cornerRadius = 10;
-        UIImageSymbolConfiguration *pIconCfg = [UIImageSymbolConfiguration configurationWithPointSize:17 weight:UIImageSymbolWeightMedium];
-        _primaryIcon = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"desktopcomputer" withConfiguration:pIconCfg]];
-        _primaryIcon.contentMode = UIViewContentModeScaleAspectFit;
-        [_primaryIconWrap addSubview:_primaryIcon];
-        [_primaryRow addSubview:_primaryIconWrap];
-
-        _primaryTitle = [[UILabel alloc] init];
-        _primaryTitle.userInteractionEnabled = NO;
-        _primaryTitle.font = [UIFont systemFontOfSize:16 weight:UIFontWeightSemibold];
-        _primaryTitle.textColor = UIColor.labelColor;
-        _primaryTitle.lineBreakMode = NSLineBreakByTruncatingTail;
-        [_primaryRow addSubview:_primaryTitle];
-
-        _primarySubtitle = [[UILabel alloc] init];
-        _primarySubtitle.userInteractionEnabled = NO;
-        _primarySubtitle.font = [UIFont systemFontOfSize:12.5 weight:UIFontWeightRegular];
-        _primarySubtitle.textColor = UIColor.secondaryLabelColor;
-        _primarySubtitle.numberOfLines = 2;
-        _primarySubtitle.lineBreakMode = NSLineBreakByTruncatingTail;
-        [_primaryRow addSubview:_primarySubtitle];
-
         _primaryWatchingBadge = [[UILabel alloc] init];
         _primaryWatchingBadge.userInteractionEnabled = NO;
-        _primaryWatchingBadge.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+        _primaryWatchingBadge.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightSemibold];
         _primaryWatchingBadge.textAlignment = NSTextAlignmentCenter;
-        _primaryWatchingBadge.layer.cornerRadius = 9;
+        _primaryWatchingBadge.layer.cornerRadius = 7.5;
         _primaryWatchingBadge.clipsToBounds = YES;
         _primaryWatchingBadge.hidden = YES;
-        [_primaryRow addSubview:_primaryWatchingBadge];
-
-        UIImageSymbolConfiguration *pChevCfg = [UIImageSymbolConfiguration configurationWithPointSize:13 weight:UIImageSymbolWeightSemibold];
-        _primaryChevron = [[UIImageView alloc] initWithImage:[UIImage systemImageNamed:@"chevron.right" withConfiguration:pChevCfg]];
-        _primaryChevron.userInteractionEnabled = NO;
-        _primaryChevron.tintColor = UIColor.tertiaryLabelColor;
-        [_primaryRow addSubview:_primaryChevron];
+        _primaryWatchingBadge.accessibilityIdentifier = @"device-primary-watching-badge";
+        [_primaryButton addSubview:_primaryWatchingBadge];
 
         _quickTitle = [[UILabel alloc] init];
         _quickTitle.font = [UIFont systemFontOfSize:21 weight:UIFontWeightSemibold];
@@ -921,34 +863,11 @@ static UIColor *DBLanternAmber(void) {
         [_manage addAction:[UIAction actionWithHandler:^(UIAction *action) { if (weakSelf.manageApps) weakSelf.manageApps(); }] forControlEvents:UIControlEventTouchUpInside];
         _manage.accessibilityIdentifier = @"device-manage-apps";
 
-        for (UIView *view in @[_back, _status, _sessionsPill, _name, _more, _settings, _card, _primaryRow, _quickTitle, _manage]) [self addSubview:view];
+        for (UIView *view in @[_back, _statusDot, _name, _more, _settings, _card, _quickTitle, _manage]) [self addSubview:view];
     } return self;
 }
 - (void)handleHeroTouchDown { _cover.alpha = 0.84; }
 - (void)handleHeroTouchUp { _cover.alpha = 1.0; }
-- (void)handlePrimaryTouchDown { _primaryRow.alpha = 0.72; }
-- (void)handlePrimaryTouchUp { _primaryRow.alpha = 1.0; }
-- (void)handleSessionsPillTap {
-    if (!self.owner) return;
-    if (self.owner.onShowActiveSessions) {
-        self.owner.onShowActiveSessions(_host, _modes, _sessionsPill);
-        return;
-    }
-    NSInteger count = _modes ? _modes.activeSessions : 0;
-    NSMutableArray<NSString *> *lines = [NSMutableArray arrayWithObject:[NSString stringWithFormat:DBText(@"vd.sessions_sheet.count"), (long)count]];
-    if (_modes.primaryActive) {
-        if (_modes.primaryViewers.length > 0) {
-            [lines addObject:[NSString stringWithFormat:DBText(@"vd.sessions_sheet.primary_viewers"), _modes.primaryViewers]];
-        } else {
-            [lines addObject:DBText(@"vd.sessions_sheet.primary_generic")];
-        }
-    }
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:DBText(@"vd.sessions_sheet.title")
-                                                                   message:[lines componentsJoinedByString:@"\n"]
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:DBText(@"ok") style:UIAlertActionStyleDefault handler:nil]];
-    [self.owner presentViewController:alert animated:YES completion:nil];
-}
 - (void)presentSecondaryConflictSheetForModes:(StreamModesResponse *)modes allowExtendFallback:(BOOL)allowExtendFallback {
     if (!self.owner || !_host) return;
     NSString *message = modes.primaryViewers.length > 0
@@ -996,9 +915,9 @@ static UIColor *DBLanternAmber(void) {
         DBDetailHeader *header = weakSelf;
         if (!header) return;
         if (header.owner.openPrimaryDisplay) {
-            header.owner.openPrimaryDisplay(header->_host, header->_primaryRow, @"join");
+            header.owner.openPrimaryDisplay(header->_host, header->_primaryButton, @"join");
         } else if (header.owner.openDesktop) {
-            header.owner.openDesktop(header->_host, header->_primaryRow);
+            header.owner.openDesktop(header->_host, header->_primaryButton);
         }
     }]];
     if (supportsExtend) {
@@ -1007,7 +926,7 @@ static UIColor *DBLanternAmber(void) {
                                                 handler:^(UIAlertAction *a) {
             DBDetailHeader *header = weakSelf;
             if (header && header.owner.openWirelessDisplay) {
-                header.owner.openWirelessDisplay(header->_host, header->_primaryRow);
+                header.owner.openWirelessDisplay(header->_host, header->_primaryButton);
             }
         }]];
     }
@@ -1017,14 +936,14 @@ static UIColor *DBLanternAmber(void) {
         DBDetailHeader *header = weakSelf;
         if (!header) return;
         if (header.owner.openPrimaryDisplay) {
-            header.owner.openPrimaryDisplay(header->_host, header->_primaryRow, @"takeover");
+            header.owner.openPrimaryDisplay(header->_host, header->_primaryButton, @"takeover");
         } else if (header.owner.openDesktop) {
-            header.owner.openDesktop(header->_host, header->_primaryRow);
+            header.owner.openDesktop(header->_host, header->_primaryButton);
         }
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"cancel") style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.sourceView = _primaryRow;
-    sheet.popoverPresentationController.sourceRect = _primaryRow.bounds;
+    sheet.popoverPresentationController.sourceView = _primaryButton;
+    sheet.popoverPresentationController.sourceRect = _primaryButton.bounds;
     [self.owner presentViewController:sheet animated:YES completion:nil];
 }
 - (void)handleHeroTap {
@@ -1092,9 +1011,9 @@ static UIColor *DBLanternAmber(void) {
                 return;
             }
             if (header.owner.openPrimaryDisplay) {
-                header.owner.openPrimaryDisplay(header->_host, header->_primaryRow, nil);
+                header.owner.openPrimaryDisplay(header->_host, header->_primaryButton, nil);
             } else if (header.owner.openDesktop) {
-                header.owner.openDesktop(header->_host, header->_primaryRow);
+                header.owner.openDesktop(header->_host, header->_primaryButton);
             }
         });
         return;
@@ -1104,9 +1023,9 @@ static UIColor *DBLanternAmber(void) {
         return;
     }
     if (self.owner.openPrimaryDisplay) {
-        self.owner.openPrimaryDisplay(_host, _primaryRow, nil);
+        self.owner.openPrimaryDisplay(_host, _primaryButton, nil);
     } else if (self.owner.openDesktop) {
-        self.owner.openDesktop(_host, _primaryRow);
+        self.owner.openDesktop(_host, _primaryButton);
     }
 }
 - (void)rebuildSubmodePill {
@@ -1119,14 +1038,14 @@ static UIColor *DBLanternAmber(void) {
     cfg.attributedTitle = [[NSAttributedString alloc] initWithString:pillTitle
                                                           attributes:@{
                                                               NSFontAttributeName: [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold],
-                                                              NSForegroundColorAttributeName: [UIColor colorWithRed:0.996 green:0.941 blue:0.780 alpha:1.0]
+                                                              NSForegroundColorAttributeName: UIColor.whiteColor
                                                           }];
     if (canSwitch) {
         UIImageSymbolConfiguration *imgCfg = [UIImageSymbolConfiguration configurationWithPointSize:10 weight:UIImageSymbolWeightBold];
         cfg.image = [UIImage systemImageNamed:@"chevron.down" withConfiguration:imgCfg];
         cfg.imagePlacement = NSDirectionalRectEdgeTrailing;
         cfg.imagePadding = 4;
-        cfg.baseForegroundColor = [UIColor colorWithRed:0.992 green:0.878 blue:0.467 alpha:1.0];
+        cfg.baseForegroundColor = UIColor.whiteColor;
     }
     _submodePill.configuration = cfg;
 
@@ -1184,32 +1103,34 @@ static UIColor *DBLanternAmber(void) {
     }
 
     _name.text = host.name;
-    [_status update:host detailed:YES];
+    TailscaleStatusBadgeKind badgeKind = DBStatusBadgeKindForHost(host, YES);
+    if (badgeKind == TailscaleStatusBadgeOffline) {
+        _statusDot.backgroundColor = UIColor.systemGrayColor;
+    } else if (badgeKind == TailscaleStatusBadgeOptimizingDirect ||
+               badgeKind == TailscaleStatusBadgeOnlineRelayLimited ||
+               badgeKind == TailscaleStatusBadgeOnlineRelayDetailed ||
+               badgeKind == TailscaleStatusBadgeReconnecting ||
+               badgeKind == TailscaleStatusBadgeConnecting) {
+        _statusDot.backgroundColor = UIColor.systemOrangeColor;
+    } else {
+        _statusDot.backgroundColor = UIColor.systemGreenColor;
+    }
+    _statusDot.accessibilityLabel = DBStatusTextForHost(host, YES);
     _back.accessibilityLabel = DBText(@"devices.title");
     _more.accessibilityLabel = DBText(@"more");
     _settings.accessibilityLabel = DBText(@"settings");
-
-    NSInteger activeSessions = _modes ? _modes.activeSessions : 0;
-    _sessionsPill.hidden = activeSessions <= 0;
-    if (activeSessions > 0) {
-        UIButtonConfiguration *sessionsCfg = _sessionsPill.configuration;
-        sessionsCfg.attributedTitle = [[NSAttributedString alloc] initWithString:[NSString stringWithFormat:DBText(@"vd.sessions_pill"), (long)activeSessions]
-                                                                      attributes:@{NSFontAttributeName: [UIFont systemFontOfSize:11.0 weight:UIFontWeightSemibold]}];
-        _sessionsPill.configuration = sessionsCfg;
-    }
 
     BOOL hostReady = (host.state == StateOnline && host.pairState == PairStatePaired && host.appList.count > 0);
     BOOL filesSupported = (self.owner.supportsFiles && self.owner.supportsFiles(host));
     _showFilesButton = _showVD || filesSupported;
 
     [_cover setVirtualDisplayStyle:_showVD];
+    [_cover setPineHeroStyle:YES];
     [_cover setShowsBottomScrim:YES];
     [_cover showImage:_showVD ? nil : DBArtwork(host, cache)];
     _coverBorder.hidden = !_showVD;
-    _heroIconWrap.hidden = !_showVD;
     _heroSubtitle.hidden = !_showVD;
     _submodePill.hidden = !_showVD;
-    _primaryRow.hidden = !_showVD;
 
     if (_showVD) {
         _heroTitle.text = DBText(@"vd.connect_title");
@@ -1220,35 +1141,26 @@ static UIColor *DBLanternAmber(void) {
         _desktop.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", _heroTitle.text, _heroSubtitle.text];
         [self rebuildSubmodePill];
 
-        _primaryTitle.text = DBText(@"vd.primary_row.title");
         BOOL primaryActive = _modes.primaryActive;
         if (primaryActive) {
-            _primarySubtitle.text = _modes.primaryViewers.length > 0
-                ? [NSString stringWithFormat:DBText(@"vd.primary_row.watching_viewers"), _modes.primaryViewers]
-                : DBText(@"vd.primary_row.watching_generic");
             _primaryWatchingBadge.text = DBText(@"vd.primary_row.watching_badge");
             _primaryWatchingBadge.textColor = DBLanternAmber();
-            _primaryWatchingBadge.backgroundColor = [DBLanternAmber() colorWithAlphaComponent:0.16];
+            _primaryWatchingBadge.backgroundColor = [DBLanternAmber() colorWithAlphaComponent:0.18];
             _primaryWatchingBadge.hidden = NO;
-            _primaryIconWrap.backgroundColor = [DBLanternAmber() colorWithAlphaComponent:0.16];
-            _primaryIcon.tintColor = DBLanternAmber();
-            _primaryRow.layer.borderColor = [DBLanternAmber() colorWithAlphaComponent:0.35].CGColor;
+            _primaryButton.accessibilityLabel = [NSString stringWithFormat:@"%@, %@",
+                                                 DBText(@"vd.primary_row.title"),
+                                                 _modes.primaryViewers.length > 0
+                                                     ? [NSString stringWithFormat:DBText(@"vd.primary_row.watching_viewers"), _modes.primaryViewers]
+                                                     : DBText(@"vd.primary_row.watching_generic")];
         } else {
+            _primaryWatchingBadge.hidden = YES;
             NSInteger pw = [_modes widthForMode:@"primary"];
             NSInteger ph = [_modes heightForMode:@"primary"];
-            if (pw > 0 && ph > 0) {
-                _primarySubtitle.text = [NSString stringWithFormat:DBText(@"vd.primary_row.subtitle_res"), (long)pw, (long)ph];
-            } else {
-                _primarySubtitle.text = DBText(@"vd.primary_row.subtitle");
-            }
-            _primaryWatchingBadge.hidden = YES;
-            _primaryIconWrap.backgroundColor = [DBAccent() colorWithAlphaComponent:0.14];
-            _primaryIcon.tintColor = DBAccent();
-            _primaryRow.layer.borderColor = [UIColor colorWithWhite:0.5 alpha:0.18].CGColor;
+            NSString *sub = (pw > 0 && ph > 0)
+                ? [NSString stringWithFormat:DBText(@"vd.primary_row.subtitle_res"), (long)pw, (long)ph]
+                : DBText(@"vd.primary_row.subtitle");
+            _primaryButton.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", DBText(@"vd.primary_row.title"), sub];
         }
-        _primaryRow.enabled = hostReady;
-        _primaryRow.alpha = hostReady ? 1.0 : 0.6;
-        _primaryRow.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", _primaryTitle.text, _primarySubtitle.text];
     } else {
         TemporaryApp *desktop = [DeviceBrowserViewController desktopApplicationForHost:host];
         _heroTitle.text = desktop
@@ -1256,23 +1168,26 @@ static UIColor *DBLanternAmber(void) {
             : DBText(host.appList.count ? @"desktop.choose" : @"desktop.unavailable");
         _desktop.accessibilityIdentifier = @"device-enter-desktop";
         _desktop.accessibilityLabel = _heroTitle.text;
+        _primaryWatchingBadge.hidden = YES;
     }
 
     _desktop.enabled = hostReady;
     _card.alpha = hostReady ? 1.0 : 0.85;
     _submodePill.alpha = hostReady ? 1.0 : 0.7;
 
-    NSArray<NSString *> *featureTitleKeys = @[@"files.transfer", @"apps.all"];
+    NSArray<NSString *> *featureTitleKeys = @[@"primary_display.short", @"files.transfer", @"apps.all"];
     for (NSUInteger i = 0; i < _features.count && i < featureTitleKeys.count; i++) {
         UIButtonConfiguration *cfg = _features[i].configuration;
         cfg.attributedTitle = [[NSAttributedString alloc] initWithString:DBText(featureTitleKeys[i])
-                                                              attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:14 weight:UIFontWeightMedium]}];
+                                                              attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:13 weight:UIFontWeightMedium]}];
         _features[i].configuration = cfg;
     }
-    _features[0].hidden = !_showFilesButton;
-    _features[0].enabled = filesSupported;
-    _features[1].enabled = hostReady;
-    if (_separators.count > 0) _separators[0].hidden = !_showFilesButton;
+    _features[0].hidden = !_showVD;
+    _features[0].enabled = hostReady;
+    _features[1].hidden = !_showFilesButton;
+    _features[1].enabled = filesSupported;
+    _features[2].hidden = NO;
+    _features[2].enabled = hostReady;
 
     UIButtonConfiguration *manageCfg = _manage.configuration;
     manageCfg.title = DBText(@"apps.manage");
@@ -1287,22 +1202,14 @@ static UIColor *DBLanternAmber(void) {
     CGFloat cardWidth = MAX(0, width - padding * 2);
     CGFloat photo = [DBDetailHeader coverHeightForWidth:width];
 
-    _name.font = [UIFont systemFontOfSize:width < 380 ? 20 : 25 weight:UIFontWeightBold];
+    _name.font = [UIFont systemFontOfSize:width < 380 ? 21 : 25 weight:UIFontWeightBold];
     _name.adjustsFontSizeToFitWidth = YES;
-    _name.minimumScaleFactor = 0.72;
+    _name.minimumScaleFactor = 0.78;
     _back.frame = CGRectMake(padding - 8, 1, 40, 44);
 
-    CGFloat maxStatusWidth = MAX(88, width * 0.34);
-    CGFloat statusW = MIN(maxStatusWidth, _status.intrinsicContentSize.width);
-    _status.frame = CGRectMake(padding + 32, 10, statusW, 25);
-
-    CGFloat nextX = CGRectGetMaxX(_status.frame) + 5;
-    if (!_sessionsPill.hidden) {
-        CGSize pillSize = [_sessionsPill sizeThatFits:CGSizeMake(110, 25)];
-        CGFloat pillW = MIN(102, ceil(pillSize.width));
-        _sessionsPill.frame = CGRectMake(nextX, 10, pillW, 25);
-        nextX = CGRectGetMaxX(_sessionsPill.frame) + 5;
-    }
+    CGFloat dotSize = 9.0;
+    _statusDot.frame = CGRectMake(padding + 30, (44.0 - dotSize) / 2.0, dotSize, dotSize);
+    CGFloat nextX = CGRectGetMaxX(_statusDot.frame) + 8.0;
 
     CGFloat settingsX = width - padding - 38;
     CGFloat nameWidth = MIN([_name sizeThatFits:CGSizeMake(CGFLOAT_MAX, 40)].width + 2, MAX(0, settingsX - nextX - 38));
@@ -1310,7 +1217,7 @@ static UIColor *DBLanternAmber(void) {
     _more.frame = CGRectMake(CGRectGetMaxX(_name.frame) + 2, 0, 34, 44);
     _settings.frame = CGRectMake(settingsX, 0, 38, 44);
 
-    CGFloat stripHeight = 60.0;
+    CGFloat stripHeight = 68.0;
     _card.frame = CGRectMake(padding, 56, cardWidth, photo + stripHeight);
     _cover.frame = CGRectMake(0, 0, cardWidth, photo);
     _coverBorder.frame = _cover.frame;
@@ -1331,8 +1238,6 @@ static UIColor *DBLanternAmber(void) {
         CGFloat subY = photo - 16 - subH;
         _heroSubtitle.frame = CGRectMake(textLeft, subY, textWidth, subH);
         _heroTitle.frame = CGRectMake(textLeft, subY - 30, textWidth, 28);
-        _heroIconWrap.frame = CGRectMake(textLeft, subY - 30 - 38, 32, 32);
-        _heroIcon.frame = CGRectMake(6, 6, 20, 20);
     } else {
         _heroChevronWrap.frame = CGRectMake(cardWidth - 16 - 30, photo - 18 - 30, 30, 30);
         _heroChevron.frame = CGRectMake(8, 8, 14, 14);
@@ -1342,42 +1247,28 @@ static UIColor *DBLanternAmber(void) {
     }
 
     _featureTopSeparator.frame = CGRectMake(0, photo, cardWidth, 0.5);
-    if (_showFilesButton && _features.count == 2) {
-        CGFloat buttonWidth = cardWidth / 2.0;
-        _features[0].frame = CGRectMake(0, photo, buttonWidth, stripHeight);
-        _features[1].frame = CGRectMake(buttonWidth, photo, buttonWidth, stripHeight);
-        if (_separators.count > 0) _separators[0].frame = CGRectMake(buttonWidth, photo + 14, 0.5, stripHeight - 28);
-    } else if (_features.count >= 2) {
-        _features[1].frame = CGRectMake(0, photo, cardWidth, stripHeight);
+    NSMutableArray<UIButton *> *visibleButtons = [NSMutableArray array];
+    for (UIButton *btn in _features) {
+        if (!btn.hidden) [visibleButtons addObject:btn];
     }
-
-    CGFloat y = CGRectGetMaxY(_card.frame);
-    if (_showVD) {
-        y += 12;
-        CGFloat rowHeight = 74.0;
-        _primaryRow.frame = CGRectMake(padding, y, cardWidth, rowHeight);
-        _primaryIconWrap.frame = CGRectMake(14, (rowHeight - 40) / 2.0, 40, 40);
-        _primaryIcon.frame = CGRectMake(9, 9, 22, 22);
-
-        CGFloat rightEdge = cardWidth - 14;
-        _primaryChevron.frame = CGRectMake(rightEdge - 10, (rowHeight - 16) / 2.0, 10, 16);
-        CGFloat textRight = CGRectGetMinX(_primaryChevron.frame) - 8;
-        if (!_primaryWatchingBadge.hidden) {
-            CGFloat badgeW = MAX(48, ceil([_primaryWatchingBadge sizeThatFits:CGSizeMake(90, 20)].width) + 14);
-            _primaryWatchingBadge.frame = CGRectMake(textRight - badgeW, (rowHeight - 20) / 2.0, badgeW, 20);
-            textRight = CGRectGetMinX(_primaryWatchingBadge.frame) - 8;
+    CGFloat buttonWidth = visibleButtons.count > 0 ? cardWidth / (CGFloat)visibleButtons.count : cardWidth;
+    for (NSUInteger i = 0; i < visibleButtons.count; i++) {
+        visibleButtons[i].frame = CGRectMake(i * buttonWidth, photo, buttonWidth, stripHeight);
+    }
+    for (NSUInteger i = 0; i < _separators.count; i++) {
+        if (i + 1 < visibleButtons.count) {
+            _separators[i].hidden = NO;
+            _separators[i].frame = CGRectMake((i + 1) * buttonWidth, photo + 14, 0.5, stripHeight - 28);
+        } else {
+            _separators[i].hidden = YES;
         }
-        CGFloat pTextX = CGRectGetMaxX(_primaryIconWrap.frame) + 12;
-        CGFloat pTextW = MAX(0, textRight - pTextX);
-        CGFloat subH = MIN(34, ceil([_primarySubtitle sizeThatFits:CGSizeMake(pTextW, 38)].height));
-        CGFloat totalTextH = 21 + 3 + subH;
-        CGFloat topTextY = (rowHeight - totalTextH) / 2.0;
-        _primaryTitle.frame = CGRectMake(pTextX, topTextY, pTextW, 21);
-        _primarySubtitle.frame = CGRectMake(pTextX, topTextY + 24, pTextW, subH);
-        y = CGRectGetMaxY(_primaryRow.frame);
+    }
+    if (!_primaryWatchingBadge.hidden && !_primaryButton.hidden) {
+        CGFloat badgeW = MAX(38, ceil([_primaryWatchingBadge sizeThatFits:CGSizeMake(72, 15)].width) + 10);
+        _primaryWatchingBadge.frame = CGRectMake(MAX(4, _primaryButton.bounds.size.width - badgeW - 6), 6, badgeW, 15);
     }
 
-    y += 20;
+    CGFloat y = CGRectGetMaxY(_card.frame) + 20;
     _quickTitle.frame = CGRectMake(padding, y, MAX(0, cardWidth - 140), 44);
     _manage.frame = CGRectMake(width - padding - 132, y, 132, 44);
 }
