@@ -11,6 +11,7 @@
 - (NSInteger)getCurrentOscState;
 - (void)cancelTouchInput;
 - (void)updateVideoWidth:(int)width height:(int)height;
+- (CGRect)getVideoAreaFrame;
 @end
 @protocol TouchCheckController <NSObject>
 - (void)applyLiveSettings;
@@ -181,18 +182,66 @@ static void CheckDisplayEntry(void) {
 
         UIButton *hero = [(id)header valueForKey:@"desktop"];
         UIButton *submodePill = [(id)header valueForKey:@"submodePill"];
+        UIView *card = [(id)header valueForKey:@"card"];
         UIView *statusDot = [(id)header valueForKey:@"statusDot"];
         UILabel *watchingBadge = [(id)header valueForKey:@"primaryWatchingBadge"];
+        UILabel *quickTitle = [(id)header valueForKey:@"quickTitle"];
+        UIButton *manageBtn = [(id)header valueForKey:@"manage"];
         NSArray<UIButton *> *features = [(id)header valueForKey:@"features"];
 
         Require([hero.accessibilityIdentifier isEqualToString:@"device-connect-virtual-display"], @"Default hero button should target extend virtual display");
         Require(!submodePill.hidden && watchingBadge.hidden, @"Mode pill must show on VD host and watching badge must stay hidden when extend selected");
+        Require(submodePill.showsMenuAsPrimaryAction && submodePill.menu != nil, @"Mode pill must attach a native UIMenu as primary action");
+        Require(submodePill.menu.children.count == 3, @"Mode pill UIMenu must list extend, secondary, and primary modes");
+        NSUInteger selectedCount = 0;
+        for (NSUInteger i = 0; i < submodePill.menu.children.count; i++) {
+            UIMenuElement *el = submodePill.menu.children[i];
+            Require([el isKindOfClass:UIAction.class], @"Mode pill menu child must be a UIAction");
+            UIAction *action = (UIAction *)el;
+            Require(action.title.length > 0 && ![action.title containsString:@" · "], @"Mode pill UIAction title must be short and separate from subtitle");
+            NSString *detail = nil;
+            if (@available(iOS 16.0, *)) {
+                detail = action.subtitle;
+            } else {
+                detail = action.discoverabilityTitle;
+            }
+            Require(detail.length > 0, @"Mode pill UIAction must include a subtitle/detail description");
+            Require(action.image != nil, @"Mode pill UIAction must include an SF Symbol image");
+            if (action.state == UIMenuElementStateOn) selectedCount++;
+            if (i == 0) Require(action.state == UIMenuElementStateOn, @"Extend action must be checked by default");
+        }
+        Require(selectedCount == 1, @"Exactly one mode menu action must be checked");
         Require([submodePill pointInside:CGPointMake(CGRectGetMidX(submodePill.bounds), -6) withEvent:nil], @"Mode pill touch target must expand to >= 44pt");
+        CGPoint pillCenterInCard = [card convertPoint:CGPointMake(CGRectGetMidX(submodePill.bounds), CGRectGetMidY(submodePill.bounds)) fromView:submodePill];
+        CGPoint pillExpandedInCard = [card convertPoint:CGPointMake(CGRectGetMidX(submodePill.bounds), -6) fromView:submodePill];
+        Require([card hitTest:pillCenterInCard withEvent:nil] == submodePill, @"Tapping mode pill must hit the pill instead of the hero connect button");
+        Require([card hitTest:pillExpandedInCard withEvent:nil] == submodePill, @"Tapping expanded mode pill touch area must hit the pill instead of the hero connect button");
         Require(!statusDot.hidden && [statusDot.accessibilityIdentifier isEqualToString:@"device-status-dot"], @"Slim top bar must render compact status dot");
         Require(features.count == 2 &&
                 [features[0].accessibilityIdentifier isEqualToString:@"device-feature-files"] &&
                 [features[1].accessibilityIdentifier isEqualToString:@"device-stream-settings"],
                 @"Feature strip must be clean 2-column Files | Settings");
+
+        // Verify Manage apps stays strictly on 1 line in English on both 393pt and 375pt widths
+        UIButtonConfiguration *enManageCfg = manageBtn.configuration;
+        enManageCfg.title = @"Manage apps";
+        enManageCfg.titleLineBreakMode = NSLineBreakByTruncatingTail;
+        manageBtn.configuration = enManageCfg;
+        quickTitle.text = @"Quick launch";
+        for (NSNumber *w in @[@393, @375]) {
+            ((UIView *)header).frame = CGRectMake(0, 0, w.doubleValue, 520);
+            [(UIView *)header setNeedsLayout];
+            [(UIView *)header layoutIfNeeded];
+            Require(manageBtn.titleLabel.numberOfLines == 1, @"Manage apps button must stay single-line");
+            Require(manageBtn.titleLabel.lineBreakMode == NSLineBreakByTruncatingTail, @"Manage apps button must truncate instead of wrapping");
+            CGSize enNatural = [manageBtn sizeThatFits:CGSizeMake(CGFLOAT_MAX, 44.0)];
+            Require(manageBtn.bounds.size.width + 0.5 >= ceil(enNatural.width), @"Manage apps button width must fit full English title on 1 line");
+            Require(manageBtn.titleLabel.bounds.size.height <= manageBtn.titleLabel.font.lineHeight * 1.35, @"Manage apps title label wrapped onto multiple lines");
+            Require(!CGRectIntersectsRect(quickTitle.frame, manageBtn.frame), @"Quick launch title and Manage apps pill must not collide");
+        }
+        ((UIView *)header).frame = CGRectMake(0, 0, 393, 520);
+        [header configure:host cache:[NSCache new] allApps:NO];
+        [(UIView *)header layoutIfNeeded];
 
         id<DisplayCheckHTTP> http = [(id<DisplayCheckHTTP>)[NSClassFromString(@"HttpManager") alloc] initWithAddress:@"127.0.0.1" httpsPort:47984 serverCert:nil];
         // 1) Default hero tap -> extend (no join policy)
@@ -205,6 +254,7 @@ static void CheckDisplayEntry(void) {
         // 2) Secondary mode selected -> hero tap launches secondary
         [defaults setObject:@"secondary" forKey:hostTargetKey];
         [header configure:host cache:[NSCache new] allApps:NO];
+        Require(((UIAction *)submodePill.menu.children[1]).state == UIMenuElementStateOn, @"Secondary menu item must be checked when secondary is selected");
         [hero sendActionsForControlEvents:UIControlEventTouchUpInside];
         config = [(id)main valueForKey:@"streamConfig"];
         Require(displaySegueCount == 2 && [[config valueForKey:@"sideLanternMode"] isEqualToString:@"secondary"], @"Secondary hero tap must launch secondary mode");
@@ -212,6 +262,7 @@ static void CheckDisplayEntry(void) {
         // 3) Primary mode selected when idle -> instant 1-tap primary launch (no join policy)
         [defaults setObject:@"primary" forKey:hostTargetKey];
         [header configure:host cache:[NSCache new] allApps:NO];
+        Require(((UIAction *)submodePill.menu.children[2]).state == UIMenuElementStateOn, @"Primary menu item must be checked when primary is selected");
         [hero sendActionsForControlEvents:UIControlEventTouchUpInside];
         config = [(id)main valueForKey:@"streamConfig"];
         Require(displaySegueCount == 3 && [[config valueForKey:@"sideLanternMode"] isEqualToString:@"primary"], @"Idle primary hero tap must launch primary mode");
@@ -254,6 +305,14 @@ static void CheckDisplayEntry(void) {
         [defaults setObject:@"primary" forKey:hostTargetKey];
         [header configure:host cache:[NSCache new] allApps:NO];
         Require(!watchingBadge.hidden, @"Watching badge must be visible when primary mode selected and primary_active == 1");
+        UIAction *busyPrimaryAction = (UIAction *)submodePill.menu.children[2];
+        NSString *busyPrimaryDetail = nil;
+        if (@available(iOS 16.0, *)) {
+            busyPrimaryDetail = busyPrimaryAction.subtitle;
+        } else {
+            busyPrimaryDetail = busyPrimaryAction.discoverabilityTitle;
+        }
+        Require([busyPrimaryDetail containsString:@"MacBook Pro"], @"Primary menu item subtitle must include active viewer name");
 
         // 6) Legacy host fallback (404) hides mode pill & hides files when unsupported
         id legacyModes = [NSClassFromString(@"StreamModesResponse") new];
@@ -263,6 +322,7 @@ static void CheckDisplayEntry(void) {
         [header configure:host cache:[NSCache new] allApps:NO];
         Require([hero.accessibilityIdentifier isEqualToString:@"device-enter-desktop"], @"Legacy fallback must use desktop hero button");
         Require(submodePill.hidden && watchingBadge.hidden, @"Legacy fallback must hide mode pill");
+        Require(submodePill.menu == nil && !submodePill.showsMenuAsPrimaryAction && !submodePill.userInteractionEnabled, @"Legacy fallback must clear mode pill menu and disable interaction");
         Require(features[0].hidden && !features[1].hidden, @"Legacy fallback must hide Files button when unsupported and keep Settings");
 
         // 7) Offline host disables hero while keeping Settings enabled
@@ -468,7 +528,9 @@ static void Check(void) {
             Require(stream.absoluteTouchMode && controls.window == nil, @"Switching back did not hide controls immediately");
             [controller toggleStreamSettings];
             touch = [TouchCheckContact new];
-            touch.point = CGPointMake(CGRectGetMidX(((UIView *)stream).bounds), CGRectGetMidY(((UIView *)stream).bounds));
+            CGRect touchFrame = [stream getVideoAreaFrame];
+            if (CGRectIsEmpty(touchFrame)) touchFrame = ((UIView *)stream).bounds;
+            touch.point = CGPointMake(CGRectGetMidX(touchFrame), CGRectGetMidY(touchFrame));
             touch.timestamp = NSProcessInfo.processInfo.systemUptime;
             event = [TouchCheckEvent new];
             Begin(stream, touch, event);

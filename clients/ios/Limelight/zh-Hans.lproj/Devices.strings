@@ -71,10 +71,10 @@
 "mode.secondary" = "只看副屏";
 "mode.primary" = "主屏";
 "mode.sheet.title" = "显示模式";
-"mode.detail.extend" = "无线副屏 · 按本机分辨率创建扩展副屏，断开即消失";
-"mode.detail.secondary" = "只看副屏 · 创建虚拟副屏并熄灭主机主屏";
-"mode.detail.primary" = "主屏 · 直连主机物理主屏";
-"mode.detail.primary_watching" = "（观看中）";
+"mode.detail.extend" = "按本机分辨率创建扩展副屏，断开即消失";
+"mode.detail.secondary" = "创建虚拟副屏并熄灭主机主屏";
+"mode.detail.primary" = "直连主机物理主屏";
+"mode.detail.primary_watching" = "观看中";
 "mode.subtitle.extend" = "无线副屏 · 动态扩展，断开即消失";
 "mode.subtitle.secondary" = "只看副屏 · 熄灭主机主屏，断开即恢复";
 "mode.subtitle.primary" = "主屏 · 直连主机物理主屏";

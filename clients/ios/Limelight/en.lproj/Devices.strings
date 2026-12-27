@@ -71,10 +71,10 @@
 "mode.secondary" = "Virtual Only";
 "mode.primary" = "Primary";
 "mode.sheet.title" = "Display Mode";
-"mode.detail.extend" = "Extended · Dynamic virtual display, disappears on disconnect";
-"mode.detail.secondary" = "Virtual Only · Dims host primary, restores on disconnect";
-"mode.detail.primary" = "Primary · Direct connection to host primary monitor";
-"mode.detail.primary_watching" = " (In use)";
+"mode.detail.extend" = "Dynamic virtual display, disappears on disconnect";
+"mode.detail.secondary" = "Dims host primary, restores on disconnect";
+"mode.detail.primary" = "Direct connection to host primary monitor";
+"mode.detail.primary_watching" = "In use";
 "mode.subtitle.extend" = "Extended · Dynamic display, disappears on disconnect";
 "mode.subtitle.secondary" = "Virtual Only · Dims host primary, restores on disconnect";
 "mode.subtitle.primary" = "Primary · Direct connection to host primary monitor";

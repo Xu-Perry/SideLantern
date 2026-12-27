@@ -773,7 +773,6 @@ static void DBResolveVirtualDisplayState(TemporaryHost *host,
         _submodePill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
         _submodePill.clipsToBounds = YES;
         _submodePill.accessibilityIdentifier = @"device-vd-submode-pill";
-        [_submodePill addTarget:self action:@selector(handleModePillTap) forControlEvents:UIControlEventTouchUpInside];
         [_card addSubview:_submodePill];
 
         _primaryWatchingBadge = [[UILabel alloc] init];
@@ -836,13 +835,26 @@ static void DBResolveVirtualDisplayState(TemporaryHost *host,
         _quickTitle = [[UILabel alloc] init];
         _quickTitle.font = [UIFont systemFontOfSize:21 weight:UIFontWeightSemibold];
         _quickTitle.textColor = UIColor.labelColor;
+        _quickTitle.adjustsFontSizeToFitWidth = YES;
+        _quickTitle.minimumScaleFactor = 0.85;
 
         _manage = [UIButton buttonWithType:UIButtonTypeSystem];
         UIButtonConfiguration *configuration = DBActionConfiguration();
         configuration.title = DBText(@"apps.manage");
+        configuration.titleLineBreakMode = NSLineBreakByTruncatingTail;
+        configuration.contentInsets = NSDirectionalEdgeInsetsMake(9, 13, 9, 13);
+        configuration.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithPointSize:14 weight:UIImageSymbolWeightMedium];
+        configuration.titleTextAttributesTransformer = ^NSDictionary<NSAttributedStringKey, id> *(NSDictionary<NSAttributedStringKey, id> *incoming) {
+            NSMutableDictionary<NSAttributedStringKey, id> *attrs = [incoming mutableCopy];
+            attrs[NSFontAttributeName] = [UIFont systemFontOfSize:15 weight:UIFontWeightMedium];
+            return attrs;
+        };
         configuration.image = [UIImage systemImageNamed:@"square.grid.2x2"];
-        configuration.imagePadding = 5;
+        configuration.imagePadding = 6;
         _manage.configuration = configuration;
+        _manage.titleLabel.numberOfLines = 1;
+        _manage.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+        _manage.titleLabel.adjustsFontSizeToFitWidth = NO;
         [_manage addAction:[UIAction actionWithHandler:^(UIAction *action) { if (weakSelf.manageApps) weakSelf.manageApps(); }] forControlEvents:UIControlEventTouchUpInside];
         _manage.accessibilityIdentifier = @"device-manage-apps";
 
@@ -929,44 +941,28 @@ static void DBResolveVirtualDisplayState(TemporaryHost *host,
     sheet.popoverPresentationController.sourceRect = _desktop.bounds;
     [self.owner presentViewController:sheet animated:YES completion:nil];
 }
-- (void)handleModePillTap {
-    if (!self.owner || !_host || !_showVD) return;
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:DBText(@"mode.sheet.title")
-                                                                   message:nil
-                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+- (UIAction *)modeMenuActionForTarget:(StreamTarget)target
+                                title:(NSString *)title
+                               detail:(NSString *)detail
+                           symbolName:(NSString *)symbolName {
     __weak typeof(self) weakSelf = self;
-    void (^selectMode)(StreamTarget) = ^(StreamTarget target) {
+    UIAction *action = [UIAction actionWithTitle:title
+                                           image:[UIImage systemImageNamed:symbolName]
+                                      identifier:[NSString stringWithFormat:@"device-mode-%ld", (long)target]
+                                         handler:^(__kindof UIAction * _Nonnull a) {
+        (void)a;
         DBDetailHeader *header = weakSelf;
-        if (!header) return;
+        if (!header || !header->_host) return;
         [StreamTargetPreferences setHostStreamTarget:target forHostUUID:header->_host.uuid];
         [header configure:header->_host cache:header->_cache allApps:header->_allApps];
-    };
-    if (_supportsExtend) {
-        NSString *label = DBText(@"mode.detail.extend");
-        NSString *title = (_selectedTarget == StreamTargetWirelessDisplay) ? [@"✓ " stringByAppendingString:label] : label;
-        [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            selectMode(StreamTargetWirelessDisplay);
-        }]];
+    }];
+    if (@available(iOS 16.0, *)) {
+        action.subtitle = detail;
+    } else {
+        action.discoverabilityTitle = detail;
     }
-    if (_supportsSecondary) {
-        NSString *label = DBText(@"mode.detail.secondary");
-        NSString *title = (_selectedTarget == StreamTargetSecondaryDisplay) ? [@"✓ " stringByAppendingString:label] : label;
-        [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-            selectMode(StreamTargetSecondaryDisplay);
-        }]];
-    }
-    NSString *primaryLabel = DBText(@"mode.detail.primary");
-    if (_modes.primaryActive) {
-        primaryLabel = [primaryLabel stringByAppendingString:DBText(@"mode.detail.primary_watching")];
-    }
-    NSString *primaryTitle = (_selectedTarget == StreamTargetPrimaryDisplay) ? [@"✓ " stringByAppendingString:primaryLabel] : primaryLabel;
-    [sheet addAction:[UIAlertAction actionWithTitle:primaryTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
-        selectMode(StreamTargetPrimaryDisplay);
-    }]];
-    [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"cancel") style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.sourceView = _submodePill;
-    sheet.popoverPresentationController.sourceRect = _submodePill.bounds;
-    [self.owner presentViewController:sheet animated:YES completion:nil];
+    action.state = (_selectedTarget == target) ? UIMenuElementStateOn : UIMenuElementStateOff;
+    return action;
 }
 - (void)handleHeroTap {
     if (!self.owner || !_host) return;
@@ -1055,9 +1051,41 @@ static void DBResolveVirtualDisplayState(TemporaryHost *host,
     cfg.imagePadding = 4;
     cfg.baseForegroundColor = UIColor.whiteColor;
     _submodePill.configuration = cfg;
-    _submodePill.menu = nil;
-    _submodePill.showsMenuAsPrimaryAction = NO;
-    _submodePill.userInteractionEnabled = _showVD;
+    if (!_showVD) {
+        _submodePill.menu = nil;
+        _submodePill.showsMenuAsPrimaryAction = NO;
+        _submodePill.userInteractionEnabled = NO;
+        [_submodePill sizeToFit];
+        return;
+    }
+
+    NSMutableArray<UIMenuElement *> *actions = [NSMutableArray array];
+    if (_supportsExtend) {
+        [actions addObject:[self modeMenuActionForTarget:StreamTargetWirelessDisplay
+                                                   title:DBText(@"mode.extend")
+                                                  detail:DBText(@"mode.detail.extend")
+                                              symbolName:@"display.2"]];
+    }
+    if (_supportsSecondary) {
+        [actions addObject:[self modeMenuActionForTarget:StreamTargetSecondaryDisplay
+                                                   title:DBText(@"mode.secondary")
+                                                  detail:DBText(@"mode.detail.secondary")
+                                              symbolName:@"rectangle.inset.filled"]];
+    }
+    NSString *primaryDetail = DBText(@"mode.detail.primary");
+    if (_modes.primaryActive) {
+        primaryDetail = _modes.primaryViewers.length > 0
+            ? [NSString stringWithFormat:@"%@ · %@ · %@", DBText(@"mode.detail.primary_watching"), _modes.primaryViewers, primaryDetail]
+            : [NSString stringWithFormat:@"%@ · %@", DBText(@"mode.detail.primary_watching"), primaryDetail];
+    }
+    [actions addObject:[self modeMenuActionForTarget:StreamTargetPrimaryDisplay
+                                               title:DBText(@"mode.primary")
+                                              detail:primaryDetail
+                                          symbolName:@"desktopcomputer"]];
+
+    _submodePill.menu = [UIMenu menuWithTitle:DBText(@"mode.sheet.title") children:actions];
+    _submodePill.showsMenuAsPrimaryAction = YES;
+    _submodePill.userInteractionEnabled = YES;
     [_submodePill sizeToFit];
 }
 - (void)configure:(TemporaryHost *)host cache:(NSCache *)cache allApps:(BOOL)allApps {
@@ -1134,9 +1162,7 @@ static void DBResolveVirtualDisplayState(TemporaryHost *host,
         _desktop.accessibilityIdentifier = @"device-enter-desktop";
     }
     _desktop.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", _heroTitle.text, _heroSubtitle.text];
-    if (_showVD) {
-        [self rebuildModePill];
-    }
+    [self rebuildModePill];
 
     _desktop.enabled = hostReady;
     _card.alpha = hostReady ? 1.0 : 0.85;
@@ -1157,6 +1183,7 @@ static void DBResolveVirtualDisplayState(TemporaryHost *host,
 
     UIButtonConfiguration *manageCfg = _manage.configuration;
     manageCfg.title = DBText(@"apps.manage");
+    manageCfg.titleLineBreakMode = NSLineBreakByTruncatingTail;
     _manage.configuration = manageCfg;
     _quickTitle.text = DBText(allApps ? @"apps.all" : @"apps.quick_launch");
     [self setNeedsLayout];
@@ -1230,8 +1257,12 @@ static void DBResolveVirtualDisplayState(TemporaryHost *host,
     }
 
     CGFloat y = CGRectGetMaxY(_card.frame) + 20;
-    _quickTitle.frame = CGRectMake(padding, y, MAX(0, cardWidth - 140), 44);
-    _manage.frame = CGRectMake(width - padding - 132, y, 132, 44);
+    CGFloat rowGap = 12.0;
+    CGSize manageNatural = [_manage sizeThatFits:CGSizeMake(CGFLOAT_MAX, 44.0)];
+    CGFloat maxManageW = MAX(96.0, floor(cardWidth * 0.54));
+    CGFloat manageW = MIN(maxManageW, ceil(manageNatural.width) + 2.0);
+    _manage.frame = CGRectMake(width - padding - manageW, y, manageW, 44.0);
+    _quickTitle.frame = CGRectMake(padding, y, MAX(0, CGRectGetMinX(_manage.frame) - padding - rowGap), 44.0);
 }
 @end
 
