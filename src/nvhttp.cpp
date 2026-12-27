@@ -2141,6 +2141,7 @@ namespace nvhttp {
       std::optional<rtsp_stream::capture_display_t> current_display;  ///< Shared source and layout for a joining client.
       bool display_woken {false};  ///< Whether @ref wake_display_for_stream already ran while validating this request.
       bool pending_primary_takeover {false};  ///< Defer terminating primary sessions until after request preconditions pass.
+      bool pending_secondary_takeover {false};  ///< Defer terminating secondary sessions until after request preconditions pass.
     };
 
     /**
@@ -2431,20 +2432,33 @@ namespace nvhttp {
     ) {
       const bool multi_vd = display_device::supports_multi_virtual_display();
       auto summary = rtsp_stream::active_session_summary();
-      const bool secondary_busy = summary.exclusive_secondary_active || display_device::is_exclusive_secondary_claimed();
+      const bool primary_busy = summary.primary_active || display_device::is_primary_display_claimed();
+      const bool secondary_busy = summary.secondary_active || display_device::is_secondary_display_claimed();
       bool pending_primary_takeover = false;
+      bool pending_secondary_takeover = false;
 
       if (requested_mode && *requested_mode == stream_mode_e::secondary) {
-        if (summary.active_sessions > 0 || summary.primary_active || secondary_busy || display_device::stream_display_claimed()) {
+        if (primary_busy || (!multi_vd && summary.active_sessions > 0)) {
           reject_stream_mode(tree, 503, "capture_busy", "secondary");
           return std::nullopt;
         }
-      } else if (requested_mode && *requested_mode == stream_mode_e::extend && multi_vd) {
         if (secondary_busy) {
-          reject_stream_mode(tree, 503, "capture_busy", "extend");
-          return std::nullopt;
+          auto current = rtsp_stream::current_secondary_capture_display();
+          if (join_policy == join_policy_e::takeover) {
+            pending_secondary_takeover = true;
+            if (current) {
+              return stream_request_t {requested_mode, {}, std::move(current), false, false, true};
+            }
+          } else if (current) {
+            // Share the existing active secondary virtual display and claim without altering resolution/HDR.
+            return stream_request_t {requested_mode, {}, std::move(current), false, false, false};
+          } else {
+            reject_stream_mode(tree, 503, "capture_busy", "secondary");
+            return std::nullopt;
+          }
         }
-        // Independent extend virtual displays never force-join another client's capture.
+      } else if (requested_mode && *requested_mode == stream_mode_e::extend && multi_vd) {
+        // Independent keyed extend virtual displays coexist with primary, secondary, and sibling extend sessions.
       } else {
         // Primary or legacy omitted mode (or non-multi-VD host).
         if (secondary_busy) {
@@ -2456,22 +2470,21 @@ namespace nvhttp {
           // preconditions succeed so a rejected takeover request never drops active viewers.
           pending_primary_takeover = true;
         } else if (summary.primary_active) {
-          auto current = rtsp_stream::current_capture_display();
-          if (current) {
-            return stream_request_t {requested_mode, {}, std::move(current), false, false};
+          if (auto current = rtsp_stream::current_primary_capture_display()) {
+            return stream_request_t {requested_mode, {}, std::move(current), false, false, false};
           }
         } else if (!multi_vd) {
           auto current = rtsp_stream::current_capture_display();
           if (current || !requested_mode) {
-            return stream_request_t {requested_mode, {}, std::move(current), false, false};
+            return stream_request_t {requested_mode, {}, std::move(current), false, false, false};
           }
         } else if (!requested_mode) {
-          return stream_request_t {{}, {}, {}, false, false};
+          return stream_request_t {{}, {}, {}, false, false, false};
         }
       }
 
       if (!requested_mode) {
-        return stream_request_t {{}, {}, {}, false, pending_primary_takeover};
+        return stream_request_t {{}, {}, {}, false, pending_primary_takeover, pending_secondary_takeover};
       }
 
       if (!multi_vd) {
@@ -2520,7 +2533,7 @@ namespace nvhttp {
           display.device_id = keyed_id;
         }
       }
-      return stream_request_t {mode, std::move(display), {}, display_woken, pending_primary_takeover};
+      return stream_request_t {mode, std::move(display), {}, display_woken, pending_primary_takeover, pending_secondary_takeover};
     }
 
     /** @brief Prepare the selected source and attach its lifetime to the RTSP ticket.
@@ -2611,6 +2624,8 @@ namespace nvhttp {
       root.put("<xmlattr>.active_sessions", summary.active_sessions);
       root.put("<xmlattr>.primary_active", summary.primary_active ? 1 : 0);
       root.put("<xmlattr>.primary_viewers", summary.primary_active ? summary.primary_viewers : std::string {});
+      root.put("<xmlattr>.secondary_active", summary.secondary_active ? 1 : 0);
+      root.put("<xmlattr>.secondary_viewers", summary.secondary_active ? summary.secondary_viewers : std::string {});
 #if defined(_WIN32) || defined(__APPLE__)
       root.put("<xmlattr>.manual_video_version", 1);
 #endif
@@ -2620,7 +2635,8 @@ namespace nvhttp {
       root.put("<xmlattr>.mic_enabled", (mic ? mic->is_enabled() : config::stream.mic_forwarding.load()) ? 1 : 0);
       root.put("<xmlattr>.mic_driver_ready", (mic && mic->is_driver_ready()) ? 1 : 0);
       root.put("<xmlattr>.mic_auto_trigger", (mic && mic->supports_auto_trigger()) ? 1 : 0);
-      const bool secondary_busy = summary.exclusive_secondary_active || display_device::is_exclusive_secondary_claimed();
+      const bool primary_busy = summary.primary_active || display_device::is_primary_display_claimed();
+      const bool secondary_busy = summary.secondary_active || display_device::is_secondary_display_claimed();
       for (const auto &[id, mode] : stream_modes) {
         auto target = skip_topology ? display_device::stream_display_t {} : mode_display(mode, devices, virtual_targets);
         std::string_view reason = target.reason;
@@ -2628,11 +2644,7 @@ namespace nvhttp {
         bool is_virtual = !skip_topology && available && target.is_mttvdd;
         if (multi_vd) {
           if (mode == stream_mode_e::extend) {
-            if (secondary_busy) {
-              available = false;
-              reason = "capture_busy";
-              is_virtual = false;
-            } else if (!available && (summary.active_sessions > 0 || summary.primary_active) && !virtual_targets.empty()) {
+            if (!available && (summary.active_sessions > 0 || primary_busy || secondary_busy) && !virtual_targets.empty()) {
               available = true;
               reason = {};
               is_virtual = true;
@@ -2648,10 +2660,14 @@ namespace nvhttp {
               is_virtual = false;
             }
           } else if (mode == stream_mode_e::secondary) {
-            if (summary.active_sessions > 0 || summary.primary_active || secondary_busy || display_device::stream_display_claimed()) {
+            if (primary_busy) {
               available = false;
               reason = "capture_busy";
               is_virtual = false;
+            } else if (secondary_busy) {
+              available = true;
+              reason = {};
+              is_virtual = true;
             }
           }
         }
@@ -2850,6 +2866,10 @@ namespace nvhttp {
       BOOST_LOG(info) << "Primary takeover requested; terminating only primary sessions."sv;
       (void) rtsp_stream::terminate_primary_sessions();
     }
+    if (stream_request->pending_secondary_takeover) {
+      BOOST_LOG(info) << "Secondary takeover requested; terminating only secondary sessions."sv;
+      (void) rtsp_stream::terminate_secondary_sessions();
+    }
 
     if (!stream_request->mode && !stream_request->current_display && rtsp_stream::session_count() == 0) {
       // The display should be restored in case something fails as there are no other sessions.
@@ -2996,6 +3016,10 @@ namespace nvhttp {
     if (stream_request->pending_primary_takeover) {
       BOOST_LOG(info) << "Primary takeover requested; terminating only primary sessions."sv;
       (void) rtsp_stream::terminate_primary_sessions();
+    }
+    if (stream_request->pending_secondary_takeover) {
+      BOOST_LOG(info) << "Secondary takeover requested; terminating only secondary sessions."sv;
+      (void) rtsp_stream::terminate_secondary_sessions();
     }
 
     if (no_active_sessions && !stream_request->mode) {

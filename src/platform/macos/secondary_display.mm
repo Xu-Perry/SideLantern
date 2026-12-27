@@ -21,6 +21,7 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -29,6 +30,7 @@
 #include "src/platform/common.h"
 #include "src/platform/macos/lock_screen.h"
 #include "src/platform/macos/secondary_display.h"
+#include "src/platform/macos/virtual_display.h"
 
 namespace platf::macos::secondary_display {
   using namespace std::literals;
@@ -602,7 +604,11 @@ namespace platf::macos::secondary_display {
       });
     }
 
-    const auto physical_entries = select_physical_displays(infos, virtual_id);
+    std::unordered_set<std::uint32_t> excluded_virtual_ids;
+    for (const auto &[_, active_virtual_id] : platf::macos::virtual_display::active_display_ids()) {
+      excluded_virtual_ids.insert(active_virtual_id);
+    }
+    const auto physical_entries = select_physical_displays(infos, virtual_id, excluded_virtual_ids);
     if (physical_entries.empty()) {
       BOOST_LOG(info) << "No online physical displays found; macOS secondary virtual display "sv << virtual_id
                       << " will run without mirroring or dimming."sv;

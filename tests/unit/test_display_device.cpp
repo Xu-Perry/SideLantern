@@ -1253,14 +1253,50 @@ TEST(DisplayStreamMode, DynamicVddKeyHelpersAndSecondaryExclusivity) {
   auto p2 = display_device::prepare_stream_display(primary, primary_target);
   ASSERT_TRUE(p1);
   ASSERT_TRUE(p2);
+  EXPECT_TRUE(display_device::is_primary_display_claimed());
+  EXPECT_FALSE(display_device::is_secondary_display_claimed());
   EXPECT_TRUE(display_device::is_display_claimed("primary-display"));
+  // True physical conflict: primary blocks secondary.
   EXPECT_FALSE(display_device::prepare_stream_display(secondary, {.device_id = "sec-display", .display_name = "sec-display"}));
+
+  // Verify safety check allows removing a non-last extend monitor when another display stays active,
+  // and still requires an active physical display when recovery is pending and flag is false.
+  display_device::EnumeratedDeviceList sec_and_ext(2);
+  sec_and_ext[0].m_device_id = "sec-vdd";
+  sec_and_ext[0].m_info = display_device::EnumeratedDevice::Info {.m_primary = true};
+  sec_and_ext[1].m_device_id = "ext-vdd";
+  sec_and_ext[1].m_info = display_device::EnumeratedDevice::Info {.m_primary = false};
+  EXPECT_FALSE(display_device::can_safely_remove_virtual_display(sec_and_ext, "ext-vdd", true));
+  EXPECT_TRUE(display_device::can_safely_remove_virtual_display(sec_and_ext, "ext-vdd", false));
 
   p1.reset();
   EXPECT_TRUE(display_device::is_display_claimed("primary-display"));
+  EXPECT_TRUE(display_device::is_primary_display_claimed());
   p2.reset();
   EXPECT_FALSE(display_device::stream_display_claimed());
+  EXPECT_FALSE(display_device::is_primary_display_claimed());
   EXPECT_FALSE(display_device::is_display_claimed("primary-display"));
+
+  // Extend + secondary coexist across distinct device IDs, and secondary blocks primary.
+  {
+    [[maybe_unused]] const display_device_revert_guard_t guard;
+    const auto persistence = display_device::test_make_watched_persistence();
+    auto manager = std::make_unique<redock_settings_manager_t>(persistence);
+    const display_device::EnumeratedDeviceList three_devices {
+      active_display("main", true, 0),
+      active_display("ext-vdd", false, 1920),
+      display_device::EnumeratedDevice {.m_device_id = "sec-vdd", .m_display_name = "sec-vdd"},
+    };
+    manager->set_devices(three_devices);
+    manager->set_keep_pending(false);
+    display_device::test_install_settings_manager(std::move(manager), persistence);
+    auto ext_claim = display_device::prepare_stream_display(extend, {.device_id = "ext-vdd", .display_name = "ext-vdd"});
+    ASSERT_TRUE(ext_claim);
+    // Same device_id cannot be simultaneously claimed as extend and secondary.
+    EXPECT_FALSE(display_device::prepare_stream_display(secondary, {.device_id = "ext-vdd", .display_name = "ext-vdd"}));
+    ext_claim.reset();
+    EXPECT_FALSE(display_device::stream_display_claimed());
+  }
 }
 
 TEST(VirtualDisplayControl, VirtualDisplayStateNameCoversAllStates) {

@@ -756,54 +756,84 @@ namespace rtsp_stream {
       return (int) _session_slots->size();
     }
 
-    /** @brief Snapshot the source of an active primary capture (falling back to any active or pending capture). */
-    std::optional<capture_display_t> current_capture_display() {
+    /** @brief Retain an active or pending capture selection matching @p predicate. */
+    template<typename Predicate>
+    std::optional<capture_display_t> find_capture_display(Predicate &&predicate) {
       {
         auto lock = _session_slots.lock();
-        std::optional<capture_display_t> fallback;
         for (const auto &session : *_session_slots) {
-          const auto &mode = stream::session::stream_mode(*session);
-          if (is_primary_mode(mode)) {
+          if (predicate(stream::session::stream_mode(*session))) {
             return stream::session::capture_display(*session);
           }
-          if (!fallback) {
-            fallback = stream::session::capture_display(*session);
-          }
-        }
-        if (fallback) {
-          return fallback;
         }
       }
       std::lock_guard timer_lock {_timer_mutex};
-      std::optional<capture_display_t> fallback;
       for (const auto &pending : _pending_launches) {
-        if (!pending.session) {
-          continue;
-        }
-        if (is_primary_mode(pending.session->stream_mode)) {
+        if (pending.session && predicate(pending.session->stream_mode)) {
           return capture_display_t {pending.session->required_display_id, pending.session->display_claim};
         }
-        if (!fallback) {
-          fallback = capture_display_t {pending.session->required_display_id, pending.session->display_claim};
-        }
       }
-      return fallback;
+      return std::nullopt;
+    }
+
+    /** @brief Retain an active or pending `primary` (or legacy omitted-mode) capture selection only. */
+    std::optional<capture_display_t> current_primary_capture_display() {
+      return find_capture_display([](std::string_view mode) {
+        return is_primary_mode(mode);
+      });
+    }
+
+    /** @brief Retain an active or pending `secondary` capture selection and shared claim only. */
+    std::optional<capture_display_t> current_secondary_capture_display() {
+      return find_capture_display([](std::string_view mode) {
+        return mode == "secondary";
+      });
+    }
+
+    /** @brief Snapshot the source of an active primary capture (falling back to any active or pending capture). */
+    std::optional<capture_display_t> current_capture_display() {
+      if (auto primary = current_primary_capture_display()) {
+        return primary;
+      }
+      return find_capture_display([](std::string_view) {
+        return true;
+      });
     }
 
     /**
-     * @brief Compute active session counts, primary viewer names, and exclusive secondary state.
+     * @brief Compute active session counts, primary/secondary viewer names, and active secondary state.
      * @return Point-in-time session summary.
      */
     active_session_summary_t active_session_summary() {
       active_session_summary_t summary;
-      std::vector<std::string> viewer_names;
-      const auto append_viewer = [&](const std::string &name) {
+      std::vector<std::string> primary_viewer_names;
+      std::vector<std::string> secondary_viewer_names;
+      const auto append_viewer = [](std::vector<std::string> &target, const std::string &name) {
         if (name.empty()) {
           return;
         }
-        if (std::ranges::find(viewer_names, name) == viewer_names.end()) {
-          viewer_names.push_back(name);
+        if (std::ranges::find(target, name) == target.end()) {
+          target.push_back(name);
         }
+      };
+      const auto format_viewers = [](const std::vector<std::string> &names) {
+        constexpr std::size_t MAX_VIEWERS_LEN = 128;
+        std::string out;
+        for (const auto &name : names) {
+          if (out.size() >= MAX_VIEWERS_LEN) {
+            break;
+          }
+          const std::size_t needed = (out.empty() ? 0 : 1) + name.size();
+          if (out.size() + needed <= MAX_VIEWERS_LEN) {
+            if (!out.empty()) {
+              out.push_back(',');
+            }
+            out.append(name);
+          } else if (out.empty()) {
+            out = truncate_utf8(name, MAX_VIEWERS_LEN);
+          }
+        }
+        return out;
       };
 
       {
@@ -814,12 +844,17 @@ namespace rtsp_stream {
           if (is_primary_mode(mode)) {
             summary.primary_active = true;
             if (auto identity = stream::session::active_identity(*session)) {
-              append_viewer(identity->name);
+              append_viewer(primary_viewer_names, identity->name);
             } else {
-              append_viewer(stream::session::client_identity(*session).name);
+              append_viewer(primary_viewer_names, stream::session::client_identity(*session).name);
             }
           } else if (mode == "secondary") {
-            summary.exclusive_secondary_active = true;
+            summary.secondary_active = true;
+            if (auto identity = stream::session::active_identity(*session)) {
+              append_viewer(secondary_viewer_names, identity->name);
+            } else {
+              append_viewer(secondary_viewer_names, stream::session::client_identity(*session).name);
+            }
           }
         }
       }
@@ -832,44 +867,36 @@ namespace rtsp_stream {
           }
           if (is_primary_mode(pending.session->stream_mode)) {
             summary.primary_active = true;
-            append_viewer(pending.session->client_name);
+            append_viewer(primary_viewer_names, pending.session->client_name);
           } else if (pending.session->stream_mode == "secondary") {
-            summary.exclusive_secondary_active = true;
+            summary.secondary_active = true;
+            append_viewer(secondary_viewer_names, pending.session->client_name);
           }
         }
       }
 
+      summary.exclusive_secondary_active = summary.secondary_active;
       if (summary.primary_active) {
-        constexpr std::size_t MAX_VIEWERS_LEN = 128;
-        for (const auto &name : viewer_names) {
-          if (summary.primary_viewers.size() >= MAX_VIEWERS_LEN) {
-            break;
-          }
-          const std::size_t needed = (summary.primary_viewers.empty() ? 0 : 1) + name.size();
-          if (summary.primary_viewers.size() + needed <= MAX_VIEWERS_LEN) {
-            if (!summary.primary_viewers.empty()) {
-              summary.primary_viewers.push_back(',');
-            }
-            summary.primary_viewers.append(name);
-          } else if (summary.primary_viewers.empty()) {
-            summary.primary_viewers = truncate_utf8(name, MAX_VIEWERS_LEN);
-          }
-        }
+        summary.primary_viewers = format_viewers(primary_viewer_names);
+      }
+      if (summary.secondary_active) {
+        summary.secondary_viewers = format_viewers(secondary_viewer_names);
       }
       return summary;
     }
 
     /**
-     * @brief Terminate only sessions and pending launch tickets streaming `primary` (or legacy omitted mode).
+     * @brief Terminate active sessions and pending launch tickets whose stream mode matches @p predicate.
      * @return Count of terminated sessions and cleared pending tickets.
      */
-    std::size_t terminate_primary_sessions() {
+    template<typename Predicate>
+    std::size_t terminate_sessions_matching(Predicate &&predicate) {
       std::size_t terminated = 0;
       {
         auto lg = _session_slots.lock();
         for (auto i = _session_slots->begin(); i != _session_slots->end();) {
           auto &slot = *(*i);
-          if (is_primary_mode(stream::session::stream_mode(slot))) {
+          if (predicate(stream::session::stream_mode(slot))) {
             stream::session::stop(slot);
             stream::session::join(slot);
             i = _session_slots->erase(i);
@@ -884,7 +911,7 @@ namespace rtsp_stream {
       {
         std::lock_guard timer_lock {_timer_mutex};
         for (auto it = _pending_launches.begin(); it != _pending_launches.end();) {
-          if (it->session && is_primary_mode(it->session->stream_mode)) {
+          if (it->session && predicate(it->session->stream_mode)) {
             if (it->timer) {
               it->timer->cancel();
             }
@@ -901,6 +928,26 @@ namespace rtsp_stream {
         (void) released;
       }
       return terminated;
+    }
+
+    /**
+     * @brief Terminate only sessions and pending launch tickets streaming `primary` (or legacy omitted mode).
+     * @return Count of terminated sessions and cleared pending tickets.
+     */
+    std::size_t terminate_primary_sessions() {
+      return terminate_sessions_matching([](std::string_view mode) {
+        return is_primary_mode(mode);
+      });
+    }
+
+    /**
+     * @brief Terminate only sessions and pending launch tickets streaming `secondary`.
+     * @return Count of terminated sessions and cleared pending tickets.
+     */
+    std::size_t terminate_secondary_sessions() {
+      return terminate_sessions_matching([](std::string_view mode) {
+        return mode == "secondary";
+      });
     }
 
     /**
@@ -1329,12 +1376,24 @@ namespace rtsp_stream {
     return server.current_capture_display();
   }
 
+  std::optional<capture_display_t> current_primary_capture_display() {
+    return server.current_primary_capture_display();
+  }
+
+  std::optional<capture_display_t> current_secondary_capture_display() {
+    return server.current_secondary_capture_display();
+  }
+
   active_session_summary_t active_session_summary() {
     return server.active_session_summary();
   }
 
   std::size_t terminate_primary_sessions() {
     return server.terminate_primary_sessions();
+  }
+
+  std::size_t terminate_secondary_sessions() {
+    return server.terminate_secondary_sessions();
   }
 
   std::vector<active_session_t> active_sessions() {

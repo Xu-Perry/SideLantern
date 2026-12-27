@@ -274,6 +274,71 @@ TEST(RtspLifecycleTest, ConcurrentPendingLaunchesDoNotCollideAndTargetedTakeover
   EXPECT_EQ(rtsp_stream::test_support::pending_launch_count(), 0u);
 }
 
+TEST(RtspLifecycleTest, PrimaryAndSecondaryCaptureQueriesAndTargetedSecondaryTakeover) {
+  auto cleanup = util::fail_guard([] {
+    rtsp_stream::terminate_sessions();
+  });
+
+  auto ext_claim = std::make_shared<platf::deinit_t>();
+  auto sec_claim = std::make_shared<platf::deinit_t>();
+  auto pri_claim = std::make_shared<platf::deinit_t>();
+
+  auto ext_ticket = std::make_shared<rtsp_stream::launch_session_t>();
+  ext_ticket->id = 5301;
+  ext_ticket->client_uuid = "uuid-ext";
+  ext_ticket->client_name = "Extend Tablet";
+  ext_ticket->stream_mode = "extend";
+  ext_ticket->required_display_id = "vdd:ext";
+  ext_ticket->display_claim = ext_claim;
+  rtsp_stream::launch_session_raise(ext_ticket);
+
+  // When only extend is active, primary and secondary capture lookups must return nullopt (never extend).
+  EXPECT_FALSE(rtsp_stream::current_primary_capture_display().has_value());
+  EXPECT_FALSE(rtsp_stream::current_secondary_capture_display().has_value());
+
+  auto sec_ticket = std::make_shared<rtsp_stream::launch_session_t>();
+  sec_ticket->id = 5302;
+  sec_ticket->client_uuid = "uuid-sec";
+  sec_ticket->client_name = "Secondary Phone";
+  sec_ticket->stream_mode = "secondary";
+  sec_ticket->required_display_id = "vdd:sec";
+  sec_ticket->display_claim = sec_claim;
+  rtsp_stream::launch_session_raise(sec_ticket);
+
+  const auto sec_summary = rtsp_stream::active_session_summary();
+  EXPECT_TRUE(sec_summary.secondary_active);
+  EXPECT_TRUE(sec_summary.exclusive_secondary_active);
+  EXPECT_EQ(sec_summary.secondary_viewers, "Secondary Phone");
+  const auto sec_capture = rtsp_stream::current_secondary_capture_display();
+  ASSERT_TRUE(sec_capture);
+  EXPECT_EQ(sec_capture->required_display_id, "vdd:sec");
+  EXPECT_EQ(sec_capture->display_claim, sec_claim);
+
+  // Targeted secondary takeover terminates only secondary tickets, leaving extend intact.
+  EXPECT_EQ(rtsp_stream::terminate_secondary_sessions(), 1u);
+  EXPECT_EQ(rtsp_stream::test_support::pending_launch_count(), 1u);
+  EXPECT_FALSE(rtsp_stream::active_session_summary().secondary_active);
+  EXPECT_TRUE(rtsp_stream::active_session_summary().secondary_viewers.empty());
+
+  auto pri_ticket = std::make_shared<rtsp_stream::launch_session_t>();
+  pri_ticket->id = 5303;
+  pri_ticket->client_uuid = "uuid-pri";
+  pri_ticket->client_name = "Primary Desktop";
+  pri_ticket->stream_mode = "primary";
+  pri_ticket->required_display_id = "phys:primary";
+  pri_ticket->display_claim = pri_claim;
+  rtsp_stream::launch_session_raise(pri_ticket);
+
+  // Even when extend was raised first, current_primary_capture_display returns the primary display.
+  const auto pri_capture = rtsp_stream::current_primary_capture_display();
+  ASSERT_TRUE(pri_capture);
+  EXPECT_EQ(pri_capture->required_display_id, "phys:primary");
+  EXPECT_EQ(pri_capture->display_claim, pri_claim);
+
+  rtsp_stream::launch_session_clear(5301);
+  rtsp_stream::launch_session_clear(5303);
+}
+
 TEST(RtspLifecycleTest, PrimaryViewersSummaryCapsLengthAt128Chars) {
   auto cleanup = util::fail_guard([] {
     rtsp_stream::terminate_sessions();

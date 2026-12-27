@@ -146,7 +146,9 @@ namespace rtsp_stream {
     std::size_t active_sessions {0};  ///< Total active RTSP sessions.
     bool primary_active {false};  ///< True when >=1 active session streams primary (or legacy omitted mode).
     std::string primary_viewers;  ///< Comma-separated paired client names watching primary, capped to 128 chars.
-    bool exclusive_secondary_active {false};  ///< True when an exclusive secondary (dim-primary) session is active.
+    bool secondary_active {false};  ///< True when >=1 active session streams secondary (dim-primary).
+    std::string secondary_viewers;  ///< Comma-separated paired client names watching secondary, capped to 128 chars.
+    bool exclusive_secondary_active {false};  ///< Alias of `secondary_active` for backward compatibility.
   };
 
   /** @brief Settings handle for a connected, opted-in SideLantern stream. */
@@ -188,8 +190,14 @@ namespace rtsp_stream {
   /** @brief Retain the current capture selection, preferring an active primary session when present. */
   std::optional<capture_display_t> current_capture_display();
 
+  /** @brief Retain an active or pending `primary` (or legacy omitted-mode) capture selection without falling back to `extend` or `secondary`. */
+  std::optional<capture_display_t> current_primary_capture_display();
+
+  /** @brief Retain an active or pending `secondary` capture selection and its shared `display_claim`. */
+  std::optional<capture_display_t> current_secondary_capture_display();
+
   /**
-   * @brief Compute active session counts, primary viewer names, and exclusive secondary state.
+   * @brief Compute active session counts, primary/secondary viewer names, and active secondary state.
    * @return Point-in-time session summary across active sessions and pending launch tickets.
    */
   active_session_summary_t active_session_summary();
@@ -202,6 +210,15 @@ namespace rtsp_stream {
    * @return Number of primary sessions and pending primary tickets terminated.
    */
   std::size_t terminate_primary_sessions();
+
+  /**
+   * @brief Terminate only active sessions and pending launch tickets targeting `secondary`.
+   *
+   * Never disconnects sibling independent `extend` virtual display sessions.
+   *
+   * @return Number of secondary sessions and pending secondary tickets terminated.
+   */
+  std::size_t terminate_secondary_sessions();
 
   /**
    * @brief Snapshot the running streams with a connected control peer.

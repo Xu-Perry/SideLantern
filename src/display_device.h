@@ -474,8 +474,18 @@ namespace display_device {
    */
   [[nodiscard]] bool stream_display_claimed();
 
-  /** @brief Report whether an exclusive `secondary` (dim-primary) display claim is currently active.
-   * @return True while a `secondary` claim holds exclusive ownership.
+  /** @brief Report whether a `secondary` (dim-primary) display claim is currently active.
+   * @return True while at least one `secondary` claim is active.
+   */
+  [[nodiscard]] bool is_secondary_display_claimed();
+
+  /** @brief Report whether a `primary` display claim is currently active.
+   * @return True while at least one `primary` claim is active.
+   */
+  [[nodiscard]] bool is_primary_display_claimed();
+
+  /** @brief Report whether a `secondary` (dim-primary) display claim is currently active.
+   * @return True while a `secondary` claim holds ownership.
    */
   [[nodiscard]] bool is_exclusive_secondary_claimed();
 

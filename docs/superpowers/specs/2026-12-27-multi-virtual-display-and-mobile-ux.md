@@ -10,7 +10,7 @@
   - Multiple `extend` virtual displays simultaneously (one deterministic virtual display per client).
   - Concurrent `primary` + one or more `extend` virtual displays (e.g., local player on host monitor while a tablet uses an extended monitor).
   - Multiple co-op clients sharing the `primary` display capture without mutating host resolution/HDR.
-- Keep exclusive `secondary` (dim-primary) strictly conflict-free so connecting clients can never black out another active viewer's display.
+- Keep `secondary` (dim-primary) vs `primary` strictly mutually exclusive (the sole true physical conflict); `secondary` supports sharing across clients and coexists with independent `extend` virtual displays.
 - Preserve 100% backward compatibility with vanilla Moonlight clients and older SideLantern clients.
 
 ## 2. Host Capability & `/sidelantern/v1/stream-modes` XML v1 Contract
@@ -23,15 +23,19 @@ All changes are **strictly additive**:
   - `active_sessions="<uint>"` — total active RTSP streaming sessions (including active connecting sessions).
   - `primary_active="1|0"` — `1` when at least one active session is streaming the physical `primary` display or a legacy session with omitted `sidelantern_mode`.
   - `primary_viewers="<csv>"` — comma-separated paired client names watching `primary`, capped to 128 characters, empty when `primary_active="0"`.
+  - `secondary_active="1|0"` — `1` when at least one active session is streaming `secondary` (dim-primary).
+  - `secondary_viewers="<csv>"` — comma-separated paired client names watching `secondary`, capped to 128 characters, empty when `secondary_active="0"`.
 
 ### Mode Availability on `multi_virtual_display="1"` Hosts
+
+True physical conflict is strictly **`primary` ↔ `secondary`**:
 
 | Active State | `extend` | `primary` | `secondary` |
 | --- | --- | --- | --- |
 | Idle (`active_sessions=0`) | `available="1"`, `is_virtual="1"` | `available="1"` | `available="1"` (when primary exists) |
 | `primary` active | `available="1"`, `is_virtual="1"` | `available="1"` (joins existing primary) | `available="0"`, `reason="capture_busy"` |
-| `extend` active (no primary) | `available="1"`, `is_virtual="1"` | `available="1"` | `available="0"`, `reason="capture_busy"` |
-| Exclusive `secondary` active | `available="0"`, `reason="capture_busy"` | `available="0"`, `reason="capture_busy"` | `available="0"`, `reason="capture_busy"` |
+| `extend` active (no primary/secondary) | `available="1"`, `is_virtual="1"` | `available="1"` | `available="1"`, `is_virtual="1"` (disables physical displays only; keeps sibling `extend` displays alive) |
+| `secondary` active | `available="1"`, `is_virtual="1"` (coexists; physical primary stays off) | `available="0"`, `reason="capture_busy"` | `available="1"`, `is_virtual="1"` (shares existing `secondary` capture & claim) |
 
 On `multi_virtual_display="0"` hosts, existing `join_current="1"` single-capture semantics remain unchanged.
 
@@ -50,15 +54,19 @@ Duplicate or unknown values are rejected with HTTP `400` and `sidelantern_reason
 - **`sidelantern_mode=extend` on `multi_virtual_display="1"` hosts**:
   - **Never** force-joins another client's display (`join_current`).
   - Attaches or reuses **this** client's own deterministic virtual display keyed by `client_id` (`client_uuid`, falling back to Moonlight `uniqueid`).
-  - Runs an independent capture thread, display handle, and encoder pipeline even when `/resume` is called while another client is streaming `primary` or another `extend` display.
-  - Rejected with HTTP `503` `capture_busy` if an exclusive `secondary` session is active.
+  - Runs an independent capture thread, display handle, and encoder pipeline even when `/resume` is called while another client is streaming `primary`, `secondary`, or another `extend` display.
+  - When `secondary` is active, extends alongside the active `secondary` virtual display without re-enabling the physical primary or touching `secondary` recovery state.
 - **`sidelantern_mode=primary` (or legacy omitted mode)**:
   - When `primary_active="1"`:
     - `takeover`: terminates **only** sessions currently on `primary` (never touching independent `extend` virtual display sessions), then starts the new session on `primary`.
-    - `default` / `join`: joins the existing `primary` capture without mutating host resolution or HDR (preserving local co-op sessions).
-  - Rejected with HTTP `503` `capture_busy` if an exclusive `secondary` session is active.
-- **`sidelantern_mode=secondary`** (exclusive virtual display dimming physical primary):
-  - Rejected with HTTP `503` `capture_busy` whenever `primary_active="1"` or another exclusive `secondary` session (or conflicting active claim) is active so it can never black out another viewer's screen.
+    - `default` / `join`: joins the existing `primary` capture (via `current_primary_capture_display()`, never joining an `extend` display) without mutating host resolution or HDR (preserving local co-op sessions).
+  - Rejected with HTTP `503` `capture_busy` when a `secondary` session is active.
+- **`sidelantern_mode=secondary`** (dim-primary virtual display):
+  - Rejected with HTTP `503` `capture_busy` only when `primary_active="1"` (or on `multi_virtual_display="0"` hosts when any session is active).
+  - When `extend` virtual displays are already active, attaches `secondary` and turns off **only** physical displays while keeping sibling `extend` virtual displays active; when the last `secondary` claim releases while `extend` claims remain, physical displays are re-enabled without tearing down sibling `extend` monitors.
+  - When another `secondary` session is already active:
+    - `takeover`: terminates **only** `secondary` sessions (never touching sibling `extend` sessions).
+    - `default` / `join`: shares the existing active `secondary` virtual display and `display_claim` `shared_ptr` (independent encoder + gamepads, no resolution/HDR change; physical primary restores only when the last viewer leaves).
 
 ## 4. Host Engine Architecture
 

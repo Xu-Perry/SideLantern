@@ -60,24 +60,31 @@ namespace platf::macos::secondary_display {
   /**
    * @brief Filter online displays down to unique physical displays eligible for mirroring/dimming.
    *
-   * Excludes zero IDs and the SideLantern virtual display itself. Pre-existing mirror targets
-   * pointing to the virtual display or to the display itself are normalized to zero so restoration
-   * never mirrors back onto a destroyed virtual display.
+   * Excludes zero IDs, the SideLantern secondary virtual display itself, and any additional
+   * excluded display IDs (such as sibling active `extend` virtual displays). Pre-existing mirror
+   * targets pointing to any excluded display or to the display itself are normalized to zero so
+   * restoration never mirrors back onto a virtual display.
    *
    * @param online_displays Snapshot of currently online displays.
-   * @param virtual_display_id CoreGraphics ID of the SideLantern virtual display.
+   * @param virtual_display_id CoreGraphics ID of the SideLantern secondary virtual display.
+   * @param excluded_display_ids Optional additional virtual display IDs to leave untouched.
    * @return Deduplicated physical display entries in input order.
    */
   [[nodiscard]] inline std::vector<recovery_display_entry_t> select_physical_displays(
     const std::vector<online_display_info_t> &online_displays,
-    std::uint32_t virtual_display_id
+    std::uint32_t virtual_display_id,
+    const std::unordered_set<std::uint32_t> &excluded_display_ids = {}
   ) {
     std::vector<recovery_display_entry_t> result;
     std::unordered_set<std::uint32_t> seen;
     result.reserve(online_displays.size());
 
+    const auto is_excluded = [&](std::uint32_t id) {
+      return id == 0 || id == virtual_display_id || excluded_display_ids.contains(id);
+    };
+
     for (const auto &info : online_displays) {
-      if (info.display_id == 0 || info.display_id == virtual_display_id || !seen.insert(info.display_id).second) {
+      if (is_excluded(info.display_id) || !seen.insert(info.display_id).second) {
         continue;
       }
 
@@ -87,7 +94,7 @@ namespace platf::macos::secondary_display {
       }
 
       std::uint32_t safe_mirror_of = info.mirror_of;
-      if (safe_mirror_of == virtual_display_id || safe_mirror_of == info.display_id) {
+      if (is_excluded(safe_mirror_of) || safe_mirror_of == info.display_id) {
         safe_mirror_of = 0;
       }
 

@@ -69,6 +69,20 @@ TEST(MacosSecondaryDisplayHelpersTest, SelectPhysicalDisplaysHandlesHeadlessEmpt
   EXPECT_TRUE(sd::select_physical_displays(virtual_only, 99).empty());
 }
 
+TEST(MacosSecondaryDisplayHelpersTest, SelectPhysicalDisplaysExcludesSiblingVirtualDisplays) {
+  const std::vector<sd::online_display_info_t> online {
+    {.display_id = 1, .is_builtin = true, .mirror_of = 77, .brightness = 0.8f},
+    {.display_id = 42, .is_builtin = false, .mirror_of = 0, .brightness = std::nullopt},
+    {.display_id = 77, .is_builtin = false, .mirror_of = 0, .brightness = std::nullopt},
+    {.display_id = 2, .is_builtin = false, .mirror_of = 0, .brightness = 0.5f},
+  };
+  const auto physical = sd::select_physical_displays(online, 42, {77});
+  ASSERT_EQ(physical.size(), 2U);
+  EXPECT_EQ(physical[0].display_id, 1U);
+  EXPECT_EQ(physical[0].original_mirror_of, 0U);
+  EXPECT_EQ(physical[1].display_id, 2U);
+}
+
 TEST(MacosSecondaryDisplayHelpersTest, ShouldDimDisplaySkipsUnsupportedMonitors) {
   EXPECT_TRUE(sd::should_dim_display({.display_id = 1, .is_builtin = true, .original_brightness = 0.65f, .original_mirror_of = 0}));
   EXPECT_TRUE(sd::should_dim_display({.display_id = 2, .is_builtin = false, .original_brightness = 0.0f, .original_mirror_of = 0}));
