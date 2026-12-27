@@ -35,16 +35,16 @@ SideLantern supports multiple paired devices streaming from one host at the same
 
 | Combination | Concurrent behavior |
 | --- | --- |
-| **Wireless Display + Wireless Display** (无线副屏 + 无线副屏) | Each device gets its own dynamically created virtual display matched to its screen resolution and aspect ratio, with independent encoding and independent mid-stream resolution switching. Streams do not interfere with each other, and each virtual display is removed automatically on disconnect. |
-| **Wireless Display + Primary** (无线副屏 + 主屏) | Coexist cleanly: one device streams an independent virtual display while another device streams or uses the host physical primary display. |
-| **Primary + Primary — shared screen** (主屏 + 主屏，同屏共享) | Multiple devices share the host physical primary screen together with a single capture, independent encoders, and separate 1P/2P virtual gamepads for local co-op (for example, *It Takes Two*). When another device connects, it gets a 3-choice prompt: **Join together** / **Switch to Wireless Display** / **Take over** (同屏一起看 / 改用无线副屏 / 接管). |
-| **Virtual Only + Virtual Only — shared screen** (只看副屏 + 只看副屏，同屏共享) | Symmetric to Primary + Primary: keeps the host physical screen dimmed/off while multiple devices share the virtual display together, with the same 3-choice prompt. |
-| **Virtual Only + Wireless Display** (只看副屏 + 无线副屏，共存) | Coexist in either connect/disconnect order: the host physical primary stays dimmed for Virtual Only viewer(s) while additional devices get independent Wireless Displays. Disconnecting Virtual Only restores the host physical screen without interrupting sibling Wireless Displays. |
-| **Primary ↔ Virtual Only — sole physical conflict** (唯一互斥：主屏 ↔ 只看副屏) | Cannot run simultaneously because Virtual Only turns off/dims the host physical primary screen. The second device is automatically guided to switch to a Wireless Display instead. |
+| **Wireless Display + Wireless Display** | Each device gets its own dynamically created virtual display matched to its screen resolution and aspect ratio, with independent encoding and independent mid-stream resolution switching. Streams do not interfere with each other, and each virtual display is removed automatically on disconnect. |
+| **Wireless Display + Primary** | Coexist cleanly: one device streams an independent virtual display while another device streams or uses the host physical primary display. |
+| **Primary + Primary — shared screen** | Multiple devices share the host physical primary screen together with a single capture, independent encoders, and separate 1P/2P virtual gamepads for local co-op (for example, *It Takes Two*). When another device connects, it gets a 3-choice prompt: **Join together** / **Switch to Wireless Display** / **Take over**. |
+| **Virtual Only + Virtual Only — shared screen** | Symmetric to Primary + Primary: keeps the host physical screen dimmed/off while multiple devices share the virtual display together, with the same 3-choice prompt. |
+| **Virtual Only + Wireless Display** | Coexist in either connect/disconnect order: the host physical primary stays dimmed for Virtual Only viewer(s) while additional devices get independent Wireless Displays. Disconnecting Virtual Only restores the host physical screen without interrupting sibling Wireless Displays. |
+| **Primary ↔ Virtual Only — sole physical conflict** | Cannot run simultaneously because Virtual Only turns off/dims the host physical primary screen. The second device is automatically guided to switch to a Wireless Display instead. |
 
 **Virtual display backends**: Windows uses the built-in **SideLanternVDD** dynamic virtual display driver; macOS uses native **`CGVirtualDisplay`**.
 
-**Display modes & mobile entry**: On mobile (iOS / iPadOS & Android), the device detail page uses a single **Enter Desktop** (进入桌面) entry with a top-right 3-mode switcher — **Wireless Display** (无线副屏), **Virtual Only** (只看副屏), or **Primary** (主屏). The selected mode is remembered per host, and Quick Launch apps follow the selected mode.
+**Display modes & mobile entry**: On mobile (iOS / iPadOS & Android), the device detail page uses a single **Enter Desktop** entry with a top-right 3-mode switcher — **Wireless Display**, **Virtual Only**, or **Primary**. The selected mode is remembered per host, and Quick Launch apps follow the selected mode.
 
 ---
 
