@@ -623,47 +623,6 @@ static NSMutableSet* hostList;
     });
 }
 
-- (NSString *)displayPreferenceLabel:(AppDisplayTarget)target {
-    switch (target) {
-        case AppDisplayTargetPrimary:
-            return NSLocalizedStringFromTable(@"app.display_pref.primary", @"Devices", nil);
-        case AppDisplayTargetExtend:
-            return NSLocalizedStringFromTable(@"app.display_pref.extend", @"Devices", nil);
-        case AppDisplayTargetSecondary:
-        case AppDisplayTargetAuto:
-        default:
-            return NSLocalizedStringFromTable(@"app.display_pref.auto", @"Devices", nil);
-    }
-}
-
-- (void)presentAppDisplayPreferenceSheetForApp:(TemporaryApp *)app source:(UIView *)source {
-    UIViewController *presenter = [self activeViewController];
-    if (presenter == nil || app == nil || app.host.uuid.length == 0 || app.id.length == 0) return;
-    AppDisplayTarget current = [StreamTargetPreferences appDisplayTargetForHostUUID:app.host.uuid appID:app.id];
-    if (current == AppDisplayTargetSecondary) current = AppDisplayTargetAuto;
-
-    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"app.display_pref", @"Devices", nil)
-                                                                   message:app.name
-                                                            preferredStyle:UIAlertControllerStyleActionSheet];
-    NSArray<NSNumber *> *options = @[@(AppDisplayTargetAuto), @(AppDisplayTargetPrimary), @(AppDisplayTargetExtend)];
-    for (NSNumber *optNum in options) {
-        AppDisplayTarget option = (AppDisplayTarget)optNum.integerValue;
-        NSString *label = [self displayPreferenceLabel:option];
-        NSString *title = (option == current) ? [@"✓ " stringByAppendingString:label] : label;
-        [sheet addAction:[UIAlertAction actionWithTitle:title
-                                                  style:UIAlertActionStyleDefault
-                                                handler:^(UIAlertAction *action) {
-            [StreamTargetPreferences setAppDisplayTarget:option forHostUUID:app.host.uuid appID:app.id];
-            [self->_deviceBrowser refreshArtwork];
-        }]];
-    }
-    [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"cancel", @"Devices", nil) style:UIAlertActionStyleCancel handler:nil]];
-    UIView *anchor = (source != nil && source.window != nil) ? source : self.view;
-    sheet.popoverPresentationController.sourceView = anchor;
-    sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(anchor.bounds), CGRectGetMidY(anchor.bounds), 1.0, 1.0);
-    [presenter presentViewController:sheet animated:YES completion:nil];
-}
-
 - (void)presentSharedPrimaryConfirmForApp:(TemporaryApp *)app modes:(StreamModesResponse *)modes source:(UIView *)source {
     UIViewController *presenter = [self activeViewController];
     if (presenter == nil || app == nil) return;
@@ -1937,23 +1896,6 @@ static NSMutableSet* hostList;
         }]];
     }
 
-#if !TARGET_OS_TV
-    StreamModesResponse *hostModes = [self streamModesForHost:app.host];
-    BOOL showDisplayPref = (hostModes == nil)
-        ? !app.host.isNvidiaServerSoftware
-        : (hostModes.supportsDisplayModes && ([hostModes isModeAvailable:@"extend"] || [hostModes isModeAvailable:@"secondary"]));
-    if (showDisplayPref) {
-        AppDisplayTarget currentPref = [StreamTargetPreferences appDisplayTargetForHostUUID:app.host.uuid appID:app.id];
-        NSString *prefTitle = [NSString stringWithFormat:NSLocalizedStringFromTable(@"app.display_pref_value", @"Devices", nil),
-                               [self displayPreferenceLabel:currentPref]];
-        [alertController addAction:[UIAlertAction actionWithTitle:prefTitle
-                                                            style:UIAlertActionStyleDefault
-                                                          handler:^(UIAlertAction *action) {
-            [self presentAppDisplayPreferenceSheetForApp:app source:view];
-        }]];
-    }
-#endif
-
     [alertController addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"cancel", @"Devices", nil) style:UIAlertActionStyleCancel handler:nil]];
 
     // Safe popover anchor for iPad and unfolded iPhoneDuo (Regular width).
@@ -2003,14 +1945,14 @@ static NSMutableSet* hostList;
     BOOL supportsSecondary = (hostModes != nil && hostModes.supportsDisplayModes && [hostModes isModeAvailable:@"secondary"]);
     BOOL supportsExtend = (hostModes != nil && hostModes.supportsDisplayModes && [hostModes isModeAvailable:@"extend"]);
     BOOL primaryActive = (hostModes != nil && hostModes.supportsDisplayModes && hostModes.primaryActive);
-    AppDisplayTarget pref = [StreamTargetPreferences appDisplayTargetForHostUUID:app.host.uuid appID:app.id];
-    AppLaunchResolutionKind resolution = SLResolveAppLaunch(pref, supportsSecondary, supportsExtend, primaryActive);
+    StreamTarget preferred = [StreamTargetPreferences hostStreamTargetForHostUUID:app.host.uuid];
+    StreamTarget target = SLResolveHostStreamTarget(preferred, supportsExtend, supportsSecondary);
 
-    if (resolution == AppLaunchResolutionConfirmSharedPrimary) {
-        [self presentSharedPrimaryConfirmForApp:app modes:hostModes source:view];
+    if (target == StreamTargetWirelessDisplay) {
+        [self startApp:app mode:@"extend" joinPolicy:nil];
         return;
     }
-    if (resolution == AppLaunchResolutionLaunchSecondary) {
+    if (target == StreamTargetSecondaryDisplay) {
         if (primaryActive) {
             NSString *message = hostModes.primaryViewers.length > 0
                 ? [NSString stringWithFormat:NSLocalizedStringFromTable(@"vd.secondary_conflict.message_viewers", @"Devices", nil), hostModes.primaryViewers]
@@ -2019,12 +1961,17 @@ static NSMutableSet* hostList;
                                                                            message:message
                                                                     preferredStyle:UIAlertControllerStyleActionSheet];
             if (supportsExtend) {
-                [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"vd.secondary_conflict.switch_extend", @"Devices", nil)
+                [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"mode.switch_extend", @"Devices", nil)
                                                           style:UIAlertActionStyleDefault
                                                         handler:^(UIAlertAction *a) {
                     [self startApp:app mode:@"extend" joinPolicy:nil];
                 }]];
             }
+            [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"app.shared_primary.open", @"Devices", nil)
+                                                      style:UIAlertActionStyleDefault
+                                                    handler:^(UIAlertAction *a) {
+                [self startApp:app mode:@"primary" joinPolicy:@"join"];
+            }]];
             [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"cancel", @"Devices", nil) style:UIAlertActionStyleCancel handler:nil]];
             UIView *anchor = (view != nil && view.window != nil) ? view : self.view;
             sheet.popoverPresentationController.sourceView = anchor;
@@ -2035,8 +1982,8 @@ static NSMutableSet* hostList;
         [self startApp:app mode:@"secondary" joinPolicy:nil];
         return;
     }
-    if (resolution == AppLaunchResolutionLaunchExtend) {
-        [self startApp:app mode:@"extend" joinPolicy:nil];
+    if (primaryActive) {
+        [self presentSharedPrimaryConfirmForApp:app modes:hostModes source:view];
         return;
     }
     if (showRunningAppMenu) {

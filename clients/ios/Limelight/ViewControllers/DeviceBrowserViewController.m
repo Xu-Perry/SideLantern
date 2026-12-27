@@ -205,15 +205,6 @@ static void DBResolveVirtualDisplayState(TemporaryHost *host,
     if (outShowVD) *outShowVD = optimistic;
 }
 
-static UIColor *DBLanternAmber(void) {
-    return [UIColor colorWithDynamicProvider:^UIColor * _Nonnull(UITraitCollection * _Nonnull traits) {
-        if (traits.userInterfaceStyle == UIUserInterfaceStyleDark) {
-            return [UIColor colorWithRed:0.984 green:0.749 blue:0.141 alpha:1.0]; // #FBBF24
-        }
-        return [UIColor colorWithRed:0.851 green:0.467 blue:0.024 alpha:1.0]; // #D97706
-    }];
-}
-
 @interface DBCoverView : UIView
 - (void)showImage:(UIImage *)image;
 - (void)setVirtualDisplayStyle:(BOOL)virtualDisplay;
@@ -672,7 +663,7 @@ static UIColor *DBLanternAmber(void) {
     BOOL _supportsExtend;
     BOOL _supportsSecondary;
     BOOL _showFilesButton;
-    SLVirtualDisplaySubmode _selectedSubmode;
+    StreamTarget _selectedTarget;
 
     UIView *_statusDot;
     UILabel *_name, *_quickTitle;
@@ -686,9 +677,8 @@ static UIColor *DBLanternAmber(void) {
     UIView *_heroChevronWrap;
     UIImageView *_heroChevron;
     UIButton *_submodePill;
-    UIView *_featureTopSeparator;
-    UIButton *_primaryButton;
     UILabel *_primaryWatchingBadge;
+    UIView *_featureTopSeparator;
     NSArray<UIButton *> *_features;
     NSArray<UIView *> *_separators;
 }
@@ -787,16 +777,27 @@ static UIColor *DBLanternAmber(void) {
         _submodePill.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.28].CGColor;
         _submodePill.clipsToBounds = YES;
         _submodePill.accessibilityIdentifier = @"device-vd-submode-pill";
+        [_submodePill addTarget:self action:@selector(handleModePillTap) forControlEvents:UIControlEventTouchUpInside];
         [_card addSubview:_submodePill];
+
+        _primaryWatchingBadge = [[UILabel alloc] init];
+        _primaryWatchingBadge.userInteractionEnabled = NO;
+        _primaryWatchingBadge.font = [UIFont systemFontOfSize:11 weight:UIFontWeightSemibold];
+        _primaryWatchingBadge.textAlignment = NSTextAlignmentCenter;
+        _primaryWatchingBadge.layer.cornerRadius = 11;
+        _primaryWatchingBadge.clipsToBounds = YES;
+        _primaryWatchingBadge.hidden = YES;
+        _primaryWatchingBadge.accessibilityIdentifier = @"device-primary-watching-badge";
+        [_card addSubview:_primaryWatchingBadge];
 
         _featureTopSeparator = [[UIView alloc] init];
         _featureTopSeparator.backgroundColor = UIColor.separatorColor;
         [_card addSubview:_featureTopSeparator];
 
         NSMutableArray *buttons = [NSMutableArray array], *lines = [NSMutableArray array];
-        NSArray *icons = @[@"display", @"folder.badge.plus", @"gearshape"];
-        NSArray *titleKeys = @[@"primary_display.short", @"files.transfer", @"settings.short"];
-        NSArray *ids = @[@"device-feature-primary_display", @"device-feature-files", @"device-stream-settings"];
+        NSArray *icons = @[@"folder.badge.plus", @"gearshape"];
+        NSArray *titleKeys = @[@"files.transfer", @"settings.short"];
+        NSArray *ids = @[@"device-feature-files", @"device-stream-settings"];
         for (NSUInteger i = 0; i < icons.count; i++) {
             UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
             UIButtonConfiguration *configuration = UIButtonConfiguration.plainButtonConfiguration;
@@ -813,9 +814,6 @@ static UIColor *DBLanternAmber(void) {
             button.titleLabel.minimumScaleFactor = 0.8;
             button.accessibilityIdentifier = ids[i];
             if (i == 0) {
-                _primaryButton = button;
-                [button addTarget:self action:@selector(handlePrimaryRowTap) forControlEvents:UIControlEventTouchUpInside];
-            } else if (i == 1) {
                 [button addAction:[UIAction actionWithHandler:^(UIAction *action) {
                     DBDetailHeader *header = weakSelf;
                     if (header && header.owner.openFiles) header.owner.openFiles(header->_host);
@@ -838,16 +836,6 @@ static UIColor *DBLanternAmber(void) {
         }
         _features = buttons;
         _separators = lines;
-
-        _primaryWatchingBadge = [[UILabel alloc] init];
-        _primaryWatchingBadge.userInteractionEnabled = NO;
-        _primaryWatchingBadge.font = [UIFont systemFontOfSize:9.5 weight:UIFontWeightSemibold];
-        _primaryWatchingBadge.textAlignment = NSTextAlignmentCenter;
-        _primaryWatchingBadge.layer.cornerRadius = 7.5;
-        _primaryWatchingBadge.clipsToBounds = YES;
-        _primaryWatchingBadge.hidden = YES;
-        _primaryWatchingBadge.accessibilityIdentifier = @"device-primary-watching-badge";
-        [_primaryButton addSubview:_primaryWatchingBadge];
 
         _quickTitle = [[UILabel alloc] init];
         _quickTitle.font = [UIFont systemFontOfSize:21 weight:UIFontWeightSemibold];
@@ -914,18 +902,18 @@ static UIColor *DBLanternAmber(void) {
         DBDetailHeader *header = weakSelf;
         if (!header) return;
         if (header.owner.openPrimaryDisplay) {
-            header.owner.openPrimaryDisplay(header->_host, header->_primaryButton, @"join");
+            header.owner.openPrimaryDisplay(header->_host, header->_desktop, @"join");
         } else if (header.owner.openDesktop) {
-            header.owner.openDesktop(header->_host, header->_primaryButton);
+            header.owner.openDesktop(header->_host, header->_desktop);
         }
     }]];
     if (supportsExtend) {
-        [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"vd.primary_conflict.use_vd")
+        [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"mode.switch_extend")
                                                   style:UIAlertActionStyleDefault
                                                 handler:^(UIAlertAction *a) {
             DBDetailHeader *header = weakSelf;
             if (header && header.owner.openWirelessDisplay) {
-                header.owner.openWirelessDisplay(header->_host, header->_primaryButton);
+                header.owner.openWirelessDisplay(header->_host, header->_desktop);
             }
         }]];
     }
@@ -935,67 +923,66 @@ static UIColor *DBLanternAmber(void) {
         DBDetailHeader *header = weakSelf;
         if (!header) return;
         if (header.owner.openPrimaryDisplay) {
-            header.owner.openPrimaryDisplay(header->_host, header->_primaryButton, @"takeover");
+            header.owner.openPrimaryDisplay(header->_host, header->_desktop, @"takeover");
         } else if (header.owner.openDesktop) {
-            header.owner.openDesktop(header->_host, header->_primaryButton);
+            header.owner.openDesktop(header->_host, header->_desktop);
         }
     }]];
     [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"cancel") style:UIAlertActionStyleCancel handler:nil]];
-    sheet.popoverPresentationController.sourceView = _primaryButton;
-    sheet.popoverPresentationController.sourceRect = _primaryButton.bounds;
+    sheet.popoverPresentationController.sourceView = _desktop;
+    sheet.popoverPresentationController.sourceRect = _desktop.bounds;
+    [self.owner presentViewController:sheet animated:YES completion:nil];
+}
+- (void)handleModePillTap {
+    if (!self.owner || !_host || !_showVD) return;
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:DBText(@"mode.sheet.title")
+                                                                   message:nil
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    void (^selectMode)(StreamTarget) = ^(StreamTarget target) {
+        DBDetailHeader *header = weakSelf;
+        if (!header) return;
+        [StreamTargetPreferences setHostStreamTarget:target forHostUUID:header->_host.uuid];
+        [header configure:header->_host cache:header->_cache allApps:header->_allApps];
+    };
+    if (_supportsExtend) {
+        NSString *label = DBText(@"mode.detail.extend");
+        NSString *title = (_selectedTarget == StreamTargetWirelessDisplay) ? [@"✓ " stringByAppendingString:label] : label;
+        [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            selectMode(StreamTargetWirelessDisplay);
+        }]];
+    }
+    if (_supportsSecondary) {
+        NSString *label = DBText(@"mode.detail.secondary");
+        NSString *title = (_selectedTarget == StreamTargetSecondaryDisplay) ? [@"✓ " stringByAppendingString:label] : label;
+        [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+            selectMode(StreamTargetSecondaryDisplay);
+        }]];
+    }
+    NSString *primaryLabel = DBText(@"mode.detail.primary");
+    if (_modes.primaryActive) {
+        primaryLabel = [primaryLabel stringByAppendingString:DBText(@"mode.detail.primary_watching")];
+    }
+    NSString *primaryTitle = (_selectedTarget == StreamTargetPrimaryDisplay) ? [@"✓ " stringByAppendingString:primaryLabel] : primaryLabel;
+    [sheet addAction:[UIAlertAction actionWithTitle:primaryTitle style:UIAlertActionStyleDefault handler:^(UIAlertAction *a) {
+        selectMode(StreamTargetPrimaryDisplay);
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"cancel") style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = _submodePill;
+    sheet.popoverPresentationController.sourceRect = _submodePill.bounds;
     [self.owner presentViewController:sheet animated:YES completion:nil];
 }
 - (void)handleHeroTap {
     if (!self.owner || !_host) return;
-    if (!_showVD) {
-        if (self.owner.openPrimaryDisplay) {
-            self.owner.openPrimaryDisplay(_host, _desktop, nil);
-        } else if (self.owner.openDesktop) {
-            self.owner.openDesktop(_host, _desktop);
+    if (_selectedTarget == StreamTargetWirelessDisplay && _showVD && _supportsExtend) {
+        if (self.owner.openWirelessDisplay) {
+            self.owner.openWirelessDisplay(_host, _desktop);
         }
         return;
     }
-    if (_selectedSubmode == SLVirtualDisplaySubmodeSecondary && _supportsSecondary) {
-        if (_modes == nil && self.owner.ensureStreamModes) {
-            TemporaryHost *probedHost = _host;
-            __weak typeof(self) weakSelf = self;
-            self.owner.ensureStreamModes(probedHost, ^(StreamModesResponse *resolvedModes) {
-                DBDetailHeader *header = weakSelf;
-                if (!header || ![header->_host.uuid isEqualToString:probedHost.uuid]) return;
-                if (resolvedModes == nil || !resolvedModes.supportsDisplayModes) {
-                    [header presentDiscoveryErrorAlert];
-                    return;
-                }
-                [header configure:header->_host cache:header->_cache allApps:header->_allApps];
-                if (resolvedModes.primaryActive) {
-                    [header presentSecondaryConflictSheetForModes:resolvedModes allowExtendFallback:[resolvedModes isModeAvailable:@"extend"]];
-                } else if ([resolvedModes isModeAvailable:@"secondary"]) {
-                    if (header.owner.openSecondaryDisplay) header.owner.openSecondaryDisplay(header->_host, header->_desktop);
-                } else if ([resolvedModes isModeAvailable:@"extend"]) {
-                    if (header.owner.openWirelessDisplay) header.owner.openWirelessDisplay(header->_host, header->_desktop);
-                } else {
-                    [header presentDiscoveryErrorAlert];
-                }
-            });
-            return;
-        }
-        if (_modes.primaryActive) {
-            [self presentSecondaryConflictSheetForModes:_modes allowExtendFallback:_supportsExtend];
-            return;
-        }
-        if (self.owner.openSecondaryDisplay) {
-            self.owner.openSecondaryDisplay(_host, _desktop);
-        }
-        return;
-    }
-    if (self.owner.openWirelessDisplay) {
-        self.owner.openWirelessDisplay(_host, _desktop);
-    }
-}
-- (void)handlePrimaryRowTap {
-    if (!self.owner || !_host) return;
-    if (_modes == nil && self.owner.ensureStreamModes) {
+    if (_modes == nil && !_host.isNvidiaServerSoftware && self.owner.ensureStreamModes) {
         TemporaryHost *probedHost = _host;
+        StreamTarget requestedTarget = _selectedTarget;
         __weak typeof(self) weakSelf = self;
         self.owner.ensureStreamModes(probedHost, ^(StreamModesResponse *resolvedModes) {
             DBDetailHeader *header = weakSelf;
@@ -1005,16 +992,43 @@ static UIColor *DBLanternAmber(void) {
                 return;
             }
             [header configure:header->_host cache:header->_cache allApps:header->_allApps];
+            BOOL ext = resolvedModes.supportsDisplayModes && [resolvedModes isModeAvailable:@"extend"];
+            BOOL sec = resolvedModes.supportsDisplayModes && [resolvedModes isModeAvailable:@"secondary"];
+            StreamTarget resolved = SLResolveHostStreamTarget(requestedTarget, ext, sec);
+            if (resolved == StreamTargetSecondaryDisplay) {
+                if (resolvedModes.primaryActive) {
+                    [header presentSecondaryConflictSheetForModes:resolvedModes allowExtendFallback:ext];
+                } else if (header.owner.openSecondaryDisplay) {
+                    header.owner.openSecondaryDisplay(header->_host, header->_desktop);
+                }
+                return;
+            }
+            if (resolved == StreamTargetWirelessDisplay) {
+                if (header.owner.openWirelessDisplay) {
+                    header.owner.openWirelessDisplay(header->_host, header->_desktop);
+                }
+                return;
+            }
             if (resolvedModes.supportsDisplayModes && resolvedModes.primaryActive) {
-                [header presentPrimaryConflictSheetForModes:resolvedModes supportsExtend:[resolvedModes isModeAvailable:@"extend"]];
+                [header presentPrimaryConflictSheetForModes:resolvedModes supportsExtend:ext];
                 return;
             }
             if (header.owner.openPrimaryDisplay) {
-                header.owner.openPrimaryDisplay(header->_host, header->_primaryButton, nil);
+                header.owner.openPrimaryDisplay(header->_host, header->_desktop, nil);
             } else if (header.owner.openDesktop) {
-                header.owner.openDesktop(header->_host, header->_primaryButton);
+                header.owner.openDesktop(header->_host, header->_desktop);
             }
         });
+        return;
+    }
+    if (_selectedTarget == StreamTargetSecondaryDisplay && _supportsSecondary) {
+        if (_modes.primaryActive) {
+            [self presentSecondaryConflictSheetForModes:_modes allowExtendFallback:_supportsExtend];
+            return;
+        }
+        if (self.owner.openSecondaryDisplay) {
+            self.owner.openSecondaryDisplay(_host, _desktop);
+        }
         return;
     }
     if (_modes.primaryActive) {
@@ -1022,69 +1036,32 @@ static UIColor *DBLanternAmber(void) {
         return;
     }
     if (self.owner.openPrimaryDisplay) {
-        self.owner.openPrimaryDisplay(_host, _primaryButton, nil);
+        self.owner.openPrimaryDisplay(_host, _desktop, nil);
     } else if (self.owner.openDesktop) {
-        self.owner.openDesktop(_host, _primaryButton);
+        self.owner.openDesktop(_host, _desktop);
     }
 }
-- (void)rebuildSubmodePill {
-    BOOL canSwitch = _supportsExtend && _supportsSecondary;
-    NSString *pillTitle = (_selectedSubmode == SLVirtualDisplaySubmodeSecondary)
-        ? DBText(@"vd.pill.secondary")
-        : DBText(@"vd.pill.extend");
+- (void)rebuildModePill {
+    NSString *pillKey = @"mode.extend";
+    if (_selectedTarget == StreamTargetSecondaryDisplay) pillKey = @"mode.secondary";
+    else if (_selectedTarget == StreamTargetPrimaryDisplay) pillKey = @"mode.primary";
+
     UIButtonConfiguration *cfg = UIButtonConfiguration.plainButtonConfiguration;
     cfg.contentInsets = NSDirectionalEdgeInsetsMake(5, 10, 5, 10);
-    cfg.attributedTitle = [[NSAttributedString alloc] initWithString:pillTitle
+    cfg.attributedTitle = [[NSAttributedString alloc] initWithString:DBText(pillKey)
                                                           attributes:@{
                                                               NSFontAttributeName: [UIFont systemFontOfSize:12 weight:UIFontWeightSemibold],
                                                               NSForegroundColorAttributeName: UIColor.whiteColor
                                                           }];
-    if (canSwitch) {
-        UIImageSymbolConfiguration *imgCfg = [UIImageSymbolConfiguration configurationWithPointSize:10 weight:UIImageSymbolWeightBold];
-        cfg.image = [UIImage systemImageNamed:@"chevron.down" withConfiguration:imgCfg];
-        cfg.imagePlacement = NSDirectionalRectEdgeTrailing;
-        cfg.imagePadding = 4;
-        cfg.baseForegroundColor = UIColor.whiteColor;
-    }
+    UIImageSymbolConfiguration *imgCfg = [UIImageSymbolConfiguration configurationWithPointSize:10 weight:UIImageSymbolWeightBold];
+    cfg.image = [UIImage systemImageNamed:@"chevron.down" withConfiguration:imgCfg];
+    cfg.imagePlacement = NSDirectionalRectEdgeTrailing;
+    cfg.imagePadding = 4;
+    cfg.baseForegroundColor = UIColor.whiteColor;
     _submodePill.configuration = cfg;
-
-    if (canSwitch) {
-        __weak typeof(self) weakSelf = self;
-        NSMutableArray<UIAction *> *actions = [NSMutableArray array];
-        UIAction *extendAction = [UIAction actionWithTitle:DBText(@"vd.menu.extend")
-                                                     image:[UIImage systemImageNamed:@"rectangle.on.rectangle"]
-                                                identifier:nil
-                                                   handler:^(__kindof UIAction *action) {
-            DBDetailHeader *header = weakSelf;
-            if (!header) return;
-            [StreamTargetPreferences setVirtualDisplaySubmode:SLVirtualDisplaySubmodeExtend forHostUUID:header->_host.uuid];
-            [header configure:header->_host cache:header->_cache allApps:header->_allApps];
-        }];
-        extendAction.discoverabilityTitle = DBText(@"vd.subtitle.extend");
-        extendAction.state = (_selectedSubmode == SLVirtualDisplaySubmodeExtend) ? UIMenuElementStateOn : UIMenuElementStateOff;
-        [actions addObject:extendAction];
-
-        UIAction *secondaryAction = [UIAction actionWithTitle:DBText(@"vd.menu.secondary")
-                                                        image:[UIImage systemImageNamed:@"moon.stars"]
-                                                   identifier:nil
-                                                      handler:^(__kindof UIAction *action) {
-            DBDetailHeader *header = weakSelf;
-            if (!header) return;
-            [StreamTargetPreferences setVirtualDisplaySubmode:SLVirtualDisplaySubmodeSecondary forHostUUID:header->_host.uuid];
-            [header configure:header->_host cache:header->_cache allApps:header->_allApps];
-        }];
-        secondaryAction.discoverabilityTitle = DBText(@"vd.subtitle.secondary");
-        secondaryAction.state = (_selectedSubmode == SLVirtualDisplaySubmodeSecondary) ? UIMenuElementStateOn : UIMenuElementStateOff;
-        [actions addObject:secondaryAction];
-
-        _submodePill.menu = [UIMenu menuWithTitle:@"" children:actions];
-        _submodePill.showsMenuAsPrimaryAction = YES;
-        _submodePill.userInteractionEnabled = YES;
-    } else {
-        _submodePill.menu = nil;
-        _submodePill.showsMenuAsPrimaryAction = NO;
-        _submodePill.userInteractionEnabled = NO;
-    }
+    _submodePill.menu = nil;
+    _submodePill.showsMenuAsPrimaryAction = NO;
+    _submodePill.userInteractionEnabled = _showVD;
     [_submodePill sizeToFit];
 }
 - (void)configure:(TemporaryHost *)host cache:(NSCache *)cache allApps:(BOOL)allApps {
@@ -1094,12 +1071,8 @@ static UIColor *DBLanternAmber(void) {
     _modes = [self.owner streamModesForHostUUID:host.uuid];
     DBResolveVirtualDisplayState(host, _modes, &_showVD, &_supportsExtend, &_supportsSecondary);
 
-    _selectedSubmode = [StreamTargetPreferences virtualDisplaySubmodeForHostUUID:host.uuid];
-    if (_selectedSubmode == SLVirtualDisplaySubmodeSecondary && !_supportsSecondary && _supportsExtend) {
-        _selectedSubmode = SLVirtualDisplaySubmodeExtend;
-    } else if (_selectedSubmode == SLVirtualDisplaySubmodeExtend && !_supportsExtend && _supportsSecondary) {
-        _selectedSubmode = SLVirtualDisplaySubmodeSecondary;
-    }
+    StreamTarget savedTarget = [StreamTargetPreferences hostStreamTargetForHostUUID:host.uuid];
+    _selectedTarget = SLResolveHostStreamTarget(savedTarget, _supportsExtend, _supportsSecondary);
 
     _name.text = host.name;
     TailscaleStatusBadgeKind badgeKind = DBStatusBadgeKindForHost(host, YES);
@@ -1122,71 +1095,69 @@ static UIColor *DBLanternAmber(void) {
     BOOL filesSupported = (self.owner.supportsFiles && self.owner.supportsFiles(host));
     _showFilesButton = _showVD || filesSupported;
 
-    [_cover setVirtualDisplayStyle:_showVD];
+    BOOL showVDArtwork = _showVD && _selectedTarget != StreamTargetPrimaryDisplay;
+    [_cover setVirtualDisplayStyle:showVDArtwork];
     [_cover setPineHeroStyle:YES];
     [_cover setShowsBottomScrim:YES];
-    [_cover showImage:_showVD ? nil : DBArtwork(host, cache)];
+    [_cover showImage:showVDArtwork ? nil : DBArtwork(host, cache)];
     _coverBorder.hidden = !_showVD;
-    _heroSubtitle.hidden = !_showVD;
+    _heroSubtitle.hidden = NO;
     _submodePill.hidden = !_showVD;
 
-    if (_showVD) {
-        _heroTitle.text = DBText(@"vd.connect_title");
-        _heroSubtitle.text = DBText(_selectedSubmode == SLVirtualDisplaySubmodeSecondary
-                                    ? @"vd.subtitle.secondary"
-                                    : @"vd.subtitle.extend");
-        _desktop.accessibilityIdentifier = @"device-connect-virtual-display";
-        _desktop.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", _heroTitle.text, _heroSubtitle.text];
-        [self rebuildSubmodePill];
+    TemporaryApp *desktop = [DeviceBrowserViewController desktopApplicationForHost:host];
+    _heroTitle.text = (_showVD || desktop != nil)
+        ? DBText(@"desktop.enter")
+        : DBText(host.appList.count ? @"desktop.choose" : @"desktop.unavailable");
 
+    if (_selectedTarget == StreamTargetWirelessDisplay && _showVD) {
+        _heroSubtitle.text = DBText(@"mode.subtitle.extend");
+        _primaryWatchingBadge.hidden = YES;
+        _desktop.accessibilityIdentifier = @"device-connect-virtual-display";
+    } else if (_selectedTarget == StreamTargetSecondaryDisplay && _showVD) {
+        _heroSubtitle.text = DBText(@"mode.subtitle.secondary");
+        _primaryWatchingBadge.hidden = YES;
+        _desktop.accessibilityIdentifier = @"device-connect-virtual-display";
+    } else {
         BOOL primaryActive = _modes.primaryActive;
         if (primaryActive) {
+            _heroSubtitle.text = _modes.primaryViewers.length > 0
+                ? [NSString stringWithFormat:DBText(@"mode.subtitle.primary_watching"), _modes.primaryViewers]
+                : DBText(@"mode.subtitle.primary_watching_generic");
             _primaryWatchingBadge.text = DBText(@"vd.primary_row.watching_badge");
-            _primaryWatchingBadge.textColor = DBLanternAmber();
-            _primaryWatchingBadge.backgroundColor = [DBLanternAmber() colorWithAlphaComponent:0.18];
+            _primaryWatchingBadge.textColor = [UIColor colorWithRed:0.996 green:0.902 blue:0.541 alpha:1.0];
+            _primaryWatchingBadge.backgroundColor = [UIColor colorWithRed:0.851 green:0.467 blue:0.024 alpha:0.65];
             _primaryWatchingBadge.hidden = NO;
-            _primaryButton.accessibilityLabel = [NSString stringWithFormat:@"%@, %@",
-                                                 DBText(@"vd.primary_row.title"),
-                                                 _modes.primaryViewers.length > 0
-                                                     ? [NSString stringWithFormat:DBText(@"vd.primary_row.watching_viewers"), _modes.primaryViewers]
-                                                     : DBText(@"vd.primary_row.watching_generic")];
         } else {
-            _primaryWatchingBadge.hidden = YES;
             NSInteger pw = [_modes widthForMode:@"primary"];
             NSInteger ph = [_modes heightForMode:@"primary"];
-            NSString *sub = (pw > 0 && ph > 0)
-                ? [NSString stringWithFormat:DBText(@"vd.primary_row.subtitle_res"), (long)pw, (long)ph]
-                : DBText(@"vd.primary_row.subtitle");
-            _primaryButton.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", DBText(@"vd.primary_row.title"), sub];
+            _heroSubtitle.text = (pw > 0 && ph > 0)
+                ? [NSString stringWithFormat:DBText(@"mode.subtitle.primary_res"), (long)pw, (long)ph]
+                : DBText(@"mode.subtitle.primary");
+            _primaryWatchingBadge.hidden = YES;
         }
-    } else {
-        TemporaryApp *desktop = [DeviceBrowserViewController desktopApplicationForHost:host];
-        _heroTitle.text = desktop
-            ? DBText(@"vd.primary_row.title")
-            : DBText(host.appList.count ? @"desktop.choose" : @"desktop.unavailable");
         _desktop.accessibilityIdentifier = @"device-enter-desktop";
-        _desktop.accessibilityLabel = _heroTitle.text;
-        _primaryWatchingBadge.hidden = YES;
+    }
+    _desktop.accessibilityLabel = [NSString stringWithFormat:@"%@, %@", _heroTitle.text, _heroSubtitle.text];
+    if (_showVD) {
+        [self rebuildModePill];
     }
 
     _desktop.enabled = hostReady;
     _card.alpha = hostReady ? 1.0 : 0.85;
     _submodePill.alpha = hostReady ? 1.0 : 0.7;
 
-    NSArray<NSString *> *featureTitleKeys = @[@"primary_display.short", @"files.transfer", @"settings.short"];
+    NSArray<NSString *> *featureTitleKeys = @[@"files.transfer", @"settings.short"];
     for (NSUInteger i = 0; i < _features.count && i < featureTitleKeys.count; i++) {
         UIButtonConfiguration *cfg = _features[i].configuration;
         cfg.attributedTitle = [[NSAttributedString alloc] initWithString:DBText(featureTitleKeys[i])
                                                               attributes:@{NSFontAttributeName:[UIFont systemFontOfSize:13 weight:UIFontWeightMedium]}];
         _features[i].configuration = cfg;
     }
-    _features[0].hidden = !_showVD;
-    _features[0].enabled = hostReady;
-    _features[1].hidden = !_showFilesButton;
-    _features[1].enabled = filesSupported;
-    _features[2].hidden = NO;
-    _features[2].enabled = YES;
-    _features[2].accessibilityLabel = DBText(@"settings");
+    _features[0].hidden = !_showFilesButton;
+    _features[0].enabled = filesSupported;
+    _features[1].hidden = NO;
+    _features[1].enabled = YES;
+    _features[1].accessibilityLabel = DBText(@"settings");
 
     UIButtonConfiguration *manageCfg = _manage.configuration;
     manageCfg.title = DBText(@"apps.manage");
@@ -1222,27 +1193,27 @@ static UIColor *DBLanternAmber(void) {
     _desktop.frame = _cover.frame;
 
     if (_showVD) {
-        CGSize subPillSize = [_submodePill sizeThatFits:CGSizeMake(MAX(120, cardWidth * 0.56), 28)];
-        CGFloat subPillW = MIN(cardWidth - 28, MAX(86, ceil(subPillSize.width)));
+        CGSize subPillSize = [_submodePill sizeThatFits:CGSizeMake(MAX(110, cardWidth * 0.56), 28)];
+        CGFloat subPillW = MIN(cardWidth - 28, MAX(76, ceil(subPillSize.width)));
         CGFloat subPillH = 28.0;
         _submodePill.frame = CGRectMake(cardWidth - 14 - subPillW, 14, subPillW, subPillH);
-
-        _heroChevronWrap.frame = CGRectMake(cardWidth - 16 - 30, photo - 18 - 30, 30, 30);
-        _heroChevron.frame = CGRectMake(8, 8, 14, 14);
-
-        CGFloat textLeft = 16;
-        CGFloat textWidth = MAX(0, CGRectGetMinX(_heroChevronWrap.frame) - textLeft - 12);
-        CGFloat subH = MIN(36, ceil([_heroSubtitle sizeThatFits:CGSizeMake(textWidth, 40)].height));
-        CGFloat subY = photo - 16 - subH;
-        _heroSubtitle.frame = CGRectMake(textLeft, subY, textWidth, subH);
-        _heroTitle.frame = CGRectMake(textLeft, subY - 30, textWidth, 28);
-    } else {
-        _heroChevronWrap.frame = CGRectMake(cardWidth - 16 - 30, photo - 18 - 30, 30, 30);
-        _heroChevron.frame = CGRectMake(8, 8, 14, 14);
-        CGFloat textLeft = 16;
-        CGFloat textWidth = MAX(0, CGRectGetMinX(_heroChevronWrap.frame) - textLeft - 12);
-        _heroTitle.frame = CGRectMake(textLeft, photo - 18 - 30, textWidth, 30);
+        if (!_primaryWatchingBadge.hidden) {
+            CGFloat badgeW = MAX(48, ceil([_primaryWatchingBadge sizeThatFits:CGSizeMake(86, 22)].width) + 14);
+            _primaryWatchingBadge.frame = CGRectMake(14, 17, badgeW, 22);
+        }
+    } else if (!_primaryWatchingBadge.hidden) {
+        CGFloat badgeW = MAX(48, ceil([_primaryWatchingBadge sizeThatFits:CGSizeMake(86, 22)].width) + 14);
+        _primaryWatchingBadge.frame = CGRectMake(14, 14, badgeW, 22);
     }
+
+    _heroChevronWrap.frame = CGRectMake(cardWidth - 16 - 30, photo - 18 - 30, 30, 30);
+    _heroChevron.frame = CGRectMake(8, 8, 14, 14);
+    CGFloat textLeft = 16;
+    CGFloat textWidth = MAX(0, CGRectGetMinX(_heroChevronWrap.frame) - textLeft - 12);
+    CGFloat subH = MIN(36, ceil([_heroSubtitle sizeThatFits:CGSizeMake(textWidth, 40)].height));
+    CGFloat subY = photo - 16 - subH;
+    _heroSubtitle.frame = CGRectMake(textLeft, subY, textWidth, subH);
+    _heroTitle.frame = CGRectMake(textLeft, subY - 30, textWidth, 28);
 
     _featureTopSeparator.frame = CGRectMake(0, photo, cardWidth, 0.5);
     NSMutableArray<UIButton *> *visibleButtons = [NSMutableArray array];
@@ -1260,10 +1231,6 @@ static UIColor *DBLanternAmber(void) {
         } else {
             _separators[i].hidden = YES;
         }
-    }
-    if (!_primaryWatchingBadge.hidden && !_primaryButton.hidden) {
-        CGFloat badgeW = MAX(38, ceil([_primaryWatchingBadge sizeThatFits:CGSizeMake(72, 15)].width) + 10);
-        _primaryWatchingBadge.frame = CGRectMake(MAX(4, _primaryButton.bounds.size.width - badgeW - 6), 6, badgeW, 15);
     }
 
     CGFloat y = CGRectGetMaxY(_card.frame) + 20;
@@ -1860,7 +1827,11 @@ UIViewController *DeviceBrowserPreview(BOOL detail, BOOL empty) {
     [browser updateHosts:hosts];
     NSArray<NSString *> *args = NSProcessInfo.processInfo.arguments;
     if (hosts.count > 0 && ![args containsObject:@"--sidelantern-device-detail-legacy-preview"]) {
-        BOOL busy = [args containsObject:@"--sidelantern-device-detail-busy-preview"];
+        BOOL primaryBusy = [args containsObject:@"--sidelantern-device-detail-primary-busy-preview"];
+        BOOL busy = primaryBusy || [args containsObject:@"--sidelantern-device-detail-busy-preview"];
+        NSString *hostUUID = ((TemporaryHost *)hosts.firstObject).uuid;
+        [StreamTargetPreferences setHostStreamTarget:primaryBusy ? StreamTargetPrimaryDisplay : StreamTargetWirelessDisplay
+                                         forHostUUID:hostUUID];
         NSString *xml = busy
             ? @"<root status_code=\"200\" version=\"1\" multi_virtual_display=\"1\" active_sessions=\"2\" primary_active=\"1\" primary_viewers=\"MacBook Pro\">"
                "<mode id=\"primary\" available=\"1\" reason=\"\" width=\"2560\" height=\"1440\"/>"
@@ -1872,7 +1843,7 @@ UIViewController *DeviceBrowserPreview(BOOL detail, BOOL empty) {
                "<mode id=\"extend\" available=\"1\" reason=\"\" is_virtual=\"1\"/></root>";
         StreamModesResponse *modes = [[StreamModesResponse alloc] init];
         [modes populateWithData:[xml dataUsingEncoding:NSUTF8StringEncoding]];
-        [browser updateStreamModes:modes forHostUUID:((TemporaryHost *)hosts.firstObject).uuid];
+        [browser updateStreamModes:modes forHostUUID:hostUUID];
     } else if (hosts.count > 0 && [args containsObject:@"--sidelantern-device-detail-legacy-preview"]) {
         StreamModesResponse *legacy = [[StreamModesResponse alloc] init];
         legacy.httpStatusCode = 404;

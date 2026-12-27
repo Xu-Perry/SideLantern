@@ -146,14 +146,11 @@ static void CheckDisplayEntry(void) {
     id<DisplayCheckLaunch> main = [(UICollectionViewController *)[testClass alloc] initWithCollectionViewLayout:[UICollectionViewFlowLayout new]];
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     id oldTarget = [defaults objectForKey:@"SideLantern.StreamTarget"];
-    NSString *vdSubmodeKey = [@"SideLantern.VirtualDisplaySubmode." stringByAppendingString:hostUUID];
-    id oldSubmode = [defaults objectForKey:vdSubmodeKey];
-    NSString *appPrefKey = [NSString stringWithFormat:@"SideLantern.AppDisplayTarget.%@.2", hostUUID];
-    id oldAppPref = [defaults objectForKey:appPrefKey];
+    NSString *hostTargetKey = [@"SideLantern.HostStreamTarget." stringByAppendingString:hostUUID];
+    id oldHostTarget = [defaults objectForKey:hostTargetKey];
     @try {
         [defaults setObject:@"wireless_display" forKey:@"SideLantern.StreamTarget"];
-        [defaults removeObjectForKey:vdSubmodeKey];
-        [defaults removeObjectForKey:appPrefKey];
+        [defaults removeObjectForKey:hostTargetKey];
         [main prepareToStreamApp:app];
         Require([[[(id)main valueForKey:@"streamConfig"] valueForKey:@"sideLanternMode"] isEqualToString:@"primary"], @"An old saved target changed the normal desktop mode");
         Require([[(id)main valueForKey:@"streamConfig"] valueForKey:@"sideLanternJoinPolicy"] == nil, @"Normal desktop launch must not include joinPolicy");
@@ -184,19 +181,18 @@ static void CheckDisplayEntry(void) {
 
         UIButton *hero = [(id)header valueForKey:@"desktop"];
         UIButton *submodePill = [(id)header valueForKey:@"submodePill"];
-        UIButton *primaryButton = [(id)header valueForKey:@"primaryButton"];
         UIView *statusDot = [(id)header valueForKey:@"statusDot"];
+        UILabel *watchingBadge = [(id)header valueForKey:@"primaryWatchingBadge"];
         NSArray<UIButton *> *features = [(id)header valueForKey:@"features"];
 
-        Require([hero.accessibilityIdentifier isEqualToString:@"device-connect-virtual-display"], @"Option A hero button should target virtual display");
-        Require(!submodePill.hidden && !primaryButton.hidden, @"Option A submode pill and primary strip button must be visible");
-        Require([submodePill pointInside:CGPointMake(CGRectGetMidX(submodePill.bounds), -6) withEvent:nil], @"Submode pill touch target must expand to >= 44pt");
+        Require([hero.accessibilityIdentifier isEqualToString:@"device-connect-virtual-display"], @"Default hero button should target extend virtual display");
+        Require(!submodePill.hidden && watchingBadge.hidden, @"Mode pill must show on VD host and watching badge must stay hidden when extend selected");
+        Require([submodePill pointInside:CGPointMake(CGRectGetMidX(submodePill.bounds), -6) withEvent:nil], @"Mode pill touch target must expand to >= 44pt");
         Require(!statusDot.hidden && [statusDot.accessibilityIdentifier isEqualToString:@"device-status-dot"], @"Slim top bar must render compact status dot");
-        Require(features.count == 3 &&
-                [features[0].accessibilityIdentifier isEqualToString:@"device-feature-primary_display"] &&
-                [features[1].accessibilityIdentifier isEqualToString:@"device-feature-files"] &&
-                [features[2].accessibilityIdentifier isEqualToString:@"device-stream-settings"],
-                @"Option A feature strip must be clean 3-column Primary | Files | Settings");
+        Require(features.count == 2 &&
+                [features[0].accessibilityIdentifier isEqualToString:@"device-feature-files"] &&
+                [features[1].accessibilityIdentifier isEqualToString:@"device-stream-settings"],
+                @"Feature strip must be clean 2-column Files | Settings");
 
         id<DisplayCheckHTTP> http = [(id<DisplayCheckHTTP>)[NSClassFromString(@"HttpManager") alloc] initWithAddress:@"127.0.0.1" httpsPort:47984 serverCert:nil];
         // 1) Default hero tap -> extend (no join policy)
@@ -206,17 +202,19 @@ static void CheckDisplayEntry(void) {
         Require(displaySegueCount == 1 && [[config valueForKey:@"sideLanternMode"] isEqualToString:@"extend"], @"Default hero tap must launch extend mode");
         Require([config valueForKey:@"sideLanternJoinPolicy"] == nil, @"Extend launch must omit join policy");
 
-        // 2) Secondary submode selected -> hero tap launches secondary
-        [defaults setObject:@"secondary" forKey:vdSubmodeKey];
+        // 2) Secondary mode selected -> hero tap launches secondary
+        [defaults setObject:@"secondary" forKey:hostTargetKey];
         [header configure:host cache:[NSCache new] allApps:NO];
         [hero sendActionsForControlEvents:UIControlEventTouchUpInside];
         config = [(id)main valueForKey:@"streamConfig"];
         Require(displaySegueCount == 2 && [[config valueForKey:@"sideLanternMode"] isEqualToString:@"secondary"], @"Secondary hero tap must launch secondary mode");
 
-        // 3) Primary strip tap when idle -> instant 1-tap primary launch (no join policy)
-        [primaryButton sendActionsForControlEvents:UIControlEventTouchUpInside];
+        // 3) Primary mode selected when idle -> instant 1-tap primary launch (no join policy)
+        [defaults setObject:@"primary" forKey:hostTargetKey];
+        [header configure:host cache:[NSCache new] allApps:NO];
+        [hero sendActionsForControlEvents:UIControlEventTouchUpInside];
         config = [(id)main valueForKey:@"streamConfig"];
-        Require(displaySegueCount == 3 && [[config valueForKey:@"sideLanternMode"] isEqualToString:@"primary"], @"Idle primary strip tap must launch primary mode");
+        Require(displaySegueCount == 3 && [[config valueForKey:@"sideLanternMode"] isEqualToString:@"primary"], @"Idle primary hero tap must launch primary mode");
         Require([config valueForKey:@"sideLanternJoinPolicy"] == nil, @"Idle primary launch must omit join policy");
 
         // 4) joinPolicy=join and takeover query param serialization & no leakage
@@ -243,7 +241,7 @@ static void CheckDisplayEntry(void) {
         [main openDesktopForHost:host source:nil target:0];
         Require([[(id)main valueForKey:@"streamConfig"] valueForKey:@"sideLanternJoinPolicy"] == nil, @"joinPolicy leaked into subsequent primary launch");
 
-        // 5) Busy primary badge inside Primary strip button
+        // 5) Busy primary badge shows when Primary mode is selected
         NSString *busyXml = @"<root status_code=\"200\" version=\"1\" multi_virtual_display=\"1\" active_sessions=\"2\" primary_active=\"1\" primary_viewers=\"MacBook Pro\">"
             "<mode id=\"primary\" available=\"1\" reason=\"\" width=\"2560\" height=\"1440\"/>"
             "<mode id=\"secondary\" available=\"1\" reason=\"\" is_virtual=\"1\"/>"
@@ -253,42 +251,47 @@ static void CheckDisplayEntry(void) {
         Require([[(id)busyModes valueForKey:@"activeSessions"] integerValue] == 2 && [[(id)busyModes valueForKey:@"primaryActive"] boolValue], @"Busy StreamModesResponse parse mismatch");
         Require([[(id)busyModes valueForKey:@"primaryViewers"] isEqualToString:@"MacBook Pro"], @"primaryViewers parse mismatch");
         [(id<DisplayCheckBrowser>)owner updateStreamModes:busyModes forHostUUID:hostUUID];
+        [defaults setObject:@"primary" forKey:hostTargetKey];
         [header configure:host cache:[NSCache new] allApps:NO];
-        UILabel *watchingBadge = [(id)header valueForKey:@"primaryWatchingBadge"];
-        Require(!watchingBadge.hidden, @"Watching badge must be visible on Primary strip item when primary_active == 1");
+        Require(!watchingBadge.hidden, @"Watching badge must be visible when primary mode selected and primary_active == 1");
 
-        // 6) Legacy host fallback (404) hides virtual display & duplicate primary strip item & files when unsupported
+        // 6) Legacy host fallback (404) hides mode pill & hides files when unsupported
         id legacyModes = [NSClassFromString(@"StreamModesResponse") new];
         [legacyModes setValue:@404 forKey:@"httpStatusCode"];
         [(id<DisplayCheckBrowser>)owner updateStreamModes:legacyModes forHostUUID:hostUUID];
         [owner setValue:^BOOL(id selectedHost) { return NO; } forKey:@"supportsFiles"];
         [header configure:host cache:[NSCache new] allApps:NO];
-        Require([hero.accessibilityIdentifier isEqualToString:@"device-enter-desktop"], @"Legacy fallback must restore desktop hero button");
-        Require(submodePill.hidden && primaryButton.hidden && watchingBadge.hidden, @"Legacy fallback must hide virtual display controls and duplicate primary button");
-        Require(features[1].hidden, @"Legacy fallback must hide Files button when host does not support file transfer");
+        Require([hero.accessibilityIdentifier isEqualToString:@"device-enter-desktop"], @"Legacy fallback must use desktop hero button");
+        Require(submodePill.hidden && watchingBadge.hidden, @"Legacy fallback must hide mode pill");
+        Require(features[0].hidden && !features[1].hidden, @"Legacy fallback must hide Files button when unsupported and keep Settings");
 
-        // 7) Offline host disables hero and primary strip button
+        // 7) Offline host disables hero while keeping Settings enabled
         [(id<DisplayCheckBrowser>)owner updateStreamModes:idleModes forHostUUID:hostUUID];
         [host setValue:@1 forKey:@"state"];
         [header configure:host cache:[NSCache new] allApps:NO];
-        Require(!hero.enabled && !primaryButton.enabled, @"Offline host retained enabled display entries");
+        Require(!hero.enabled && features[1].enabled, @"Offline host must disable hero and keep Settings enabled");
 
-        // 8) App launch target resolution with auto mode (secondary when idle & supported)
+        // 8) App launch follows host's selected stream mode
         [host setValue:@2 forKey:@"state"];
         NSMutableDictionary *modesMap = [NSMutableDictionary dictionaryWithObject:idleModes forKey:hostUUID];
         [(id)main setValue:modesMap forKey:@"_streamModesByHostUUID"];
+        [defaults setObject:@"extend" forKey:hostTargetKey];
         displaySegueCount = 0;
         [main appClicked:game view:nil];
         config = [(id)main valueForKey:@"streamConfig"];
-        Require(displaySegueCount == 1 && [[config valueForKey:@"sideLanternMode"] isEqualToString:@"secondary"], @"Auto app launch on VD-capable idle host should use secondary");
-        [defaults setObject:@"primary" forKey:appPrefKey];
+        Require(displaySegueCount == 1 && [[config valueForKey:@"sideLanternMode"] isEqualToString:@"extend"], @"App launch must follow extend mode");
+        [defaults setObject:@"secondary" forKey:hostTargetKey];
         [main appClicked:game view:nil];
         config = [(id)main valueForKey:@"streamConfig"];
-        Require(displaySegueCount == 2 && [[config valueForKey:@"sideLanternMode"] isEqualToString:@"primary"], @"Per-app primary override failed");
+        Require(displaySegueCount == 2 && [[config valueForKey:@"sideLanternMode"] isEqualToString:@"secondary"], @"App launch must follow secondary mode");
+        [defaults setObject:@"primary" forKey:hostTargetKey];
+        [main appClicked:game view:nil];
+        config = [(id)main valueForKey:@"streamConfig"];
+        Require(displaySegueCount == 3 && [[config valueForKey:@"sideLanternMode"] isEqualToString:@"primary"], @"App launch must follow primary mode");
 
         // 9) Pre-probe nil modes triggers ensureStreamModes before guarded secondary/primary taps
         [(id<DisplayCheckBrowser>)owner updateStreamModes:nil forHostUUID:hostUUID];
-        [defaults setObject:@"secondary" forKey:vdSubmodeKey];
+        [defaults setObject:@"secondary" forKey:hostTargetKey];
         [header configure:host cache:[NSCache new] allApps:NO];
         __block NSUInteger probeCalls = 0;
         [owner setValue:^(id probedHost, void (^completion)(id)) {
@@ -304,14 +307,12 @@ static void CheckDisplayEntry(void) {
         UIViewController *settings = [[UIStoryboard storyboardWithName:storyboard bundle:nil] instantiateViewControllerWithIdentifier:@"settingsFrame"];
         [settings loadViewIfNeeded];
         Require(!ContainsTargetSelector(settings.view), @"Stream targets remain visible in stream settings");
-        puts("Display entry runtime checks passed: Option A hero/submode/primary row, 2-col strip, join/takeover query params, busy sessions pill, legacy fallback, offline gating, and per-app display target preference.");
+        puts("Display entry runtime checks passed: unified hero + 3-mode selector, 2-col Files/Settings strip, join/takeover query params, busy watching badge, legacy fallback, offline gating, and app launch following host mode.");
     } @finally {
         if (oldTarget) [defaults setObject:oldTarget forKey:@"SideLantern.StreamTarget"];
         else [defaults removeObjectForKey:@"SideLantern.StreamTarget"];
-        if (oldSubmode) [defaults setObject:oldSubmode forKey:vdSubmodeKey];
-        else [defaults removeObjectForKey:vdSubmodeKey];
-        if (oldAppPref) [defaults setObject:oldAppPref forKey:appPrefKey];
-        else [defaults removeObjectForKey:appPrefKey];
+        if (oldHostTarget) [defaults setObject:oldHostTarget forKey:hostTargetKey];
+        else [defaults removeObjectForKey:hostTargetKey];
     }
 }
 

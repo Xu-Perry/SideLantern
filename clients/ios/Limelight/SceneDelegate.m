@@ -36,6 +36,7 @@
     NSArray<NSString *> *launchArgs = NSProcessInfo.processInfo.arguments;
     BOOL showDetailPreview = [launchArgs containsObject:@"--sidelantern-device-detail-preview"] ||
                              [launchArgs containsObject:@"--sidelantern-device-detail-busy-preview"] ||
+                             [launchArgs containsObject:@"--sidelantern-device-detail-primary-busy-preview"] ||
                              [launchArgs containsObject:@"--sidelantern-device-detail-legacy-preview"];
     if ([launchArgs containsObject:@"--sidelantern-device-list-preview"] || showDetailPreview) {
         self.window.rootViewController = DeviceBrowserPreview(showDetailPreview,

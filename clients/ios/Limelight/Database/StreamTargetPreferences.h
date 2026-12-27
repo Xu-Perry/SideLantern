@@ -6,29 +6,9 @@ typedef NS_ENUM(NSInteger, StreamTarget) {
     StreamTargetWirelessDisplay,
 };
 
-typedef NS_ENUM(NSInteger, SLVirtualDisplaySubmode) {
-    SLVirtualDisplaySubmodeExtend = 0,
-    SLVirtualDisplaySubmodeSecondary = 1,
-};
-
-typedef NS_ENUM(NSInteger, AppDisplayTarget) {
-    AppDisplayTargetAuto = 0,
-    AppDisplayTargetSecondary = 1,
-    AppDisplayTargetPrimary = 2,
-    AppDisplayTargetExtend = 3,
-};
-
-typedef NS_ENUM(NSInteger, AppLaunchResolutionKind) {
-    AppLaunchResolutionLaunchPrimary = 0,
-    AppLaunchResolutionLaunchSecondary = 1,
-    AppLaunchResolutionLaunchExtend = 2,
-    AppLaunchResolutionConfirmSharedPrimary = 3,
-};
-
-AppLaunchResolutionKind SLResolveAppLaunch(AppDisplayTarget preference,
-                                           BOOL supportsSecondary,
-                                           BOOL supportsExtend,
-                                           BOOL primaryActive);
+StreamTarget SLResolveHostStreamTarget(StreamTarget preferred,
+                                       BOOL supportsExtend,
+                                       BOOL supportsSecondary);
 
 // These are local preferences, independent of the host's API representation.
 @interface StreamTargetPreferences : NSObject
@@ -38,14 +18,9 @@ AppLaunchResolutionKind SLResolveAppLaunch(AppDisplayTarget preference,
 - (instancetype)initWithUserDefaults:(NSUserDefaults *)userDefaults;
 - (void)save;
 
-+ (SLVirtualDisplaySubmode)virtualDisplaySubmodeForHostUUID:(NSString *)hostUUID;
-+ (SLVirtualDisplaySubmode)virtualDisplaySubmodeForHostUUID:(NSString *)hostUUID userDefaults:(NSUserDefaults *)userDefaults;
-+ (void)setVirtualDisplaySubmode:(SLVirtualDisplaySubmode)submode forHostUUID:(NSString *)hostUUID;
-+ (void)setVirtualDisplaySubmode:(SLVirtualDisplaySubmode)submode forHostUUID:(NSString *)hostUUID userDefaults:(NSUserDefaults *)userDefaults;
-
-+ (AppDisplayTarget)appDisplayTargetForHostUUID:(NSString *)hostUUID appID:(NSString *)appID;
-+ (AppDisplayTarget)appDisplayTargetForHostUUID:(NSString *)hostUUID appID:(NSString *)appID userDefaults:(NSUserDefaults *)userDefaults;
-+ (void)setAppDisplayTarget:(AppDisplayTarget)target forHostUUID:(NSString *)hostUUID appID:(NSString *)appID;
-+ (void)setAppDisplayTarget:(AppDisplayTarget)target forHostUUID:(NSString *)hostUUID appID:(NSString *)appID userDefaults:(NSUserDefaults *)userDefaults;
++ (StreamTarget)hostStreamTargetForHostUUID:(NSString *)hostUUID;
++ (StreamTarget)hostStreamTargetForHostUUID:(NSString *)hostUUID userDefaults:(NSUserDefaults *)userDefaults;
++ (void)setHostStreamTarget:(StreamTarget)target forHostUUID:(NSString *)hostUUID;
++ (void)setHostStreamTarget:(StreamTarget)target forHostUUID:(NSString *)hostUUID userDefaults:(NSUserDefaults *)userDefaults;
 
 @end

@@ -153,43 +153,31 @@ int main(void) {
         assert(!wrongVerMultiVD.primaryActive);
         assert([wrongVerMultiVD.primaryViewers isEqualToString:@""]);
 
-        // Per-host virtual display submode and per-host+app display target preferences
+        // Per-host unified 3-mode stream target preferences
         NSString *prefSuite = [@"SideLantern.VDPrefsCheck." stringByAppendingString:NSUUID.UUID.UUIDString];
         NSUserDefaults *prefDefaults = [[NSUserDefaults alloc] initWithSuiteName:prefSuite];
         @try {
-            assert([StreamTargetPreferences virtualDisplaySubmodeForHostUUID:@"host-a" userDefaults:prefDefaults] == SLVirtualDisplaySubmodeExtend);
-            [StreamTargetPreferences setVirtualDisplaySubmode:SLVirtualDisplaySubmodeSecondary forHostUUID:@"host-a" userDefaults:prefDefaults];
-            assert([StreamTargetPreferences virtualDisplaySubmodeForHostUUID:@"host-a" userDefaults:prefDefaults] == SLVirtualDisplaySubmodeSecondary);
-            assert([StreamTargetPreferences virtualDisplaySubmodeForHostUUID:@"host-b" userDefaults:prefDefaults] == SLVirtualDisplaySubmodeExtend);
-            [prefDefaults setObject:@"invalid" forKey:@"SideLantern.VirtualDisplaySubmode.host-a"];
-            assert([StreamTargetPreferences virtualDisplaySubmodeForHostUUID:@"host-a" userDefaults:prefDefaults] == SLVirtualDisplaySubmodeExtend);
-
-            assert([StreamTargetPreferences appDisplayTargetForHostUUID:@"host-a" appID:@"10" userDefaults:prefDefaults] == AppDisplayTargetAuto);
-            [StreamTargetPreferences setAppDisplayTarget:AppDisplayTargetPrimary forHostUUID:@"host-a" appID:@"10" userDefaults:prefDefaults];
-            [StreamTargetPreferences setAppDisplayTarget:AppDisplayTargetExtend forHostUUID:@"host-a" appID:@"20" userDefaults:prefDefaults];
-            [StreamTargetPreferences setAppDisplayTarget:AppDisplayTargetSecondary forHostUUID:@"host-b" appID:@"10" userDefaults:prefDefaults];
-            assert([StreamTargetPreferences appDisplayTargetForHostUUID:@"host-a" appID:@"10" userDefaults:prefDefaults] == AppDisplayTargetPrimary);
-            assert([StreamTargetPreferences appDisplayTargetForHostUUID:@"host-a" appID:@"20" userDefaults:prefDefaults] == AppDisplayTargetExtend);
-            assert([StreamTargetPreferences appDisplayTargetForHostUUID:@"host-b" appID:@"10" userDefaults:prefDefaults] == AppDisplayTargetSecondary);
-            [prefDefaults setObject:@"bogus" forKey:@"SideLantern.AppDisplayTarget.host-a.10"];
-            assert([StreamTargetPreferences appDisplayTargetForHostUUID:@"host-a" appID:@"10" userDefaults:prefDefaults] == AppDisplayTargetAuto);
+            assert([StreamTargetPreferences hostStreamTargetForHostUUID:@"host-a" userDefaults:prefDefaults] == StreamTargetWirelessDisplay);
+            [StreamTargetPreferences setHostStreamTarget:StreamTargetSecondaryDisplay forHostUUID:@"host-a" userDefaults:prefDefaults];
+            [StreamTargetPreferences setHostStreamTarget:StreamTargetPrimaryDisplay forHostUUID:@"host-b" userDefaults:prefDefaults];
+            assert([StreamTargetPreferences hostStreamTargetForHostUUID:@"host-a" userDefaults:prefDefaults] == StreamTargetSecondaryDisplay);
+            assert([StreamTargetPreferences hostStreamTargetForHostUUID:@"host-b" userDefaults:prefDefaults] == StreamTargetPrimaryDisplay);
+            assert([StreamTargetPreferences hostStreamTargetForHostUUID:@"host-c" userDefaults:prefDefaults] == StreamTargetWirelessDisplay);
+            [prefDefaults setObject:@"invalid" forKey:@"SideLantern.HostStreamTarget.host-a"];
+            assert([StreamTargetPreferences hostStreamTargetForHostUUID:@"host-a" userDefaults:prefDefaults] == StreamTargetWirelessDisplay);
         } @finally {
             [prefDefaults removePersistentDomainForName:prefSuite];
         }
 
-        // SLResolveAppLaunch decision matrix
-        assert(SLResolveAppLaunch(AppDisplayTargetAuto, YES, YES, NO) == AppLaunchResolutionLaunchSecondary);
-        assert(SLResolveAppLaunch(AppDisplayTargetAuto, YES, YES, YES) == AppLaunchResolutionConfirmSharedPrimary);
-        assert(SLResolveAppLaunch(AppDisplayTargetAuto, NO, YES, YES) == AppLaunchResolutionConfirmSharedPrimary);
-        assert(SLResolveAppLaunch(AppDisplayTargetAuto, NO, NO, NO) == AppLaunchResolutionLaunchPrimary);
-        assert(SLResolveAppLaunch(AppDisplayTargetPrimary, YES, YES, NO) == AppLaunchResolutionLaunchPrimary);
-        assert(SLResolveAppLaunch(AppDisplayTargetPrimary, YES, YES, YES) == AppLaunchResolutionConfirmSharedPrimary);
-        assert(SLResolveAppLaunch(AppDisplayTargetExtend, YES, YES, YES) == AppLaunchResolutionLaunchExtend);
-        assert(SLResolveAppLaunch(AppDisplayTargetExtend, YES, NO, NO) == AppLaunchResolutionLaunchPrimary);
-        assert(SLResolveAppLaunch(AppDisplayTargetExtend, YES, NO, YES) == AppLaunchResolutionConfirmSharedPrimary);
-        assert(SLResolveAppLaunch(AppDisplayTargetSecondary, YES, YES, NO) == AppLaunchResolutionLaunchSecondary);
-        assert(SLResolveAppLaunch(AppDisplayTargetSecondary, NO, YES, NO) == AppLaunchResolutionLaunchPrimary);
-        assert(SLResolveAppLaunch(AppDisplayTargetSecondary, NO, YES, YES) == AppLaunchResolutionConfirmSharedPrimary);
+        // SLResolveHostStreamTarget fallback matrix
+        assert(SLResolveHostStreamTarget(StreamTargetWirelessDisplay, YES, YES) == StreamTargetWirelessDisplay);
+        assert(SLResolveHostStreamTarget(StreamTargetSecondaryDisplay, YES, YES) == StreamTargetSecondaryDisplay);
+        assert(SLResolveHostStreamTarget(StreamTargetPrimaryDisplay, YES, YES) == StreamTargetPrimaryDisplay);
+        assert(SLResolveHostStreamTarget(StreamTargetWirelessDisplay, NO, YES) == StreamTargetSecondaryDisplay);
+        assert(SLResolveHostStreamTarget(StreamTargetSecondaryDisplay, YES, NO) == StreamTargetWirelessDisplay);
+        assert(SLResolveHostStreamTarget(StreamTargetWirelessDisplay, NO, NO) == StreamTargetPrimaryDisplay);
+        assert(SLResolveHostStreamTarget(StreamTargetSecondaryDisplay, NO, NO) == StreamTargetPrimaryDisplay);
+        assert(SLResolveHostStreamTarget(StreamTargetPrimaryDisplay, NO, NO) == StreamTargetPrimaryDisplay);
 
         puts("Stream target preferences and API protocol checks passed.");
     }
