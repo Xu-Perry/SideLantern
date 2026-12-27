@@ -2080,6 +2080,7 @@ namespace video {
       return output;
     }
 
+#ifdef SUNSHINE_TESTS
     /**
      * @brief Lightweight ref-counted capture-pool registry used by unit tests to verify key isolation.
      */
@@ -2092,6 +2093,7 @@ namespace video {
       static auto *pool = new test_capture_pool_t();
       return *pool;
     }
+#endif
   }  // namespace
 
   std::string normalize_capture_pool_key(std::string_view output_name) {
