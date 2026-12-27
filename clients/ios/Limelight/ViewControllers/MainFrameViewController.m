@@ -1494,6 +1494,15 @@ static NSMutableSet* hostList;
     }
 
     UIAlertController* longClickAlert = [UIAlertController alertControllerWithTitle:host.name message:sheetMessage preferredStyle:UIAlertControllerStyleActionSheet];
+#if !TARGET_OS_TV
+    if (host.state == StateOnline && host.pairState == PairStatePaired && host.appList.count > 0) {
+        [longClickAlert addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"apps.all", @"Devices", nil)
+                                                           style:UIAlertActionStyleDefault
+                                                         handler:^(UIAlertAction *action) {
+            if (self->_deviceBrowser.openAllApps) self->_deviceBrowser.openAllApps(host);
+        }]];
+    }
+#endif
     if (host.state != StateOnline) {
 #if !TARGET_OS_TV
         TailscaleState *tsState = TailscaleManager.sharedManager.state;

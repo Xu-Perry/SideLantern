@@ -195,8 +195,8 @@ static void CheckDisplayEntry(void) {
         Require(features.count == 3 &&
                 [features[0].accessibilityIdentifier isEqualToString:@"device-feature-primary_display"] &&
                 [features[1].accessibilityIdentifier isEqualToString:@"device-feature-files"] &&
-                [features[2].accessibilityIdentifier isEqualToString:@"device-feature-apps.all"],
-                @"Option A feature strip must be clean 3-column Primary | Files | All apps");
+                [features[2].accessibilityIdentifier isEqualToString:@"device-stream-settings"],
+                @"Option A feature strip must be clean 3-column Primary | Files | Settings");
 
         id<DisplayCheckHTTP> http = [(id<DisplayCheckHTTP>)[NSClassFromString(@"HttpManager") alloc] initWithAddress:@"127.0.0.1" httpsPort:47984 serverCert:nil];
         // 1) Default hero tap -> extend (no join policy)

@@ -24,6 +24,7 @@
 "paired" = "已配对";
 "pair_device" = "点击配对";
 "settings" = "串流设置";
+"settings.short" = "设置";
 "more" = "更多";
 "files" = "文件";
 "files.transfer" = "文件传输";

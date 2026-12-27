@@ -24,6 +24,7 @@
 "paired" = "Paired";
 "pair_device" = "Tap to pair";
 "settings" = "Stream settings";
+"settings.short" = "Settings";
 "more" = "More";
 "files" = "Files";
 "files.transfer" = "Files";

@@ -676,7 +676,7 @@ static UIColor *DBLanternAmber(void) {
 
     UIView *_statusDot;
     UILabel *_name, *_quickTitle;
-    UIButton *_back, *_more, *_settings, *_manage;
+    UIButton *_back, *_more, *_manage;
 
     UIView *_card;
     DBCoverView *_cover;
@@ -708,8 +708,6 @@ static UIColor *DBLanternAmber(void) {
         __weak typeof(self) weakSelf = self;
         _back = DBIconButton(@"chevron.left", DBText(@"devices.title"), ^(UIAction *action) { if (weakSelf.owner.backToHosts) weakSelf.owner.backToHosts(); else [weakSelf.owner showHosts]; });
         _more = DBIconButton(@"ellipsis", DBText(@"more"), ^(UIAction *action) { DBDetailHeader *header = weakSelf; if (header) [header.owner.hostDelegate hostLongClicked:header->_host view:header->_more]; });
-        _settings = DBIconButton(@"gearshape", DBText(@"settings"), ^(UIAction *action) { DBDetailHeader *header = weakSelf; if (header && header.owner.openSettings) header.owner.openSettings(header->_host); });
-        _settings.accessibilityIdentifier = @"device-stream-settings";
         _back.accessibilityIdentifier = @"device-back-to-list";
 
         _statusDot = [[UIView alloc] init];
@@ -796,9 +794,9 @@ static UIColor *DBLanternAmber(void) {
         [_card addSubview:_featureTopSeparator];
 
         NSMutableArray *buttons = [NSMutableArray array], *lines = [NSMutableArray array];
-        NSArray *icons = @[@"display", @"folder.badge.plus", @"square.grid.2x2"];
-        NSArray *titleKeys = @[@"primary_display.short", @"files.transfer", @"apps.all"];
-        NSArray *ids = @[@"primary_display", @"files", @"apps.all"];
+        NSArray *icons = @[@"display", @"folder.badge.plus", @"gearshape"];
+        NSArray *titleKeys = @[@"primary_display.short", @"files.transfer", @"settings.short"];
+        NSArray *ids = @[@"device-feature-primary_display", @"device-feature-files", @"device-stream-settings"];
         for (NSUInteger i = 0; i < icons.count; i++) {
             UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
             UIButtonConfiguration *configuration = UIButtonConfiguration.plainButtonConfiguration;
@@ -813,7 +811,7 @@ static UIColor *DBLanternAmber(void) {
             button.titleLabel.numberOfLines = 1;
             button.titleLabel.adjustsFontSizeToFitWidth = YES;
             button.titleLabel.minimumScaleFactor = 0.8;
-            button.accessibilityIdentifier = [@"device-feature-" stringByAppendingString:ids[i]];
+            button.accessibilityIdentifier = ids[i];
             if (i == 0) {
                 _primaryButton = button;
                 [button addTarget:self action:@selector(handlePrimaryRowTap) forControlEvents:UIControlEventTouchUpInside];
@@ -823,9 +821,10 @@ static UIColor *DBLanternAmber(void) {
                     if (header && header.owner.openFiles) header.owner.openFiles(header->_host);
                 }] forControlEvents:UIControlEventTouchUpInside];
             } else {
+                button.accessibilityLabel = DBText(@"settings");
                 [button addAction:[UIAction actionWithHandler:^(UIAction *action) {
                     DBDetailHeader *header = weakSelf;
-                    if (header && header.owner.openAllApps) header.owner.openAllApps(header->_host);
+                    if (header && header.owner.openSettings) header.owner.openSettings(header->_host);
                 }] forControlEvents:UIControlEventTouchUpInside];
             }
             [buttons addObject:button];
@@ -863,7 +862,7 @@ static UIColor *DBLanternAmber(void) {
         [_manage addAction:[UIAction actionWithHandler:^(UIAction *action) { if (weakSelf.manageApps) weakSelf.manageApps(); }] forControlEvents:UIControlEventTouchUpInside];
         _manage.accessibilityIdentifier = @"device-manage-apps";
 
-        for (UIView *view in @[_back, _statusDot, _name, _more, _settings, _card, _quickTitle, _manage]) [self addSubview:view];
+        for (UIView *view in @[_back, _statusDot, _name, _more, _card, _quickTitle, _manage]) [self addSubview:view];
     } return self;
 }
 - (void)handleHeroTouchDown { _cover.alpha = 0.84; }
@@ -1118,7 +1117,6 @@ static UIColor *DBLanternAmber(void) {
     _statusDot.accessibilityLabel = DBStatusTextForHost(host, YES);
     _back.accessibilityLabel = DBText(@"devices.title");
     _more.accessibilityLabel = DBText(@"more");
-    _settings.accessibilityLabel = DBText(@"settings");
 
     BOOL hostReady = (host.state == StateOnline && host.pairState == PairStatePaired && host.appList.count > 0);
     BOOL filesSupported = (self.owner.supportsFiles && self.owner.supportsFiles(host));
@@ -1175,7 +1173,7 @@ static UIColor *DBLanternAmber(void) {
     _card.alpha = hostReady ? 1.0 : 0.85;
     _submodePill.alpha = hostReady ? 1.0 : 0.7;
 
-    NSArray<NSString *> *featureTitleKeys = @[@"primary_display.short", @"files.transfer", @"apps.all"];
+    NSArray<NSString *> *featureTitleKeys = @[@"primary_display.short", @"files.transfer", @"settings.short"];
     for (NSUInteger i = 0; i < _features.count && i < featureTitleKeys.count; i++) {
         UIButtonConfiguration *cfg = _features[i].configuration;
         cfg.attributedTitle = [[NSAttributedString alloc] initWithString:DBText(featureTitleKeys[i])
@@ -1187,7 +1185,8 @@ static UIColor *DBLanternAmber(void) {
     _features[1].hidden = !_showFilesButton;
     _features[1].enabled = filesSupported;
     _features[2].hidden = NO;
-    _features[2].enabled = hostReady;
+    _features[2].enabled = YES;
+    _features[2].accessibilityLabel = DBText(@"settings");
 
     UIButtonConfiguration *manageCfg = _manage.configuration;
     manageCfg.title = DBText(@"apps.manage");
@@ -1211,11 +1210,10 @@ static UIColor *DBLanternAmber(void) {
     _statusDot.frame = CGRectMake(padding + 30, (44.0 - dotSize) / 2.0, dotSize, dotSize);
     CGFloat nextX = CGRectGetMaxX(_statusDot.frame) + 8.0;
 
-    CGFloat settingsX = width - padding - 38;
-    CGFloat nameWidth = MIN([_name sizeThatFits:CGSizeMake(CGFLOAT_MAX, 40)].width + 2, MAX(0, settingsX - nextX - 38));
+    CGFloat moreX = width - padding - 38;
+    CGFloat nameWidth = MAX(0, moreX - nextX - 8);
     _name.frame = CGRectMake(nextX, 0, nameWidth, 44);
-    _more.frame = CGRectMake(CGRectGetMaxX(_name.frame) + 2, 0, 34, 44);
-    _settings.frame = CGRectMake(settingsX, 0, 38, 44);
+    _more.frame = CGRectMake(moreX, 0, 38, 44);
 
     CGFloat stripHeight = 68.0;
     _card.frame = CGRectMake(padding, 56, cardWidth, photo + stripHeight);
