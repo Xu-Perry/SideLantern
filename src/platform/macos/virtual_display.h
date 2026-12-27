@@ -8,12 +8,50 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace platf::macos::virtual_display {
-  /** @brief Stable SideLantern device identifier assigned to the macOS virtual display. */
+  /** @brief Stable SideLantern device identifier assigned to the default macOS virtual display. */
   inline constexpr std::string_view VIRTUAL_DISPLAY_ID = "macos-virtual-sidelantern";
+
+  /** @brief Prefix for keyed per-client macOS virtual display device identifiers. */
+  inline constexpr std::string_view VIRTUAL_DISPLAY_ID_PREFIX = "macos-virtual-sidelantern:";
+
+  /** @brief Instance key representing the default single/manual macOS virtual display. */
+  inline constexpr std::string_view DEFAULT_INSTANCE_KEY = "";
+
+  /**
+   * @brief Build the stable SideLantern device ID for a virtual display instance key.
+   *
+   * Returns `VIRTUAL_DISPLAY_ID` for an empty key to preserve single-display and manual toggle
+   * compatibility, or `macos-virtual-sidelantern:<key>` for keyed per-client instances.
+   *
+   * @param key Client or display instance key (empty for the default instance).
+   * @return Stable SideLantern device identifier.
+   */
+  [[nodiscard]] std::string instance_device_id(std::string_view key);
+
+  /**
+   * @brief Parse a SideLantern macOS virtual display device ID into its instance key.
+   *
+   * @param device_id Candidate device ID string.
+   * @return Empty string for `VIRTUAL_DISPLAY_ID`, the non-empty suffix for keyed IDs, or `std::nullopt` otherwise.
+   */
+  [[nodiscard]] std::optional<std::string> parse_instance_key(std::string_view device_id);
+
+  /**
+   * @brief Derive a deterministic non-zero `CGVirtualDisplayDescriptor.serialNum` from an instance key.
+   *
+   * Returns `0x0001` for the empty default key and a non-zero FNV-1a 32-bit hash (avoiding `0x0001`)
+   * for keyed instances so macOS persists arrangement and scaling independently per client.
+   *
+   * @param key Client or display instance key.
+   * @return Deterministic non-zero serial number.
+   */
+  [[nodiscard]] std::uint32_t serial_num_for_key(std::string_view key);
 
   /** @brief Minimum physical pixel width at which HiDPI 2x scaling is preferred by default. */
   inline constexpr unsigned int HIDPI_MIN_PHYSICAL_WIDTH = 2200;
@@ -290,19 +328,39 @@ namespace platf::macos::virtual_display {
   );
 
   /**
-   * @brief Read the current virtual display status and supported modes.
+   * @brief Read the current virtual display status and supported modes for the default instance.
    * @return Snapshot of availability, attachment state, active ID, and modes.
    */
   [[nodiscard]] status_t status();
 
   /**
-   * @brief Return the active CoreGraphics display ID owned by SideLantern, if any.
+   * @brief Read the current virtual display status and supported modes for a keyed instance.
+   * @param key Client or display instance key (empty for the default instance).
+   * @return Snapshot of availability, attachment state, active ID, and modes.
+   */
+  [[nodiscard]] status_t status(std::string_view key);
+
+  /**
+   * @brief Return the active CoreGraphics display ID owned by SideLantern for the default instance, if any.
    * @return Active `CGDirectDisplayID`, or `std::nullopt` when disabled.
    */
   [[nodiscard]] std::optional<std::uint32_t> active_display_id();
 
   /**
-   * @brief Return the active physical pixel mode if `display_id` is the SideLantern virtual display.
+   * @brief Return the active CoreGraphics display ID owned by SideLantern for a keyed instance, if any.
+   * @param key Client or display instance key (empty for the default instance).
+   * @return Active `CGDirectDisplayID`, or `std::nullopt` when disabled.
+   */
+  [[nodiscard]] std::optional<std::uint32_t> active_display_id(std::string_view key);
+
+  /**
+   * @brief Snapshot all currently active SideLantern-owned macOS virtual displays.
+   * @return Pairs of `(device_id, CGDirectDisplayID)` for every active instance.
+   */
+  [[nodiscard]] std::vector<std::pair<std::string, std::uint32_t>> active_display_ids();
+
+  /**
+   * @brief Return the active physical pixel mode if `display_id` is any SideLantern virtual display.
    *
    * Provides a HiDPI-aware physical pixel fallback for capture backends when
    * `CGDisplayCopyDisplayMode` returns null while the virtual display is mirrored.
@@ -313,22 +371,51 @@ namespace platf::macos::virtual_display {
   [[nodiscard]] std::optional<mode_t> active_mode_for_display(std::uint32_t display_id);
 
   /**
-   * @brief Create or update the SideLantern virtual display with the requested mode.
+   * @brief Create or update the default SideLantern virtual display with the requested mode.
    * @param requested_mode Optional width, height, and refresh rate; defaults to 1920x1080@60Hz.
    * @return True if the virtual display is active with valid settings.
    */
   [[nodiscard]] bool enable(std::optional<mode_t> requested_mode = std::nullopt);
 
   /**
-   * @brief Update the resolution and refresh rate of an already-active virtual display without creating one.
+   * @brief Create or update a keyed SideLantern virtual display with the requested mode.
+   * @param key Client or display instance key (empty for the default instance).
+   * @param requested_mode Optional width, height, and refresh rate; defaults to 1920x1080@60Hz.
+   * @return True if the virtual display is active with valid settings.
+   */
+  [[nodiscard]] bool enable(std::string_view key, std::optional<mode_t> requested_mode = std::nullopt);
+
+  /**
+   * @brief Update the resolution and refresh rate of the already-active default virtual display without creating one.
    * @param requested_mode Valid target mode to apply.
    * @return True if an active virtual display was updated, false if disabled, invalid, or the update failed.
    */
   [[nodiscard]] bool update_mode(mode_t requested_mode);
 
   /**
-   * @brief Destroy the SideLantern-owned virtual display if currently active.
+   * @brief Update the resolution and refresh rate of an already-active keyed virtual display without creating one.
+   * @param key Client or display instance key (empty for the default instance).
+   * @param requested_mode Valid target mode to apply.
+   * @return True if an active virtual display was updated, false if disabled, invalid, or the update failed.
+   */
+  [[nodiscard]] bool update_mode(std::string_view key, mode_t requested_mode);
+
+  /**
+   * @brief Destroy the default SideLantern-owned virtual display if currently active.
    * @return True after the virtual display has been released.
    */
   bool disable();
+
+  /**
+   * @brief Destroy only the keyed SideLantern-owned virtual display without affecting sibling instances.
+   * @param key Client or display instance key (empty for the default instance).
+   * @return True after the virtual display has been released.
+   */
+  bool disable(std::string_view key);
+
+  /**
+   * @brief Destroy all active SideLantern-owned macOS virtual displays.
+   * @return True after all virtual displays have been released.
+   */
+  bool disable_all();
 }  // namespace platf::macos::virtual_display

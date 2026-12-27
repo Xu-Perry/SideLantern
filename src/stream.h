@@ -104,8 +104,29 @@ namespace stream {
      */
     std::optional<rtsp_stream::active_session_t> active_identity(const session_t &session);
 
+    /**
+     * @brief Read a session's paired client identity regardless of control-channel connection state.
+     * @param session Session to inspect.
+     * @return Paired device identity attached to the session.
+     */
+    rtsp_stream::active_session_t client_identity(const session_t &session);
+
     /** @brief Return the display selection and retain its layout while another client joins. */
     rtsp_stream::capture_display_t capture_display(const session_t &session);
+
+    /**
+     * @brief Return the SideLantern stream mode associated with this session (`"primary"`, `"secondary"`, `"extend"`, or empty for legacy primary).
+     * @param session Session to inspect.
+     * @return Stream mode string.
+     */
+    const std::string &stream_mode(const session_t &session);
+
+    /**
+     * @brief Return the resolved platform capture output name associated with this session.
+     * @param session Session to inspect.
+     * @return Output name string.
+     */
+    const std::string &output_name(const session_t &session);
 
     /** @brief Get the active client's manual video settings. @param session Runtime session. @param client_id Paired UUID. @return Settings for the matching active session. */
     std::optional<rtsp_stream::manual_video_session_t> manual_video_session(const session_t &session, std::string_view client_id);
@@ -118,9 +139,10 @@ namespace stream {
        * @param connected Whether the control channel has connected.
        * @param settings Optional manual video state.
        * @param display Display selection retained by the simulated stream.
+       * @param stream_mode Optional stream mode (`"primary"`, `"secondary"`, `"extend"`, or empty for legacy primary).
        * @return Threadless sample session.
        */
-      std::shared_ptr<session_t> make_session(rtsp_stream::active_session_t identity, bool connected, std::shared_ptr<video::manual_video_settings_t> settings, rtsp_stream::capture_display_t display);
+      std::shared_ptr<session_t> make_session(rtsp_stream::active_session_t identity, bool connected, std::shared_ptr<video::manual_video_settings_t> settings, rtsp_stream::capture_display_t display, std::string stream_mode = {});
     }  // namespace test_support
 #endif
   }  // namespace session

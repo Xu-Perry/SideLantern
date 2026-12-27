@@ -1785,3 +1785,36 @@ TEST(VideoToolboxEncodeLoopTest, CoalescedDeferredRecoveryIdrFiresPromptlyOnStat
   EXPECT_GE(elapsed.count(), 195);
   EXPECT_LT(elapsed.count(), 700);  // Well below the 1000 ms static-desktop idle wait.
 }
+
+TEST(VideoCapturePoolTest, NormalizesKeysAndIsolatesPerOutputRefcounts) {
+  EXPECT_EQ(video::normalize_capture_pool_key(""), "__primary__");
+  EXPECT_EQ(video::normalize_capture_pool_key("display-1"), "display-1");
+  EXPECT_EQ(video::normalize_capture_pool_key("display-2"), "display-2");
+
+  EXPECT_EQ(video::test_support::capture_pool_active_count(), 0u);
+
+  auto p1 = video::test_support::acquire_capture_pool_slot("");
+  auto p2 = video::test_support::acquire_capture_pool_slot("__primary__");
+  auto v1 = video::test_support::acquire_capture_pool_slot("virtual-1");
+  auto v2 = video::test_support::acquire_capture_pool_slot("virtual-2");
+
+  EXPECT_EQ(video::test_support::capture_pool_active_count(), 3u);
+  EXPECT_EQ(video::test_support::capture_pool_refcount(""), 2u);
+  EXPECT_EQ(video::test_support::capture_pool_refcount("virtual-1"), 1u);
+  EXPECT_EQ(video::test_support::capture_pool_refcount("virtual-2"), 1u);
+
+  v1.reset();
+  EXPECT_EQ(video::test_support::capture_pool_active_count(), 2u);
+  EXPECT_EQ(video::test_support::capture_pool_refcount("virtual-1"), 0u);
+  EXPECT_EQ(video::test_support::capture_pool_refcount("virtual-2"), 1u);
+  EXPECT_EQ(video::test_support::capture_pool_refcount(""), 2u);
+
+  p1.reset();
+  EXPECT_EQ(video::test_support::capture_pool_refcount(""), 1u);
+  p2.reset();
+  EXPECT_EQ(video::test_support::capture_pool_refcount(""), 0u);
+  EXPECT_EQ(video::test_support::capture_pool_active_count(), 1u);
+
+  v2.reset();
+  EXPECT_EQ(video::test_support::capture_pool_active_count(), 0u);
+}

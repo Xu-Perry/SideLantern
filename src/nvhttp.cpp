@@ -2127,6 +2127,13 @@ namespace nvhttp {
       return {};
     }
 
+    /** @brief Join policy requested via `sidelantern_join_policy`. */
+    enum class join_policy_e {
+      default_,  ///< Default behavior: join active primary, independent extend, reject conflicting secondary.
+      join,  ///< Explicitly join active primary capture without mutating host resolution/HDR.
+      takeover,  ///< Terminate only active primary sessions before starting a new primary session.
+    };
+
     /** @brief A requested first-stream mode or an existing capture to join. */
     struct stream_request_t {
       std::optional<stream_mode_e> mode;  ///< Explicit mode, if requested.
@@ -2369,17 +2376,108 @@ namespace nvhttp {
       return std::optional<stream_mode_e> {requested->second};
     }
 
-    /** @brief Validate the requested mode and reuse the current capture if one exists.
+    /** @brief Parse and validate the optional `sidelantern_join_policy` query parameter.
+     * @param args GameStream parameters.
+     * @param tree Response document used when rejecting an unknown or duplicate join policy.
+     * @return Parsed join policy, or `std::nullopt` when rejected with 400 `unknown_join_policy`.
+     */
+    std::optional<join_policy_e> parse_join_policy(const args_t &args, pt::ptree &tree) {
+      const auto [first, last] = args.equal_range("sidelantern_join_policy");
+      if (first == last) {
+        return join_policy_e::default_;
+      }
+      if (std::next(first) != last) {
+        reject_stream_mode(tree, 400, "unknown_join_policy");
+        return std::nullopt;
+      }
+      if (first->second == "default") {
+        return join_policy_e::default_;
+      }
+      if (first->second == "join") {
+        return join_policy_e::join;
+      }
+      if (first->second == "takeover") {
+        return join_policy_e::takeover;
+      }
+      reject_stream_mode(tree, 400, "unknown_join_policy");
+      return std::nullopt;
+    }
+
+    /** @brief Resolve the deterministic per-client key from launch args and authenticated client cert. */
+    std::string resolve_client_key(const args_t &args, const named_cert_t &client) {
+      if (!client.uuid.empty()) {
+        return client.uuid;
+      }
+      const auto unique_id = get_arg(args, "uniqueid", "unknown");
+      if (unique_id != "unknown") {
+        return unique_id;
+      }
+      return {};
+    }
+
+    /** @brief Validate the requested mode, join policy, and multi-virtual-display concurrency rules.
      * @param requested_mode Validated explicit mode, if requested.
+     * @param join_policy Validated `sidelantern_join_policy` value.
+     * @param client_key Persistent client identifier for per-client virtual display derivation.
      * @param tree Response document used when rejecting a request.
      * @return Validated request, or no value when it has been rejected.
      */
-    std::optional<stream_request_t> validate_stream_request(std::optional<stream_mode_e> requested_mode, pt::ptree &tree) {
-      auto current = rtsp_stream::current_capture_display();
-      if (current || !requested_mode) {
-        return stream_request_t {{}, {}, std::move(current), false};
+    std::optional<stream_request_t> validate_stream_request(
+      std::optional<stream_mode_e> requested_mode,
+      join_policy_e join_policy,
+      std::string_view client_key,
+      pt::ptree &tree
+    ) {
+      const bool multi_vd = display_device::supports_multi_virtual_display();
+      auto summary = rtsp_stream::active_session_summary();
+      const bool secondary_busy = summary.exclusive_secondary_active || display_device::is_exclusive_secondary_claimed();
+
+      if (requested_mode && *requested_mode == stream_mode_e::secondary) {
+        if (summary.primary_active || secondary_busy) {
+          reject_stream_mode(tree, 503, "capture_busy", "secondary");
+          return std::nullopt;
+        }
+      } else if (requested_mode && *requested_mode == stream_mode_e::extend && multi_vd) {
+        if (secondary_busy) {
+          reject_stream_mode(tree, 503, "capture_busy", "extend");
+          return std::nullopt;
+        }
+        // Independent extend virtual displays never force-join another client's capture.
+      } else {
+        // Primary or legacy omitted mode (or non-multi-VD host).
+        if (secondary_busy) {
+          reject_stream_mode(tree, 503, "capture_busy", requested_mode ? stream_mode_name(*requested_mode) : "primary"sv);
+          return std::nullopt;
+        }
+        if (summary.primary_active && join_policy == join_policy_e::takeover) {
+          BOOST_LOG(info) << "Primary takeover requested; terminating only primary sessions."sv;
+          (void) rtsp_stream::terminate_primary_sessions();
+          summary = rtsp_stream::active_session_summary();
+        } else if (summary.primary_active) {
+          auto current = rtsp_stream::current_capture_display();
+          if (current) {
+            return stream_request_t {requested_mode, {}, std::move(current), false};
+          }
+        } else if (!multi_vd) {
+          auto current = rtsp_stream::current_capture_display();
+          if (current || !requested_mode) {
+            return stream_request_t {requested_mode, {}, std::move(current), false};
+          }
+        } else if (!requested_mode) {
+          return stream_request_t {{}, {}, {}, false};
+        }
       }
-      display_device::flush_pending_revert();
+
+      if (!requested_mode) {
+        return stream_request_t {{}, {}, {}, false};
+      }
+
+      if (!multi_vd) {
+        display_device::flush_pending_revert();
+      } else if (*requested_mode == stream_mode_e::primary && summary.active_sessions == 0) {
+        display_device::flush_pending_revert();
+      }
+
       const auto mode = *requested_mode;
       const auto virtual_targets = mode == stream_mode_e::primary ? display_device::StringSet {} : display_device::enumerate_mttvdd_targets();
       auto devices = display_device::enumerate_stream_devices();
@@ -2415,6 +2513,11 @@ namespace nvhttp {
         reject_stream_mode(tree, display.reason == "unsupported_platform" ? 501 : 503, display.reason, stream_mode_name(mode));
         return std::nullopt;
       }
+      if (mode == stream_mode_e::extend && multi_vd && display.is_mttvdd && !client_key.empty()) {
+        if (const auto keyed_id = display_device::multi_virtual_display_id_for_client(client_key); !keyed_id.empty()) {
+          display.device_id = keyed_id;
+        }
+      }
       return stream_request_t {mode, std::move(display), {}, display_woken};
     }
 
@@ -2425,9 +2528,17 @@ namespace nvhttp {
      * @return Whether the request can proceed.
      */
     bool prepare_stream_request(const stream_request_t &request, rtsp_stream::launch_session_t &ticket, pt::ptree &tree) {
+      if (request.mode) {
+        ticket.stream_mode = std::string {stream_mode_name(*request.mode)};
+      } else {
+        ticket.stream_mode.clear();
+      }
       if (request.current_display) {
         ticket.required_display_id = request.current_display->required_display_id;
         ticket.display_claim = request.current_display->display_claim;
+        if (!ticket.required_display_id.empty()) {
+          ticket.output_name = display_device::map_output_name(ticket.required_display_id);
+        }
         return true;
       }
       if (!request.mode) {
@@ -2454,28 +2565,32 @@ namespace nvhttp {
         return false;
       }
       ticket.required_display_id = request.display.device_id;
+      ticket.output_name = capture_output;
       return true;
     }
 
-    /** @brief Return the three display choices and their current availability to a paired client.
-     * @param response HTTPS response.
-     */
     /**
      * @brief Build and send the SideLantern stream-modes XML capability response.
+     *
+     * Preserves v1 backward compatibility while adding `multi_virtual_display`,
+     * `active_sessions`, `primary_active`, and `primary_viewers`.
      *
      * @param response HTTPS response object to write.
      * @param clipboard_enabled Live host clipboard synchronization toggle state.
      * @param mic Microphone relay service advertising capability and driver readiness.
      */
     void stream_mode_list(const resp_https_t &response, bool clipboard_enabled, const std::shared_ptr<mic_relay::service> &mic) {
-      const auto joining = rtsp_stream::current_capture_display().has_value();
+      const bool multi_vd = display_device::supports_multi_virtual_display();
+      const auto summary = rtsp_stream::active_session_summary();
+      const bool joining = rtsp_stream::current_capture_display().has_value();
+      const bool skip_topology = joining && !multi_vd;
       if (!joining) {
         display_device::flush_pending_revert();
       }
-      const auto virtual_targets = joining ? display_device::StringSet {} : display_device::enumerate_mttvdd_targets();
-      auto devices = joining ? display_device::EnumeratedDeviceList {} : display_device::enumerate_stream_devices();
+      const auto virtual_targets = skip_topology ? display_device::StringSet {} : display_device::enumerate_mttvdd_targets();
+      auto devices = skip_topology ? display_device::EnumeratedDeviceList {} : display_device::enumerate_stream_devices();
 #ifdef __APPLE__
-      if (!joining) {
+      if (!skip_topology) {
         devices = normalize_stream_mode_devices_for_macos(
           std::move(devices),
           virtual_targets,
@@ -2489,6 +2604,10 @@ namespace nvhttp {
       root.put("<xmlattr>.status_code", 200);
       root.put("<xmlattr>.version", 1);
       root.put("<xmlattr>.join_current", joining ? 1 : 0);
+      root.put("<xmlattr>.multi_virtual_display", multi_vd ? 1 : 0);
+      root.put("<xmlattr>.active_sessions", summary.active_sessions);
+      root.put("<xmlattr>.primary_active", summary.primary_active ? 1 : 0);
+      root.put("<xmlattr>.primary_viewers", summary.primary_active ? summary.primary_viewers : std::string {});
 #if defined(_WIN32) || defined(__APPLE__)
       root.put("<xmlattr>.manual_video_version", 1);
 #endif
@@ -2498,16 +2617,47 @@ namespace nvhttp {
       root.put("<xmlattr>.mic_enabled", (mic ? mic->is_enabled() : config::stream.mic_forwarding.load()) ? 1 : 0);
       root.put("<xmlattr>.mic_driver_ready", (mic && mic->is_driver_ready()) ? 1 : 0);
       root.put("<xmlattr>.mic_auto_trigger", (mic && mic->supports_auto_trigger()) ? 1 : 0);
+      const bool secondary_busy = summary.exclusive_secondary_active || display_device::is_exclusive_secondary_claimed();
       for (const auto &[id, mode] : stream_modes) {
-        const auto target = joining ? display_device::stream_display_t {} : mode_display(mode, devices, virtual_targets);
-        const auto reason = target.reason;
-        const bool available = reason.empty();
+        auto target = skip_topology ? display_device::stream_display_t {} : mode_display(mode, devices, virtual_targets);
+        std::string_view reason = target.reason;
+        bool available = reason.empty();
+        bool is_virtual = !skip_topology && available && target.is_mttvdd;
+        if (multi_vd) {
+          if (mode == stream_mode_e::extend) {
+            if (secondary_busy) {
+              available = false;
+              reason = "capture_busy";
+              is_virtual = false;
+            } else if (!virtual_targets.empty()) {
+              available = true;
+              reason = {};
+              is_virtual = true;
+            }
+          } else if (mode == stream_mode_e::primary) {
+            if (secondary_busy) {
+              available = false;
+              reason = "capture_busy";
+              is_virtual = false;
+            } else if (summary.primary_active) {
+              available = true;
+              reason = {};
+              is_virtual = false;
+            }
+          } else if (mode == stream_mode_e::secondary) {
+            if (summary.primary_active || secondary_busy) {
+              available = false;
+              reason = "capture_busy";
+              is_virtual = false;
+            }
+          }
+        }
         auto &item = root.add_child("mode", pt::ptree {});
         item.put("<xmlattr>.id", std::string {id});
         item.put("<xmlattr>.available", available ? 1 : 0);
         item.put("<xmlattr>.reason", std::string {reason});
-        item.put("<xmlattr>.is_virtual", (!joining && available && target.is_mttvdd) ? 1 : 0);
-        if (!joining && available && target.current_resolution && target.current_resolution->m_width > 0 && target.current_resolution->m_height > 0) {
+        item.put("<xmlattr>.is_virtual", is_virtual ? 1 : 0);
+        if (!skip_topology && available && target.current_resolution && target.current_resolution->m_width > 0 && target.current_resolution->m_height > 0) {
           item.put("<xmlattr>.width", target.current_resolution->m_width);
           item.put("<xmlattr>.height", target.current_resolution->m_height);
         }
@@ -2636,6 +2786,10 @@ namespace nvhttp {
     if (!requested_mode) {
       return;
     }
+    const auto join_policy = parse_join_policy(args, tree);
+    if (!join_policy) {
+      return;
+    }
     if (
       args.find("rikey"s) == std::end(args) ||
       args.find("rikeyid"s) == std::end(args) ||
@@ -2660,13 +2814,14 @@ namespace nvhttp {
       return;
     }
 
-    const auto stream_request = validate_stream_request(*requested_mode, tree);
+    const auto stream_request = validate_stream_request(*requested_mode, *join_policy, resolve_client_key(args, client), tree);
     if (!stream_request) {
       return;
     }
 
     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     auto launch_session = make_launch_session(host_audio, args, client);
+    launch_session->client_address = request->remote_endpoint().address().to_string();
     const auto overlay = resolve_overlay_host(request->local_endpoint().address(), request->header);
     if (overlay) {
       launch_session->via_overlay = true;
@@ -2770,6 +2925,10 @@ namespace nvhttp {
     if (!requested_mode) {
       return;
     }
+    const auto join_policy = parse_join_policy(args, tree);
+    if (!join_policy) {
+      return;
+    }
     auto current_appid = proc::proc.running();
     if (current_appid == 0) {
       tree.put("root.resume", 0);
@@ -2790,7 +2949,7 @@ namespace nvhttp {
       return;
     }
 
-    const auto stream_request = validate_stream_request(*requested_mode, tree);
+    const auto stream_request = validate_stream_request(*requested_mode, *join_policy, resolve_client_key(args, client), tree);
     if (!stream_request) {
       return;
     }
@@ -2803,6 +2962,7 @@ namespace nvhttp {
       host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     }
     const auto launch_session = make_launch_session(host_audio, args, client);
+    launch_session->client_address = request->remote_endpoint().address().to_string();
     const auto overlay = resolve_overlay_host(request->local_endpoint().address(), request->header);
     if (overlay) {
       launch_session->via_overlay = true;
@@ -3513,7 +3673,12 @@ namespace nvhttp {
       if (!requested_mode) {
         return {};
       }
-      const auto resolved = nvhttp::validate_stream_request(*requested_mode, tree);
+      const auto join_policy = nvhttp::parse_join_policy(args, tree);
+      if (!join_policy) {
+        return {};
+      }
+      const auto unique_id = get_arg(args, "uniqueid", "");
+      const auto resolved = nvhttp::validate_stream_request(*requested_mode, *join_policy, unique_id, tree);
       if (!resolved) {
         return {};
       }

@@ -603,10 +603,13 @@ namespace rtsp_stream {
       std::shared_ptr<launch_session_t> launch_session;
       {
         std::lock_guard timer_lock {_timer_mutex};
-        launch_session = launch_event.view(0s);
+        boost::system::error_code remote_ec;
+        const auto remote_endpoint = socket->sock.remote_endpoint(remote_ec);
+        const std::string peer_ip = remote_ec ? std::string {} : remote_endpoint.address().to_string();
+        launch_session = find_pending_for_peer_locked(peer_ip);
         if (launch_session) {
-          // Attach and track under `_timer_mutex` so `clear_pending_launch()` cannot pop
-          // `launch_event` and run `close_active_sockets()` before this socket is visible.
+          // Attach and track under `_timer_mutex` so `clear_pending_launch()` cannot remove
+          // the ticket and run `close_active_sockets()` before this socket is visible.
           socket->set_session(launch_session);
           track_socket(socket);
         }
@@ -643,60 +646,90 @@ namespace rtsp_stream {
     }
 
     /**
-     * @brief Launch a new streaming session.
+     * @brief Queue a new streaming launch ticket without colliding with concurrent pending tickets.
      * @note If the client does not begin streaming within the ping_timeout,
-     *       the session will be discarded.
+     *       the ticket will be discarded.
      * @param launch_session Streaming session information.
      */
     void session_raise(std::shared_ptr<launch_session_t> launch_session) {
-      std::lock_guard timer_lock {_timer_mutex};
-      // If a launch event is still pending, don't overwrite it.
-      if (launch_event.view(0s)) {
-        return;
-      }
-
-      const uint32_t raised_id = launch_session->id;
-      // Raise the new launch session to prepare for the RTSP handshake
-      launch_event.raise(std::move(launch_session));
-
-      // Arm the timer to expire this launch session if the client times out
-      raised_timer.expires_after(config::stream.ping_timeout);
-      raised_timer.async_wait([this, raised_id](const boost::system::error_code &ec) {
-        if (!ec) {
-          std::shared_ptr<launch_session_t> discarded;
-          {
-            std::lock_guard lock {_timer_mutex};
-            if (const auto current = launch_event.view(0s); current && current->id == raised_id) {
-              discarded = launch_event.pop(0s);
+      std::shared_ptr<launch_session_t> evicted;
+      {
+        std::lock_guard timer_lock {_timer_mutex};
+        // Replace any stale pending ticket with the same launch ID or from the same authenticated client.
+        for (auto it = _pending_launches.begin(); it != _pending_launches.end();) {
+          const bool same_id = it->session && it->session->id == launch_session->id;
+          const bool same_client = it->session && !launch_session->client_uuid.empty() &&
+                                   it->session->client_uuid == launch_session->client_uuid;
+          if (same_id || same_client) {
+            if (it->timer) {
+              it->timer->cancel();
             }
+            evicted = std::move(it->session);
+            it = _pending_launches.erase(it);
+          } else {
+            ++it;
           }
-          if (discarded) {
-            BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
-            auto released = close_active_sockets(raised_id, /*allow_direct_close=*/false);
-            (void) released;
-          }
-          // `discarded` (and any `display_claim`) is destroyed here outside `_timer_mutex`.
         }
-      });
+        // Keep the pending queue bounded by dropping the oldest entry if full.
+        if (_pending_launches.size() >= MAX_PENDING_LAUNCH_SESSIONS) {
+          if (_pending_launches.front().timer) {
+            _pending_launches.front().timer->cancel();
+          }
+          if (!evicted) {
+            evicted = std::move(_pending_launches.front().session);
+          }
+          _pending_launches.erase(_pending_launches.begin());
+        }
+
+        const uint32_t raised_id = launch_session->id;
+        auto timer = std::make_shared<boost::asio::steady_timer>(io_context);
+        timer->expires_after(config::stream.ping_timeout);
+        timer->async_wait([this, raised_id](const boost::system::error_code &ec) {
+          if (!ec) {
+            std::shared_ptr<launch_session_t> discarded;
+            {
+              std::lock_guard lock {_timer_mutex};
+              for (auto it = _pending_launches.begin(); it != _pending_launches.end(); ++it) {
+                if (it->session && it->session->id == raised_id) {
+                  discarded = std::move(it->session);
+                  _pending_launches.erase(it);
+                  break;
+                }
+              }
+            }
+            if (discarded) {
+              BOOST_LOG(debug) << "Event timeout: "sv << discarded->unique_id;
+              auto released = close_active_sockets(raised_id, /*allow_direct_close=*/false);
+              (void) released;
+            }
+            // `discarded` (and any `display_claim`) is destroyed here outside `_timer_mutex`.
+          }
+        });
+
+        _pending_launches.push_back(pending_launch_t {
+          .session = std::move(launch_session),
+          .timer = std::move(timer),
+        });
+      }
+      (void) evicted;
     }
 
     /**
-     * @brief Clear state for the oldest launch session.
+     * @brief Clear state for the specified pending launch ticket.
      * @param launch_session_id The ID of the session to clear.
      */
     void session_clear(uint32_t launch_session_id) {
       std::shared_ptr<launch_session_t> discarded;
       {
         std::lock_guard timer_lock {_timer_mutex};
-        // We currently only support a single pending RTSP session,
-        // so the ID should always match the one for that session.
-        auto launch_session = launch_event.view(0s);
-        if (launch_session) {
-          if (launch_session->id != launch_session_id) {
-            BOOST_LOG(error) << "Attempted to clear unexpected session: "sv << launch_session_id << " vs "sv << launch_session->id;
-          } else {
-            raised_timer.cancel();
-            discarded = launch_event.pop(0s);
+        for (auto it = _pending_launches.begin(); it != _pending_launches.end(); ++it) {
+          if (it->session && it->session->id == launch_session_id) {
+            if (it->timer) {
+              it->timer->cancel();
+            }
+            discarded = std::move(it->session);
+            _pending_launches.erase(it);
+            break;
           }
         }
       }
@@ -714,16 +747,151 @@ namespace rtsp_stream {
       return (int) _session_slots->size();
     }
 
-    /** @brief Snapshot the source of the shared capture while excluding stream teardown. */
+    /** @brief Snapshot the source of an active primary capture (falling back to any active or pending capture). */
     std::optional<capture_display_t> current_capture_display() {
-      auto lock = _session_slots.lock();
-      if (!_session_slots->empty()) {
-        return stream::session::capture_display(**_session_slots->begin());
+      {
+        auto lock = _session_slots.lock();
+        std::optional<capture_display_t> fallback;
+        for (const auto &session : *_session_slots) {
+          const auto &mode = stream::session::stream_mode(*session);
+          if (is_primary_mode(mode)) {
+            return stream::session::capture_display(*session);
+          }
+          if (!fallback) {
+            fallback = stream::session::capture_display(*session);
+          }
+        }
+        if (fallback) {
+          return fallback;
+        }
       }
-      if (const auto pending = launch_event.view(0s)) {
-        return capture_display_t {pending->required_display_id, pending->display_claim};
+      std::lock_guard timer_lock {_timer_mutex};
+      std::optional<capture_display_t> fallback;
+      for (const auto &pending : _pending_launches) {
+        if (!pending.session) {
+          continue;
+        }
+        if (is_primary_mode(pending.session->stream_mode)) {
+          return capture_display_t {pending.session->required_display_id, pending.session->display_claim};
+        }
+        if (!fallback) {
+          fallback = capture_display_t {pending.session->required_display_id, pending.session->display_claim};
+        }
       }
-      return std::nullopt;
+      return fallback;
+    }
+
+    /**
+     * @brief Compute active session counts, primary viewer names, and exclusive secondary state.
+     * @return Point-in-time session summary.
+     */
+    active_session_summary_t active_session_summary() {
+      active_session_summary_t summary;
+      std::vector<std::string> viewer_names;
+      const auto append_viewer = [&](const std::string &name) {
+        if (name.empty()) {
+          return;
+        }
+        if (std::ranges::find(viewer_names, name) == viewer_names.end()) {
+          viewer_names.push_back(name);
+        }
+      };
+
+      {
+        auto lock = _session_slots.lock();
+        summary.active_sessions = _session_slots->size();
+        for (const auto &session : *_session_slots) {
+          const auto &mode = stream::session::stream_mode(*session);
+          if (is_primary_mode(mode)) {
+            summary.primary_active = true;
+            if (auto identity = stream::session::active_identity(*session)) {
+              append_viewer(identity->name);
+            } else {
+              append_viewer(stream::session::client_identity(*session).name);
+            }
+          } else if (mode == "secondary") {
+            summary.exclusive_secondary_active = true;
+          }
+        }
+      }
+
+      {
+        std::lock_guard timer_lock {_timer_mutex};
+        for (const auto &pending : _pending_launches) {
+          if (!pending.session) {
+            continue;
+          }
+          if (is_primary_mode(pending.session->stream_mode)) {
+            summary.primary_active = true;
+            append_viewer(pending.session->client_name);
+          } else if (pending.session->stream_mode == "secondary") {
+            summary.exclusive_secondary_active = true;
+          }
+        }
+      }
+
+      if (summary.primary_active) {
+        constexpr std::size_t MAX_VIEWERS_LEN = 128;
+        for (const auto &name : viewer_names) {
+          if (summary.primary_viewers.size() >= MAX_VIEWERS_LEN) {
+            break;
+          }
+          const std::size_t needed = (summary.primary_viewers.empty() ? 0 : 1) + name.size();
+          if (summary.primary_viewers.size() + needed <= MAX_VIEWERS_LEN) {
+            if (!summary.primary_viewers.empty()) {
+              summary.primary_viewers.push_back(',');
+            }
+            summary.primary_viewers.append(name);
+          } else if (summary.primary_viewers.empty()) {
+            summary.primary_viewers = name.substr(0, MAX_VIEWERS_LEN);
+          }
+        }
+      }
+      return summary;
+    }
+
+    /**
+     * @brief Terminate only sessions and pending launch tickets streaming `primary` (or legacy omitted mode).
+     * @return Count of terminated sessions and cleared pending tickets.
+     */
+    std::size_t terminate_primary_sessions() {
+      std::size_t terminated = 0;
+      {
+        auto lg = _session_slots.lock();
+        for (auto i = _session_slots->begin(); i != _session_slots->end();) {
+          auto &slot = *(*i);
+          if (is_primary_mode(stream::session::stream_mode(slot))) {
+            stream::session::stop(slot);
+            stream::session::join(slot);
+            i = _session_slots->erase(i);
+            ++terminated;
+          } else {
+            ++i;
+          }
+        }
+      }
+
+      std::vector<std::shared_ptr<launch_session_t>> discarded;
+      {
+        std::lock_guard timer_lock {_timer_mutex};
+        for (auto it = _pending_launches.begin(); it != _pending_launches.end();) {
+          if (it->session && is_primary_mode(it->session->stream_mode)) {
+            if (it->timer) {
+              it->timer->cancel();
+            }
+            discarded.push_back(std::move(it->session));
+            it = _pending_launches.erase(it);
+            ++terminated;
+          } else {
+            ++it;
+          }
+        }
+      }
+      for (const auto &ticket : discarded) {
+        auto released = close_active_sockets(ticket->id, /*allow_direct_close=*/false);
+        (void) released;
+      }
+      return terminated;
     }
 
     /**
@@ -771,7 +939,33 @@ namespace rtsp_stream {
       return std::nullopt;
     }
 
-    safe::event_t<std::shared_ptr<launch_session_t>> launch_event;  ///< Launch event.
+    /** @brief Pending launch ticket paired with its own expiration timer. */
+    struct pending_launch_t {
+      std::shared_ptr<launch_session_t> session;  ///< Queued launch session awaiting RTSP ANNOUNCE.
+      std::shared_ptr<boost::asio::steady_timer> timer;  ///< Per-ticket timeout timer.
+    };
+
+    static constexpr std::size_t MAX_PENDING_LAUNCH_SESSIONS = 16;  ///< Maximum concurrent pending RTSP launch tickets.
+
+    /** @brief Return true when a stream mode represents `primary` (including legacy omitted mode). */
+    static bool is_primary_mode(std::string_view mode) {
+      return mode.empty() || mode == "primary";
+    }
+
+    /** @brief Snapshot the most recent pending launch ticket. */
+    std::shared_ptr<launch_session_t> latest_pending_launch() {
+      std::lock_guard timer_lock {_timer_mutex};
+      if (_pending_launches.empty()) {
+        return {};
+      }
+      return _pending_launches.back().session;
+    }
+
+    /** @brief Count currently queued pending launch tickets. */
+    std::size_t pending_launch_count() {
+      std::lock_guard timer_lock {_timer_mutex};
+      return _pending_launches.size();
+    }
 
     /**
      * @brief Clear launch sessions.
@@ -839,8 +1033,17 @@ namespace rtsp_stream {
       if (!nvhttp::is_authorized_stream_client(ticket.client_uuid, ticket.client_cert)) {
         return 403;
       }
-      const auto pending = launch_event.view(0s);
-      if (!pending || pending->id != ticket.id) {
+      bool found_pending = false;
+      {
+        std::lock_guard timer_lock {_timer_mutex};
+        for (const auto &pending : _pending_launches) {
+          if (pending.session && pending.session->id == ticket.id) {
+            found_pending = true;
+            break;
+          }
+        }
+      }
+      if (!found_pending) {
         return 409;
       }
       const auto slot = _session_slots->emplace(session).first;
@@ -910,18 +1113,49 @@ namespace rtsp_stream {
 
   private:
     /**
-     * @brief Cancel the pending launch expiration timer and detach any unstarted launch event.
-     * @return Detached launch session so the caller can destroy it outside `_timer_mutex`.
+     * @brief Find the best matching pending launch ticket for an incoming RTSP connection.
+     * @note Caller must hold `_timer_mutex`.
+     * @param peer_ip Remote IP string of the accepted TCP socket.
+     * @return Matched pending launch session, or nullptr if none is queued.
      */
-    [[nodiscard]] std::shared_ptr<launch_session_t> clear_pending_launch() {
-      std::shared_ptr<launch_session_t> discarded;
+    [[nodiscard]] std::shared_ptr<launch_session_t> find_pending_for_peer_locked(std::string_view peer_ip) {
+      if (_pending_launches.empty()) {
+        return {};
+      }
+      if (_pending_launches.size() == 1) {
+        return _pending_launches.front().session;
+      }
+      if (!peer_ip.empty()) {
+        for (auto it = _pending_launches.rbegin(); it != _pending_launches.rend(); ++it) {
+          if (it->session && it->session->client_address == peer_ip) {
+            return it->session;
+          }
+        }
+      }
+      return _pending_launches.back().session;
+    }
+
+    /**
+     * @brief Cancel all pending launch expiration timers and detach any unstarted launch tickets.
+     * @return Detached launch sessions so the caller can destroy them outside `_timer_mutex`.
+     */
+    [[nodiscard]] std::vector<std::shared_ptr<launch_session_t>> clear_pending_launch() {
+      std::vector<std::shared_ptr<launch_session_t>> discarded;
       {
         std::lock_guard timer_lock {_timer_mutex};
-        raised_timer.cancel();
-        discarded = launch_event.pop(0s);
+        discarded.reserve(_pending_launches.size());
+        for (auto &pending : _pending_launches) {
+          if (pending.timer) {
+            pending.timer->cancel();
+          }
+          if (pending.session) {
+            discarded.push_back(std::move(pending.session));
+          }
+        }
+        _pending_launches.clear();
       }
-      if (discarded) {
-        BOOST_LOG(debug) << "Cleared pending RTSP launch session: "sv << discarded->unique_id;
+      for (const auto &session : discarded) {
+        BOOST_LOG(debug) << "Cleared pending RTSP launch session: "sv << session->unique_id;
       }
       return discarded;
     }
@@ -1010,8 +1244,8 @@ namespace rtsp_stream {
 
     boost::asio::io_context io_context;
     tcp::acceptor acceptor {io_context};
-    std::mutex _timer_mutex {};  ///< Synchronizes `raised_timer` and `launch_event` cancellation across threads.
-    boost::asio::steady_timer raised_timer {io_context};
+    std::mutex _timer_mutex {};  ///< Synchronizes `_pending_launches` and per-ticket timers across threads.
+    std::vector<pending_launch_t> _pending_launches;  ///< Bounded queue of pending RTSP launch tickets.
 
     std::mutex _sockets_mutex {};  ///< Leaf mutex guarding `_active_sockets`.
     std::vector<std::weak_ptr<socket_t>> _active_sockets;  ///< Accepted sockets that may hold a launch session reference.
@@ -1041,6 +1275,14 @@ namespace rtsp_stream {
 
   std::optional<capture_display_t> current_capture_display() {
     return server.current_capture_display();
+  }
+
+  active_session_summary_t active_session_summary() {
+    return server.active_session_summary();
+  }
+
+  std::size_t terminate_primary_sessions() {
+    return server.terminate_primary_sessions();
   }
 
   std::vector<active_session_t> active_sessions() {
@@ -1125,14 +1367,18 @@ namespace rtsp_stream {
 
 #ifdef SUNSHINE_TESTS
   namespace test_support {
-    std::shared_ptr<stream::session_t> insert_session(std::string device_id, std::string name, bool connected, std::shared_ptr<video::manual_video_settings_t> settings, capture_display_t display) {
-      auto session = stream::session::test_support::make_session({std::move(device_id), std::move(name)}, connected, std::move(settings), std::move(display));
+    std::shared_ptr<stream::session_t> insert_session(std::string device_id, std::string name, bool connected, std::shared_ptr<video::manual_video_settings_t> settings, capture_display_t display, std::string stream_mode) {
+      auto session = stream::session::test_support::make_session({std::move(device_id), std::move(name)}, connected, std::move(settings), std::move(display), std::move(stream_mode));
       server.insert(session);
       return session;
     }
 
     std::shared_ptr<launch_session_t> pending_launch() {
-      return server.launch_event.view(0s);
+      return server.latest_pending_launch();
+    }
+
+    std::size_t pending_launch_count() {
+      return server.pending_launch_count();
     }
 
     void remove_session(const std::shared_ptr<stream::session_t> &session) {

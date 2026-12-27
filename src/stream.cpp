@@ -576,6 +576,8 @@ namespace stream {
     std::string client_cert;  ///< PEM certificate for the paired client owning the stream.
     rtsp_stream::active_session_t client_identity;  ///< Paired client identity retained from the launch request.
     std::string input_session_id;  ///< Stable client identity used to retain input devices across resume.
+    std::string stream_mode;  ///< Requested SideLantern mode (`"primary"`, `"secondary"`, `"extend"`, or empty for legacy primary).
+    std::string output_name;  ///< Resolved platform capture output name selected for this session.
 
     safe::mail_raw_t::event_t<bool> shutdown_event;  ///< Event raised when the stream should shut down.
     safe::signal_t controlEnd;  ///< Signal raised when the control channel exits.
@@ -2514,8 +2516,20 @@ namespace stream {
       return session.client_identity;
     }
 
+    rtsp_stream::active_session_t client_identity(const session_t &session) {
+      return session.client_identity;
+    }
+
     rtsp_stream::capture_display_t capture_display(const session_t &session) {
       return {session.config.monitor.required_display_id, session.display_claim};
+    }
+
+    const std::string &stream_mode(const session_t &session) {
+      return session.stream_mode;
+    }
+
+    const std::string &output_name(const session_t &session) {
+      return session.output_name;
     }
 
     std::optional<rtsp_stream::manual_video_session_t> manual_video_session(const session_t &session, std::string_view client_id) {
@@ -2652,6 +2666,8 @@ namespace stream {
       session->client_cert = launch_session.client_cert;
       session->client_identity = {launch_session.client_uuid, launch_session.client_name};
       session->input_session_id = launch_session.client_cert.empty() ? launch_session.unique_id : launch_session.client_cert;
+      session->stream_mode = launch_session.stream_mode;
+      session->output_name = launch_session.output_name;
 
       session->config = config;
       session->via_overlay = launch_session.via_overlay;
@@ -2726,7 +2742,7 @@ namespace stream {
 
 #ifdef SUNSHINE_TESTS
     namespace test_support {
-      std::shared_ptr<session_t> make_session(rtsp_stream::active_session_t identity, bool connected, std::shared_ptr<video::manual_video_settings_t> settings, rtsp_stream::capture_display_t display) {
+      std::shared_ptr<session_t> make_session(rtsp_stream::active_session_t identity, bool connected, std::shared_ptr<video::manual_video_settings_t> settings, rtsp_stream::capture_display_t display, std::string stream_mode) {
         auto session = std::make_shared<session_t>();
         session->launch_session_id = 42;
         if (settings) {
@@ -2740,6 +2756,7 @@ namespace stream {
         session->config.monitor.required_display_id = std::move(display.required_display_id);
         session->display_claim = std::move(display.display_claim);
         session->client_identity = std::move(identity);
+        session->stream_mode = std::move(stream_mode);
         session->control.connected.store(connected, std::memory_order_relaxed);
         session->state.store(state_e::RUNNING, std::memory_order_relaxed);
         return session;

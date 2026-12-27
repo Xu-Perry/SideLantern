@@ -15,8 +15,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -106,12 +109,9 @@ namespace platf::macos::virtual_display {
       }
     };
 
-    /** @brief Global state for the single SideLantern-owned macOS virtual display. */
-    struct manager_state_t {
-      std::mutex op_mutex;  ///< Serializes public lifecycle transitions (`enable`, `update_mode`, `disable`).
-      std::mutex mutex;  ///< Leaf mutex guarding state fields shared with WindowServer's `terminationHandler` and status queries.
+    /** @brief State for a single keyed SideLantern-owned macOS virtual display instance. */
+    struct display_instance_t {
       CGVirtualDisplay *display {nil};  ///< Retained CGVirtualDisplay instance while active.
-      dispatch_queue_t queue {nullptr};  ///< Dedicated serial queue for WindowServer callbacks.
       std::uint32_t display_id {0};  ///< CoreGraphics ID of the active virtual display.
       std::optional<mode_t> current_mode;  ///< Last applied mode for fallback reporting.
       descriptor_profile_t descriptor_profile {};  ///< Descriptor profile currently attached to `display`.
@@ -119,6 +119,24 @@ namespace platf::macos::virtual_display {
       bool registered_settings_hidpi {false};  ///< Whether currently applied settings enabled `hiDPI`.
       std::uint64_t generation {0};  ///< Monotonic generation protecting stale termination callbacks.
     };
+
+    /** @brief Global state for all SideLantern-owned macOS virtual display instances. */
+    struct manager_state_t {
+      std::mutex op_mutex;  ///< Serializes public lifecycle transitions (`enable`, `update_mode`, `disable`).
+      std::mutex mutex;  ///< Leaf mutex guarding state fields shared with WindowServer's `terminationHandler` and status queries.
+      dispatch_queue_t queue {nullptr};  ///< Dedicated serial queue for WindowServer callbacks.
+      std::unordered_map<std::string, display_instance_t> instances;  ///< Active and pending keyed virtual display instances.
+    };
+
+    /** @brief Build a human-readable descriptor product name for a virtual display instance key. */
+    NSString *descriptor_name_for_key(std::string_view key) {
+      if (key.empty()) {
+        return @"SideLantern Virtual Display";
+      }
+      const std::string short_key {key.substr(0, std::min<std::size_t>(key.size(), 8))};
+      const std::string label = "SideLantern Display (" + short_key + ")";
+      return [NSString stringWithUTF8String:label.c_str()] ?: @"SideLantern Virtual Display";
+    }
 
     manager_state_t &state() {
       static auto *instance = new manager_state_t();
@@ -283,17 +301,19 @@ namespace platf::macos::virtual_display {
     };
 
     /**
-     * @brief Update settings on the currently active virtual display without holding `state().mutex` across CG IPC.
+     * @brief Update settings on an active keyed virtual display without holding `state().mutex` across CG IPC.
      *
      * Caller must hold `state().op_mutex` and must NOT hold `state().mutex`.
      *
      * @param classes Resolved Objective-C runtime classes.
+     * @param key Instance key to update.
      * @param target_mode Target physical pixel mode.
      * @param force_apply_settings Force re-applying settings even when CG modes are enumerable.
      * @return Update result containing the active display ID and whether settings were re-applied.
      */
     existing_display_update_result_t update_existing_display_settings_locked(
       const runtime_classes_t &classes,
+      const std::string &key,
       const mode_t &target_mode,
       bool force_apply_settings = false
     ) {
@@ -305,15 +325,16 @@ namespace platf::macos::virtual_display {
       bool registered_hidpi = false;
       {
         std::lock_guard lock {state().mutex};
-        if (!state().display || state().display_id == 0) {
+        const auto it = state().instances.find(key);
+        if (it == state().instances.end() || !it->second.display || it->second.display_id == 0) {
           return {};
         }
-        display = [state().display retain];
-        display_id = state().display_id;
-        expected_generation = state().generation;
-        active_profile = state().descriptor_profile;
-        registered_modes = state().registered_settings_modes;
-        registered_hidpi = state().registered_settings_hidpi;
+        display = [it->second.display retain];
+        display_id = it->second.display_id;
+        expected_generation = it->second.generation;
+        active_profile = it->second.descriptor_profile;
+        registered_modes = it->second.registered_settings_modes;
+        registered_hidpi = it->second.registered_settings_hidpi;
       }
       auto release_display = util::fail_guard([display] {
         if (display) {
@@ -365,14 +386,15 @@ namespace platf::macos::virtual_display {
 
       {
         std::lock_guard lock {state().mutex};
-        if (state().generation != expected_generation || state().display != display) {
+        const auto it = state().instances.find(key);
+        if (it == state().instances.end() || it->second.generation != expected_generation || it->second.display != display) {
           return {};
         }
         if (applied_settings) {
-          state().registered_settings_modes = required_modes;
-          state().registered_settings_hidpi = desired_hidpi;
+          it->second.registered_settings_modes = required_modes;
+          it->second.registered_settings_hidpi = desired_hidpi;
         }
-        state().current_mode = target_mode;
+        it->second.current_mode = target_mode;
       }
 
       return {
@@ -535,27 +557,32 @@ namespace platf::macos::virtual_display {
     }
 
     /**
-     * @brief Tear down the active virtual display and wait for WindowServer removal.
+     * @brief Tear down a single keyed virtual display and wait for WindowServer removal.
      *
      * Caller must hold `state().op_mutex` and must NOT hold `state().mutex`.
      *
+     * @param key Instance key to destroy.
      * @return True after teardown completes.
      */
-    bool disable_locked() {
+    bool disable_locked(const std::string &key) {
       std::uint32_t old_id = 0;
       CGVirtualDisplay *old_display = nil;
       {
         std::lock_guard lock {state().mutex};
-        ++state().generation;
-        if (state().display) {
-          old_id = state().display_id;
-          old_display = state().display;
-          state().display = nil;
-          state().display_id = 0;
-          state().current_mode.reset();
-          state().descriptor_profile = {};
-          state().registered_settings_modes.clear();
-          state().registered_settings_hidpi = false;
+        const auto it = state().instances.find(key);
+        if (it != state().instances.end()) {
+          ++it->second.generation;
+          if (it->second.display) {
+            old_id = it->second.display_id;
+            old_display = it->second.display;
+            it->second.display = nil;
+            it->second.display_id = 0;
+            it->second.current_mode.reset();
+            it->second.descriptor_profile = {};
+            it->second.registered_settings_modes.clear();
+            it->second.registered_settings_hidpi = false;
+          }
+          state().instances.erase(it);
         }
       }
 
@@ -563,7 +590,8 @@ namespace platf::macos::virtual_display {
         @autoreleasepool {
           [old_display release];
         }
-        BOOST_LOG(info) << "Disabled macOS virtual display (CGDirectDisplayID="sv << old_id << ")"sv;
+        BOOST_LOG(info) << "Disabled macOS virtual display (key="sv << (key.empty() ? "default"sv : std::string_view {key})
+                        << ", CGDirectDisplayID="sv << old_id << ")"sv;
       }
 
       if (old_id != 0 && is_display_in_online_list(old_id)) {
@@ -596,6 +624,42 @@ namespace platf::macos::virtual_display {
       return true;
     }
   }  // namespace
+
+  std::string instance_device_id(std::string_view key) {
+    if (key.empty()) {
+      return std::string {VIRTUAL_DISPLAY_ID};
+    }
+    return std::string {VIRTUAL_DISPLAY_ID_PREFIX} + std::string {key};
+  }
+
+  std::optional<std::string> parse_instance_key(std::string_view device_id) {
+    if (device_id == VIRTUAL_DISPLAY_ID) {
+      return std::string {};
+    }
+    if (device_id.starts_with(VIRTUAL_DISPLAY_ID_PREFIX)) {
+      const auto suffix = device_id.substr(VIRTUAL_DISPLAY_ID_PREFIX.size());
+      if (!suffix.empty()) {
+        return std::string {suffix};
+      }
+    }
+    return std::nullopt;
+  }
+
+  std::uint32_t serial_num_for_key(std::string_view key) {
+    if (key.empty()) {
+      return SERIAL_NUM;
+    }
+    // 32-bit FNV-1a hash keeps per-client serial numbers deterministic and distinct from the default 0x0001.
+    std::uint32_t hash = 2166136261U;
+    for (const unsigned char ch : key) {
+      hash ^= ch;
+      hash *= 16777619U;
+    }
+    if (hash == 0U || hash == SERIAL_NUM) {
+      hash += 2U;
+    }
+    return hash;
+  }
 
   bool is_available() {
     @autoreleasepool {
@@ -963,6 +1027,10 @@ namespace platf::macos::virtual_display {
   }
 
   status_t status() {
+    return status(DEFAULT_INSTANCE_KEY);
+  }
+
+  status_t status(std::string_view key) {
     status_t result;
     result.available = is_available();
     result.modes = supported_modes();
@@ -971,9 +1039,10 @@ namespace platf::macos::virtual_display {
     std::optional<mode_t> cached_mode;
     {
       std::lock_guard lock {state().mutex};
-      if (state().display && state().display_id != 0) {
-        display_id = state().display_id;
-        cached_mode = state().current_mode;
+      const auto it = state().instances.find(std::string {key});
+      if (it != state().instances.end() && it->second.display && it->second.display_id != 0) {
+        display_id = it->second.display_id;
+        cached_mode = it->second.current_mode;
       }
     }
 
@@ -991,11 +1060,28 @@ namespace platf::macos::virtual_display {
   }
 
   std::optional<std::uint32_t> active_display_id() {
+    return active_display_id(DEFAULT_INSTANCE_KEY);
+  }
+
+  std::optional<std::uint32_t> active_display_id(std::string_view key) {
     std::lock_guard lock {state().mutex};
-    if (!state().display || state().display_id == 0) {
+    const auto it = state().instances.find(std::string {key});
+    if (it == state().instances.end() || !it->second.display || it->second.display_id == 0) {
       return std::nullopt;
     }
-    return state().display_id;
+    return it->second.display_id;
+  }
+
+  std::vector<std::pair<std::string, std::uint32_t>> active_display_ids() {
+    std::vector<std::pair<std::string, std::uint32_t>> result;
+    std::lock_guard lock {state().mutex};
+    result.reserve(state().instances.size());
+    for (const auto &[key, inst] : state().instances) {
+      if (inst.display && inst.display_id != 0) {
+        result.emplace_back(instance_device_id(key), inst.display_id);
+      }
+    }
+    return result;
   }
 
   std::optional<mode_t> active_mode_for_display(std::uint32_t display_id) {
@@ -1003,12 +1089,19 @@ namespace platf::macos::virtual_display {
       return std::nullopt;
     }
     std::optional<mode_t> cached_mode;
+    bool found = false;
     {
       std::lock_guard lock {state().mutex};
-      if (!state().display || state().display_id != display_id) {
-        return std::nullopt;
+      for (const auto &[_, inst] : state().instances) {
+        if (inst.display && inst.display_id == display_id) {
+          cached_mode = inst.current_mode;
+          found = true;
+          break;
+        }
       }
-      cached_mode = state().current_mode;
+    }
+    if (!found) {
+      return std::nullopt;
     }
     const auto fallback_refresh = cached_mode ? std::optional {cached_mode->refresh_rate} : std::nullopt;
     if (const auto active = read_active_cg_mode(display_id, fallback_refresh, cached_mode)) {
@@ -1018,12 +1111,17 @@ namespace platf::macos::virtual_display {
   }
 
   bool enable(std::optional<mode_t> requested_mode) {
+    return enable(DEFAULT_INSTANCE_KEY, requested_mode);
+  }
+
+  bool enable(std::string_view key_view, std::optional<mode_t> requested_mode) {
     const mode_t mode = requested_mode.value_or(DEFAULT_MODE);
     if (!is_valid_backing_mode(mode)) {
       BOOST_LOG(warning) << "Rejected invalid macOS virtual display mode: "sv << mode.width << 'x' << mode.height << '@' << mode.refresh_rate;
       return false;
     }
 
+    const std::string key {key_view};
     @autoreleasepool {
       const auto classes = load_classes();
       if (!classes.valid()) {
@@ -1038,10 +1136,11 @@ namespace platf::macos::virtual_display {
       descriptor_profile_t existing_profile {};
       {
         std::lock_guard lock {state().mutex};
-        if (state().display != nil && state().display_id != 0) {
+        const auto it = state().instances.find(key);
+        if (it != state().instances.end() && it->second.display != nil && it->second.display_id != 0) {
           has_existing_display = true;
-          display_id = state().display_id;
-          existing_profile = state().descriptor_profile;
+          display_id = it->second.display_id;
+          existing_profile = it->second.descriptor_profile;
         }
       }
 
@@ -1050,14 +1149,14 @@ namespace platf::macos::virtual_display {
         if (should_recreate_descriptor(existing_profile, mode, is_mirrored)) {
           BOOST_LOG(info) << "Recreating macOS virtual display descriptor for aspect-matched mode "sv
                           << mode.width << 'x' << mode.height << '@' << mode.refresh_rate << "Hz."sv;
-          disable_locked();
+          disable_locked(key);
           has_existing_display = false;
           display_id = 0;
         }
       }
 
       if (has_existing_display) {
-        const auto updated = update_existing_display_settings_locked(classes, mode);
+        const auto updated = update_existing_display_settings_locked(classes, key, mode);
         if (!updated.ok) {
           return false;
         }
@@ -1082,15 +1181,15 @@ namespace platf::macos::virtual_display {
             state().queue = dispatch_queue_create("com.sidelantern.virtual-display", DISPATCH_QUEUE_SERIAL);
           }
           queue = state().queue;
-          expected_generation = ++state().generation;
+          expected_generation = ++state().instances[key].generation;
         }
 
         CGVirtualDisplayDescriptor *descriptor = [[classes.descriptor alloc] init];
-        descriptor.name = @"SideLantern Virtual Display";
+        descriptor.name = descriptor_name_for_key(key);
         descriptor.maxPixelsWide = profile.max_pixels_wide;
         descriptor.maxPixelsHigh = profile.max_pixels_high;
         descriptor.sizeInMillimeters = CGSizeMake(profile.size_mm_width, profile.size_mm_height);
-        descriptor.serialNum = SERIAL_NUM;
+        descriptor.serialNum = serial_num_for_key(key);
         descriptor.productID = PRODUCT_ID;
         descriptor.vendorID = VENDOR_ID;
         descriptor.queue = queue;
@@ -1100,21 +1199,24 @@ namespace platf::macos::virtual_display {
           descriptor.bluePrimary = CGPointMake(0.15, 0.06);
           descriptor.whitePoint = CGPointMake(0.3127, 0.3290);
         }
+        const std::string captured_key = key;
         descriptor.terminationHandler = ^(id, id) {
           CGVirtualDisplay *terminated_display = nil;
           {
             std::lock_guard handler_lock {state().mutex};
-            if (state().generation == expected_generation) {
-              ++state().generation;
-              if (state().display) {
-                terminated_display = state().display;
-                state().display = nil;
-                state().display_id = 0;
-                state().current_mode.reset();
-                state().descriptor_profile = {};
-                state().registered_settings_modes.clear();
-                state().registered_settings_hidpi = false;
+            const auto it = state().instances.find(captured_key);
+            if (it != state().instances.end() && it->second.generation == expected_generation) {
+              ++it->second.generation;
+              if (it->second.display) {
+                terminated_display = it->second.display;
+                it->second.display = nil;
+                it->second.display_id = 0;
+                it->second.current_mode.reset();
+                it->second.descriptor_profile = {};
+                it->second.registered_settings_modes.clear();
+                it->second.registered_settings_hidpi = false;
               }
+              state().instances.erase(it);
             }
           }
           if (terminated_display) {
@@ -1141,13 +1243,14 @@ namespace platf::macos::virtual_display {
         bool published = false;
         {
           std::lock_guard lock {state().mutex};
-          if (state().generation == expected_generation) {
-            state().display = created;
-            state().display_id = created.displayID;
-            state().current_mode = mode;
-            state().descriptor_profile = profile;
-            state().registered_settings_modes = required_modes;
-            state().registered_settings_hidpi = true;
+          const auto it = state().instances.find(key);
+          if (it != state().instances.end() && it->second.generation == expected_generation) {
+            it->second.display = created;
+            it->second.display_id = created.displayID;
+            it->second.current_mode = mode;
+            it->second.descriptor_profile = profile;
+            it->second.registered_settings_modes = required_modes;
+            it->second.registered_settings_hidpi = true;
             display_id = created.displayID;
             applied_settings = true;
             published = true;
@@ -1162,14 +1265,14 @@ namespace platf::macos::virtual_display {
 
       if (!wait_for_display_active(display_id)) {
         BOOST_LOG(error) << "Timed out waiting for macOS virtual display "sv << display_id << " to become active."sv;
-        disable_locked();
+        disable_locked(key);
         return false;
       }
 
       if (!apply_cg_display_mode(display_id, mode, applied_settings)) {
         bool switched = false;
         if (has_existing_display && !applied_settings) {
-          const auto forced = update_existing_display_settings_locked(classes, mode, true);
+          const auto forced = update_existing_display_settings_locked(classes, key, mode, true);
           if (forced.ok && wait_for_display_active(forced.display_id)) {
             display_id = forced.display_id;
             switched = apply_cg_display_mode(display_id, mode, forced.applied_settings);
@@ -1181,7 +1284,8 @@ namespace platf::macos::virtual_display {
         }
       }
 
-      BOOST_LOG(info) << "macOS virtual display active (CGDirectDisplayID="sv << display_id << ", "sv
+      BOOST_LOG(info) << "macOS virtual display active (key="sv << (key.empty() ? "default"sv : std::string_view {key})
+                      << ", CGDirectDisplayID="sv << display_id << ", "sv
                       << mode.width << 'x' << mode.height << '@' << mode.refresh_rate << "Hz"sv
                       << (prefer_hidpi_for_mode(mode) ? ", HiDPI 2x)"sv : ", 1x)"sv);
       return true;
@@ -1189,12 +1293,17 @@ namespace platf::macos::virtual_display {
   }
 
   bool update_mode(mode_t requested_mode) {
+    return update_mode(DEFAULT_INSTANCE_KEY, requested_mode);
+  }
+
+  bool update_mode(std::string_view key_view, mode_t requested_mode) {
     if (!is_valid_backing_mode(requested_mode)) {
       BOOST_LOG(warning) << "Rejected invalid macOS virtual display mode update: "sv
                          << requested_mode.width << 'x' << requested_mode.height << '@' << requested_mode.refresh_rate;
       return false;
     }
 
+    const std::string key {key_view};
     @autoreleasepool {
       const auto classes = load_classes();
       if (!classes.valid()) {
@@ -1202,7 +1311,7 @@ namespace platf::macos::virtual_display {
       }
 
       std::lock_guard op_lock {state().op_mutex};
-      const auto updated = update_existing_display_settings_locked(classes, requested_mode);
+      const auto updated = update_existing_display_settings_locked(classes, key, requested_mode);
       if (!updated.ok) {
         return false;
       }
@@ -1216,7 +1325,7 @@ namespace platf::macos::virtual_display {
       if (!apply_cg_display_mode(updated.display_id, requested_mode, updated.applied_settings)) {
         bool switched = false;
         if (!updated.applied_settings) {
-          const auto forced = update_existing_display_settings_locked(classes, requested_mode, true);
+          const auto forced = update_existing_display_settings_locked(classes, key, requested_mode, true);
           if (forced.ok && wait_for_display_active(forced.display_id)) {
             switched = apply_cg_display_mode(forced.display_id, requested_mode, forced.applied_settings);
           }
@@ -1227,7 +1336,8 @@ namespace platf::macos::virtual_display {
         }
       }
 
-      BOOST_LOG(info) << "Updated macOS virtual display mode (CGDirectDisplayID="sv << updated.display_id << ", "sv
+      BOOST_LOG(info) << "Updated macOS virtual display mode (key="sv << (key.empty() ? "default"sv : std::string_view {key})
+                      << ", CGDirectDisplayID="sv << updated.display_id << ", "sv
                       << requested_mode.width << 'x' << requested_mode.height << '@' << requested_mode.refresh_rate << "Hz"sv
                       << (prefer_hidpi_for_mode(requested_mode) ? ", HiDPI 2x)"sv : ", 1x)"sv);
       return true;
@@ -1235,7 +1345,27 @@ namespace platf::macos::virtual_display {
   }
 
   bool disable() {
+    return disable(DEFAULT_INSTANCE_KEY);
+  }
+
+  bool disable(std::string_view key) {
     std::lock_guard op_lock {state().op_mutex};
-    return disable_locked();
+    return disable_locked(std::string {key});
+  }
+
+  bool disable_all() {
+    std::lock_guard op_lock {state().op_mutex};
+    std::vector<std::string> keys;
+    {
+      std::lock_guard lock {state().mutex};
+      keys.reserve(state().instances.size());
+      for (const auto &[key, _] : state().instances) {
+        keys.push_back(key);
+      }
+    }
+    for (const auto &key : keys) {
+      disable_locked(key);
+    }
+    return true;
   }
 }  // namespace platf::macos::virtual_display

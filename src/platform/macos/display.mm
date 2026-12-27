@@ -428,12 +428,23 @@ namespace platf {
      */
     std::unique_ptr<vt_encode_device_t> make_vt_encode_device(pix_fmt_e pix_fmt) override {
       auto *capture = av_capture;
+      auto *subscribers = &capture_subscribers;
       return vt::make_encode_device(
         pix_fmt,
-        [capture](int width, int height, int /*frame_rate*/) {
+        [capture, subscribers](int width, int height, int /*frame_rate*/) {
+          // Do not overwrite the shared AVVideo capture geometry while multiple subscribers share it.
+          const auto count = subscribers->load(std::memory_order_relaxed);
+          if (count > 1) {
+            BOOST_LOG(debug) << "Skipping AVVideo capture resize with "sv << count
+                             << " active subscribers; VideoToolbox will scale per encoder."sv;
+            return;
+          }
           [capture setFrameWidth:width frameHeight:height];
         },
-        [capture](int pixel_format) {
+        [capture, subscribers](int pixel_format) {
+          if (subscribers->load(std::memory_order_relaxed) > 1) {
+            return;
+          }
           capture.pixelFormat = pixel_format;
         }
       );
@@ -509,12 +520,24 @@ namespace platf {
      */
     std::unique_ptr<vt_encode_device_t> make_vt_encode_device(pix_fmt_e pix_fmt) override {
       auto *capture = sc_capture;
+      auto *subscribers = &capture_subscribers;
       return vt::make_encode_device(
         pix_fmt,
-        [capture](int width, int height, int frame_rate) {
+        [capture, subscribers](int width, int height, int frame_rate) {
+          // Do not shrink or overwrite a shared SCCapture stream when a new subscriber joins;
+          // each VideoToolbox encoder scales independently via VTPixelTransferSession.
+          const auto count = subscribers->load(std::memory_order_relaxed);
+          if (count > 1) {
+            BOOST_LOG(debug) << "Skipping SCCapture resize with "sv << count
+                             << " active subscribers; VideoToolbox will scale per encoder."sv;
+            return;
+          }
           [capture setFrameWidth:width frameHeight:height frameRate:frame_rate];
         },
-        [capture](int pixel_format) {
+        [capture, subscribers](int pixel_format) {
+          if (subscribers->load(std::memory_order_relaxed) > 1) {
+            return;
+          }
           [capture setPreferredPixelFormat:pixel_format];
         }
       );

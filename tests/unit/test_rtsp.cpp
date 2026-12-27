@@ -227,3 +227,67 @@ TEST(RtspLifecycleTest, TerminateSessionsClearsPendingLaunchAndReleasesDisplayCl
   EXPECT_FALSE(rtsp_stream::test_support::pending_launch());
   EXPECT_FALSE(display_device::stream_display_claimed());
 }
+
+TEST(RtspLifecycleTest, ConcurrentPendingLaunchesDoNotCollideAndTargetedTakeoverPreservesExtend) {
+  auto cleanup = util::fail_guard([] {
+    rtsp_stream::terminate_sessions();
+  });
+
+  auto ticket_a = std::make_shared<rtsp_stream::launch_session_t>();
+  ticket_a->id = 5101;
+  ticket_a->unique_id = "client-a";
+  ticket_a->client_uuid = "uuid-a";
+  ticket_a->client_name = "Alice iPad";
+  ticket_a->stream_mode = "extend";
+  ticket_a->client_address = "127.0.0.1";
+
+  auto ticket_b = std::make_shared<rtsp_stream::launch_session_t>();
+  ticket_b->id = 5102;
+  ticket_b->unique_id = "client-b";
+  ticket_b->client_uuid = "uuid-b";
+  ticket_b->client_name = "Bob Phone";
+  ticket_b->stream_mode = "primary";
+  ticket_b->client_address = "127.0.0.2";
+
+  rtsp_stream::launch_session_raise(ticket_a);
+  rtsp_stream::launch_session_raise(ticket_b);
+  EXPECT_EQ(rtsp_stream::test_support::pending_launch_count(), 2u);
+
+  const auto summary_before = rtsp_stream::active_session_summary();
+  EXPECT_TRUE(summary_before.primary_active);
+  EXPECT_EQ(summary_before.primary_viewers, "Bob Phone");
+  EXPECT_FALSE(summary_before.exclusive_secondary_active);
+
+  // Targeted takeover clears only primary ticket(s), leaving extend ticket intact.
+  EXPECT_EQ(rtsp_stream::terminate_primary_sessions(), 1u);
+  EXPECT_EQ(rtsp_stream::test_support::pending_launch_count(), 1u);
+  const auto remaining = rtsp_stream::test_support::pending_launch();
+  ASSERT_TRUE(remaining);
+  EXPECT_EQ(remaining->id, 5101u);
+
+  const auto summary_after = rtsp_stream::active_session_summary();
+  EXPECT_FALSE(summary_after.primary_active);
+  EXPECT_TRUE(summary_after.primary_viewers.empty());
+  EXPECT_FALSE(summary_after.exclusive_secondary_active);
+
+  rtsp_stream::launch_session_clear(5101);
+  EXPECT_EQ(rtsp_stream::test_support::pending_launch_count(), 0u);
+}
+
+TEST(RtspLifecycleTest, PrimaryViewersSummaryCapsLengthAt128Chars) {
+  auto cleanup = util::fail_guard([] {
+    rtsp_stream::terminate_sessions();
+  });
+
+  const std::string long_name(180, 'V');
+  auto ticket = std::make_shared<rtsp_stream::launch_session_t>();
+  ticket->id = 5201;
+  ticket->client_uuid = "uuid-long";
+  ticket->client_name = long_name;
+  ticket->stream_mode = "primary";
+  rtsp_stream::launch_session_raise(ticket);
+
+  const auto summary = rtsp_stream::active_session_summary();
+  EXPECT_TRUE(summary.primary_active);
+  EXPECT_EQ(summary.primary_viewers.size(), 128u);
+}

@@ -41,10 +41,26 @@ namespace video {
   class manual_video_settings_t;
 
   /**
-   * @brief Return the platform output name of the initialized shared capture.
+   * @brief Return the platform output name of an initialized shared capture.
    * @return Output name, or an empty string before capture, during reinit, or when capture stops.
    */
   std::string active_capture_output();
+
+  /**
+   * @brief Return the platform output names of all currently active capture pools.
+   * @return Active output names across all running capture threads.
+   */
+  std::vector<std::string> active_capture_outputs();
+
+  /**
+   * @brief Normalize a platform capture output name into a stable capture-pool key.
+   *
+   * Empty output names map to the default primary key (`"__primary__"`).
+   *
+   * @param output_name Resolved platform output name (or empty for the default primary display).
+   * @return Normalized capture-pool lookup key.
+   */
+  std::string normalize_capture_pool_key(std::string_view output_name);
 
 #ifdef SUNSHINE_TESTS
   struct config_t;
@@ -111,6 +127,26 @@ namespace video {
      * @return Capture lifetime handle whose destruction ends the sample.
      */
     std::shared_ptr<const std::string> publish_capture_output(std::string name);
+
+    /**
+     * @brief Acquire a ref-counted test slot in the capture-pool key registry.
+     * @param output_name Platform output name (empty maps to the default primary key).
+     * @return RAII handle releasing only this output's slot on destruction.
+     */
+    std::shared_ptr<void> acquire_capture_pool_slot(std::string_view output_name);
+
+    /**
+     * @brief Return the number of distinct active capture-pool keys in the test registry.
+     * @return Active pool entry count.
+     */
+    std::size_t capture_pool_active_count();
+
+    /**
+     * @brief Return the current subscriber refcount for a capture-pool output name in the test registry.
+     * @param output_name Platform output name (empty maps to the default primary key).
+     * @return Active subscriber count for that key, or 0 if not active.
+     */
+    std::size_t capture_pool_refcount(std::string_view output_name);
 
     /**
      * @brief Resolve a pinned display selection against the currently capturable outputs.

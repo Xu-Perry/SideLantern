@@ -1164,7 +1164,101 @@ TEST(DisplayStreamMode, MacosExtendCreatesAndReleasesVirtualDisplayClaim) {
   EXPECT_FALSE(platf::macos::virtual_display::active_display_id().has_value());
   EXPECT_TRUE(display_device::map_output_name(selected.device_id).empty());
 }
+
+TEST(DisplayStreamMode, MacosKeyedVirtualDisplaysSupportConcurrentClaimsAndIndependentRelease) {
+  using enum display_device::stream_mode_e;
+  if (!platf::macos::virtual_display::is_available()) {
+    GTEST_SKIP() << "CGVirtualDisplay is unavailable in this environment.";
+  }
+
+  platf::macos::virtual_display::disable_all();
+  auto cleanup = util::fail_guard([] {
+    platf::macos::virtual_display::disable_all();
+  });
+
+  EXPECT_EQ(platf::macos::virtual_display::instance_device_id(""), platf::macos::virtual_display::VIRTUAL_DISPLAY_ID);
+  EXPECT_EQ(platf::macos::virtual_display::parse_instance_key(platf::macos::virtual_display::VIRTUAL_DISPLAY_ID), std::optional<std::string> {""});
+  EXPECT_EQ(platf::macos::virtual_display::parse_instance_key("macos-virtual-sidelantern:client-a"), std::optional<std::string> {"client-a"});
+  EXPECT_EQ(platf::macos::virtual_display::parse_instance_key("macos-virtual-sidelantern:"), std::nullopt);
+  EXPECT_NE(
+    platf::macos::virtual_display::serial_num_for_key("client-a"),
+    platf::macos::virtual_display::serial_num_for_key("client-b")
+  );
+  EXPECT_EQ(platf::macos::virtual_display::serial_num_for_key("client-a"), platf::macos::virtual_display::serial_num_for_key("client-a"));
+
+  const display_device::stream_display_t primary_target {
+    .device_id = "physical-main",
+    .display_name = "physical-main",
+  };
+  const display_device::stream_display_t client_a_target {
+    .device_id = platf::macos::virtual_display::instance_device_id("client-a"),
+    .is_mttvdd = true,
+  };
+  const display_device::stream_display_t client_b_target {
+    .device_id = platf::macos::virtual_display::instance_device_id("client-b"),
+    .is_mttvdd = true,
+  };
+
+  auto primary_claim = display_device::prepare_stream_display(primary, primary_target);
+  ASSERT_TRUE(primary_claim);
+  EXPECT_FALSE(display_device::is_exclusive_secondary_claimed());
+
+  auto claim_a = display_device::prepare_stream_display(extend, client_a_target);
+  ASSERT_TRUE(claim_a);
+  auto claim_b = display_device::prepare_stream_display(extend, client_b_target);
+  ASSERT_TRUE(claim_b);
+
+  const auto id_a = platf::macos::virtual_display::active_display_id("client-a");
+  const auto id_b = platf::macos::virtual_display::active_display_id("client-b");
+  ASSERT_TRUE(id_a.has_value());
+  ASSERT_TRUE(id_b.has_value());
+  EXPECT_NE(*id_a, *id_b);
+  EXPECT_EQ(display_device::map_output_name(client_a_target.device_id), std::to_string(*id_a));
+  EXPECT_EQ(display_device::map_output_name(client_b_target.device_id), std::to_string(*id_b));
+
+  // Secondary (dim primary) must be rejected while primary and extend claims are active.
+  EXPECT_FALSE(display_device::prepare_stream_display(secondary, client_a_target));
+
+  // Releasing client-a must tear down only client-a and leave client-b untouched.
+  claim_a.reset();
+  EXPECT_FALSE(platf::macos::virtual_display::active_display_id("client-a").has_value());
+  EXPECT_EQ(platf::macos::virtual_display::active_display_id("client-b"), id_b);
+  EXPECT_TRUE(display_device::stream_display_claimed());
+
+  claim_b.reset();
+  primary_claim.reset();
+  EXPECT_FALSE(display_device::stream_display_claimed());
+  EXPECT_FALSE(platf::macos::virtual_display::active_display_id("client-b").has_value());
+}
 #endif
+
+TEST(DisplayStreamMode, DynamicVddKeyHelpersAndSecondaryExclusivity) {
+  using enum display_device::stream_mode_e;
+
+  EXPECT_EQ(display_device::dynamic_vdd_device_id(""), display_device::SIDELANTERN_VDD_DEVICE_ID);
+  EXPECT_EQ(display_device::dynamic_vdd_device_id("client-1"), "sidelantern-vdd-dynamic:client-1");
+  EXPECT_EQ(display_device::parse_dynamic_vdd_key(display_device::SIDELANTERN_VDD_DEVICE_ID), std::optional<std::string> {""});
+  EXPECT_EQ(display_device::parse_dynamic_vdd_key("sidelantern-vdd-dynamic:client-1"), std::optional<std::string> {"client-1"});
+  EXPECT_EQ(display_device::parse_dynamic_vdd_key("sidelantern-vdd-dynamic:"), std::nullopt);
+  EXPECT_FALSE(display_device::parse_dynamic_vdd_key("other-display").has_value());
+  EXPECT_TRUE(display_device::is_dynamic_vdd_device_id(display_device::SIDELANTERN_VDD_DEVICE_ID));
+  EXPECT_TRUE(display_device::is_dynamic_vdd_device_id("sidelantern-vdd-dynamic:client-2"));
+  EXPECT_FALSE(display_device::is_dynamic_vdd_device_id("other-display"));
+
+  const display_device::stream_display_t primary_target {.device_id = "primary-display", .display_name = "primary-display"};
+  auto p1 = display_device::prepare_stream_display(primary, primary_target);
+  auto p2 = display_device::prepare_stream_display(primary, primary_target);
+  ASSERT_TRUE(p1);
+  ASSERT_TRUE(p2);
+  EXPECT_TRUE(display_device::is_display_claimed("primary-display"));
+  EXPECT_FALSE(display_device::prepare_stream_display(secondary, {.device_id = "sec-display", .display_name = "sec-display"}));
+
+  p1.reset();
+  EXPECT_TRUE(display_device::is_display_claimed("primary-display"));
+  p2.reset();
+  EXPECT_FALSE(display_device::stream_display_claimed());
+  EXPECT_FALSE(display_device::is_display_claimed("primary-display"));
+}
 
 TEST(VirtualDisplayControl, VirtualDisplayStateNameCoversAllStates) {
   using enum display_device::virtual_display_state_e;

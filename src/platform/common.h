@@ -5,7 +5,9 @@
 #pragma once
 
 // standard includes
+#include <atomic>
 #include <bitset>
+#include <cstddef>
 #include <filesystem>
 #include <functional>
 #include <mutex>
@@ -870,6 +872,7 @@ namespace platf {
     int height {0};  ///< Height of the captured display in physical pixels.
     int logical_width {0};  ///< Width of the captured display after display scaling.
     int logical_height {0};  ///< Height of the captured display after display scaling.
+    std::atomic<std::size_t> capture_subscribers {1};  ///< Active subscriber count sharing this capture stream.
 
   protected:
     // collect capture timing data (at loglevel debug)

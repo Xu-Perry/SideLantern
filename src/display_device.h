@@ -191,6 +191,8 @@ namespace display_device {
 
   /** @brief Synthetic stable display ID advertised when the dynamic SideLanternVDD driver is installed. */
   inline constexpr std::string_view SIDELANTERN_VDD_DEVICE_ID {"sidelantern-vdd-dynamic"};
+  /** @brief Prefix for per-client keyed dynamic SideLanternVDD device IDs. */
+  inline constexpr std::string_view SIDELANTERN_VDD_DEVICE_ID_PREFIX {"sidelantern-vdd-dynamic:"};
   /** @brief Driver identifier reported in `/api/virtual-display` for SideLanternVDD. */
   inline constexpr std::string_view SIDELANTERN_VDD_DRIVER_NAME {"sidelanternvdd"};
   /** @brief Driver identifier reported in `/api/virtual-display` for legacy MttVDD. */
@@ -419,10 +421,69 @@ namespace display_device {
     std::optional<stream_request_mode_t> requested_mode = std::nullopt
   );
 
-  /** @brief Report whether an explicit display request still holds the capture claim.
-   * @return True while its launch ticket or stream is alive.
+  /**
+   * @brief Build the stable dynamic SideLanternVDD device ID for a client key.
+   *
+   * Returns `SIDELANTERN_VDD_DEVICE_ID` for an empty key to preserve single-display compatibility,
+   * or `sidelantern-vdd-dynamic:<client_key>` for keyed multi-instance sessions.
+   *
+   * @param client_key Persistent client identifier (empty for default/legacy ID).
+   * @return Stable SideLanternVDD device ID.
+   */
+  [[nodiscard]] std::string dynamic_vdd_device_id(std::string_view client_key);
+
+  /**
+   * @brief Parse a dynamic SideLanternVDD device ID into its client key.
+   *
+   * @param device_id Candidate device ID string.
+   * @return Empty string for `SIDELANTERN_VDD_DEVICE_ID`, the non-empty suffix for keyed IDs, or `std::nullopt` otherwise.
+   */
+  [[nodiscard]] std::optional<std::string> parse_dynamic_vdd_key(std::string_view device_id);
+
+  /**
+   * @brief Report whether @p device_id refers to any dynamic SideLanternVDD target (default or keyed).
+   * @param device_id Candidate device ID string.
+   * @return True when @p device_id matches `SIDELANTERN_VDD_DEVICE_ID` or `SIDELANTERN_VDD_DEVICE_ID_PREFIX`.
+   */
+  [[nodiscard]] bool is_dynamic_vdd_device_id(std::string_view device_id);
+
+  /**
+   * @brief Report whether this host supports multiple concurrent per-client virtual displays.
+   *
+   * Returns true when Windows `SideLanternVDD` is installed/ready or macOS `CGVirtualDisplay` is
+   * available at runtime; returns false otherwise (including legacy single-display MttVDD hosts).
+   *
+   * @return True when multi-virtual-display mode is supported.
+   */
+  [[nodiscard]] bool supports_multi_virtual_display();
+
+  /**
+   * @brief Report whether a keyed multi-virtual-display claim is supported for @p client_id on this host.
+   *
+   * Returns the platform-specific per-client virtual display ID (`sidelantern-vdd-dynamic:<key>`
+   * on Windows SideLanternVDD, `macos-virtual-sidelantern:<key>` on macOS CGVirtualDisplay), or an
+   * empty string when multi-virtual-display is unavailable.
+   *
+   * @param client_id Persistent client identifier (`client_uuid` or Moonlight `uniqueid`).
+   * @return Keyed virtual display ID, or empty string when unsupported.
+   */
+  [[nodiscard]] std::string multi_virtual_display_id_for_client(std::string_view client_id);
+
+  /** @brief Report whether an explicit display request still holds any capture claim.
+   * @return True while at least one launch ticket or stream claim is alive.
    */
   [[nodiscard]] bool stream_display_claimed();
+
+  /** @brief Report whether an exclusive `secondary` (dim-primary) display claim is currently active.
+   * @return True while a `secondary` claim holds exclusive ownership.
+   */
+  [[nodiscard]] bool is_exclusive_secondary_claimed();
+
+  /** @brief Report whether the specified display device ID currently has at least one active claim.
+   * @param device_id Display device ID to inspect.
+   * @return True when at least one active claim matches @p device_id.
+   */
+  [[nodiscard]] bool is_display_claimed(std::string_view device_id);
 
   /** @brief Synchronize the active stream's virtual display mode to a mid-stream encoding change.
    *
