@@ -1818,3 +1818,7 @@ TEST(VideoCapturePoolTest, NormalizesKeysAndIsolatesPerOutputRefcounts) {
   v2.reset();
   EXPECT_EQ(video::test_support::capture_pool_active_count(), 0u);
 }
+
+TEST(VideoCapturePoolTest, ConcurrentAcquireWaitsForInFlightStopBarrier) {
+  EXPECT_TRUE(video::test_support::verify_capture_pool_stop_barrier("barrier-display", std::chrono::milliseconds {40}));
+}

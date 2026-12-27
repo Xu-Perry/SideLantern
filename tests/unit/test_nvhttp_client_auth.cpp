@@ -405,19 +405,63 @@ TEST_F(ClientAuthorizationTest, InterleavedHttpsRequestsUseTheirOwnPairedIdentit
     });
 
     const auto takeover_resp = request_mode("/launch?sidelantern_mode=primary&sidelantern_join_policy=takeover&appid=0&localAudioPlayMode=1&rikeyid=1&rikey=46464646464646464646464646464646").second;
-    // Takeover must terminate only primary ticket 9912 and preserve extend ticket 9911 even when
-    // no display settings manager is installed in this unit test harness.
-    EXPECT_GE(rtsp_stream::test_support::pending_launch_count(), 1u);
-    EXPECT_TRUE(rtsp_stream::active_session_summary().primary_active == (takeover_resp.find("status_code=\"200\"") != std::string::npos));
+    // Deferred takeover must preserve existing primary ticket 9912 when /launch fails preconditions
+    // (e.g. 503 primary_display_unavailable without a display settings manager), and only terminate
+    // primary tickets when /launch succeeds with 200 — always preserving extend ticket 9911.
+    const bool takeover_succeeded = takeover_resp.find("status_code=\"200\"") != std::string::npos;
+    EXPECT_GE(rtsp_stream::test_support::pending_launch_count(), 2u);
     bool found_extend = false;
+    bool found_old_primary = false;
     while (const auto latest = rtsp_stream::test_support::pending_launch()) {
       if (latest->id == 9911) {
         found_extend = true;
       }
-      EXPECT_NE(latest->id, 9912u);
+      if (latest->id == 9912) {
+        found_old_primary = true;
+      }
       rtsp_stream::launch_session_clear(latest->id);
     }
     EXPECT_TRUE(found_extend) << takeover_resp;
+    EXPECT_EQ(found_old_primary, !takeover_succeeded) << takeover_resp;
+  }
+  {
+    // While an extend session is active, secondary must advertise available="0" reason="capture_busy"
+    // and reject /launch?sidelantern_mode=secondary with HTTP 503 capture_busy.
+    auto extend_active = rtsp_stream::test_support::insert_session(
+      first_id,
+      "Extend client",
+      true,
+      {},
+      {"macos-virtual-sidelantern:ext-only", std::make_shared<platf::deinit_t>()},
+      "extend"
+    );
+    auto clear_extend = util::fail_guard([&] {
+      rtsp_stream::test_support::remove_session(extend_active);
+    });
+    const auto modes_with_extend = request_mode("/sidelantern/v1/stream-modes").second;
+    EXPECT_NE(modes_with_extend.find("active_sessions=\"1\""), std::string::npos) << modes_with_extend;
+    EXPECT_NE(modes_with_extend.find("primary_active=\"0\""), std::string::npos) << modes_with_extend;
+    EXPECT_NE(modes_with_extend.find("id=\"secondary\" available=\"0\" reason=\"capture_busy\""), std::string::npos) << modes_with_extend;
+    const auto sec_while_extend = request_mode("/launch?sidelantern_mode=secondary&appid=0&localAudioPlayMode=1&rikeyid=1&rikey=46464646464646464646464646464646").second;
+    EXPECT_NE(sec_while_extend.find("status_code=\"503\""), std::string::npos) << sec_while_extend;
+    EXPECT_NE(sec_while_extend.find("capture_busy"), std::string::npos) << sec_while_extend;
+  }
+  {
+    // Rejected takeover request missing required launch params must not terminate active primary tickets.
+    auto p_ticket = std::make_shared<rtsp_stream::launch_session_t>();
+    p_ticket->id = 9920;
+    p_ticket->client_uuid = first_id;
+    p_ticket->client_name = "Primary Viewer";
+    p_ticket->stream_mode = "primary";
+    rtsp_stream::launch_session_raise(p_ticket);
+    auto clear_p = util::fail_guard([] {
+      rtsp_stream::launch_session_clear(9920);
+    });
+    const auto bad_takeover = request_mode("/launch?sidelantern_mode=primary&sidelantern_join_policy=takeover").second;
+    EXPECT_NE(bad_takeover.find("status_code=\"400\""), std::string::npos) << bad_takeover;
+    EXPECT_EQ(rtsp_stream::test_support::pending_launch_count(), 1u);
+    ASSERT_TRUE(rtsp_stream::test_support::pending_launch());
+    EXPECT_EQ(rtsp_stream::test_support::pending_launch()->id, 9920u);
   }
   EXPECT_EQ(request_mode("/sidelantern/v1/stream-modes", "first").first, "401 Unauthorized");
   const std::string manual_path = "/sidelantern/v1/manual-video";

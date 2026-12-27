@@ -149,6 +149,14 @@ namespace video {
     std::size_t capture_pool_refcount(std::string_view output_name);
 
     /**
+     * @brief Verify concurrent acquire waits for in-flight teardown on the same capture-pool key.
+     * @param output_name Platform output name to test.
+     * @param stop_delay Simulated teardown duration before the stopping barrier clears.
+     * @return True when the waiting acquire resumed only after stop completed.
+     */
+    bool verify_capture_pool_stop_barrier(std::string_view output_name, std::chrono::milliseconds stop_delay);
+
+    /**
      * @brief Resolve a pinned display selection against the currently capturable outputs.
      * @param requested Platform output name mapped from `required_display_id`, or empty if unmapped.
      * @param available Capturable platform output names returned by display reenumeration.

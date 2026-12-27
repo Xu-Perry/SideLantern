@@ -290,4 +290,96 @@ TEST(RtspLifecycleTest, PrimaryViewersSummaryCapsLengthAt128Chars) {
   const auto summary = rtsp_stream::active_session_summary();
   EXPECT_TRUE(summary.primary_active);
   EXPECT_EQ(summary.primary_viewers.size(), 128u);
+
+  // Verify UTF-8 truncation never splits 2-byte, 3-byte, or 4-byte codepoints.
+  const auto is_valid_utf8 = [](std::string_view s) {
+    std::size_t i = 0;
+    while (i < s.size()) {
+      const auto c = static_cast<unsigned char>(s[i]);
+      std::size_t seq_len = 0;
+      if ((c & 0x80U) == 0U) {
+        seq_len = 1;
+      } else if ((c & 0xE0U) == 0xC0U) {
+        seq_len = 2;
+      } else if ((c & 0xF0U) == 0xE0U) {
+        seq_len = 3;
+      } else if ((c & 0xF8U) == 0xF0U) {
+        seq_len = 4;
+      } else {
+        return false;
+      }
+      if (i + seq_len > s.size()) {
+        return false;
+      }
+      for (std::size_t j = 1; j < seq_len; ++j) {
+        if ((static_cast<unsigned char>(s[i + j]) & 0xC0U) != 0x80U) {
+          return false;
+        }
+      }
+      i += seq_len;
+    }
+    return true;
+  };
+
+  for (const std::string &unit : {std::string {"é"}, std::string {"汉"}, std::string {"😀"}}) {
+    rtsp_stream::terminate_sessions();
+    std::string multi_name = "a";
+    while (multi_name.size() <= 140) {
+      multi_name += unit;
+    }
+    auto utf8_ticket = std::make_shared<rtsp_stream::launch_session_t>();
+    utf8_ticket->id = 5202;
+    utf8_ticket->client_uuid = "uuid-utf8";
+    utf8_ticket->client_name = multi_name;
+    utf8_ticket->stream_mode = "primary";
+    rtsp_stream::launch_session_raise(utf8_ticket);
+    const auto utf8_summary = rtsp_stream::active_session_summary();
+    EXPECT_LE(utf8_summary.primary_viewers.size(), 128u);
+    EXPECT_TRUE(is_valid_utf8(utf8_summary.primary_viewers)) << utf8_summary.primary_viewers;
+  }
+}
+
+TEST(RtspLifecycleTest, PendingLaunchMatchingNormalizesIpv4MappedIpv6RejectsUnknownAndUsesFifo) {
+  auto cleanup = util::fail_guard([] {
+    rtsp_stream::terminate_sessions();
+  });
+
+  // Single ticket with an explicit IP must reject unrelated peers and accept IPv4-mapped IPv6.
+  auto single = std::make_shared<rtsp_stream::launch_session_t>();
+  single->id = 6001;
+  single->client_uuid = "uuid-single";
+  single->client_address = "::ffff:192.168.1.50";
+  rtsp_stream::launch_session_raise(single);
+
+  EXPECT_FALSE(rtsp_stream::test_support::match_pending_launch_for_peer("10.0.0.99"));
+  const auto mapped_match = rtsp_stream::test_support::match_pending_launch_for_peer("192.168.1.50");
+  ASSERT_TRUE(mapped_match);
+  EXPECT_EQ(mapped_match->id, 6001u);
+
+  // Two tickets on the same normalized IP must match FIFO (oldest first).
+  auto same_ip_second = std::make_shared<rtsp_stream::launch_session_t>();
+  same_ip_second->id = 6002;
+  same_ip_second->client_uuid = "uuid-second";
+  same_ip_second->client_address = "192.168.1.50";
+  rtsp_stream::launch_session_raise(same_ip_second);
+
+  EXPECT_FALSE(rtsp_stream::test_support::match_pending_launch_for_peer("10.0.0.99"));
+  const auto fifo_first = rtsp_stream::test_support::match_pending_launch_for_peer("::ffff:192.168.1.50");
+  ASSERT_TRUE(fifo_first);
+  EXPECT_EQ(fifo_first->id, 6001u);
+
+  rtsp_stream::launch_session_clear(6001);
+  const auto fifo_next = rtsp_stream::test_support::match_pending_launch_for_peer("192.168.1.50");
+  ASSERT_TRUE(fifo_next);
+  EXPECT_EQ(fifo_next->id, 6002u);
+
+  // Sole ticket with empty client_address preserves legacy vanilla fallback.
+  rtsp_stream::terminate_sessions();
+  auto legacy = std::make_shared<rtsp_stream::launch_session_t>();
+  legacy->id = 6003;
+  legacy->client_uuid = "uuid-legacy";
+  rtsp_stream::launch_session_raise(legacy);
+  const auto legacy_match = rtsp_stream::test_support::match_pending_launch_for_peer("10.0.0.99");
+  ASSERT_TRUE(legacy_match);
+  EXPECT_EQ(legacy_match->id, 6003u);
 }

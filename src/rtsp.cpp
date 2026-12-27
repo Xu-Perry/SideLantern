@@ -605,7 +605,7 @@ namespace rtsp_stream {
         std::lock_guard timer_lock {_timer_mutex};
         boost::system::error_code remote_ec;
         const auto remote_endpoint = socket->sock.remote_endpoint(remote_ec);
-        const std::string peer_ip = remote_ec ? std::string {} : remote_endpoint.address().to_string();
+        const std::string peer_ip = remote_ec ? std::string {} : net::addr_to_normalized_string(remote_endpoint.address());
         launch_session = find_pending_for_peer_locked(peer_ip);
         if (launch_session) {
           // Attach and track under `_timer_mutex` so `clear_pending_launch()` cannot remove
@@ -652,7 +652,10 @@ namespace rtsp_stream {
      * @param launch_session Streaming session information.
      */
     void session_raise(std::shared_ptr<launch_session_t> launch_session) {
-      std::shared_ptr<launch_session_t> evicted;
+      if (launch_session && !launch_session->client_address.empty()) {
+        launch_session->client_address = normalize_peer_ip(launch_session->client_address);
+      }
+      std::vector<std::shared_ptr<launch_session_t>> evicted;
       {
         std::lock_guard timer_lock {_timer_mutex};
         // Replace any stale pending ticket with the same launch ID or from the same authenticated client.
@@ -664,7 +667,9 @@ namespace rtsp_stream {
             if (it->timer) {
               it->timer->cancel();
             }
-            evicted = std::move(it->session);
+            if (it->session) {
+              evicted.push_back(std::move(it->session));
+            }
             it = _pending_launches.erase(it);
           } else {
             ++it;
@@ -675,8 +680,8 @@ namespace rtsp_stream {
           if (_pending_launches.front().timer) {
             _pending_launches.front().timer->cancel();
           }
-          if (!evicted) {
-            evicted = std::move(_pending_launches.front().session);
+          if (_pending_launches.front().session) {
+            evicted.push_back(std::move(_pending_launches.front().session));
           }
           _pending_launches.erase(_pending_launches.begin());
         }
@@ -711,7 +716,11 @@ namespace rtsp_stream {
           .timer = std::move(timer),
         });
       }
-      (void) evicted;
+      // Close sockets and destroy evicted tickets (and their display claims) outside `_timer_mutex`.
+      for (const auto &ticket : evicted) {
+        auto released = close_active_sockets(ticket->id, /*allow_direct_close=*/false);
+        (void) released;
+      }
     }
 
     /**
@@ -843,7 +852,7 @@ namespace rtsp_stream {
             }
             summary.primary_viewers.append(name);
           } else if (summary.primary_viewers.empty()) {
-            summary.primary_viewers = name.substr(0, MAX_VIEWERS_LEN);
+            summary.primary_viewers = truncate_utf8(name, MAX_VIEWERS_LEN);
           }
         }
       }
@@ -959,6 +968,37 @@ namespace rtsp_stream {
         return {};
       }
       return _pending_launches.back().session;
+    }
+
+    /** @brief Normalize an IP address string (converting IPv4-mapped IPv6 to IPv4). */
+    static std::string normalize_peer_ip(std::string_view ip) {
+      if (ip.empty()) {
+        return {};
+      }
+      boost::system::error_code ec;
+      const auto addr = boost::asio::ip::make_address(std::string {ip}, ec);
+      if (ec) {
+        return std::string {ip};
+      }
+      return net::addr_to_normalized_string(addr);
+    }
+
+    /** @brief Truncate UTF-8 text to at most @p max_bytes without splitting a multi-byte codepoint. */
+    static std::string truncate_utf8(std::string_view input, std::size_t max_bytes) {
+      if (input.size() <= max_bytes) {
+        return std::string {input};
+      }
+      std::size_t len = max_bytes;
+      while (len > 0 && (static_cast<unsigned char>(input[len]) & 0xC0U) == 0x80U) {
+        --len;
+      }
+      return std::string {input.substr(0, len)};
+    }
+
+    /** @brief Match a pending launch ticket for @p peer_ip (for unit tests). */
+    std::shared_ptr<launch_session_t> match_pending_for_peer(std::string_view peer_ip) {
+      std::lock_guard timer_lock {_timer_mutex};
+      return find_pending_for_peer_locked(peer_ip);
     }
 
     /** @brief Count currently queued pending launch tickets. */
@@ -1114,25 +1154,37 @@ namespace rtsp_stream {
   private:
     /**
      * @brief Find the best matching pending launch ticket for an incoming RTSP connection.
+     *
+     * Normalizes IPv4-mapped IPv6 addresses before comparing. Never falls back to an unrelated
+     * client's ticket when `peer_ip` does not match. For multiple tickets sharing the same
+     * normalized IP, returns the oldest (FIFO) entry so multi-connection RTSP handshakes stay
+     * deterministic. A sole ticket with an empty `client_address` remains eligible for legacy
+     * callers that do not populate an IP.
+     *
      * @note Caller must hold `_timer_mutex`.
      * @param peer_ip Remote IP string of the accepted TCP socket.
-     * @return Matched pending launch session, or nullptr if none is queued.
+     * @return Matched pending launch session, or nullptr if none matches.
      */
     [[nodiscard]] std::shared_ptr<launch_session_t> find_pending_for_peer_locked(std::string_view peer_ip) {
       if (_pending_launches.empty()) {
         return {};
       }
-      if (_pending_launches.size() == 1) {
-        return _pending_launches.front().session;
-      }
-      if (!peer_ip.empty()) {
-        for (auto it = _pending_launches.rbegin(); it != _pending_launches.rend(); ++it) {
-          if (it->session && it->session->client_address == peer_ip) {
-            return it->session;
+      const std::string normalized_peer = normalize_peer_ip(peer_ip);
+      if (!normalized_peer.empty()) {
+        for (const auto &pending : _pending_launches) {
+          if (!pending.session) {
+            continue;
+          }
+          if (!pending.session->client_address.empty() &&
+              normalize_peer_ip(pending.session->client_address) == normalized_peer) {
+            return pending.session;
           }
         }
       }
-      return _pending_launches.back().session;
+      if (_pending_launches.size() == 1 && _pending_launches.front().session && _pending_launches.front().session->client_address.empty()) {
+        return _pending_launches.front().session;
+      }
+      return {};
     }
 
     /**
@@ -1379,6 +1431,10 @@ namespace rtsp_stream {
 
     std::size_t pending_launch_count() {
       return server.pending_launch_count();
+    }
+
+    std::shared_ptr<launch_session_t> match_pending_launch_for_peer(std::string_view peer_ip) {
+      return server.match_pending_for_peer(peer_ip);
     }
 
     void remove_session(const std::shared_ptr<stream::session_t> &session) {

@@ -646,6 +646,13 @@ namespace display_device {
       bool owned_by_stream {false};  ///< True when attached for a stream claim, false for manual UI toggle.
       dynamic_vdd_watchdog_t watchdog;  ///< Keep-alive heartbeat thread feeding SLVDD_IOCTL_DRIVER_PING.
     };
+
+    /**
+     * @brief Return the active exclusive `secondary` claim's SideLanternVDD session, if any.
+     * @note The caller must hold `DD_DATA.mutex`.
+     * @return Healthy SideLanternVDD session owned by the active `secondary` claim, or nullptr.
+     */
+    std::shared_ptr<active_sidelantern_vdd_t> active_secondary_vdd_session_unlocked();
 #endif
 
     /**
@@ -2079,9 +2086,9 @@ namespace display_device {
     }
 
     /**
-     * @brief Find an active, non-torn-down SideLanternVDD session by map key (or fallback to any healthy session).
+     * @brief Find an active, non-torn-down SideLanternVDD session by map key (or fallback to active secondary, manual, then any healthy session).
      * @note The caller must hold `DD_DATA.mutex`.
-     * @param client_key Client key to look up, or empty to prefer the manual session then first healthy session.
+     * @param client_key Client key to look up, or empty to prefer an active secondary claim's session, then manual, then first healthy session.
      * @return Active session pointer, or nullptr if none matches.
      */
     std::shared_ptr<active_sidelantern_vdd_t> find_active_sidelantern_vdd_unlocked(std::string_view client_key = {}) {
@@ -2091,6 +2098,9 @@ namespace display_device {
           return it->second;
         }
         return {};
+      }
+      if (const auto secondary = active_secondary_vdd_session_unlocked()) {
+        return secondary;
       }
       if (const auto manual = DD_DATA.active_sidelantern_vdds.find(std::string {MANUAL_VDD_CLIENT_KEY});
           manual != DD_DATA.active_sidelantern_vdds.end() && manual->second && !manual->second->torn_down.load()) {
@@ -2280,6 +2290,16 @@ namespace display_device {
                       << (session->display_name.empty() ? std::string {} : " display=" + session->display_name) << '.';
 
       lock.lock();
+      if (const auto race_it = DD_DATA.active_sidelantern_vdds.find(map_key);
+          race_it != DD_DATA.active_sidelantern_vdds.end() && race_it->second && !race_it->second->torn_down.load()) {
+        // Another caller populated this key while `DD_DATA.mutex` was released; tear down our
+        // losing duplicate outside the lock so no SideLanternVDD session can leak.
+        auto winner = race_it->second;
+        lock.unlock();
+        teardown_sidelantern_vdd_session(session);
+        lock.lock();
+        return winner;
+      }
       if (DD_DATA.deferred_vdd_removal_state && DD_DATA.active_sidelantern_vdds.empty()) {
         DD_DATA.deferred_vdd_removal_state->clear();
       }
@@ -3847,23 +3867,6 @@ namespace display_device {
     std::atomic_bool exclusive_secondary_flag {false};  ///< Lock-free mirror of exclusive `secondary` ownership.
 
     /**
-     * @brief Report whether @p device_id is a keyed per-client virtual display ID eligible for concurrent `extend`.
-     * @param device_id Candidate display ID.
-     * @return True for `sidelantern-vdd-dynamic:<key>` or `macos-virtual-sidelantern:<key>`.
-     */
-    bool is_keyed_virtual_display_id(std::string_view device_id) {
-      if (const auto key = parse_dynamic_vdd_key(device_id); key && !key->empty()) {
-        return true;
-      }
-#ifdef __APPLE__
-      if (const auto key = platf::macos::virtual_display::parse_instance_key(device_id); key && !key->empty()) {
-        return true;
-      }
-#endif
-      return false;
-    }
-
-    /**
      * @brief Attempt to reserve a claim slot according to SideLantern multi-display concurrency rules.
      * @param mode Requested stream mode.
      * @param device_id Selected display device ID (may be default or keyed per-client ID).
@@ -3887,9 +3890,9 @@ namespace display_device {
       } else if (mode == stream_mode_e::primary) {
         ++reg.primary_count;
       } else {
-        // Keyed virtual displays coexist independently across clients; duplicate unkeyed extend on the
-        // same non-keyed target is still allowed only if it isn't already exclusively owned.
-        if (!is_keyed_virtual_display_id(device_id) && reg.display_counts.contains(std::string {device_id})) {
+        // Keyed virtual displays coexist across distinct client keys, but reject concurrent
+        // duplicate claims for the exact same device ID to prevent competing teardown races.
+        if (reg.display_counts.contains(std::string {device_id})) {
           return false;
         }
       }
@@ -3940,6 +3943,9 @@ namespace display_device {
       bool destroy_macos_virtual_display {false};  ///< Whether a temporary macOS virtual display should be removed on release.
       bool is_sidelantern_vdd {false};  ///< True when backed by the dynamic on-demand SideLanternVDD driver.
       bool destroy_sidelantern_vdd {false};  ///< Whether this claim's dynamic SideLanternVDD monitor must be removed on release.
+#ifdef _WIN32
+      std::shared_ptr<active_sidelantern_vdd_t> vdd_session {};  ///< Exact SideLanternVDD session owned by this claim.
+#endif
       bool restore_hdr_before_revert {false};  ///< Whether HDR must be restored before topology revert detaches a temporary virtual display.
       std::optional<windows_virtual_mode_restore_t> restore_windows_virtual_display_mode;  ///< Previous mode to restore when an existing Windows MttVDD display was resized for the stream.
       std::optional<windows_virtual_hdr_restore_t> restore_windows_virtual_display_hdr;  ///< Previous HDR state to restore when a Windows MttVDD display's HDR state was changed for the stream.
@@ -3992,8 +3998,10 @@ namespace display_device {
               }
               const bool safe_to_remove = can_safely_remove_active_sidelantern_vdd_unlocked(device_id);
               const auto it = DD_DATA.active_sidelantern_vdds.find(virtual_instance_key);
+              const bool owns_entry = it != DD_DATA.active_sidelantern_vdds.end() &&
+                                      (!vdd_session || it->second == vdd_session);
               if (safe_to_remove) {
-                if (it != DD_DATA.active_sidelantern_vdds.end()) {
+                if (owns_entry) {
                   vdd_to_stop = std::move(it->second);
                   DD_DATA.active_sidelantern_vdds.erase(it);
                 }
@@ -4007,7 +4015,7 @@ namespace display_device {
                 }
               } else {
                 BOOST_LOG(warning) << "Physical display recovery is still pending after secondary SideLanternVDD session; deferring monitor removal until try_revert_settings restores physical displays.";
-                if (it != DD_DATA.active_sidelantern_vdds.end()) {
+                if (owns_entry) {
                   schedule_deferred_sidelantern_vdd_removal_unlocked(it->second);
                 }
                 revert_configuration_unlocked(revert_option_e::try_indefinitely, restore_windows_virtual_display_mode, restore_windows_virtual_display_hdr, SchedulerOptions::Execution::ScheduledOnly);
@@ -4069,6 +4077,16 @@ namespace display_device {
         release_claim_slot(stream_mode, claim_key);
       }
     };
+
+#ifdef _WIN32
+    std::shared_ptr<active_sidelantern_vdd_t> active_secondary_vdd_session_unlocked() {
+      const auto claim = DD_DATA.active_stream_claim.lock();
+      if (claim && claim->stream_mode == stream_mode_e::secondary && claim->vdd_session && !claim->vdd_session->torn_down.load()) {
+        return claim->vdd_session;
+      }
+      return {};
+    }
+#endif
   }  // namespace
 
   std::string dynamic_vdd_device_id(std::string_view client_key) {
@@ -5338,6 +5356,7 @@ namespace display_device {
       claim->is_virtual = true;
       claim->is_sidelantern_vdd = true;
       claim->destroy_sidelantern_vdd = true;
+      claim->vdd_session = attached_vdd;
 
       bool created_recovery_snapshot = false;
       std::string saved_original_primary_id;
@@ -5371,7 +5390,8 @@ namespace display_device {
 
         if (can_safely_remove_active_sidelantern_vdd_unlocked(real_device_id)) {
           std::shared_ptr<active_sidelantern_vdd_t> vdd_to_stop;
-          if (const auto it = DD_DATA.active_sidelantern_vdds.find(map_key); it != DD_DATA.active_sidelantern_vdds.end()) {
+          if (const auto it = DD_DATA.active_sidelantern_vdds.find(map_key);
+              it != DD_DATA.active_sidelantern_vdds.end() && it->second == attached_vdd) {
             vdd_to_stop = std::move(it->second);
             DD_DATA.active_sidelantern_vdds.erase(it);
           }

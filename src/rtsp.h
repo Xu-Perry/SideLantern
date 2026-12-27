@@ -253,6 +253,13 @@ namespace rtsp_stream {
     std::size_t pending_launch_count();
 
     /**
+     * @brief Match a pending RTSP launch ticket using the production peer-IP matching rules.
+     * @param peer_ip Remote peer IP string (supports IPv4-mapped IPv6 normalization).
+     * @return Matched launch ticket, or nullptr if unmatched.
+     */
+    std::shared_ptr<launch_session_t> match_pending_launch_for_peer(std::string_view peer_ip);
+
+    /**
      * @brief Remove a threadless session after testing the session registry.
      * @param session Session previously returned by insert_session().
      */

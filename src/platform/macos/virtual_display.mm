@@ -1229,6 +1229,13 @@ namespace platf::macos::virtual_display {
         CGVirtualDisplay *created = [[classes.display alloc] initWithDescriptor:descriptor];
         [descriptor release];
         if (!created) {
+          {
+            std::lock_guard lock {state().mutex};
+            if (const auto it = state().instances.find(key);
+                it != state().instances.end() && it->second.generation == expected_generation && !it->second.display) {
+              state().instances.erase(it);
+            }
+          }
           BOOST_LOG(error) << "Failed to instantiate macOS CGVirtualDisplay."sv;
           return false;
         }
@@ -1236,6 +1243,13 @@ namespace platf::macos::virtual_display {
         const BOOL applied = [created applySettings:settings];
         if (!applied || created.displayID == 0) {
           [created release];
+          {
+            std::lock_guard lock {state().mutex};
+            if (const auto it = state().instances.find(key);
+                it != state().instances.end() && it->second.generation == expected_generation && !it->second.display) {
+              state().instances.erase(it);
+            }
+          }
           BOOST_LOG(error) << "Failed to apply initial settings to macOS CGVirtualDisplay."sv;
           return false;
         }

@@ -8,6 +8,7 @@
 #include <atomic>
 #include <bitset>
 #include <deque>
+#include <future>
 #include <list>
 #include <mutex>
 #include <thread>
@@ -988,13 +989,38 @@ namespace video {
     capture_thread_async_ctx_t ctx;  ///< Capture thread context dedicated to this output.
   };
 
-  /**
-   * @brief Per-display capture pool mapping normalized output keys to independent capture threads.
-   */
-  struct capture_pool_t {
-    std::mutex mutex {};  ///< Guards `entries` map and each entry's `ref_count`.
-    std::unordered_map<std::string, std::shared_ptr<capture_pool_entry_t>> entries {};  ///< Active capture entries keyed by normalized output name.
-  };
+    /**
+     * @brief Per-display capture pool mapping normalized output keys to independent capture threads.
+     */
+    struct capture_pool_t {
+      std::mutex mutex {};  ///< Guards `entries` and `stopping` maps and each entry's `ref_count`.
+      std::unordered_map<std::string, std::shared_ptr<capture_pool_entry_t>> entries {};  ///< Active capture entries keyed by normalized output name.
+      std::unordered_map<std::string, std::shared_future<void>> stopping {};  ///< In-flight teardown barriers preventing overlapping capture threads for the same key.
+
+      /** @brief Return an in-flight stop barrier for @p key if one exists (caller must hold `mutex`). */
+      std::shared_future<void> find_stop_barrier_locked(const std::string &key) const {
+        if (const auto it = stopping.find(key); it != stopping.end()) {
+          return it->second;
+        }
+        return {};
+      }
+
+      /** @brief Register a new stop barrier for @p key (caller must hold `mutex`). */
+      std::shared_ptr<std::promise<void>> begin_stop_locked(const std::string &key) {
+        auto promise = std::make_shared<std::promise<void>>();
+        stopping[key] = promise->get_future().share();
+        return promise;
+      }
+
+      /** @brief Clear and fulfill the stop barrier for @p key. */
+      void finish_stop(const std::string &key, const std::shared_ptr<std::promise<void>> &promise) {
+        {
+          std::lock_guard lock {mutex};
+          stopping.erase(key);
+        }
+        promise->set_value();
+      }
+    };
 
   capture_pool_t &capture_pool() {
     static auto *pool = new capture_pool_t();
@@ -1048,6 +1074,9 @@ namespace video {
         return;
       }
       std::shared_ptr<capture_pool_entry_t> to_stop;
+      std::shared_ptr<std::promise<void>> stop_done;
+      std::size_t remaining_subscribers = 0;
+      std::string key;
       {
         auto &pool = capture_pool();
         std::lock_guard lock {pool.mutex};
@@ -1055,17 +1084,37 @@ namespace video {
           --entry->ref_count;
           entry->subscriber_count.store(entry->ref_count, std::memory_order_release);
         }
-        if (entry->ref_count == 0) {
-          if (const auto it = pool.entries.find(entry->key); it != pool.entries.end() && it->second == entry) {
+        remaining_subscribers = entry->ref_count;
+        if (remaining_subscribers == 0) {
+          key = entry->key;
+          if (const auto it = pool.entries.find(key); it != pool.entries.end() && it->second == entry) {
             pool.entries.erase(it);
           }
+          stop_done = pool.begin_stop_locked(key);
           to_stop = entry;
         }
       }
-      entry.reset();
       if (to_stop) {
+        auto fulfill_barrier = util::fail_guard([&key, &stop_done]() {
+          capture_pool().finish_stop(key, stop_done);
+        });
+        entry.reset();
         end_capture_async(to_stop->ctx);
+        return;
       }
+      // Propagate the decremented subscriber count to the live display so the remaining
+      // single viewer is not stuck with `capture_subscribers > 1`.
+      if (remaining_subscribers > 0) {
+        std::shared_ptr<platf::display_t> disp;
+        {
+          auto display_lock = entry->ctx.display_wp.lock();
+          disp = entry->ctx.display_wp->lock();
+        }
+        if (disp) {
+          disp->capture_subscribers.store(remaining_subscribers, std::memory_order_release);
+        }
+      }
+      entry.reset();
     }
 
     /** @brief Release the lease on destruction. */
@@ -1077,26 +1126,39 @@ namespace video {
   /**
    * @brief Acquire or share a capture-pool entry for @p output_name.
    *
+   * Waits for any in-flight teardown of the same output key to complete before spawning a
+   * replacement capture thread so two `captureThread` instances never overlap on one display.
+   *
    * @param output_name Resolved platform output name (empty normalized to default primary key).
    * @return Active lease, or an empty lease if starting the capture thread fails.
    */
   capture_pool_lease_t acquire_capture_pool(std::string_view output_name) {
     const std::string key = normalize_capture_pool_key(output_name);
     auto &pool = capture_pool();
-    std::lock_guard lock {pool.mutex};
-    auto &slot = pool.entries[key];
-    if (!slot) {
-      auto created = std::make_shared<capture_pool_entry_t>();
-      created->key = key;
-      if (start_capture_async(created->ctx) != 0) {
-        pool.entries.erase(key);
-        return {};
+    while (true) {
+      std::shared_future<void> pending_stop;
+      {
+        std::lock_guard lock {pool.mutex};
+        if (auto pending = pool.find_stop_barrier_locked(key); pending.valid()) {
+          pending_stop = std::move(pending);
+        } else {
+          auto &slot = pool.entries[key];
+          if (!slot) {
+            auto created = std::make_shared<capture_pool_entry_t>();
+            created->key = key;
+            if (start_capture_async(created->ctx) != 0) {
+              pool.entries.erase(key);
+              return {};
+            }
+            slot = std::move(created);
+          }
+          ++slot->ref_count;
+          slot->subscriber_count.store(slot->ref_count, std::memory_order_release);
+          return capture_pool_lease_t {slot};
+        }
       }
-      slot = std::move(created);
+      pending_stop.wait();
     }
-    ++slot->ref_count;
-    slot->subscriber_count.store(slot->ref_count, std::memory_order_release);
-    return capture_pool_lease_t {slot};
   }
 
   // Keep a reference counter to ensure the synchronous capture thread only runs when referenced.
@@ -2178,6 +2240,41 @@ namespace video {
         return it->second;
       }
       return 0;
+    }
+
+    bool verify_capture_pool_stop_barrier(std::string_view output_name, std::chrono::milliseconds stop_delay) {
+      const std::string key = normalize_capture_pool_key(output_name);
+      auto &pool = capture_pool();
+      std::shared_ptr<std::promise<void>> stop_promise;
+      {
+        std::lock_guard lock {pool.mutex};
+        stop_promise = pool.begin_stop_locked(key);
+      }
+
+      std::atomic_bool stop_finished {false};
+      std::atomic_bool acquired_after_stop {false};
+      std::jthread stopper {[&]() {
+        std::this_thread::sleep_for(stop_delay);
+        stop_finished.store(true, std::memory_order_release);
+        pool.finish_stop(key, stop_promise);
+      }};
+      std::jthread waiter {[&]() {
+        while (true) {
+          std::shared_future<void> pending_stop;
+          {
+            std::lock_guard lock {pool.mutex};
+            pending_stop = pool.find_stop_barrier_locked(key);
+          }
+          if (!pending_stop.valid()) {
+            acquired_after_stop.store(stop_finished.load(std::memory_order_acquire), std::memory_order_release);
+            return;
+          }
+          pending_stop.wait();
+        }
+      }};
+      stopper.join();
+      waiter.join();
+      return acquired_after_stop.load(std::memory_order_acquire);
     }
 
     bool select_required_display(
@@ -3869,6 +3966,11 @@ namespace video {
         }
 
         display = ref->display_wp->lock();
+      }
+      if (!display) {
+        last_image.reset();
+        last_display = nullptr;
+        continue;
       }
       display->capture_subscribers.store(ref.entry->subscriber_count.load(std::memory_order_acquire), std::memory_order_release);
 

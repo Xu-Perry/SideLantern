@@ -1216,6 +1216,9 @@ TEST(DisplayStreamMode, MacosKeyedVirtualDisplaysSupportConcurrentClaimsAndIndep
   EXPECT_EQ(display_device::map_output_name(client_a_target.device_id), std::to_string(*id_a));
   EXPECT_EQ(display_device::map_output_name(client_b_target.device_id), std::to_string(*id_b));
 
+  // Reject duplicate concurrent keyed extend claims for the exact same device ID.
+  EXPECT_FALSE(display_device::prepare_stream_display(extend, client_a_target));
+
   // Secondary (dim primary) must be rejected while primary and extend claims are active.
   EXPECT_FALSE(display_device::prepare_stream_display(secondary, client_a_target));
 

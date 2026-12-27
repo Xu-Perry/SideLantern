@@ -2140,6 +2140,7 @@ namespace nvhttp {
       display_device::stream_display_t display;  ///< Selected target for an explicit mode.
       std::optional<rtsp_stream::capture_display_t> current_display;  ///< Shared source and layout for a joining client.
       bool display_woken {false};  ///< Whether @ref wake_display_for_stream already ran while validating this request.
+      bool pending_primary_takeover {false};  ///< Defer terminating primary sessions until after request preconditions pass.
     };
 
     /**
@@ -2431,9 +2432,10 @@ namespace nvhttp {
       const bool multi_vd = display_device::supports_multi_virtual_display();
       auto summary = rtsp_stream::active_session_summary();
       const bool secondary_busy = summary.exclusive_secondary_active || display_device::is_exclusive_secondary_claimed();
+      bool pending_primary_takeover = false;
 
       if (requested_mode && *requested_mode == stream_mode_e::secondary) {
-        if (summary.primary_active || secondary_busy) {
+        if (summary.active_sessions > 0 || summary.primary_active || secondary_busy || display_device::stream_display_claimed()) {
           reject_stream_mode(tree, 503, "capture_busy", "secondary");
           return std::nullopt;
         }
@@ -2450,26 +2452,26 @@ namespace nvhttp {
           return std::nullopt;
         }
         if (summary.primary_active && join_policy == join_policy_e::takeover) {
-          BOOST_LOG(info) << "Primary takeover requested; terminating only primary sessions."sv;
-          (void) rtsp_stream::terminate_primary_sessions();
-          summary = rtsp_stream::active_session_summary();
+          // Defer terminating primary sessions until after mandatory encryption and parameter
+          // preconditions succeed so a rejected takeover request never drops active viewers.
+          pending_primary_takeover = true;
         } else if (summary.primary_active) {
           auto current = rtsp_stream::current_capture_display();
           if (current) {
-            return stream_request_t {requested_mode, {}, std::move(current), false};
+            return stream_request_t {requested_mode, {}, std::move(current), false, false};
           }
         } else if (!multi_vd) {
           auto current = rtsp_stream::current_capture_display();
           if (current || !requested_mode) {
-            return stream_request_t {requested_mode, {}, std::move(current), false};
+            return stream_request_t {requested_mode, {}, std::move(current), false, false};
           }
         } else if (!requested_mode) {
-          return stream_request_t {{}, {}, {}, false};
+          return stream_request_t {{}, {}, {}, false, false};
         }
       }
 
       if (!requested_mode) {
-        return stream_request_t {{}, {}, {}, false};
+        return stream_request_t {{}, {}, {}, false, pending_primary_takeover};
       }
 
       if (!multi_vd) {
@@ -2518,7 +2520,7 @@ namespace nvhttp {
           display.device_id = keyed_id;
         }
       }
-      return stream_request_t {mode, std::move(display), {}, display_woken};
+      return stream_request_t {mode, std::move(display), {}, display_woken, pending_primary_takeover};
     }
 
     /** @brief Prepare the selected source and attach its lifetime to the RTSP ticket.
@@ -2645,7 +2647,7 @@ namespace nvhttp {
               is_virtual = false;
             }
           } else if (mode == stream_mode_e::secondary) {
-            if (summary.primary_active || secondary_busy) {
+            if (summary.active_sessions > 0 || summary.primary_active || secondary_busy || display_device::stream_display_claimed()) {
               available = false;
               reason = "capture_busy";
               is_virtual = false;
@@ -2821,11 +2823,27 @@ namespace nvhttp {
 
     host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     auto launch_session = make_launch_session(host_audio, args, client);
-    launch_session->client_address = request->remote_endpoint().address().to_string();
+    launch_session->client_address = net::addr_to_normalized_string(request->remote_endpoint().address());
     const auto overlay = resolve_overlay_host(request->local_endpoint().address(), request->header);
     if (overlay) {
       launch_session->via_overlay = true;
       launch_session->overlay_max_packetsize = overlay->max_packetsize;
+    }
+
+    auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
+    if (!launch_session->rtsp_cipher && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
+      BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
+
+      tree.put("root.<xmlattr>.status_code", 403);
+      tree.put("root.<xmlattr>.status_message", "Encryption is mandatory for this host but unsupported by the client");
+      tree.put("root.gamesession", 0);
+
+      return;
+    }
+
+    if (stream_request->pending_primary_takeover) {
+      BOOST_LOG(info) << "Primary takeover requested; terminating only primary sessions."sv;
+      (void) rtsp_stream::terminate_primary_sessions();
     }
 
     if (!stream_request->display_woken) {
@@ -2851,17 +2869,6 @@ namespace nvhttp {
 
         return;
       }
-    }
-
-    auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
-    if (!launch_session->rtsp_cipher && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
-      BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
-
-      tree.put("root.<xmlattr>.status_code", 403);
-      tree.put("root.<xmlattr>.status_message", "Encryption is mandatory for this host but unsupported by the client");
-      tree.put("root.gamesession", 0);
-
-      return;
     }
 
     if (!prepare_stream_request(*stream_request, *launch_session, tree)) {
@@ -2962,11 +2969,27 @@ namespace nvhttp {
       host_audio = util::from_view(get_arg(args, "localAudioPlayMode"));
     }
     const auto launch_session = make_launch_session(host_audio, args, client);
-    launch_session->client_address = request->remote_endpoint().address().to_string();
+    launch_session->client_address = net::addr_to_normalized_string(request->remote_endpoint().address());
     const auto overlay = resolve_overlay_host(request->local_endpoint().address(), request->header);
     if (overlay) {
       launch_session->via_overlay = true;
       launch_session->overlay_max_packetsize = overlay->max_packetsize;
+    }
+
+    auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
+    if (!launch_session->rtsp_cipher && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
+      BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
+
+      tree.put("root.<xmlattr>.status_code", 403);
+      tree.put("root.<xmlattr>.status_message", "Encryption is mandatory for this host but unsupported by the client");
+      tree.put("root.gamesession", 0);
+
+      return;
+    }
+
+    if (stream_request->pending_primary_takeover) {
+      BOOST_LOG(info) << "Primary takeover requested; terminating only primary sessions."sv;
+      (void) rtsp_stream::terminate_primary_sessions();
     }
 
     if (!stream_request->display_woken) {
@@ -2989,17 +3012,6 @@ namespace nvhttp {
 
         return;
       }
-    }
-
-    auto encryption_mode = net::encryption_mode_for_address(request->remote_endpoint().address());
-    if (!launch_session->rtsp_cipher && encryption_mode == config::ENCRYPTION_MODE_MANDATORY) {
-      BOOST_LOG(error) << "Rejecting client that cannot comply with mandatory encryption requirement"sv;
-
-      tree.put("root.<xmlattr>.status_code", 403);
-      tree.put("root.<xmlattr>.status_message", "Encryption is mandatory for this host but unsupported by the client");
-      tree.put("root.gamesession", 0);
-
-      return;
     }
 
     if (!prepare_stream_request(*stream_request, *launch_session, tree)) {
