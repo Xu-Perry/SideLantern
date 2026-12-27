@@ -342,6 +342,7 @@
     <string name="sl_vd_use_extend_no_disturb">Use Extended Display (Keep primary undisturbed)</string>
     <string name="sl_checking_display_modes">Checking host display status…</string>
     <string name="sl_primary_row_title">Primary Display (Desktop)</string>
+    <string name="sl_primary_strip_label">Primary</string>
     <string name="sl_primary_row_subtitle">Direct connection to host primary monitor</string>
     <string name="sl_primary_row_subtitle_active_viewers">%1$s watching · tap to join or take over</string>
     <string name="sl_primary_row_subtitle_active_generic">Another device is watching · tap to join or take over</string>

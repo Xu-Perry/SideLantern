@@ -2,7 +2,6 @@
 <resources>
     <item name="sl_tv_focus_key" type="id" />
     <item name="sl_appview_back_btn" type="id" />
-    <item name="sl_appview_sessions_btn" type="id" />
     <item name="sl_appview_settings_btn" type="id" />
     <item name="sl_appview_more_btn" type="id" />
     <item name="sl_appview_hero_card" type="id" />

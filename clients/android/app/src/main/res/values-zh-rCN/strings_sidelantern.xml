@@ -342,6 +342,7 @@
     <string name="sl_vd_use_extend_no_disturb">改用扩展副屏（不打扰主屏）</string>
     <string name="sl_checking_display_modes">正在检测主机显示状态…</string>
     <string name="sl_primary_row_title">物理主屏（进入桌面）</string>
+    <string name="sl_primary_strip_label">物理主屏</string>
     <string name="sl_primary_row_subtitle">直连主机主显示器</string>
     <string name="sl_primary_row_subtitle_active_viewers">%1$s 正在观看 · 点击可同屏加入或接管</string>
     <string name="sl_primary_row_subtitle_active_generic">其他设备正在观看 · 点击可同屏加入或接管</string>

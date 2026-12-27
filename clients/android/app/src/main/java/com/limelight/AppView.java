@@ -84,9 +84,9 @@ import org.xmlpull.v1.XmlPullParserException;
 
 /**
  * SideLantern device detail screen (Virtual Display First):
- * Top bar (back, status, active sessions, name, settings, more),
- * hero virtual display card (with submode pill & 2-column Files / All Apps strip),
- * compact 1-tap Primary Display row (or fallback Primary Display hero on legacy hosts),
+ * Slim top bar (back, status dot, host name, more, settings),
+ * pine-green hero virtual display card (with submode pill & 3-column Primary / Files / All Apps strip,
+ * or 2-column Files / All Apps strip on legacy Primary Display fallback),
  * and Quick Launch application grid with per-host Manage Apps selection.
  */
 public class AppView extends Activity implements FileTransferManager.Listener {
@@ -472,7 +472,6 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         String preferredSubmode = DeviceBrowserPrefs.getVirtualDisplaySubmode(this, uuidString);
         String effectiveVirtualSubmode = DeviceBrowserPrefs.resolveEffectiveVirtualSubmode(
                 preferredSubmode, extendAvailable, secondaryAvailable);
-        int activeSessions = displayModesConfirmed ? streamModes.getActiveSessions() : 0;
         boolean primaryActive = displayModesConfirmed && streamModes.isPrimaryActive();
         String primaryViewers = displayModesConfirmed
                 ? DeviceBrowserPrefs.formatViewerSummary(streamModes.getPrimaryViewers())
@@ -503,7 +502,6 @@ public class AppView extends Activity implements FileTransferManager.Listener {
                 .append('|').append(extendAvailable)
                 .append('|').append(secondaryAvailable)
                 .append('|').append(effectiveVirtualSubmode)
-                .append('|').append(activeSessions)
                 .append('|').append(primaryActive)
                 .append('|').append(primaryViewers)
                 .append('|').append(primaryW).append('x').append(primaryH);
@@ -528,7 +526,7 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         int divider = SideLanternTheme.divider(this);
         int blue = SideLanternTheme.accentBlue(this);
 
-        // Top Bar: Back, Status Pill, Host Name, More (...), Stream Settings (Gear)
+        // Slim Top Bar: Back, Compact Status Dot, Host Name, More (···), Stream Settings (Gear)
         LinearLayout topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -546,28 +544,15 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         backBtn.setOnClickListener(v -> finish());
         TvFocusHelper.applyFocusRing(backBtn, 10f);
         TvFocusHelper.setFocusKey(backBtn, "btn:back");
-        backBtn.setNextFocusRightId(R.id.sl_appview_settings_btn);
+        backBtn.setNextFocusRightId(R.id.sl_appview_more_btn);
         availableFocusKeys.add("btn:back");
         topBar.addView(backBtn, new LinearLayout.LayoutParams(dp(40), dp(44)));
 
-        LinearLayout statusPill = createStatusPill(state);
-        LinearLayout.LayoutParams pillLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pillLp.rightMargin = dp(activeSessions > 0 ? 6 : 10);
-        topBar.addView(statusPill, pillLp);
-
-        if (activeSessions > 0) {
-            TextView sessionsPill = createActiveSessionsPill(activeSessions, primaryViewers);
-            sessionsPill.setId(R.id.sl_appview_sessions_btn);
-            LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            spLp.rightMargin = dp(10);
-            topBar.addView(sessionsPill, spLp);
-            backBtn.setNextFocusRightId(R.id.sl_appview_sessions_btn);
-            sessionsPill.setNextFocusLeftId(R.id.sl_appview_back_btn);
-            sessionsPill.setNextFocusRightId(R.id.sl_appview_settings_btn);
-            availableFocusKeys.add("btn:sessions");
-        }
+        View statusDot = createStatusDot(state);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(9), dp(9));
+        dotLp.leftMargin = dp(2);
+        dotLp.rightMargin = dp(9);
+        topBar.addView(statusDot, dotLp);
 
         TextView nameTv = new TextView(this);
         nameTv.setText(name != null ? name : "");
@@ -577,6 +562,20 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         nameTv.setMaxLines(1);
         nameTv.setEllipsize(TextUtils.TruncateAt.END);
         topBar.addView(nameTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        ImageButton moreBtn = new ImageButton(this);
+        moreBtn.setId(R.id.sl_appview_more_btn);
+        moreBtn.setImageResource(R.drawable.ic_sl_more);
+        moreBtn.setColorFilter(primary);
+        moreBtn.setBackgroundColor(Color.TRANSPARENT);
+        moreBtn.setContentDescription(getString(R.string.sl_more));
+        moreBtn.setOnClickListener(v -> showHostMoreMenu());
+        TvFocusHelper.applyFocusRing(moreBtn, 10f);
+        TvFocusHelper.setFocusKey(moreBtn, "btn:more");
+        moreBtn.setNextFocusLeftId(R.id.sl_appview_back_btn);
+        moreBtn.setNextFocusRightId(R.id.sl_appview_settings_btn);
+        availableFocusKeys.add("btn:more");
+        topBar.addView(moreBtn, new LinearLayout.LayoutParams(dp(40), dp(44)));
 
         ImageButton settingsBtn = new ImageButton(this);
         settingsBtn.setId(R.id.sl_appview_settings_btn);
@@ -592,36 +591,16 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         });
         TvFocusHelper.applyFocusRing(settingsBtn, 10f);
         TvFocusHelper.setFocusKey(settingsBtn, "btn:settings");
-        settingsBtn.setNextFocusLeftId(activeSessions > 0 ? R.id.sl_appview_sessions_btn : R.id.sl_appview_back_btn);
-        settingsBtn.setNextFocusRightId(R.id.sl_appview_more_btn);
+        settingsBtn.setNextFocusLeftId(R.id.sl_appview_more_btn);
         availableFocusKeys.add("btn:settings");
         topBar.addView(settingsBtn, new LinearLayout.LayoutParams(dp(44), dp(44)));
 
-        ImageButton moreBtn = new ImageButton(this);
-        moreBtn.setId(R.id.sl_appview_more_btn);
-        moreBtn.setImageResource(R.drawable.ic_sl_more);
-        moreBtn.setColorFilter(primary);
-        moreBtn.setBackgroundColor(Color.TRANSPARENT);
-        moreBtn.setContentDescription(getString(R.string.sl_more));
-        moreBtn.setOnClickListener(v -> showHostMoreMenu());
-        TvFocusHelper.applyFocusRing(moreBtn, 10f);
-        TvFocusHelper.setFocusKey(moreBtn, "btn:more");
-        moreBtn.setNextFocusLeftId(R.id.sl_appview_settings_btn);
-        availableFocusKeys.add("btn:more");
-        topBar.addView(moreBtn, new LinearLayout.LayoutParams(dp(40), dp(44)));
-
         contentStack.addView(topBar, topLp);
 
-        // Hero Card (Virtual Display First when supported/optimistic; Primary Display fallback on legacy hosts)
+        // Hero Card (Virtual Display First with native pine green; Primary Display fallback on legacy hosts)
         LinearLayout heroCard = new LinearLayout(this);
         heroCard.setOrientation(LinearLayout.VERTICAL);
-        if (showVirtualHero) {
-            heroCard.setBackground(SideLanternTheme.roundedRectBordered(
-                    surface, SideLanternTheme.withAlpha(SideLanternTheme.ACCENT_GOLD_LIGHT, 70),
-                    dp(1), dp(14)));
-        } else {
-            heroCard.setBackground(SideLanternTheme.roundedRect(surface, dp(14)));
-        }
+        heroCard.setBackground(SideLanternTheme.roundedRect(surface, dp(14)));
         TvFocusHelper.allowChildFocusOverflow(heroCard);
 
         boolean canStreamDesktop = onlinePaired && !allApps.isEmpty();
@@ -632,26 +611,26 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         coverArea.setId(R.id.sl_appview_hero_card);
         float coverRadius = dp(14);
         GradientDrawable coverBg = showVirtualHero
-                ? SideLanternTheme.lanternHeroGradient()
+                ? SideLanternTheme.pineHeroGradient()
                 : SideLanternTheme.coverPlaceholderGradient();
         coverBg.setCornerRadii(new float[]{coverRadius, coverRadius, coverRadius, coverRadius, 0f, 0f, 0f, 0f});
         coverArea.setBackground(coverBg);
         coverArea.setClipToOutline(true);
 
         if (showVirtualHero) {
-            // Subtle ambient lantern display emblem centered above title
+            // Subtle ambient display watermark centered above title (no left floating mini box)
             ImageView vdEmblem = new ImageView(this);
             vdEmblem.setImageResource(R.drawable.ic_sl_display);
-            vdEmblem.setColorFilter(Color.argb(60, 255, 226, 158));
+            vdEmblem.setColorFilter(Color.argb(46, 255, 255, 255));
             FrameLayout.LayoutParams embLp = new FrameLayout.LayoutParams(dp(72), dp(72), Gravity.CENTER_HORIZONTAL | Gravity.TOP);
             embLp.topMargin = dp(24);
             coverArea.addView(vdEmblem, embLp);
 
-            // Bottom subtle dark-glass scrim for crisp typography
+            // Bottom subtle dark-pine scrim for crisp typography
             View vdScrim = new View(this);
             GradientDrawable scrimGrad = new GradientDrawable(
                     GradientDrawable.Orientation.TOP_BOTTOM,
-                    new int[]{0x00000000, 0x99120D08});
+                    new int[]{0x00000000, 0x7A071A12});
             vdScrim.setBackground(scrimGrad);
             coverArea.addView(vdScrim, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, dp(104), Gravity.BOTTOM));
@@ -670,13 +649,13 @@ public class AppView extends Activity implements FileTransferManager.Listener {
             vdTitle.setTextColor(Color.WHITE);
             vdTitle.setTextSize(20);
             vdTitle.setTypeface(null, Typeface.BOLD);
-            vdTitle.setShadowLayer(4f, 0f, 1f, 0x99000000);
+            vdTitle.setShadowLayer(4f, 0f, 1f, 0x80000000);
             titleRow.addView(vdTitle, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
             TextView chevron = new TextView(this);
             chevron.setText("  ›");
-            chevron.setTextColor(SideLanternTheme.ACCENT_GOLD_DARK);
+            chevron.setTextColor(0xE6C9EED3);
             chevron.setTextSize(21);
             chevron.setTypeface(null, Typeface.BOLD);
             titleRow.addView(chevron);
@@ -687,7 +666,7 @@ public class AppView extends Activity implements FileTransferManager.Listener {
             vdSubtitle.setText(isSecondarySelected
                     ? R.string.sl_vd_subtitle_secondary
                     : R.string.sl_vd_subtitle_extend);
-            vdSubtitle.setTextColor(0xDDF5E9D6);
+            vdSubtitle.setTextColor(0xDDE9F4EC);
             vdSubtitle.setTextSize(12.5f);
             vdSubtitle.setMaxLines(2);
             vdSubtitle.setEllipsize(TextUtils.TruncateAt.END);
@@ -697,7 +676,7 @@ public class AppView extends Activity implements FileTransferManager.Listener {
             coverArea.addView(vdTextStack, new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM));
 
-            // Top-right compact interactive submode pill wrapped in a >=48dp touch hit area
+            // Top-right compact dark-translucent glass submode pill wrapped in a >=48dp touch hit area
             // so slightly off-center taps do not fall through and launch the hero stream.
             TextView submodePill = new TextView(this);
             submodePill.setId(R.id.sl_appview_vd_mode_pill);
@@ -706,13 +685,11 @@ public class AppView extends Activity implements FileTransferManager.Listener {
                     ? R.string.sl_vd_pill_secondary
                     : R.string.sl_vd_pill_extend) + (canToggleSubmode ? " ▾" : "");
             submodePill.setText(pillLabel);
-            submodePill.setTextColor(isSecondarySelected ? SideLanternTheme.ACCENT_GOLD_DARK : Color.WHITE);
+            submodePill.setTextColor(Color.WHITE);
             submodePill.setTextSize(11.5f);
             submodePill.setTypeface(null, Typeface.BOLD);
             submodePill.setPadding(dp(11), dp(6), dp(11), dp(6));
-            int pillFill = isSecondarySelected ? 0x993D280C : 0x77000000;
-            int pillStroke = isSecondarySelected ? 0xB8FFE29E : 0x66FFFFFF;
-            submodePill.setBackground(SideLanternTheme.roundedRectBordered(pillFill, pillStroke, dp(1), dp(999)));
+            submodePill.setBackground(SideLanternTheme.roundedRectBordered(0x66000000, 0x55FFFFFF, dp(1), dp(999)));
 
             FrameLayout pillHitArea = new FrameLayout(this);
             pillHitArea.setMinimumHeight(dp(48));
@@ -750,6 +727,9 @@ public class AppView extends Activity implements FileTransferManager.Listener {
             coverArea.setOnClickListener(v -> onVirtualDisplayHeroClicked(chosenMode, isPrimaryNow, canFallbackExtend));
             if (canToggleSubmode) {
                 coverArea.setNextFocusRightId(R.id.sl_appview_vd_mode_pill);
+            }
+            if (canStreamDesktop) {
+                coverArea.setNextFocusDownId(R.id.sl_appview_primary_row);
             }
         } else {
             // Legacy / vanilla Sunshine fallback: Primary Display Hero Card
@@ -817,11 +797,25 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         }
         heroCard.addView(coverArea, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, coverHeight));
 
-        // 2-column feature bar: File Transfer | All Apps (clean, no old middle Virtual Display button)
+        // Bottom feature strip: 3-column (Primary | File Transfer | All Apps) on Virtual Display hero,
+        // or 2-column (File Transfer | All Apps) on legacy Primary Display fallback.
         LinearLayout featureBar = new LinearLayout(this);
         featureBar.setOrientation(LinearLayout.HORIZONTAL);
         featureBar.setGravity(Gravity.CENTER_VERTICAL);
         TvFocusHelper.allowChildFocusOverflow(featureBar);
+
+        if (showVirtualHero) {
+            LinearLayout primaryItem = createPrimaryFeatureItem(
+                    canStreamDesktop, primaryActive, primaryViewers);
+            primaryItem.setId(R.id.sl_appview_primary_row);
+            primaryItem.setNextFocusUpId(R.id.sl_appview_hero_card);
+            if (canStreamDesktop) {
+                availableFocusKeys.add("feat:primary");
+                fallbackFocusKeys.add("feat:primary");
+            }
+            featureBar.addView(primaryItem);
+            featureBar.addView(createVerticalDivider(divider));
+        }
 
         LinearLayout filesItem = createFeatureItem(R.drawable.ic_sl_files, getString(R.string.sl_feature_file_transfer),
                 filesSupported, "feat:files", v -> openFileTransfer());
@@ -846,26 +840,12 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         }
         featureBar.addView(appsItem);
 
-        heroCard.addView(featureBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(68)));
+        heroCard.addView(featureBar, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(showVirtualHero && primaryActive ? 74 : 68)));
         LinearLayout.LayoutParams heroLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        heroLp.bottomMargin = showVirtualHero ? dp(12) : dp(24);
+        heroLp.bottomMargin = dp(24);
         contentStack.addView(heroCard, heroLp);
-
-        // Compact 1-tap Primary Display row right below Hero Card (Virtual Display First mode)
-        if (showVirtualHero) {
-            LinearLayout primaryRow = createPrimaryDisplayRow(
-                    canStreamDesktop, primaryActive, primaryViewers, primaryW, primaryH, extendAvailable);
-            primaryRow.setId(R.id.sl_appview_primary_row);
-            LinearLayout.LayoutParams prLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            prLp.bottomMargin = dp(22);
-            contentStack.addView(primaryRow, prLp);
-            if (canStreamDesktop) {
-                availableFocusKeys.add("row:primary");
-                fallbackFocusKeys.add("row:primary");
-            }
-        }
 
         // Quick Launch Header Row
         LinearLayout quickHeader = new LinearLayout(this);
@@ -1000,31 +980,74 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         return item;
     }
 
-    private TextView createActiveSessionsPill(int activeSessions, String primaryViewers) {
-        TextView pill = new TextView(this);
-        pill.setText(getString(R.string.sl_active_sessions_pill, activeSessions));
-        pill.setTextColor(SideLanternTheme.accentGold(this));
-        pill.setTextSize(11);
-        pill.setTypeface(null, Typeface.BOLD);
-        int bg = SideLanternTheme.withAlpha(SideLanternTheme.ACCENT_GOLD_LIGHT, SideLanternTheme.isDarkMode(this) ? 45 : 28);
-        int stroke = SideLanternTheme.withAlpha(SideLanternTheme.ACCENT_GOLD_LIGHT, 120);
-        pill.setBackground(SideLanternTheme.roundedRectBordered(bg, stroke, dp(1), dp(999)));
-        pill.setPadding(dp(9), dp(4), dp(9), dp(4));
-        pill.setOnClickListener(v -> {
-            StringBuilder msg = new StringBuilder();
-            msg.append(getString(R.string.sl_active_sessions_summary_count, activeSessions));
+    private LinearLayout createPrimaryFeatureItem(boolean enabled,
+                                                  boolean primaryActive,
+                                                  String primaryViewers) {
+        LinearLayout item = new LinearLayout(this);
+        item.setOrientation(LinearLayout.VERTICAL);
+        item.setGravity(Gravity.CENTER);
+        item.setPadding(dp(4), dp(8), dp(4), dp(8));
+        item.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        item.setEnabled(enabled);
+        item.setAlpha(enabled ? 1.0f : 0.35f);
+
+        int iconTint = primaryActive ? SideLanternTheme.accentGold(this) : SideLanternTheme.textPrimary(this);
+        ImageView iconIv = new ImageView(this);
+        iconIv.setImageResource(R.drawable.ic_computer);
+        iconIv.setColorFilter(iconTint);
+        iconIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        item.addView(iconIv, new LinearLayout.LayoutParams(dp(22), dp(22)));
+
+        TextView labelTv = new TextView(this);
+        labelTv.setText(R.string.sl_primary_strip_label);
+        labelTv.setTextSize(12);
+        labelTv.setTextColor(SideLanternTheme.textPrimary(this));
+        labelTv.setMaxLines(1);
+        labelTv.setEllipsize(TextUtils.TruncateAt.END);
+        labelTv.setGravity(Gravity.CENTER);
+        labelTv.setPadding(0, dp(4), 0, 0);
+        item.addView(labelTv);
+
+        if (primaryActive) {
+            TextView badge = new TextView(this);
+            badge.setText(R.string.sl_primary_watching_badge);
+            badge.setTextColor(SideLanternTheme.accentGold(this));
+            badge.setTextSize(9.5f);
+            badge.setTypeface(null, Typeface.BOLD);
+            badge.setMaxLines(1);
+            badge.setGravity(Gravity.CENTER);
+            int badgeBg = SideLanternTheme.withAlpha(
+                    SideLanternTheme.ACCENT_GOLD_LIGHT, SideLanternTheme.isDarkMode(this) ? 45 : 30);
+            badge.setBackground(SideLanternTheme.roundedRect(badgeBg, dp(999)));
+            badge.setPadding(dp(6), dp(1), dp(6), dp(1));
+            LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            badgeLp.topMargin = dp(2);
+            item.addView(badge, badgeLp);
             if (primaryViewers != null && !primaryViewers.isEmpty()) {
-                msg.append("\n\n").append(getString(R.string.sl_active_sessions_summary_viewers, primaryViewers));
+                item.setContentDescription(getString(R.string.sl_primary_row_title) + ", "
+                        + getString(R.string.sl_primary_row_subtitle_active_viewers, primaryViewers));
+            } else {
+                item.setContentDescription(getString(R.string.sl_primary_row_title) + ", "
+                        + getString(R.string.sl_primary_watching_badge));
             }
-            new AlertDialog.Builder(this)
-                    .setTitle(R.string.sl_active_sessions_title)
-                    .setMessage(msg.toString())
-                    .setPositiveButton(R.string.sl_ok, null)
-                    .show();
+        } else {
+            item.setContentDescription(getString(R.string.sl_primary_row_title));
+        }
+
+        item.setOnClickListener(v -> {
+            if (needsStreamModesProbeBeforeLaunch()) {
+                runWithFreshStreamModes(() -> handlePrimaryRowTapAfterProbe());
+                return;
+            }
+            handlePrimaryRowTapAfterProbe();
         });
-        TvFocusHelper.applyFocusRing(pill, 999f);
-        TvFocusHelper.setFocusKey(pill, "btn:sessions");
-        return pill;
+        TvFocusHelper.applyFocusRing(item, 8f);
+        TvFocusHelper.setFocusKey(item, "feat:primary");
+        if (!enabled) {
+            item.setFocusable(false);
+        }
+        return item;
     }
 
     private String buildIdlePrimarySubtitle(int primaryW, int primaryH) {
@@ -1033,107 +1056,6 @@ public class AppView extends Activity implements FileTransferManager.Listener {
             return base + " · " + primaryW + "×" + primaryH;
         }
         return base;
-    }
-
-    private LinearLayout createPrimaryDisplayRow(boolean enabled,
-                                                 boolean primaryActive,
-                                                 String primaryViewers,
-                                                 int primaryW,
-                                                 int primaryH,
-                                                 boolean extendAvailable) {
-        int surface = SideLanternTheme.surface(this);
-        int primary = SideLanternTheme.textPrimary(this);
-        int secondary = SideLanternTheme.textSecondary(this);
-        int amber = SideLanternTheme.accentGold(this);
-
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(16), dp(13), dp(14), dp(13));
-        if (primaryActive) {
-            row.setBackground(SideLanternTheme.roundedRectBordered(
-                    surface, SideLanternTheme.withAlpha(SideLanternTheme.ACCENT_GOLD_LIGHT, 120),
-                    dp(1), dp(14)));
-        } else {
-            row.setBackground(SideLanternTheme.roundedRect(surface, dp(14)));
-        }
-        row.setEnabled(enabled);
-        row.setAlpha(enabled ? 1.0f : 0.55f);
-
-        ImageView iconIv = new ImageView(this);
-        iconIv.setImageResource(R.drawable.ic_computer);
-        iconIv.setColorFilter(primaryActive ? amber : primary);
-        iconIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(26), dp(26));
-        iconLp.rightMargin = dp(12);
-        row.addView(iconIv, iconLp);
-
-        LinearLayout textCol = new LinearLayout(this);
-        textCol.setOrientation(LinearLayout.VERTICAL);
-
-        TextView titleTv = new TextView(this);
-        titleTv.setText(R.string.sl_primary_row_title);
-        titleTv.setTextColor(primary);
-        titleTv.setTextSize(15);
-        titleTv.setTypeface(null, Typeface.BOLD);
-        titleTv.setMaxLines(1);
-        titleTv.setEllipsize(TextUtils.TruncateAt.END);
-        textCol.addView(titleTv);
-
-        TextView subTv = new TextView(this);
-        if (primaryActive) {
-            if (primaryViewers != null && !primaryViewers.isEmpty()) {
-                subTv.setText(getString(R.string.sl_primary_row_subtitle_active_viewers, primaryViewers));
-            } else {
-                subTv.setText(R.string.sl_primary_row_subtitle_active_generic);
-            }
-        } else {
-            subTv.setText(buildIdlePrimarySubtitle(primaryW, primaryH));
-        }
-        subTv.setTextColor(secondary);
-        subTv.setTextSize(12);
-        subTv.setMaxLines(2);
-        subTv.setEllipsize(TextUtils.TruncateAt.END);
-        subTv.setPadding(0, dp(2), 0, 0);
-        textCol.addView(subTv);
-        row.addView(textCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        if (primaryActive) {
-            TextView badge = new TextView(this);
-            badge.setText(R.string.sl_primary_watching_badge);
-            badge.setTextColor(amber);
-            badge.setTextSize(11);
-            badge.setTypeface(null, Typeface.BOLD);
-            int badgeBg = SideLanternTheme.withAlpha(
-                    SideLanternTheme.ACCENT_GOLD_LIGHT, SideLanternTheme.isDarkMode(this) ? 45 : 30);
-            badge.setBackground(SideLanternTheme.roundedRect(badgeBg, dp(999)));
-            badge.setPadding(dp(8), dp(3), dp(8), dp(3));
-            LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            badgeLp.leftMargin = dp(8);
-            row.addView(badge, badgeLp);
-        }
-
-        TextView chevron = new TextView(this);
-        chevron.setText("›");
-        chevron.setTextColor(secondary);
-        chevron.setTextSize(20);
-        chevron.setPadding(dp(8), 0, 0, 0);
-        row.addView(chevron);
-
-        row.setOnClickListener(v -> {
-            if (needsStreamModesProbeBeforeLaunch()) {
-                runWithFreshStreamModes(() -> handlePrimaryRowTapAfterProbe());
-                return;
-            }
-            handlePrimaryRowTapAfterProbe();
-        });
-        TvFocusHelper.applyCardFocus(row, 14f);
-        TvFocusHelper.setFocusKey(row, "row:primary");
-        if (!enabled) {
-            row.setFocusable(false);
-        }
-        return row;
     }
 
     private void showVirtualSubmodePicker(String currentMode, boolean extendAvailable, boolean secondaryAvailable) {
@@ -1307,28 +1229,15 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         return v;
     }
 
-    private LinearLayout createStatusPill(ComputerDetails.State state) {
-        LinearLayout pill = new LinearLayout(this);
-        pill.setOrientation(LinearLayout.HORIZONTAL);
-        pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setBackground(SideLanternTheme.roundedRect(0xB8000000, dp(12)));
-        pill.setPadding(dp(8), dp(4), dp(9), dp(4));
-
+    private View createStatusDot(ComputerDetails.State state) {
         View dot = new View(this);
-        int dotColor = state == ComputerDetails.State.ONLINE ? SideLanternTheme.STATUS_GREEN
+        int dotColor = state == ComputerDetails.State.ONLINE ? SideLanternTheme.STATUS_GREEN_BRIGHT
                 : (state == ComputerDetails.State.OFFLINE ? SideLanternTheme.STATUS_GRAY : SideLanternTheme.STATUS_ORANGE);
-        dot.setBackground(SideLanternTheme.roundedRect(dotColor, dp(4)));
-        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(8), dp(8));
-        dotLp.rightMargin = dp(5);
-        pill.addView(dot, dotLp);
-
-        TextView tv = new TextView(this);
-        tv.setText(state == ComputerDetails.State.ONLINE ? R.string.sl_online
-                : (state == ComputerDetails.State.OFFLINE ? R.string.sl_offline : R.string.sl_connecting));
-        tv.setTextColor(Color.WHITE);
-        tv.setTextSize(11);
-        pill.addView(tv);
-        return pill;
+        dot.setBackground(SideLanternTheme.roundedRect(dotColor, dp(999)));
+        int descRes = state == ComputerDetails.State.ONLINE ? R.string.sl_online
+                : (state == ComputerDetails.State.OFFLINE ? R.string.sl_offline : R.string.sl_connecting);
+        dot.setContentDescription(getString(descRes));
+        return dot;
     }
 
     private View createAppCard(final NvApp app, boolean onlinePaired) {
