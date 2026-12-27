@@ -2562,7 +2562,8 @@ namespace nvhttp {
         }
       );
       const auto capture_output = ticket.display_claim ? display_device::map_output_name(request.display.device_id) : std::string {};
-      if (capture_output.empty() || video::probe_encoders(capture_output)) {
+      const bool need_encoder_probe = rtsp_stream::session_count() == 0 || !video::has_chosen_encoder();
+      if (capture_output.empty() || (need_encoder_probe && video::probe_encoders(capture_output))) {
         reject_stream_mode(tree, 503, "display_preparation_failed", stream_mode_name(*request.mode));
         return false;
       }

@@ -157,6 +157,20 @@ namespace video {
     bool verify_capture_pool_stop_barrier(std::string_view output_name, std::chrono::milliseconds stop_delay);
 
     /**
+     * @brief Register a synthetic active entry in the real capture pool for the lifetime of the returned guard.
+     * @param output_name Platform output name to reserve in the capture pool.
+     * @return RAII guard that removes the entry when destroyed.
+     */
+    std::shared_ptr<void> hold_active_capture_pool_entry(std::string_view output_name);
+
+    /**
+     * @brief Override the currently selected encoder pointer for unit tests.
+     * @param encoder Encoder pointer to install, or `nullptr` to clear selection.
+     * @return Previously installed encoder pointer for restoration.
+     */
+    encoder_t *set_chosen_encoder_for_test(encoder_t *encoder);
+
+    /**
      * @brief Resolve a pinned display selection against the currently capturable outputs.
      * @param requested Platform output name mapped from `required_display_id`, or empty if unmapped.
      * @param available Capturable platform output names returned by display reenumeration.
@@ -1040,6 +1054,12 @@ namespace video {
    * @return True when encoder validation matches `expect_failure`.
    */
   bool validate_encoder(encoder_t &encoder, bool expect_failure, const std::string &capture_output = {});
+
+  /**
+   * @brief Report whether a usable encoder has already been selected by @ref probe_encoders.
+   * @return True when a chosen encoder is active.
+   */
+  bool has_chosen_encoder();
 
   /**
    * @brief Probe encoders and select the preferred encoder.

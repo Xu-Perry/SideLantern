@@ -1679,6 +1679,10 @@ namespace stream {
       frame_network_latency_logger.first_point_now();
 
       auto *session = packet->channel_data;
+      if (!session) {
+        BOOST_LOG(warning) << "Dropping video packet without session context"sv;
+        continue;
+      }
       auto lowseq = session->video.lowseq;
 
       std::string_view payload {(char *) packet->data(), packet->data_size()};

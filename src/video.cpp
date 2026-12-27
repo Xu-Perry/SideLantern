@@ -1895,7 +1895,7 @@ namespace video {
     &software
   };
 
-  static encoder_t *chosen_encoder;
+  static std::atomic<encoder_t *> chosen_encoder {nullptr};
 
   namespace {
     bool encoder_supports_manual_video_settings(const encoder_t &encoder) {
@@ -2051,8 +2051,13 @@ namespace video {
     }
   }  // namespace
 
+  bool has_chosen_encoder() {
+    return chosen_encoder.load(std::memory_order_acquire) != nullptr;
+  }
+
   bool supports_manual_video_settings() {
-    return chosen_encoder && encoder_supports_manual_video_settings(*chosen_encoder);
+    const auto *encoder = chosen_encoder.load(std::memory_order_acquire);
+    return encoder && encoder_supports_manual_video_settings(*encoder);
   }
 
   int active_hevc_mode;  ///< HEVC mode selected by the most recent encoder probe.
@@ -2277,6 +2282,30 @@ namespace video {
       stopper.join();
       waiter.join();
       return acquired_after_stop.load(std::memory_order_acquire);
+    }
+
+    std::shared_ptr<void> hold_active_capture_pool_entry(std::string_view output_name) {
+      const std::string key = normalize_capture_pool_key(output_name);
+      auto entry = std::make_shared<capture_pool_entry_t>();
+      entry->key = key;
+      entry->ref_count = 1;
+      entry->subscriber_count.store(1, std::memory_order_release);
+      {
+        auto &pool = capture_pool();
+        std::lock_guard lock {pool.mutex};
+        pool.entries[key] = entry;
+      }
+      return std::shared_ptr<void>(nullptr, [key, entry](void *) {
+        auto &pool = capture_pool();
+        std::lock_guard lock {pool.mutex};
+        if (const auto it = pool.entries.find(key); it != pool.entries.end() && it->second == entry) {
+          pool.entries.erase(it);
+        }
+      });
+    }
+
+    encoder_t *set_chosen_encoder_for_test(encoder_t *encoder) {
+      return chosen_encoder.exchange(encoder, std::memory_order_acq_rel);
     }
 
     bool select_required_display(
@@ -3363,7 +3392,8 @@ namespace video {
     BOOST_LOG(info) << "Minimum FPS target set to ~"sv << 1000.0 / max_frametime.count() << "fps ("sv << max_frametime.count() << "ms)"sv;
 
     auto shutdown_event = mail->event<bool>(mail::shutdown);
-    auto packets = mail::man->queue<packet_t>(mail::video_packets);
+    auto probe_mail = std::make_shared<safe::mail_raw_t>();
+    auto packets = probe_mail->queue<packet_t>(mail::video_packets);
     auto idr_events = mail->event<bool>(mail::idr);
     auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
 
@@ -3711,7 +3741,12 @@ namespace video {
     std::vector<std::string> &display_names,
     int &display_p
   ) {
-    const auto &encoder = *chosen_encoder;
+    const auto *encoder_p = chosen_encoder.load(std::memory_order_acquire);
+    if (!encoder_p) {
+      BOOST_LOG(error) << "Cannot start synchronous capture without a selected encoder"sv;
+      return encode_e::capture_error;
+    }
+    const auto &encoder = *encoder_p;
 
     std::shared_ptr<platf::display_t> disp;
 
@@ -3976,7 +4011,7 @@ namespace video {
       }
       display->capture_subscribers.store(ref.entry->subscriber_count.load(std::memory_order_acquire), std::memory_order_release);
 
-      auto &encoder = *chosen_encoder;
+      auto &encoder = *ref->encoder_p;
 
       if (config.manual_settings) {
         const auto current = config.manual_settings->snapshot().current;
@@ -4047,12 +4082,17 @@ namespace video {
     config_t config,
     stream::session_t *channel_data
   ) {
-    config = resolve_dynamic_range(*chosen_encoder, config);
+    auto *encoder_p = chosen_encoder.load(std::memory_order_acquire);
+    if (!encoder_p) {
+      BOOST_LOG(error) << "Cannot start video capture without a selected encoder"sv;
+      return;
+    }
+    config = resolve_dynamic_range(*encoder_p, config);
 
     auto idr_events = mail->event<bool>(mail::idr);
 
     idr_events->raise(true);
-    if (chosen_encoder->flags & PARALLEL_ENCODING) {
+    if (encoder_p->flags & PARALLEL_ENCODING) {
       capture_async(std::move(mail), config, channel_data);
     } else {
       safe::signal_t join_event;
@@ -4110,7 +4150,8 @@ namespace video {
 
     session->request_idr_frame();
 
-    auto packets = mail::man->queue<packet_t>(mail::video_packets);
+    auto probe_mail = std::make_shared<safe::mail_raw_t>();
+    auto packets = probe_mail->queue<packet_t>(mail::video_packets);
     int dropped_probe_frames = 0;
     constexpr int max_probe_drops = 5;
     while (!packets->peek()) {
@@ -4381,7 +4422,20 @@ namespace video {
                                                                      encoder.av1[encoder_t::DYNAMIC_RANGE_YUV444];
   }
 
+  namespace {
+    /**
+     * @brief Report whether any per-output capture thread is currently registered in the capture pool.
+     */
+    bool has_active_capture_pool_entries() {
+      auto &pool = capture_pool();
+      std::lock_guard lock {pool.mutex};
+      return !pool.entries.empty();
+    }
+  }  // namespace
+
   int probe_encoders(const std::string &capture_output) {
+    static std::mutex probe_mutex;
+    std::lock_guard probe_lock {probe_mutex};
     static std::string last_probe_output;  ///< Capture name associated with the last successful probe.
     if (!allow_encoder_probing(display_device::enumerate_devices())) {
       // Error already logged
@@ -4390,14 +4444,20 @@ namespace video {
 
     auto encoder_list = encoders;
 
-    // If we already have a good encoder, check to see if another probe is required
-    if (capture_output.empty() && last_probe_output.empty() && chosen_encoder && !(chosen_encoder->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {
+    // Never tear down or mutate encoder state while an active capture thread is streaming.
+    auto *previous_encoder = chosen_encoder.load(std::memory_order_acquire);
+    if (previous_encoder && has_active_capture_pool_entries()) {
+      BOOST_LOG(debug) << "Skipping encoder re-probe while capture sessions are active"sv;
       return 0;
     }
 
-    // Restart encoder selection
-    auto previous_encoder = chosen_encoder;
-    chosen_encoder = nullptr;
+    // If we already have a good encoder, check to see if another probe is required
+    if (capture_output.empty() && last_probe_output.empty() && previous_encoder && !(previous_encoder->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {
+      return 0;
+    }
+
+    // Restart encoder selection without clearing the published chosen_encoder until probing completes.
+    encoder_t *selected_encoder = nullptr;
     active_hevc_mode = config::video.hevc_mode;
     active_av1_mode = config::video.av1_mode;
     reset_encoder_probe_results();
@@ -4452,14 +4512,14 @@ namespace video {
           adjust_encoder_constraints_hevc(encoder);
           adjust_encoder_constraints_av1(encoder);
 
-          chosen_encoder = encoder;
+          selected_encoder = encoder;
           break;
         }
 
         pos++;
       });
 
-      if (chosen_encoder == nullptr) {
+      if (selected_encoder == nullptr) {
         BOOST_LOG(error) << "Couldn't find any working encoder matching ["sv << config::video.encoder << ']';
       }
     }
@@ -4467,7 +4527,7 @@ namespace video {
     BOOST_LOG(info) << "// Testing for available encoders, this may generate errors. You can safely ignore those errors. //"sv;
 
     // If we haven't found an encoder yet, but we want one with specific codec support, search for that now.
-    if (chosen_encoder == nullptr && (active_hevc_mode >= 2 || active_av1_mode >= 2)) {
+    if (selected_encoder == nullptr && (active_hevc_mode >= 2 || active_av1_mode >= 2)) {
       KITTY_WHILE_LOOP(auto pos = std::begin(encoder_list), pos != std::end(encoder_list), {
         auto encoder = *pos;
 
@@ -4501,18 +4561,18 @@ namespace video {
           continue;
         }
 
-        chosen_encoder = encoder;
+        selected_encoder = encoder;
         break;
       });
 
-      if (chosen_encoder == nullptr) {
+      if (selected_encoder == nullptr) {
         BOOST_LOG(error) << "Couldn't find any working encoder that meets HEVC/AV1 requirements"sv;
       }
     }
 
     // If no encoder was specified or the specified encoder was unusable, keep trying
     // the remaining encoders until we find one that passes validation.
-    if (chosen_encoder == nullptr) {
+    if (selected_encoder == nullptr) {
       KITTY_WHILE_LOOP(auto pos = std::begin(encoder_list), pos != std::end(encoder_list), {
         auto encoder = *pos;
 
@@ -4528,12 +4588,13 @@ namespace video {
         adjust_encoder_constraints_hevc(encoder);
         adjust_encoder_constraints_av1(encoder);
 
-        chosen_encoder = encoder;
+        selected_encoder = encoder;
         break;
       });
     }
 
-    if (chosen_encoder == nullptr) {
+    if (selected_encoder == nullptr) {
+      chosen_encoder.store(nullptr, std::memory_order_release);
       const auto output_name {display_device::map_output_name(config::video.output_name)};
       BOOST_LOG(fatal) << "Unable to find display or encoder during startup."sv;
       if (!config::video.adapter_name.empty() || !output_name.empty()) {
@@ -4544,11 +4605,13 @@ namespace video {
       return -1;
     }
 
+    chosen_encoder.store(selected_encoder, std::memory_order_release);
+
     BOOST_LOG(info);
     BOOST_LOG(info) << "// Ignore any errors mentioned above, they are not relevant. //"sv;
     BOOST_LOG(info);
 
-    auto &encoder = *chosen_encoder;
+    auto &encoder = *selected_encoder;
 
     last_probe_output = capture_output;
 
@@ -4742,7 +4805,12 @@ namespace video {
    * @brief Start capture async.
    */
   int start_capture_async(capture_thread_async_ctx_t &capture_thread_ctx) {
-    capture_thread_ctx.encoder_p = chosen_encoder;
+    auto *encoder = chosen_encoder.load(std::memory_order_acquire);
+    if (!encoder) {
+      BOOST_LOG(error) << "Cannot start async capture without a selected encoder"sv;
+      return -1;
+    }
+    capture_thread_ctx.encoder_p = encoder;
     capture_thread_ctx.reinit_event.reset();
 
     capture_thread_ctx.capture_ctx_queue = std::make_shared<safe::queue_t<capture_ctx_t>>(30);

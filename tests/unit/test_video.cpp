@@ -27,6 +27,7 @@ extern "C" {
 
 // local includes
 #include <src/config.h>
+#include <src/globals.h>
 #include <src/manual_video_settings.h>
 #include <src/nvenc/nvenc_config.h>
 #include <src/rtsp.h>
@@ -1821,4 +1822,48 @@ TEST(VideoCapturePoolTest, NormalizesKeysAndIsolatesPerOutputRefcounts) {
 
 TEST(VideoCapturePoolTest, ConcurrentAcquireWaitsForInFlightStopBarrier) {
   EXPECT_TRUE(video::test_support::verify_capture_pool_stop_barrier("barrier-display", std::chrono::milliseconds {40}));
+}
+
+TEST(VideoEncoderProbingTest, SkipsReprobeWhileCapturePoolEntryIsActiveAndPreservesChosenEncoder) {
+  auto *previous = video::test_support::set_chosen_encoder_for_test(&video::software);
+  auto restore_encoder = util::fail_guard([previous]() {
+    video::test_support::set_chosen_encoder_for_test(previous);
+  });
+  const auto previous_config_encoder = config::video.encoder;
+  auto restore_config = util::fail_guard([previous_config_encoder]() {
+    config::video.encoder = previous_config_encoder;
+  });
+
+  EXPECT_TRUE(video::has_chosen_encoder());
+  config::video.encoder = "nonexistent-encoder";
+  auto active_slot = video::test_support::hold_active_capture_pool_entry("\\\\.\\DISPLAY119");
+  EXPECT_EQ(video::probe_encoders("\\\\.\\DISPLAY120"), 0);
+  EXPECT_TRUE(video::has_chosen_encoder());
+
+  active_slot.reset();
+  video::test_support::set_chosen_encoder_for_test(nullptr);
+  EXPECT_FALSE(video::has_chosen_encoder());
+}
+
+TEST(VideoEncoderProbingTest, ValidateEncoderDoesNotLeakPacketsToGlobalVideoQueue) {
+  auto global_packets = mail::man->queue<video::packet_t>(mail::video_packets);
+  while (global_packets->peek()) {
+    (void) global_packets->pop();
+  }
+
+  // Save/restore software encoder capabilities mutated by validate_encoder.
+  const auto saved_h264 = video::software.h264.capabilities;
+  const auto saved_hevc = video::software.hevc.capabilities;
+  const auto saved_av1 = video::software.av1.capabilities;
+  auto restore_caps = util::fail_guard([&]() {
+    video::software.h264.capabilities = saved_h264;
+    video::software.hevc.capabilities = saved_hevc;
+    video::software.av1.capabilities = saved_av1;
+  });
+
+  if (!video::validate_encoder(video::software, false)) {
+    EXPECT_FALSE(global_packets->peek());
+    GTEST_SKIP() << "Display capture unavailable for live software encoder validation";
+  }
+  EXPECT_FALSE(global_packets->peek());
 }
