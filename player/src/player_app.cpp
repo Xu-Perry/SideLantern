@@ -272,7 +272,10 @@ namespace sidelantern::player {
           if (ev.type == SDL_EVENT_WINDOW_EXPOSED || ev.type == SDL_EVENT_WINDOW_RESIZED || ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || ev.type == SDL_EVENT_WINDOW_METAL_VIEW_RESIZED || ev.type == SDL_EVENT_WINDOW_HDR_STATE_CHANGED) {
             force_redraw = true;
           }
-          handle_sdl_event(ev);
+          drain_windows_captured_keys();
+          if (running_) {
+            handle_sdl_event(ev);
+          }
           drain_windows_captured_keys();
         } while (running_ && SDL_PollEvent(&ev));
       } else {
@@ -290,6 +293,15 @@ namespace sidelantern::player {
 
     shared_->stop_requested.store(true, std::memory_order_release);
     release_pressed_keys();
+#if defined(_WIN32)
+    // Uninstall WH_KEYBOARD_LL before blocking teardown in stop_connection_worker() so Windows
+    // never stalls system-wide keyboard input waiting on a thread that is no longer pumping messages.
+    if (windows_key_capture_) {
+      windows_key_capture_->stop();
+      windows_key_capture_.reset();
+    }
+    windows_key_capture_attempted_ = false;
+#endif
     stop_connection_worker();
     shutdown_sdl_session();
 
@@ -839,6 +851,9 @@ namespace sidelantern::player {
   }
 
   void PlayerApp::send_key_event(SDL_Scancode scancode, bool is_down, uint16_t sdl_mod) {
+    if (!is_down && scancode == synthesized_gui_scancode_) {
+      synthesized_gui_scancode_ = SDL_SCANCODE_UNKNOWN;
+    }
     if (!streaming_.load(std::memory_order_acquire)) {
       if (!is_down) {
         pressed_keys_.erase(static_cast<int>(scancode));
@@ -943,6 +958,12 @@ namespace sidelantern::player {
   void PlayerApp::drain_windows_captured_keys() {
 #if defined(_WIN32)
     if (!windows_key_capture_) {
+      return;
+    }
+    if (windows_key_capture_->consume_overflowed()) {
+      std::fprintf(stderr, "[player] Windows keyboard capture ring buffer overflowed; releasing held keys and resetting state\n");
+      std::fflush(stderr);
+      release_pressed_keys();
       return;
     }
     if (windows_key_capture_->check_focus_lost()) {

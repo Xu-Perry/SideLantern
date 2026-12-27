@@ -89,6 +89,10 @@ namespace sidelantern::player {
     return queue_.pop(out);
   }
 
+  bool WindowsKeyCapture::consume_overflowed() {
+    return queue_.consume_overflowed();
+  }
+
   bool WindowsKeyCapture::check_focus_lost() {
     if (!active_ || hook_ == nullptr) {
       return false;
@@ -167,9 +171,13 @@ namespace sidelantern::player {
 
     const WindowsHookDecision decision = self->state_.process_event(raw, capture_active);
     if (decision.emit) {
-      self->queue_.push(decision.event);
+      if (!self->queue_.push(decision.event)) {
+        // Avoid leaving `swallowed_` desynced when the ring buffer drops an event; the main
+        // loop detects `consume_overflowed()`, releases all remote keys, and resets state.
+        self->state_.reset(0);
+      }
       if (self->hwnd_ != nullptr) {
-        // Wake SDL_WaitEventTimeout immediately without touching SDL locks inside the hook.
+        // WM_NULL wakes the Win32 message loop; SDL_WaitEventTimeout(&ev, 8) bounds idle drain latency to <= 8 ms.
         PostMessageW(self->hwnd_, WM_NULL, 0, 0);
       }
     }

@@ -1649,16 +1649,32 @@ namespace {
       CHECK(!state.process_event({kWinMsgKeyUp, kWinVkLWin, 0x5BU, kWinLlkhfExtended | kWinLlkhfUp}, false).swallow);
     }
 
-    // 10. WindowsCapturedKeyRingBuffer FIFO, full capacity, wraparound, and clear.
+    // 10. WindowsCapturedKeyRingBuffer FIFO, full capacity, overflow latch/recovery, wraparound, and clear.
     {
       WindowsCapturedKeyRingBuffer ring;
       WindowsCapturedKeyEvent out {};
       CHECK(ring.empty());
       CHECK(!ring.pop(out));
+      CHECK(!ring.consume_overflowed());
       for (size_t i = 0; i < WindowsCapturedKeyRingBuffer::kCapacity - 1; ++i) {
         CHECK(ring.push({SDL_SCANCODE_C, (i % 2 == 0) ? WindowsCapturedKeyAction::Down : WindowsCapturedKeyAction::Up, static_cast<uint16_t>(i)}));
       }
+      CHECK(!ring.consume_overflowed());
+      // Full-buffer push latches overflowed flag until consumed or cleared.
       CHECK(!ring.push({SDL_SCANCODE_V, WindowsCapturedKeyAction::Down, 0}));
+      CHECK(ring.consume_overflowed());
+      CHECK(!ring.consume_overflowed());
+
+      // Simulate hook overflow recovery: reset state clears swallowed keys and clear() resets ring/latch.
+      WindowsKeyCaptureState overflow_state;
+      CHECK(overflow_state.process_event({kWinMsgKeyDown, kWinVkLWin, 0x5BU, kWinLlkhfExtended}, true).swallow);
+      CHECK(overflow_state.has_swallowed_keys());
+      CHECK(!ring.push({SDL_SCANCODE_C, WindowsCapturedKeyAction::Down, SDL_KMOD_LGUI}));
+      overflow_state.reset(0);
+      CHECK(!overflow_state.has_swallowed_keys());
+      CHECK(ring.consume_overflowed());
+      CHECK(!ring.consume_overflowed());
+
       for (size_t i = 0; i < 10; ++i) {
         CHECK(ring.pop(out));
         CHECK(out.sdl_mod == static_cast<uint16_t>(i));
@@ -1668,7 +1684,17 @@ namespace {
       }
       ring.clear();
       CHECK(ring.empty());
+      CHECK(!ring.consume_overflowed());
       CHECK(!ring.pop(out));
+
+      // Verify clear() also clears a latched overflow flag without calling consume_overflowed().
+      for (size_t i = 0; i < WindowsCapturedKeyRingBuffer::kCapacity - 1; ++i) {
+        CHECK(ring.push({SDL_SCANCODE_C, WindowsCapturedKeyAction::Down, 0}));
+      }
+      CHECK(!ring.push({SDL_SCANCODE_C, WindowsCapturedKeyAction::Down, 0}));
+      ring.clear();
+      CHECK(ring.empty());
+      CHECK(!ring.consume_overflowed());
     }
 
     // 11. sync_missing_gui_modifier_down() hardens regular SDL_EVENT_KEY_DOWN path.

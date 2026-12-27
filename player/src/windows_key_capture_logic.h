@@ -574,12 +574,16 @@ namespace sidelantern::player {
     /**
      * @brief Append an intercepted key event if space remains.
      *
+     * On overflow, latches an internal flag readable via `consume_overflowed()` so the main
+     * loop can release all held remote keys and resync hook state cleanly.
+     *
      * @param event Captured key event to enqueue.
      * @return `true` if queued, `false` if the ring buffer is full.
      */
     bool push(const WindowsCapturedKeyEvent &event) {
       const size_t next_head = (head_ + 1) % kCapacity;
       if (next_head == tail_) {
+        overflowed_ = true;
         return false;
       }
       buffer_[head_] = event;
@@ -603,11 +607,23 @@ namespace sidelantern::player {
     }
 
     /**
-     * @brief Discard all queued events without processing them.
+     * @brief Return and clear the latched overflow flag.
+     *
+     * @return `true` if at least one `push()` failed due to a full buffer since last check/clear.
+     */
+    bool consume_overflowed() {
+      const bool was_overflowed = overflowed_;
+      overflowed_ = false;
+      return was_overflowed;
+    }
+
+    /**
+     * @brief Discard all queued events and clear any latched overflow flag.
      */
     void clear() {
       head_ = 0;
       tail_ = 0;
+      overflowed_ = false;
     }
 
     /**
@@ -623,6 +639,7 @@ namespace sidelantern::player {
     std::array<WindowsCapturedKeyEvent, kCapacity> buffer_ {};  ///< Pre-allocated event storage.
     size_t head_ = 0;  ///< Write index.
     size_t tail_ = 0;  ///< Read index.
+    bool overflowed_ = false;  ///< Latched when `push()` drops an event because the ring is full.
   };
 
   /**

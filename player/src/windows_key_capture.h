@@ -81,6 +81,13 @@ namespace sidelantern::player {
     bool pop_event(WindowsCapturedKeyEvent &out);
 
     /**
+     * @brief Return and clear the ring-buffer overflow latch.
+     *
+     * @return `true` if the hook dropped an event because the queue was full.
+     */
+    bool consume_overflowed();
+
+    /**
      * @brief Check whether any hook-swallowed keys remain held while the window lost foreground
      *        or became minimized, so `PlayerApp` can release them without waiting for focus events.
      *
