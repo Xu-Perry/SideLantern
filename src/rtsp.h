@@ -154,6 +154,7 @@ namespace rtsp_stream {
     uint32_t id;  ///< Launch identifier used to reject stale requests.
     std::shared_ptr<video::manual_video_settings_t> settings;  ///< State owned by this stream.
     std::shared_ptr<stream::congestion_controller_t> congestion {};  ///< Optional congestion controller owned by this stream.
+    std::string display_id {};  ///< Display claim ID (`required_display_id`) owned by this stream.
   };
 
   /** @brief Find the manual settings for the authenticated client. @param client_id Paired UUID. @return Connected session if supported. */

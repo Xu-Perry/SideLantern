@@ -3408,8 +3408,8 @@ namespace video {
             mail->event<input::touch_port_t>(mail::touch_port)->raise(make_port(disp.get(), applied_config));
           },
           requested_idr_frame,
-          [](const int width, const int height, const int fps) {
-            return display_device::sync_active_virtual_display_mode(width, height, fps);
+          [&](const int width, const int height, const int fps) {
+            return display_device::sync_active_virtual_display_mode(width, height, fps, config.required_display_id);
           },
           [&](const config_t &applied_config) {
             disp->refresh_geometry();

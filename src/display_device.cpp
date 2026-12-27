@@ -672,7 +672,7 @@ namespace display_device {
       try_restore_supplied_topology_fn_t try_restore_supplied_topology {};  ///< Restores a saved topology using the CCD DB first, falling back to temporary supplied config.
       set_as_primary_fn_t set_as_primary {};  ///< Promotes an active display to primary during secondary recovery.
       set_reverting_topology_fn_t set_reverting_topology {};  ///< Marks the display device wrapper as reverting so `SDC_TOPOLOGY_SUPPLIED` is attempted first.
-      std::weak_ptr<stream_display_claim_t> active_stream_claim {};  ///< Active stream display claim for mid-stream virtual display mode sync.
+      std::unordered_map<std::string, std::weak_ptr<stream_display_claim_t>> active_stream_claims {};  ///< Keyed active stream display claims for per-session mid-stream virtual display mode sync.
 #ifdef _WIN32
       std::unordered_map<std::string, std::shared_ptr<active_sidelantern_vdd_t>> active_sidelantern_vdds {};  ///< Keyed active dynamic SideLanternVDD sessions and watchdogs.
       std::string active_secondary_vdd_key {};  ///< Key in `active_sidelantern_vdds` owned by the active exclusive `secondary` claim.
@@ -4024,7 +4024,14 @@ namespace display_device {
             }
             // Release DD_DATA.mutex before RemoveVirtualDisplay and watchdog thread join.
             teardown_sidelantern_vdd_session(vdd_to_stop);
-            release_claim_slot(stream_mode, claim_key);
+            if (!claim_key.empty()) {
+        std::lock_guard lock {DD_DATA.mutex};
+        if (const auto it = DD_DATA.active_stream_claims.find(claim_key);
+            it != DD_DATA.active_stream_claims.end() && it->second.expired()) {
+          DD_DATA.active_stream_claims.erase(it);
+        }
+      }
+      release_claim_slot(stream_mode, claim_key);
             return;
           }
 #endif
@@ -4075,7 +4082,14 @@ namespace display_device {
           }
 #endif
         }
-        release_claim_slot(stream_mode, claim_key);
+        if (!claim_key.empty()) {
+        std::lock_guard lock {DD_DATA.mutex};
+        if (const auto it = DD_DATA.active_stream_claims.find(claim_key);
+            it != DD_DATA.active_stream_claims.end() && it->second.expired()) {
+          DD_DATA.active_stream_claims.erase(it);
+        }
+      }
+      release_claim_slot(stream_mode, claim_key);
       }
     };
   }  // namespace
@@ -5124,6 +5138,8 @@ namespace display_device {
     claim->device_id = target.device_id;
     claim->stream_mode = mode;
     if (mode == stream_mode_e::primary) {
+      std::lock_guard lock {DD_DATA.mutex};
+      DD_DATA.active_stream_claims[claim->claim_key] = claim;
       return claim;
     }
 
@@ -5296,7 +5312,7 @@ namespace display_device {
           claim->remember_resolution = true;
         }
       }
-      DD_DATA.active_stream_claim = claim;
+      DD_DATA.active_stream_claims[claim->claim_key] = claim;
       return claim;
     }
 #endif
@@ -5539,7 +5555,7 @@ namespace display_device {
         rollback_sidelantern_vdd();
         return {};
       }
-      DD_DATA.active_stream_claim = claim;
+      DD_DATA.active_stream_claims[claim->claim_key] = claim;
       return claim;
     }
 #endif
@@ -5880,11 +5896,11 @@ namespace display_device {
     if (!applied) {
       return {};
     }
-    DD_DATA.active_stream_claim = claim;
+    DD_DATA.active_stream_claims[claim->claim_key] = claim;
     return claim;
   }
 
-  bool sync_active_virtual_display_mode(const int width, const int height, const int fps) {
+  bool sync_active_virtual_display_mode(const int width, const int height, const int fps, std::string_view display_id) {
     if (!config::video.virtual_display_sync_resolution.load() || width <= 0 || height <= 0) {
       return false;
     }
@@ -5892,14 +5908,24 @@ namespace display_device {
     // Hold the promoted claim outside the mutex scope so destruction never re-enters DD_DATA.mutex while held.
     std::shared_ptr<stream_display_claim_t> claim;
     std::lock_guard lock {DD_DATA.mutex};
-    claim = DD_DATA.active_stream_claim.lock();
+    std::erase_if(DD_DATA.active_stream_claims, [](const auto &entry) {
+      return entry.second.expired();
+    });
+    if (!display_id.empty()) {
+      if (const auto it = DD_DATA.active_stream_claims.find(std::string {display_id});
+          it != DD_DATA.active_stream_claims.end()) {
+        claim = it->second.lock();
+      }
+    } else if (DD_DATA.active_stream_claims.size() == 1) {
+      claim = DD_DATA.active_stream_claims.begin()->second.lock();
+    }
     if (!claim || !claim->is_virtual || claim->device_id.empty()) {
       return false;
     }
 
 #ifdef __APPLE__
     if (const auto macos_key = platf::macos::virtual_display::parse_instance_key(claim->device_id)) {
-      const std::string instance_key = *macos_key;
+      const std::string &instance_key = !claim->virtual_instance_key.empty() ? claim->virtual_instance_key : *macos_key;
       if (!platf::macos::virtual_display::active_display_id(instance_key)) {
         return false;
       }
@@ -6175,7 +6201,7 @@ namespace display_device {
       DD_DATA.secondary_recovery_state->set_file({}, false);
       DD_DATA.pending_virtual_restores_state->clear();
       deferred_removal = DD_DATA.deferred_vdd_removal_state;
-      DD_DATA.active_stream_claim.reset();
+      DD_DATA.active_stream_claims.clear();
       DD_DATA.immediate_revert_active = false;
       DD_DATA.config_revert_delay = std::chrono::milliseconds {0};
       DD_DATA.virtual_resolution_file.clear();

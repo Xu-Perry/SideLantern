@@ -2712,6 +2712,64 @@ TEST(DisplayStreamMode, ResolutionSyncToggleControlsLaunchAndMidStreamVirtualDis
     EXPECT_FALSE(display_device::sync_active_virtual_display_mode(2560, 1440, 120));
     EXPECT_TRUE(applied_modes.empty());
   }
+
+  // Multiple concurrent virtual display claims: targeted sync modifies only the requested display ID.
+  {
+    config::video.virtual_display_sync_resolution.store(true);
+    auto main = active_display("main", true, 0);
+    main.m_info->m_resolution = {1920, 1080};
+    auto virt_a = active_display("virt-a", false, 1920);
+    virt_a.m_info->m_resolution = {1920, 1080};
+    virt_a.m_info->m_refresh_rate = rational_t {60, 1};
+    auto virt_b = active_display("virt-b", false, 3840);
+    virt_b.m_info->m_resolution = {2560, 1440};
+    virt_b.m_info->m_refresh_rate = rational_t {60, 1};
+    const display_device::EnumeratedDeviceList initial {main, virt_a, virt_b};
+    std::vector<std::tuple<std::string, resolution_t, std::optional<unsigned int>>> applied_per_device;
+    const auto persistence = display_device::test_make_watched_persistence();
+    auto manager = std::make_unique<redock_settings_manager_t>(persistence);
+    manager->set_devices(initial);
+    manager->set_keep_pending(false);
+    display_device::test_install_settings_manager(std::move(manager), persistence);
+    display_device::test_set_virtual_display_hooks(
+      [](const std::string &dev_id, std::optional<mode_t> &out_current) -> std::vector<mode_t> {
+        if (dev_id == "virt-a") {
+          out_current = mode_t {1920, 1080, 60};
+        } else if (dev_id == "virt-b") {
+          out_current = mode_t {2560, 1440, 60};
+        }
+        return {{1280, 720, 60}, {1920, 1080, 60}, {2560, 1440, 60}, {2560, 1440, 120}};
+      },
+      [&](const std::string &dev_id, const resolution_t &res, std::optional<unsigned int> fps) {
+        applied_per_device.emplace_back(dev_id, res, fps);
+        return true;
+      }
+    );
+
+    const auto primary_target = display_device::select_stream_display(primary, initial, "", {});
+    const auto target_a = display_device::select_stream_display(extend, initial, "virt-a", {"virt-a"});
+    const auto target_b = display_device::select_stream_display(extend, initial, "virt-b", {"virt-b"});
+    auto claim_primary = display_device::prepare_stream_display(primary, primary_target);
+    auto claim_a = display_device::prepare_stream_display(extend, target_a);
+    auto claim_b = display_device::prepare_stream_display(extend, target_b);
+    ASSERT_TRUE(claim_primary);
+    ASSERT_TRUE(claim_a);
+    ASSERT_TRUE(claim_b);
+    applied_per_device.clear();
+
+    // Ambiguous empty display_id must fail closed when multiple claims are active.
+    EXPECT_FALSE(display_device::sync_active_virtual_display_mode(1280, 720, 60));
+    // Primary claim is not virtual, so targeted sync must return false without touching extend claims.
+    EXPECT_FALSE(display_device::sync_active_virtual_display_mode(1280, 720, 60, primary_target.device_id));
+    EXPECT_TRUE(applied_per_device.empty());
+
+    // Targeted sync for virt-a modifies only virt-a and leaves virt-b untouched.
+    EXPECT_TRUE(display_device::sync_active_virtual_display_mode(1280, 720, 60, "virt-a"));
+    ASSERT_EQ(applied_per_device.size(), 1U);
+    EXPECT_EQ(std::get<0>(applied_per_device.front()), "virt-a");
+    EXPECT_EQ(std::get<1>(applied_per_device.front()), (resolution_t {1280, 720}));
+    EXPECT_EQ(std::get<2>(applied_per_device.front()), (std::optional<unsigned int> {60}));
+  }
 }
 
 TEST(DisplayStreamMode, VirtualDisplayHdrSnapbackReappliesTopologyBeforeMode) {

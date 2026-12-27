@@ -2534,7 +2534,12 @@ namespace stream {
 
     std::optional<rtsp_stream::manual_video_session_t> manual_video_session(const session_t &session, std::string_view client_id) {
       if (session.config.monitor.manual_settings && session.client_identity.device_id == client_id && active_identity(session)) {
-        return rtsp_stream::manual_video_session_t {session.launch_session_id, session.config.monitor.manual_settings, session.congestion};
+        return rtsp_stream::manual_video_session_t {
+          session.launch_session_id,
+          session.config.monitor.manual_settings,
+          session.congestion,
+          capture_display(session).required_display_id,
+        };
       }
       return std::nullopt;
     }
