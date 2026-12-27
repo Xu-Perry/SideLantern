@@ -161,7 +161,9 @@ static void CheckDisplayEntry(void) {
         [owner setValue:^(id selectedHost, UIView *source, NSString *joinPolicy) {
             [main openDesktopForHost:selectedHost source:source target:0 joinPolicy:joinPolicy];
         } forKey:@"openPrimaryDisplay"];
-        [owner setValue:^(id selectedHost, UIView *source) { [main openDesktopForHost:selectedHost source:source target:1]; } forKey:@"openSecondaryDisplay"];
+        [owner setValue:^(id selectedHost, UIView *source, NSString *joinPolicy) {
+            [main openDesktopForHost:selectedHost source:source target:1 joinPolicy:joinPolicy];
+        } forKey:@"openSecondaryDisplay"];
         [owner setValue:^(id selectedHost, UIView *source) { [main openDesktopForHost:selectedHost source:source target:2]; } forKey:@"openWirelessDisplay"];
 
         // Feed Option A multi-virtual-display stream modes (idle primary)
@@ -268,17 +270,22 @@ static void CheckDisplayEntry(void) {
         Require(displaySegueCount == 3 && [[config valueForKey:@"sideLanternMode"] isEqualToString:@"primary"], @"Idle primary hero tap must launch primary mode");
         Require([config valueForKey:@"sideLanternJoinPolicy"] == nil, @"Idle primary launch must omit join policy");
 
-        // 4) joinPolicy=join and takeover query param serialization & no leakage
+        // 4) joinPolicy=join and takeover query param serialization & no leakage on both primary and secondary
         NSArray<NSString *> *policies = @[@"join", @"takeover"];
-        for (NSString *policy in policies) {
-            [main openDesktopForHost:host source:nil target:0 joinPolicy:policy];
-            config = [(id)main valueForKey:@"streamConfig"];
-            [config setValue:[NSMutableData dataWithLength:16] forKey:@"riKey"];
-            for (NSString *verb in @[@"launch", @"resume"]) {
-                NSURLRequest *request = [http newLaunchOrResumeRequest:verb config:config];
-                NSURLComponents *components = [NSURLComponents componentsWithURL:request.URL resolvingAgainstBaseURL:NO];
-                NSPredicate *pred = [NSPredicate predicateWithFormat:@"name == %@ AND value == %@", @"sidelantern_join_policy", policy];
-                Require([components.queryItems filteredArrayUsingPredicate:pred].count == 1, @"join/takeover query param missing on launch/resume");
+        for (NSNumber *targetNum in @[@0, @1]) {
+            NSString *expectedMode = targetNum.integerValue == 0 ? @"primary" : @"secondary";
+            for (NSString *policy in policies) {
+                [main openDesktopForHost:host source:nil target:targetNum.integerValue joinPolicy:policy];
+                config = [(id)main valueForKey:@"streamConfig"];
+                Require([[config valueForKey:@"sideLanternMode"] isEqualToString:expectedMode], @"Expected mode mismatch for joinPolicy test");
+                Require([[config valueForKey:@"sideLanternJoinPolicy"] isEqualToString:policy], @"joinPolicy must be preserved for primary and secondary");
+                [config setValue:[NSMutableData dataWithLength:16] forKey:@"riKey"];
+                for (NSString *verb in @[@"launch", @"resume"]) {
+                    NSURLRequest *request = [http newLaunchOrResumeRequest:verb config:config];
+                    NSURLComponents *components = [NSURLComponents componentsWithURL:request.URL resolvingAgainstBaseURL:NO];
+                    NSPredicate *pred = [NSPredicate predicateWithFormat:@"name == %@ AND value == %@", @"sidelantern_join_policy", policy];
+                    Require([components.queryItems filteredArrayUsingPredicate:pred].count == 1, @"join/takeover query param missing on launch/resume");
+                }
             }
         }
         [main openDesktopForHost:host source:nil target:0 joinPolicy:@"bogus"];
@@ -289,8 +296,13 @@ static void CheckDisplayEntry(void) {
         NSPredicate *anyJoinPolicy = [NSPredicate predicateWithFormat:@"name == %@", @"sidelantern_join_policy"];
         Require([bogusComps.queryItems filteredArrayUsingPredicate:anyJoinPolicy].count == 0, @"Invalid join policy must not be serialized");
 
+        [main openDesktopForHost:host source:nil target:2 joinPolicy:@"takeover"];
+        Require([[(id)main valueForKey:@"streamConfig"] valueForKey:@"sideLanternJoinPolicy"] == nil, @"Extend launch must drop joinPolicy");
+
         [main openDesktopForHost:host source:nil target:0];
         Require([[(id)main valueForKey:@"streamConfig"] valueForKey:@"sideLanternJoinPolicy"] == nil, @"joinPolicy leaked into subsequent primary launch");
+        [main openDesktopForHost:host source:nil target:1];
+        Require([[(id)main valueForKey:@"streamConfig"] valueForKey:@"sideLanternJoinPolicy"] == nil, @"joinPolicy leaked into subsequent secondary launch");
 
         // 5) Busy primary badge shows when Primary mode is selected
         NSString *busyXml = @"<root status_code=\"200\" version=\"1\" multi_virtual_display=\"1\" active_sessions=\"2\" primary_active=\"1\" primary_viewers=\"MacBook Pro\">"
@@ -313,6 +325,55 @@ static void CheckDisplayEntry(void) {
             busyPrimaryDetail = busyPrimaryAction.discoverabilityTitle;
         }
         Require([busyPrimaryDetail containsString:@"MacBook Pro"], @"Primary menu item subtitle must include active viewer name");
+
+        // 5b) Busy secondary: badge + UIMenu subtitle + symmetric cross-mode primary dimmed + 0-popup extend
+        NSString *busySecondaryXml = @"<root status_code=\"200\" version=\"1\" multi_virtual_display=\"1\" active_sessions=\"1\" primary_active=\"0\" primary_viewers=\"\" secondary_active=\"1\" secondary_viewers=\"iPad Mini\">"
+            "<mode id=\"primary\" available=\"1\" reason=\"\" width=\"2560\" height=\"1440\"/>"
+            "<mode id=\"secondary\" available=\"1\" reason=\"\" is_virtual=\"1\"/>"
+            "<mode id=\"extend\" available=\"1\" reason=\"\" is_virtual=\"1\"/></root>";
+        id<DisplayCheckModes> busySecondaryModes = [NSClassFromString(@"StreamModesResponse") new];
+        [busySecondaryModes populateWithData:[busySecondaryXml dataUsingEncoding:NSUTF8StringEncoding]];
+        Require([[(id)busySecondaryModes valueForKey:@"secondaryActive"] boolValue], @"secondary_active parse mismatch");
+        Require([[(id)busySecondaryModes valueForKey:@"secondaryViewers"] isEqualToString:@"iPad Mini"], @"secondary_viewers parse mismatch");
+        [(id<DisplayCheckBrowser>)owner updateStreamModes:busySecondaryModes forHostUUID:hostUUID];
+
+        [defaults setObject:@"secondary" forKey:hostTargetKey];
+        [header configure:host cache:[NSCache new] allApps:NO];
+        Require(!watchingBadge.hidden, @"Watching badge must be visible when secondary mode selected and secondary_active == 1");
+        UIAction *busySecondaryAction = (UIAction *)submodePill.menu.children[1];
+        NSString *busySecondaryDetail = nil;
+        if (@available(iOS 16.0, *)) {
+            busySecondaryDetail = busySecondaryAction.subtitle;
+        } else {
+            busySecondaryDetail = busySecondaryAction.discoverabilityTitle;
+        }
+        Require([busySecondaryDetail containsString:@"iPad Mini"], @"Secondary menu item subtitle must include active secondary viewer name");
+
+        [defaults setObject:@"primary" forKey:hostTargetKey];
+        [header configure:host cache:[NSCache new] allApps:NO];
+        Require(!watchingBadge.hidden, @"Watching badge must be visible on primary when secondary_active == 1 (dimmed primary cross-mode conflict)");
+
+        [defaults setObject:@"extend" forKey:hostTargetKey];
+        [header configure:host cache:[NSCache new] allApps:NO];
+        Require(watchingBadge.hidden, @"Watching badge must stay hidden on extend even when secondary_active == 1");
+        displaySegueCount = 0;
+        [hero sendActionsForControlEvents:UIControlEventTouchUpInside];
+        Require(displaySegueCount == 1 && [[[(id)main valueForKey:@"streamConfig"] valueForKey:@"sideLanternMode"] isEqualToString:@"extend"], @"Extend must stay 1-tap 0-popup when secondary_active == 1");
+
+        // 5c) Cross-mode primary active shows watching badge on secondary, while extend stays 1-tap 0-popup
+        [(id<DisplayCheckBrowser>)owner updateStreamModes:busyModes forHostUUID:hostUUID];
+        [defaults setObject:@"secondary" forKey:hostTargetKey];
+        [header configure:host cache:[NSCache new] allApps:NO];
+        Require(!watchingBadge.hidden, @"Watching badge must be visible on secondary when primary_active == 1 (cross-mode conflict)");
+        [defaults setObject:@"extend" forKey:hostTargetKey];
+        [header configure:host cache:[NSCache new] allApps:NO];
+        displaySegueCount = 0;
+        [hero sendActionsForControlEvents:UIControlEventTouchUpInside];
+        Require(displaySegueCount == 1 && [[[(id)main valueForKey:@"streamConfig"] valueForKey:@"sideLanternMode"] isEqualToString:@"extend"], @"Extend must stay 1-tap 0-popup when primary_active == 1");
+
+        // Restore busyModes on primary for subsequent assertions
+        [defaults setObject:@"primary" forKey:hostTargetKey];
+        [header configure:host cache:[NSCache new] allApps:NO];
 
         // 6) Legacy host fallback (404) hides mode pill & hides files when unsupported
         id legacyModes = [NSClassFromString(@"StreamModesResponse") new];

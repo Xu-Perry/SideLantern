@@ -863,6 +863,12 @@ static void DBResolveVirtualDisplayState(TemporaryHost *host,
 }
 - (void)handleHeroTouchDown { _cover.alpha = 0.84; }
 - (void)handleHeroTouchUp { _cover.alpha = 1.0; }
+- (void)showWatchingBadge {
+    _primaryWatchingBadge.text = DBText(@"vd.primary_row.watching_badge");
+    _primaryWatchingBadge.textColor = [UIColor colorWithRed:0.996 green:0.902 blue:0.541 alpha:1.0];
+    _primaryWatchingBadge.backgroundColor = [UIColor colorWithRed:0.851 green:0.467 blue:0.024 alpha:0.65];
+    _primaryWatchingBadge.hidden = NO;
+}
 - (void)presentSecondaryConflictSheetForModes:(StreamModesResponse *)modes allowExtendFallback:(BOOL)allowExtendFallback {
     if (!self.owner || !_host) return;
     NSString *message = modes.primaryViewers.length > 0
@@ -873,7 +879,7 @@ static void DBResolveVirtualDisplayState(TemporaryHost *host,
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
     __weak typeof(self) weakSelf = self;
     if (allowExtendFallback) {
-        [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"vd.secondary_conflict.switch_extend")
+        [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"mode.switch_extend")
                                                   style:UIAlertActionStyleDefault
                                                 handler:^(UIAlertAction *a) {
             DBDetailHeader *header = weakSelf;
@@ -882,6 +888,89 @@ static void DBResolveVirtualDisplayState(TemporaryHost *host,
             }
         }]];
     }
+    [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"vd.primary_conflict.join")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *a) {
+        DBDetailHeader *header = weakSelf;
+        if (!header) return;
+        if (header.owner.openPrimaryDisplay) {
+            header.owner.openPrimaryDisplay(header->_host, header->_desktop, @"join");
+        } else if (header.owner.openDesktop) {
+            header.owner.openDesktop(header->_host, header->_desktop);
+        }
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"cancel") style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = _desktop;
+    sheet.popoverPresentationController.sourceRect = _desktop.bounds;
+    [self.owner presentViewController:sheet animated:YES completion:nil];
+}
+- (void)presentPrimaryDimmedConflictSheetForModes:(StreamModesResponse *)modes allowExtendFallback:(BOOL)allowExtendFallback {
+    if (!self.owner || !_host) return;
+    NSString *message = modes.secondaryViewers.length > 0
+        ? [NSString stringWithFormat:DBText(@"vd.primary_dimmed_conflict.message_viewers"), modes.secondaryViewers]
+        : DBText(@"vd.primary_dimmed_conflict.message_generic");
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:DBText(@"vd.primary_dimmed_conflict.title")
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    if (allowExtendFallback) {
+        [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"mode.switch_extend")
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *a) {
+            DBDetailHeader *header = weakSelf;
+            if (header && header.owner.openWirelessDisplay) {
+                header.owner.openWirelessDisplay(header->_host, header->_desktop);
+            }
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"vd.secondary_sharing.join")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *a) {
+        DBDetailHeader *header = weakSelf;
+        if (header && header.owner.openSecondaryDisplay) {
+            header.owner.openSecondaryDisplay(header->_host, header->_desktop, @"join");
+        }
+    }]];
+    [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"cancel") style:UIAlertActionStyleCancel handler:nil]];
+    sheet.popoverPresentationController.sourceView = _desktop;
+    sheet.popoverPresentationController.sourceRect = _desktop.bounds;
+    [self.owner presentViewController:sheet animated:YES completion:nil];
+}
+- (void)presentSecondarySharingSheetForModes:(StreamModesResponse *)modes supportsExtend:(BOOL)supportsExtend {
+    if (!self.owner || !_host) return;
+    NSString *message = modes.secondaryViewers.length > 0
+        ? [NSString stringWithFormat:DBText(@"vd.secondary_sharing.message_viewers"), modes.secondaryViewers]
+        : DBText(@"vd.secondary_sharing.message_generic");
+    UIAlertController *sheet = [UIAlertController alertControllerWithTitle:DBText(@"vd.secondary_sharing.title")
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleActionSheet];
+    __weak typeof(self) weakSelf = self;
+    [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"vd.secondary_sharing.join")
+                                              style:UIAlertActionStyleDefault
+                                            handler:^(UIAlertAction *a) {
+        DBDetailHeader *header = weakSelf;
+        if (header && header.owner.openSecondaryDisplay) {
+            header.owner.openSecondaryDisplay(header->_host, header->_desktop, @"join");
+        }
+    }]];
+    if (supportsExtend) {
+        [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"mode.switch_extend")
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *a) {
+            DBDetailHeader *header = weakSelf;
+            if (header && header.owner.openWirelessDisplay) {
+                header.owner.openWirelessDisplay(header->_host, header->_desktop);
+            }
+        }]];
+    }
+    [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"vd.secondary_sharing.takeover")
+                                              style:UIAlertActionStyleDestructive
+                                            handler:^(UIAlertAction *a) {
+        DBDetailHeader *header = weakSelf;
+        if (header && header.owner.openSecondaryDisplay) {
+            header.owner.openSecondaryDisplay(header->_host, header->_desktop, @"takeover");
+        }
+    }]];
     [sheet addAction:[UIAlertAction actionWithTitle:DBText(@"cancel") style:UIAlertActionStyleCancel handler:nil]];
     sheet.popoverPresentationController.sourceView = _desktop;
     sheet.popoverPresentationController.sourceRect = _desktop.bounds;
@@ -990,8 +1079,10 @@ static void DBResolveVirtualDisplayState(TemporaryHost *host,
             if (resolved == StreamTargetSecondaryDisplay) {
                 if (resolvedModes.primaryActive) {
                     [header presentSecondaryConflictSheetForModes:resolvedModes allowExtendFallback:ext];
+                } else if (resolvedModes.secondaryActive) {
+                    [header presentSecondarySharingSheetForModes:resolvedModes supportsExtend:ext];
                 } else if (header.owner.openSecondaryDisplay) {
-                    header.owner.openSecondaryDisplay(header->_host, header->_desktop);
+                    header.owner.openSecondaryDisplay(header->_host, header->_desktop, nil);
                 }
                 return;
             }
@@ -999,6 +1090,10 @@ static void DBResolveVirtualDisplayState(TemporaryHost *host,
                 if (header.owner.openWirelessDisplay) {
                     header.owner.openWirelessDisplay(header->_host, header->_desktop);
                 }
+                return;
+            }
+            if (resolvedModes.supportsDisplayModes && resolvedModes.secondaryActive) {
+                [header presentPrimaryDimmedConflictSheetForModes:resolvedModes allowExtendFallback:ext];
                 return;
             }
             if (resolvedModes.supportsDisplayModes && resolvedModes.primaryActive) {
@@ -1018,9 +1113,17 @@ static void DBResolveVirtualDisplayState(TemporaryHost *host,
             [self presentSecondaryConflictSheetForModes:_modes allowExtendFallback:_supportsExtend];
             return;
         }
-        if (self.owner.openSecondaryDisplay) {
-            self.owner.openSecondaryDisplay(_host, _desktop);
+        if (_modes.secondaryActive) {
+            [self presentSecondarySharingSheetForModes:_modes supportsExtend:_supportsExtend];
+            return;
         }
+        if (self.owner.openSecondaryDisplay) {
+            self.owner.openSecondaryDisplay(_host, _desktop, nil);
+        }
+        return;
+    }
+    if (_modes.secondaryActive) {
+        [self presentPrimaryDimmedConflictSheetForModes:_modes allowExtendFallback:_supportsExtend];
         return;
     }
     if (_modes.primaryActive) {
@@ -1067,9 +1170,15 @@ static void DBResolveVirtualDisplayState(TemporaryHost *host,
                                               symbolName:@"display.2"]];
     }
     if (_supportsSecondary) {
+        NSString *secondaryDetail = DBText(@"mode.detail.secondary");
+        if (_modes.secondaryActive) {
+            secondaryDetail = _modes.secondaryViewers.length > 0
+                ? [NSString stringWithFormat:@"%@ · %@ · %@", DBText(@"mode.detail.primary_watching"), _modes.secondaryViewers, secondaryDetail]
+                : [NSString stringWithFormat:@"%@ · %@", DBText(@"mode.detail.primary_watching"), secondaryDetail];
+        }
         [actions addObject:[self modeMenuActionForTarget:StreamTargetSecondaryDisplay
                                                    title:DBText(@"mode.secondary")
-                                                  detail:DBText(@"mode.detail.secondary")
+                                                  detail:secondaryDetail
                                               symbolName:@"rectangle.inset.filled"]];
     }
     NSString *primaryDetail = DBText(@"mode.detail.primary");
@@ -1138,19 +1247,32 @@ static void DBResolveVirtualDisplayState(TemporaryHost *host,
         _primaryWatchingBadge.hidden = YES;
         _desktop.accessibilityIdentifier = @"device-connect-virtual-display";
     } else if (_selectedTarget == StreamTargetSecondaryDisplay && _showVD) {
-        _heroSubtitle.text = DBText(@"mode.subtitle.secondary");
-        _primaryWatchingBadge.hidden = YES;
+        if (_modes.primaryActive) {
+            _heroSubtitle.text = _modes.primaryViewers.length > 0
+                ? [NSString stringWithFormat:DBText(@"mode.subtitle.secondary_primary_viewers"), _modes.primaryViewers]
+                : DBText(@"mode.subtitle.secondary_primary_generic");
+            [self showWatchingBadge];
+        } else if (_modes.secondaryActive) {
+            _heroSubtitle.text = _modes.secondaryViewers.length > 0
+                ? [NSString stringWithFormat:DBText(@"mode.subtitle.primary_watching"), _modes.secondaryViewers]
+                : DBText(@"mode.subtitle.primary_watching_generic");
+            [self showWatchingBadge];
+        } else {
+            _heroSubtitle.text = DBText(@"mode.subtitle.secondary");
+            _primaryWatchingBadge.hidden = YES;
+        }
         _desktop.accessibilityIdentifier = @"device-connect-virtual-display";
     } else {
-        BOOL primaryActive = _modes.primaryActive;
-        if (primaryActive) {
+        if (_modes.secondaryActive) {
+            _heroSubtitle.text = _modes.secondaryViewers.length > 0
+                ? [NSString stringWithFormat:DBText(@"mode.subtitle.primary_dimmed_viewers"), _modes.secondaryViewers]
+                : DBText(@"mode.subtitle.primary_dimmed_generic");
+            [self showWatchingBadge];
+        } else if (_modes.primaryActive) {
             _heroSubtitle.text = _modes.primaryViewers.length > 0
                 ? [NSString stringWithFormat:DBText(@"mode.subtitle.primary_watching"), _modes.primaryViewers]
                 : DBText(@"mode.subtitle.primary_watching_generic");
-            _primaryWatchingBadge.text = DBText(@"vd.primary_row.watching_badge");
-            _primaryWatchingBadge.textColor = [UIColor colorWithRed:0.996 green:0.902 blue:0.541 alpha:1.0];
-            _primaryWatchingBadge.backgroundColor = [UIColor colorWithRed:0.851 green:0.467 blue:0.024 alpha:0.65];
-            _primaryWatchingBadge.hidden = NO;
+            [self showWatchingBadge];
         } else {
             NSInteger pw = [_modes widthForMode:@"primary"];
             NSInteger ph = [_modes heightForMode:@"primary"];
@@ -1361,13 +1483,15 @@ static void DBResolveVirtualDisplayState(TemporaryHost *host,
     StreamModesResponse *modes = [self.owner streamModesForHostUUID:self.host.uuid];
     BOOL showVD = NO, extAvail = NO, secAvail = NO;
     DBResolveVirtualDisplayState(self.host, modes, &showVD, &extAvail, &secAvail);
-    NSMutableString *signature = [NSMutableString stringWithFormat:@"%@:%d:%d:%d:%ld:%@:%@:%d:%d:%d:%ld:%d:%@:%ldx%ld",
+    NSMutableString *signature = [NSMutableString stringWithFormat:@"%@:%d:%d:%d:%ld:%@:%@:%d:%d:%d:%ld:%d:%@:%d:%@:%ldx%ld",
                                   languageCode, self.allApps, self.host.state, self.host.pairState,
                                   (long)badgeKind, providerId, relay,
                                   showVD, extAvail, secAvail,
                                   (long)(modes ? modes.activeSessions : 0),
                                   modes ? modes.primaryActive : NO,
                                   modes ? (modes.primaryViewers ?: @"") : @"",
+                                  modes ? modes.secondaryActive : NO,
+                                  modes ? (modes.secondaryViewers ?: @"") : @"",
                                   (long)(modes ? [modes widthForMode:@"primary"] : 0),
                                   (long)(modes ? [modes heightForMode:@"primary"] : 0)];
     for (TemporaryApp *app in DBApps(self.host)) if (self.allApps || (!app.hidden && [selected containsObject:app.id])) {

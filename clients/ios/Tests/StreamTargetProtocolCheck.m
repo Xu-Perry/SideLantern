@@ -120,8 +120,10 @@ int main(void) {
         assert(response.activeSessions == 0);
         assert(!response.primaryActive);
         assert([response.primaryViewers isEqualToString:@""]);
+        assert(!response.secondaryActive);
+        assert([response.secondaryViewers isEqualToString:@""]);
 
-        NSString *multiVDXml = @"<root status_code=\"200\" version=\"1\" multi_virtual_display=\"1\" active_sessions=\"3\" primary_active=\"1\" primary_viewers=\" MacBook Pro, iPad \">"
+        NSString *multiVDXml = @"<root status_code=\"200\" version=\"1\" multi_virtual_display=\"1\" active_sessions=\"3\" primary_active=\"1\" primary_viewers=\" MacBook Pro, iPad \" secondary_active=\"1\" secondary_viewers=\" iPhone 18 \">"
             "<mode id=\"primary\" available=\"1\" reason=\"\" width=\"2560\" height=\"1440\"/>"
             "<mode id=\"secondary\" available=\"1\" reason=\"\" is_virtual=\"1\"/>"
             "<mode id=\"extend\" available=\"1\" reason=\"\" is_virtual=\"1\"/></root>";
@@ -131,8 +133,10 @@ int main(void) {
         assert(multiVD.activeSessions == 3);
         assert(multiVD.primaryActive);
         assert([multiVD.primaryViewers isEqualToString:@"MacBook Pro, iPad"]);
+        assert(multiVD.secondaryActive);
+        assert([multiVD.secondaryViewers isEqualToString:@"iPhone 18"]);
 
-        NSString *badMultiVDXml = @"<root status_code=\"200\" version=\"1\" multi_virtual_display=\"yes\" active_sessions=\"-2\" primary_active=\"2\" primary_viewers=\"   \">"
+        NSString *badMultiVDXml = @"<root status_code=\"200\" version=\"1\" multi_virtual_display=\"yes\" active_sessions=\"-2\" primary_active=\"2\" primary_viewers=\"   \" secondary_active=\"true\" secondary_viewers=\"  \">"
             "<mode id=\"primary\" available=\"1\" reason=\"\"/>"
             "<mode id=\"secondary\" available=\"1\" reason=\"\"/>"
             "<mode id=\"extend\" available=\"1\" reason=\"\"/></root>";
@@ -142,6 +146,8 @@ int main(void) {
         assert(badMultiVD.activeSessions == 0);
         assert(!badMultiVD.primaryActive);
         assert([badMultiVD.primaryViewers isEqualToString:@""]);
+        assert(!badMultiVD.secondaryActive);
+        assert([badMultiVD.secondaryViewers isEqualToString:@""]);
 
         NSString *overflowSessionsXml = [multiVDXml stringByReplacingOccurrencesOfString:@"active_sessions=\"3\"" withString:@"active_sessions=\"4294967296\""];
         assert(Modes(overflowSessionsXml).activeSessions == 0);
@@ -152,6 +158,8 @@ int main(void) {
         assert(wrongVerMultiVD.activeSessions == 0);
         assert(!wrongVerMultiVD.primaryActive);
         assert([wrongVerMultiVD.primaryViewers isEqualToString:@""]);
+        assert(!wrongVerMultiVD.secondaryActive);
+        assert([wrongVerMultiVD.secondaryViewers isEqualToString:@""]);
 
         // Per-host unified 3-mode stream target preferences
         NSString *prefSuite = [@"SideLantern.VDPrefsCheck." stringByAppendingString:NSUUID.UUID.UUIDString];

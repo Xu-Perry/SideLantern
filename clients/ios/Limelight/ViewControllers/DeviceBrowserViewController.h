@@ -10,7 +10,7 @@
 @property (nonatomic, copy) void (^openSettings)(TemporaryHost *host);
 @property (nonatomic, copy) void (^openDesktop)(TemporaryHost *host, UIView *source);
 @property (nonatomic, copy) void (^openPrimaryDisplay)(TemporaryHost *host, UIView *source, NSString *joinPolicy);
-@property (nonatomic, copy) void (^openSecondaryDisplay)(TemporaryHost *host, UIView *source);
+@property (nonatomic, copy) void (^openSecondaryDisplay)(TemporaryHost *host, UIView *source, NSString *joinPolicy);
 @property (nonatomic, copy) void (^openWirelessDisplay)(TemporaryHost *host, UIView *source);
 @property (nonatomic, copy) void (^openFiles)(TemporaryHost *host);
 @property (nonatomic, copy) void (^openAllApps)(TemporaryHost *host);

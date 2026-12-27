@@ -19,6 +19,8 @@ NSString *StreamModeFailureMessage(NSString *reason);
 @property (nonatomic, readonly) NSInteger activeSessions;
 @property (nonatomic, readonly) BOOL primaryActive;
 @property (nonatomic, readonly, copy) NSString *primaryViewers;
+@property (nonatomic, readonly) BOOL secondaryActive;
+@property (nonatomic, readonly, copy) NSString *secondaryViewers;
 @property (nonatomic, readonly) BOOL isLegacyHost;
 
 - (BOOL)isModeAvailable:(NSString *)mode;

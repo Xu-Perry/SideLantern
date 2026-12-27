@@ -190,11 +190,15 @@ _Static_assert(SCM_AV1_HIGH10_444 == SL_SCM_AV1_HIGH10_444, "SCM_AV1_HIGH10_444 
                 }
             }
             else if (![modes isModeAvailable:_config.sideLanternMode]) {
-                BOOL allowPrimaryJoinOrTakeover = ([_config.sideLanternMode isEqualToString:@"primary"] &&
-                    ([_config.sideLanternJoinPolicy isEqualToString:@"join"] ||
-                     [_config.sideLanternJoinPolicy isEqualToString:@"takeover"]) &&
-                    [[modes reasonForMode:@"primary"] isEqualToString:@"capture_busy"]);
-                if (!allowPrimaryJoinOrTakeover) {
+                BOOL isJoinOrTakeover = ([_config.sideLanternJoinPolicy isEqualToString:@"join"] ||
+                                         [_config.sideLanternJoinPolicy isEqualToString:@"takeover"]);
+                BOOL allowJoinOrTakeover = (([_config.sideLanternMode isEqualToString:@"primary"] &&
+                                             isJoinOrTakeover &&
+                                             [[modes reasonForMode:@"primary"] isEqualToString:@"capture_busy"]) ||
+                                            ([_config.sideLanternMode isEqualToString:@"secondary"] &&
+                                             isJoinOrTakeover &&
+                                             [[modes reasonForMode:@"secondary"] isEqualToString:@"capture_busy"]));
+                if (!allowJoinOrTakeover) {
                     [self notifyLaunchFailed:StreamModeFailureMessage([modes reasonForMode:_config.sideLanternMode])];
                     return;
                 }
@@ -203,6 +207,13 @@ _Static_assert(SCM_AV1_HIGH10_444 == SL_SCM_AV1_HIGH10_444, "SCM_AV1_HIGH10_444 
                 NSString *conflictMessage = modes.primaryViewers.length > 0
                     ? [NSString stringWithFormat:NSLocalizedStringFromTable(@"vd.secondary_conflict.message_viewers", @"Devices", nil), modes.primaryViewers]
                     : NSLocalizedStringFromTable(@"vd.secondary_conflict.message_generic", @"Devices", nil);
+                [self notifyLaunchFailed:conflictMessage];
+                return;
+            }
+            if ([_config.sideLanternMode isEqualToString:@"primary"] && modes.secondaryActive) {
+                NSString *conflictMessage = modes.secondaryViewers.length > 0
+                    ? [NSString stringWithFormat:NSLocalizedStringFromTable(@"vd.primary_dimmed_conflict.message_viewers", @"Devices", nil), modes.secondaryViewers]
+                    : NSLocalizedStringFromTable(@"vd.primary_dimmed_conflict.message_generic", @"Devices", nil);
                 [self notifyLaunchFailed:conflictMessage];
                 return;
             }

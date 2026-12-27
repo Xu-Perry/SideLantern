@@ -670,7 +670,7 @@ static NSMutableSet* hostList;
     if (currentPosition != FrontViewPositionLeft) [[self revealViewController] revealToggleAnimated:NO];
     [self prepareToStreamApp:app];
     _streamConfig.sideLanternMode = StreamModeIdentifierForTarget(target);
-    _streamConfig.sideLanternJoinPolicy = (target == StreamTargetPrimaryDisplay) ? joinPolicy : nil;
+    _streamConfig.sideLanternJoinPolicy = (target == StreamTargetPrimaryDisplay || target == StreamTargetSecondaryDisplay) ? joinPolicy : nil;
     if (target != StreamTargetPrimaryDisplay) {
         _streamConfig.appName = NSLocalizedStringFromTable(target == StreamTargetSecondaryDisplay ? @"secondary_display" : @"wireless_display", @"Devices", nil);
     }
@@ -702,7 +702,7 @@ static NSMutableSet* hostList;
     _deviceBrowser.openSettings = ^(TemporaryHost *host) { [weakSelf openStreamSettingsForHost:host]; };
     _deviceBrowser.openDesktop = ^(TemporaryHost *host, UIView *source) { [weakSelf openDesktopForHost:host source:source target:StreamTargetPrimaryDisplay joinPolicy:nil]; };
     _deviceBrowser.openPrimaryDisplay = ^(TemporaryHost *host, UIView *source, NSString *joinPolicy) { [weakSelf openDesktopForHost:host source:source target:StreamTargetPrimaryDisplay joinPolicy:joinPolicy]; };
-    _deviceBrowser.openSecondaryDisplay = ^(TemporaryHost *host, UIView *source) { [weakSelf openDesktopForHost:host source:source target:StreamTargetSecondaryDisplay joinPolicy:nil]; };
+    _deviceBrowser.openSecondaryDisplay = ^(TemporaryHost *host, UIView *source, NSString *joinPolicy) { [weakSelf openDesktopForHost:host source:source target:StreamTargetSecondaryDisplay joinPolicy:joinPolicy]; };
     _deviceBrowser.openWirelessDisplay = ^(TemporaryHost *host, UIView *source) { [weakSelf openDesktopForHost:host source:source target:StreamTargetWirelessDisplay joinPolicy:nil]; };
     _deviceBrowser.openFiles = ^(TemporaryHost *host) { [weakSelf openFileTransfersForHost:host]; };
     _deviceBrowser.openAllApps = ^(TemporaryHost *host) {
@@ -1868,10 +1868,19 @@ static NSMutableSet* hostList;
         [alertController addAction:[UIAlertAction actionWithTitle:quitTitle style:UIAlertActionStyleDestructive handler:^(UIAlertAction* action){
 #if !TARGET_OS_TV
             void (^confirmOrQuit)(StreamModesResponse *) = ^(StreamModesResponse *modes) {
-                if (modes != nil && modes.supportsDisplayModes && (modes.primaryActive || modes.activeSessions > 0)) {
-                    NSString *confirmMsg = modes.primaryViewers.length > 0
-                        ? [NSString stringWithFormat:NSLocalizedStringFromTable(@"app.quit_confirm.message_viewers", @"Devices", nil), modes.primaryViewers, (long)MAX(1, modes.activeSessions)]
-                        : [NSString stringWithFormat:NSLocalizedStringFromTable(@"app.quit_confirm.message_sessions", @"Devices", nil), (long)MAX(1, modes.activeSessions)];
+                if (modes != nil && modes.supportsDisplayModes && (modes.primaryActive || modes.secondaryActive || modes.activeSessions > 0)) {
+                    NSInteger activeCount = MAX(1, modes.activeSessions);
+                    NSString *confirmMsg = nil;
+                    if (modes.primaryViewers.length > 0 && modes.secondaryViewers.length > 0) {
+                        NSString *allViewers = [NSString stringWithFormat:@"%@, %@", modes.primaryViewers, modes.secondaryViewers];
+                        confirmMsg = [NSString stringWithFormat:NSLocalizedStringFromTable(@"app.quit_confirm.message_viewers_both", @"Devices", nil), allViewers, (long)activeCount];
+                    } else if (modes.primaryViewers.length > 0) {
+                        confirmMsg = [NSString stringWithFormat:NSLocalizedStringFromTable(@"app.quit_confirm.message_viewers", @"Devices", nil), modes.primaryViewers, (long)activeCount];
+                    } else if (modes.secondaryViewers.length > 0) {
+                        confirmMsg = [NSString stringWithFormat:NSLocalizedStringFromTable(@"app.quit_confirm.message_secondary_viewers", @"Devices", nil), modes.secondaryViewers, (long)activeCount];
+                    } else {
+                        confirmMsg = [NSString stringWithFormat:NSLocalizedStringFromTable(@"app.quit_confirm.message_sessions", @"Devices", nil), (long)activeCount];
+                    }
                     UIAlertController *confirm = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"app.quit_confirm.title", @"Devices", nil)
                                                                                    message:confirmMsg
                                                                             preferredStyle:UIAlertControllerStyleAlert];
@@ -1945,6 +1954,7 @@ static NSMutableSet* hostList;
     BOOL supportsSecondary = (hostModes != nil && hostModes.supportsDisplayModes && [hostModes isModeAvailable:@"secondary"]);
     BOOL supportsExtend = (hostModes != nil && hostModes.supportsDisplayModes && [hostModes isModeAvailable:@"extend"]);
     BOOL primaryActive = (hostModes != nil && hostModes.supportsDisplayModes && hostModes.primaryActive);
+    BOOL secondaryActive = (hostModes != nil && hostModes.supportsDisplayModes && hostModes.secondaryActive);
     StreamTarget preferred = [StreamTargetPreferences hostStreamTargetForHostUUID:app.host.uuid];
     StreamTarget target = SLResolveHostStreamTarget(preferred, supportsExtend, supportsSecondary);
 
@@ -1967,7 +1977,7 @@ static NSMutableSet* hostList;
                     [self startApp:app mode:@"extend" joinPolicy:nil];
                 }]];
             }
-            [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"app.shared_primary.open", @"Devices", nil)
+            [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"vd.primary_conflict.join", @"Devices", nil)
                                                       style:UIAlertActionStyleDefault
                                                     handler:^(UIAlertAction *a) {
                 [self startApp:app mode:@"primary" joinPolicy:@"join"];
@@ -1979,7 +1989,64 @@ static NSMutableSet* hostList;
             [[self activeViewController] presentViewController:sheet animated:YES completion:nil];
             return;
         }
+        if (secondaryActive) {
+            NSString *message = hostModes.secondaryViewers.length > 0
+                ? [NSString stringWithFormat:NSLocalizedStringFromTable(@"vd.secondary_sharing.message_viewers", @"Devices", nil), hostModes.secondaryViewers]
+                : NSLocalizedStringFromTable(@"vd.secondary_sharing.message_generic", @"Devices", nil);
+            UIAlertController *sheet = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"vd.secondary_sharing.title", @"Devices", nil)
+                                                                           message:message
+                                                                    preferredStyle:UIAlertControllerStyleActionSheet];
+            [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"vd.secondary_sharing.join", @"Devices", nil)
+                                                      style:UIAlertActionStyleDefault
+                                                    handler:^(UIAlertAction *a) {
+                [self startApp:app mode:@"secondary" joinPolicy:@"join"];
+            }]];
+            if (supportsExtend) {
+                [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"mode.switch_extend", @"Devices", nil)
+                                                          style:UIAlertActionStyleDefault
+                                                        handler:^(UIAlertAction *a) {
+                    [self startApp:app mode:@"extend" joinPolicy:nil];
+                }]];
+            }
+            [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"vd.secondary_sharing.takeover", @"Devices", nil)
+                                                      style:UIAlertActionStyleDestructive
+                                                    handler:^(UIAlertAction *a) {
+                [self startApp:app mode:@"secondary" joinPolicy:@"takeover"];
+            }]];
+            [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"cancel", @"Devices", nil) style:UIAlertActionStyleCancel handler:nil]];
+            UIView *anchor = (view != nil && view.window != nil) ? view : self.view;
+            sheet.popoverPresentationController.sourceView = anchor;
+            sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(anchor.bounds), CGRectGetMidY(anchor.bounds), 1.0, 1.0);
+            [[self activeViewController] presentViewController:sheet animated:YES completion:nil];
+            return;
+        }
         [self startApp:app mode:@"secondary" joinPolicy:nil];
+        return;
+    }
+    if (secondaryActive) {
+        NSString *message = hostModes.secondaryViewers.length > 0
+            ? [NSString stringWithFormat:NSLocalizedStringFromTable(@"vd.primary_dimmed_conflict.message_viewers", @"Devices", nil), hostModes.secondaryViewers]
+            : NSLocalizedStringFromTable(@"vd.primary_dimmed_conflict.message_generic", @"Devices", nil);
+        UIAlertController *sheet = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"vd.primary_dimmed_conflict.title", @"Devices", nil)
+                                                                       message:message
+                                                                preferredStyle:UIAlertControllerStyleActionSheet];
+        if (supportsExtend) {
+            [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"mode.switch_extend", @"Devices", nil)
+                                                      style:UIAlertActionStyleDefault
+                                                    handler:^(UIAlertAction *a) {
+                [self startApp:app mode:@"extend" joinPolicy:nil];
+            }]];
+        }
+        [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"vd.secondary_sharing.join", @"Devices", nil)
+                                                  style:UIAlertActionStyleDefault
+                                                handler:^(UIAlertAction *a) {
+            [self startApp:app mode:@"secondary" joinPolicy:@"join"];
+        }]];
+        [sheet addAction:[UIAlertAction actionWithTitle:NSLocalizedStringFromTable(@"cancel", @"Devices", nil) style:UIAlertActionStyleCancel handler:nil]];
+        UIView *anchor = (view != nil && view.window != nil) ? view : self.view;
+        sheet.popoverPresentationController.sourceView = anchor;
+        sheet.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(anchor.bounds), CGRectGetMidY(anchor.bounds), 1.0, 1.0);
+        [[self activeViewController] presentViewController:sheet animated:YES completion:nil];
         return;
     }
     if (primaryActive) {

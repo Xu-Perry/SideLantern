@@ -33,6 +33,8 @@ NSString *StreamModeFailureMessage(NSString *reason) {
     NSInteger _activeSessions;
     BOOL _primaryActive;
     NSString *_primaryViewers;
+    BOOL _secondaryActive;
+    NSString *_secondaryViewers;
 }
 
 static NSInteger StreamModeUnsignedInt(NSString *text) {
@@ -67,6 +69,8 @@ static NSInteger StreamModeUnsignedInt(NSString *text) {
     _activeSessions = 0;
     _primaryActive = NO;
     _primaryViewers = @"";
+    _secondaryActive = NO;
+    _secondaryViewers = @"";
     self.statusCode = 0;
     self.statusMessage = NSLocalizedStringFromTable(@"target.error.discovery", @"StreamTarget", nil);
     NSXMLParser *parser = [[NSXMLParser alloc] initWithData:self.data ?: [NSData data]];
@@ -101,6 +105,9 @@ static NSInteger StreamModeUnsignedInt(NSString *text) {
         _primaryActive = [attributes[@"primary_active"] isEqualToString:@"1"];
         NSString *viewers = [attributes[@"primary_viewers"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
         _primaryViewers = viewers.length > 0 ? viewers : @"";
+        _secondaryActive = [attributes[@"secondary_active"] isEqualToString:@"1"];
+        NSString *secondaryViewers = [attributes[@"secondary_viewers"] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        _secondaryViewers = secondaryViewers.length > 0 ? secondaryViewers : @"";
         if (attributes[@"status_message"].length > 0) {
             self.statusMessage = attributes[@"status_message"];
         }
@@ -158,6 +165,10 @@ static NSInteger StreamModeUnsignedInt(NSString *text) {
 - (BOOL)primaryActive { return self.supportsDisplayModes && _primaryActive; }
 
 - (NSString *)primaryViewers { return self.supportsDisplayModes ? (_primaryViewers ?: @"") : @""; }
+
+- (BOOL)secondaryActive { return self.supportsDisplayModes && _secondaryActive; }
+
+- (NSString *)secondaryViewers { return self.supportsDisplayModes ? (_secondaryViewers ?: @"") : @""; }
 
 static NSInteger StreamModeDimension(NSString *text) {
     if (text.length == 0 || text.length > 10) {
