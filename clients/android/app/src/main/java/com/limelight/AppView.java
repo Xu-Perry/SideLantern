@@ -594,8 +594,8 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         coverArea.setBackground(coverBg);
         coverArea.setClipToOutline(true);
 
-        boolean showPrimaryArt = StreamModesResponse.MODE_PRIMARY.equals(effectiveDisplayMode);
-        Bitmap desktopArt = (showPrimaryArt && desktopApp != null) ? artCache.get(desktopApp.getAppId()) : null;
+        boolean isPrimaryMode = StreamModesResponse.MODE_PRIMARY.equals(effectiveDisplayMode);
+        Bitmap desktopArt = desktopApp != null ? artCache.get(desktopApp.getAppId()) : null;
         if (desktopArt != null) {
             ImageView coverImg = new ImageView(this);
             coverImg.setAdjustViewBounds(false);
@@ -605,7 +605,7 @@ public class AppView extends Activity implements FileTransferManager.Listener {
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT, Gravity.FILL));
         } else {
             ImageView watermark = new ImageView(this);
-            watermark.setImageResource(showPrimaryArt ? R.drawable.ic_computer : R.drawable.ic_sl_display);
+            watermark.setImageResource(isPrimaryMode ? R.drawable.ic_computer : R.drawable.ic_sl_display);
             watermark.setColorFilter(Color.argb(46, 255, 255, 255));
             FrameLayout.LayoutParams embLp = new FrameLayout.LayoutParams(
                     dp(72), dp(72), Gravity.CENTER_HORIZONTAL | Gravity.TOP);
@@ -613,14 +613,14 @@ public class AppView extends Activity implements FileTransferManager.Listener {
             coverArea.addView(watermark, embLp);
         }
 
-        // Bottom subtle dark-pine scrim for crisp typography
+        // Bottom dark gradient scrim over cover artwork / pine surface for crisp typography
         View vdScrim = new View(this);
         GradientDrawable scrimGrad = new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0x00000000, desktopArt != null ? 0xB8071A12 : 0x7A071A12});
+                new int[]{0x00000000, desktopArt != null ? 0xCC000000 : 0x7A071A12});
         vdScrim.setBackground(scrimGrad);
         coverArea.addView(vdScrim, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(104), Gravity.BOTTOM));
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(desktopArt != null ? 116 : 104), Gravity.BOTTOM));
 
         // Bottom-left title + dynamic subtitle reflecting selected display mode
         LinearLayout vdTextStack = new LinearLayout(this);
@@ -638,7 +638,7 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         heroTitle.setTextColor(Color.WHITE);
         heroTitle.setTextSize(20);
         heroTitle.setTypeface(null, Typeface.BOLD);
-        heroTitle.setShadowLayer(4f, 0f, 1f, 0x80000000);
+        heroTitle.setShadowLayer(4f, 0f, 1f, 0x99000000);
         titleRow.addView(heroTitle, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -647,6 +647,7 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         chevron.setTextColor(0xE6C9EED3);
         chevron.setTextSize(21);
         chevron.setTypeface(null, Typeface.BOLD);
+        chevron.setShadowLayer(4f, 0f, 1f, 0x99000000);
         titleRow.addView(chevron);
         vdTextStack.addView(titleRow);
 
@@ -657,6 +658,9 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         heroSubtitle.setMaxLines(2);
         heroSubtitle.setEllipsize(TextUtils.TruncateAt.END);
         heroSubtitle.setPadding(0, dp(4), 0, 0);
+        if (desktopArt != null) {
+            heroSubtitle.setShadowLayer(3f, 0f, 1f, 0x99000000);
+        }
         vdTextStack.addView(heroSubtitle);
 
         coverArea.addView(vdTextStack, new FrameLayout.LayoutParams(
@@ -672,7 +676,9 @@ public class AppView extends Activity implements FileTransferManager.Listener {
             modePill.setTextSize(11.5f);
             modePill.setTypeface(null, Typeface.BOLD);
             modePill.setPadding(dp(11), dp(6), dp(11), dp(6));
-            modePill.setBackground(SideLanternTheme.roundedRectBordered(0x66000000, 0x55FFFFFF, dp(1), dp(999)));
+            int pillBgColor = desktopArt != null ? 0x80000000 : 0x66000000;
+            int pillStrokeColor = desktopArt != null ? 0x66FFFFFF : 0x55FFFFFF;
+            modePill.setBackground(SideLanternTheme.roundedRectBordered(pillBgColor, pillStrokeColor, dp(1), dp(999)));
 
             FrameLayout pillHitArea = new FrameLayout(this);
             pillHitArea.setMinimumHeight(dp(48));
