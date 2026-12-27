@@ -656,8 +656,13 @@ public class NvConnection {
         if (multiVirtualDisplay && StreamModesResponse.MODE_EXTEND.equals(effectiveSideLanternMode)) {
             return true;
         }
-        return StreamModesResponse.MODE_PRIMARY.equals(effectiveSideLanternMode)
-                && StreamModesResponse.normalizeJoinPolicy(effectiveJoinPolicy) != null;
+        if (StreamModesResponse.MODE_PRIMARY.equals(effectiveSideLanternMode)
+                && StreamModesResponse.normalizeJoinPolicy(effectiveJoinPolicy) != null) {
+            return true;
+        }
+        return StreamModesResponse.MODE_SECONDARY.equals(effectiveSideLanternMode)
+                && (StreamModesResponse.normalizeJoinPolicy(effectiveJoinPolicy) != null
+                    || multiVirtualDisplay);
     }
 
     protected boolean quitAndLaunch(NvHTTP h, ConnectionContext context) throws IOException,

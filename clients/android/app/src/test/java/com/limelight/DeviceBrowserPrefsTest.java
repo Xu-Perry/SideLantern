@@ -44,69 +44,84 @@ public class DeviceBrowserPrefsTest {
 
     @Test
     public void resolvesUnifiedStreamLaunchDecisionForDesktopAndApps() {
-        // Selected extend: 0-popup instant launch, always resumeAnyRunningSession=true (never cancels)
+        // Selected extend: 0-popup instant launch even when primaryActive AND/OR secondaryActive
         for (boolean isDesktop : new boolean[]{true, false}) {
             DeviceBrowserPrefs.StreamLaunchDecision extendIdle = DeviceBrowserPrefs.resolveStreamLaunchDecision(
-                    StreamModesResponse.MODE_EXTEND, isDesktop, true, true, true, false);
+                    StreamModesResponse.MODE_EXTEND, isDesktop, true, true, true, false, false);
             assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.LAUNCH, extendIdle.action);
             assertEquals(StreamModesResponse.MODE_EXTEND, extendIdle.mode);
             assertTrue(extendIdle.resumeAnyRunningSession);
 
-            DeviceBrowserPrefs.StreamLaunchDecision extendActive = DeviceBrowserPrefs.resolveStreamLaunchDecision(
-                    StreamModesResponse.MODE_EXTEND, isDesktop, true, true, true, true);
-            assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.LAUNCH, extendActive.action);
-            assertEquals(StreamModesResponse.MODE_EXTEND, extendActive.mode);
-            assertTrue(extendActive.resumeAnyRunningSession);
+            DeviceBrowserPrefs.StreamLaunchDecision extendBothActive = DeviceBrowserPrefs.resolveStreamLaunchDecision(
+                    StreamModesResponse.MODE_EXTEND, isDesktop, true, true, true, true, true);
+            assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.LAUNCH, extendBothActive.action);
+            assertEquals(StreamModesResponse.MODE_EXTEND, extendBothActive.mode);
+            assertTrue(extendBothActive.resumeAnyRunningSession);
         }
 
-        // Selected secondary: 0-popup when primary idle, safety guard when primaryActive=true
+        // Selected secondary: 0-popup when idle, 3-choice conflict when secondaryActive && !primaryActive,
+        // cross-mode guard when primaryActive
         DeviceBrowserPrefs.StreamLaunchDecision secAppIdle = DeviceBrowserPrefs.resolveStreamLaunchDecision(
-                StreamModesResponse.MODE_SECONDARY, false, true, true, true, false);
+                StreamModesResponse.MODE_SECONDARY, false, true, true, true, false, false);
         assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.LAUNCH, secAppIdle.action);
         assertEquals(StreamModesResponse.MODE_SECONDARY, secAppIdle.mode);
         assertFalse(secAppIdle.resumeAnyRunningSession);
 
         DeviceBrowserPrefs.StreamLaunchDecision secDesktopIdle = DeviceBrowserPrefs.resolveStreamLaunchDecision(
-                StreamModesResponse.MODE_SECONDARY, true, true, true, true, false);
+                StreamModesResponse.MODE_SECONDARY, true, true, true, true, false, false);
         assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.LAUNCH, secDesktopIdle.action);
         assertEquals(StreamModesResponse.MODE_SECONDARY, secDesktopIdle.mode);
         assertTrue(secDesktopIdle.resumeAnyRunningSession);
 
-        DeviceBrowserPrefs.StreamLaunchDecision secActive = DeviceBrowserPrefs.resolveStreamLaunchDecision(
-                StreamModesResponse.MODE_SECONDARY, false, true, true, true, true);
-        assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.GUARD_SECONDARY_WHILE_PRIMARY_ACTIVE,
-                secActive.action);
-        assertEquals(StreamModesResponse.MODE_SECONDARY, secActive.mode);
-        assertTrue(secActive.resumeAnyRunningSession);
+        DeviceBrowserPrefs.StreamLaunchDecision secSharedActive = DeviceBrowserPrefs.resolveStreamLaunchDecision(
+                StreamModesResponse.MODE_SECONDARY, false, true, true, true, false, true);
+        assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.SECONDARY_CONFLICT, secSharedActive.action);
+        assertEquals(StreamModesResponse.MODE_SECONDARY, secSharedActive.mode);
+        assertTrue(secSharedActive.resumeAnyRunningSession);
 
-        // Selected primary: 0-popup when idle, 3-choice conflict dialog when primaryActive=true
+        DeviceBrowserPrefs.StreamLaunchDecision secPrimaryActive = DeviceBrowserPrefs.resolveStreamLaunchDecision(
+                StreamModesResponse.MODE_SECONDARY, false, true, true, true, true, false);
+        assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.GUARD_SECONDARY_WHILE_PRIMARY_ACTIVE,
+                secPrimaryActive.action);
+        assertEquals(StreamModesResponse.MODE_SECONDARY, secPrimaryActive.mode);
+        assertTrue(secPrimaryActive.resumeAnyRunningSession);
+
+        // Selected primary: 0-popup when idle, 3-choice conflict when primaryActive,
+        // symmetric cross-mode guard when secondaryActive && !primaryActive
         DeviceBrowserPrefs.StreamLaunchDecision primAppIdle = DeviceBrowserPrefs.resolveStreamLaunchDecision(
-                StreamModesResponse.MODE_PRIMARY, false, true, true, true, false);
+                StreamModesResponse.MODE_PRIMARY, false, true, true, true, false, false);
         assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.LAUNCH, primAppIdle.action);
         assertEquals(StreamModesResponse.MODE_PRIMARY, primAppIdle.mode);
         assertFalse(primAppIdle.resumeAnyRunningSession);
 
         DeviceBrowserPrefs.StreamLaunchDecision primAppActive = DeviceBrowserPrefs.resolveStreamLaunchDecision(
-                StreamModesResponse.MODE_PRIMARY, false, true, true, true, true);
+                StreamModesResponse.MODE_PRIMARY, false, true, true, true, true, false);
         assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.PRIMARY_CONFLICT, primAppActive.action);
         assertEquals(StreamModesResponse.MODE_PRIMARY, primAppActive.mode);
         assertTrue(primAppActive.resumeAnyRunningSession);
 
         DeviceBrowserPrefs.StreamLaunchDecision primDesktopActive = DeviceBrowserPrefs.resolveStreamLaunchDecision(
-                StreamModesResponse.MODE_PRIMARY, true, true, true, true, true);
+                StreamModesResponse.MODE_PRIMARY, true, true, true, true, true, false);
         assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.PRIMARY_CONFLICT, primDesktopActive.action);
         assertEquals(StreamModesResponse.MODE_PRIMARY, primDesktopActive.mode);
         assertTrue(primDesktopActive.resumeAnyRunningSession);
 
-        // Unconfirmed / legacy host forces primary and still respects primaryActive guard
+        DeviceBrowserPrefs.StreamLaunchDecision primBlockedBySecondary = DeviceBrowserPrefs.resolveStreamLaunchDecision(
+                StreamModesResponse.MODE_PRIMARY, true, true, true, true, false, true);
+        assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.GUARD_PRIMARY_WHILE_SECONDARY_ACTIVE,
+                primBlockedBySecondary.action);
+        assertEquals(StreamModesResponse.MODE_PRIMARY, primBlockedBySecondary.mode);
+        assertTrue(primBlockedBySecondary.resumeAnyRunningSession);
+
+        // Unconfirmed / legacy host forces primary and still respects active guards
         DeviceBrowserPrefs.StreamLaunchDecision legacyIdle = DeviceBrowserPrefs.resolveStreamLaunchDecision(
-                StreamModesResponse.MODE_EXTEND, false, false, false, false, false);
+                StreamModesResponse.MODE_EXTEND, false, false, false, false, false, false);
         assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.LAUNCH, legacyIdle.action);
         assertEquals(StreamModesResponse.MODE_PRIMARY, legacyIdle.mode);
         assertFalse(legacyIdle.resumeAnyRunningSession);
 
         DeviceBrowserPrefs.StreamLaunchDecision legacyActive = DeviceBrowserPrefs.resolveStreamLaunchDecision(
-                StreamModesResponse.MODE_EXTEND, false, false, false, false, true);
+                StreamModesResponse.MODE_EXTEND, false, false, false, false, true, false);
         assertEquals(DeviceBrowserPrefs.StreamLaunchDecision.Action.PRIMARY_CONFLICT, legacyActive.action);
         assertEquals(StreamModesResponse.MODE_PRIMARY, legacyActive.mode);
         assertTrue(legacyActive.resumeAnyRunningSession);

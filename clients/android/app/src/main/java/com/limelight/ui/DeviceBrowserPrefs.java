@@ -35,7 +35,9 @@ public final class DeviceBrowserPrefs {
         public enum Action {
             LAUNCH,
             GUARD_SECONDARY_WHILE_PRIMARY_ACTIVE,
-            PRIMARY_CONFLICT
+            GUARD_PRIMARY_WHILE_SECONDARY_ACTIVE,
+            PRIMARY_CONFLICT,
+            SECONDARY_CONFLICT
         }
 
         public final Action action;
@@ -192,7 +194,8 @@ public final class DeviceBrowserPrefs {
                                                                    boolean supportsDisplayModes,
                                                                    boolean extendAvailable,
                                                                    boolean secondaryAvailable,
-                                                                   boolean primaryActive) {
+                                                                   boolean primaryActive,
+                                                                   boolean secondaryActive) {
         String effectiveMode = supportsDisplayModes
                 ? resolveEffectiveDisplayMode(selectedMode, extendAvailable, secondaryAvailable)
                 : StreamModesResponse.MODE_PRIMARY;
@@ -210,6 +213,12 @@ public final class DeviceBrowserPrefs {
                         StreamModesResponse.MODE_SECONDARY,
                         true);
             }
+            if (secondaryActive) {
+                return new StreamLaunchDecision(
+                        StreamLaunchDecision.Action.SECONDARY_CONFLICT,
+                        StreamModesResponse.MODE_SECONDARY,
+                        true);
+            }
             return new StreamLaunchDecision(
                     StreamLaunchDecision.Action.LAUNCH,
                     StreamModesResponse.MODE_SECONDARY,
@@ -218,6 +227,12 @@ public final class DeviceBrowserPrefs {
         if (primaryActive) {
             return new StreamLaunchDecision(
                     StreamLaunchDecision.Action.PRIMARY_CONFLICT,
+                    StreamModesResponse.MODE_PRIMARY,
+                    true);
+        }
+        if (secondaryActive) {
+            return new StreamLaunchDecision(
+                    StreamLaunchDecision.Action.GUARD_PRIMARY_WHILE_SECONDARY_ACTIVE,
                     StreamModesResponse.MODE_PRIMARY,
                     true);
         }

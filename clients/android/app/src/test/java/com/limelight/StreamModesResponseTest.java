@@ -174,7 +174,8 @@ public class StreamModesResponseTest {
         String multiXml =
                 "<root status_code=\"200\" version=\"1\" manual_video_version=\"1\""
                         + " multi_virtual_display=\"1\" active_sessions=\"3\""
-                        + " primary_active=\"1\" primary_viewers=\"iPhone,MacBook\">"
+                        + " primary_active=\"1\" primary_viewers=\"iPhone,MacBook\""
+                        + " secondary_active=\"1\" secondary_viewers=\"iPad,Pixel\">"
                         + "<mode id=\"primary\" available=\"1\" reason=\"\" is_virtual=\"0\" width=\"3840\" height=\"2160\"/>"
                         + "<mode id=\"secondary\" available=\"1\" reason=\"\" is_virtual=\"1\" width=\"2400\" height=\"1080\"/>"
                         + "<mode id=\"extend\" available=\"1\" reason=\"\" is_virtual=\"1\" width=\"2560\" height=\"1600\"/>"
@@ -186,6 +187,9 @@ public class StreamModesResponseTest {
         assertEquals(3, resp.getActiveSessions());
         assertTrue(resp.isPrimaryActive());
         assertEquals("iPhone,MacBook", resp.getPrimaryViewers());
+        assertTrue(resp.isSecondaryActive());
+        assertEquals("iPad,Pixel", resp.getSecondaryViewers());
+        assertTrue(resp.hasAnyActiveSession());
 
         assertFalse(resp.isModeVirtual(StreamModesResponse.MODE_PRIMARY));
         assertEquals(3840, resp.getModeWidth(StreamModesResponse.MODE_PRIMARY));
@@ -215,6 +219,9 @@ public class StreamModesResponseTest {
         assertEquals(0, resp.getActiveSessions());
         assertFalse(resp.isPrimaryActive());
         assertEquals("", resp.getPrimaryViewers());
+        assertFalse(resp.isSecondaryActive());
+        assertEquals("", resp.getSecondaryViewers());
+        assertFalse(resp.hasAnyActiveSession());
         assertFalse(resp.isModeVirtual(StreamModesResponse.MODE_PRIMARY));
         assertEquals(0, resp.getModeWidth(StreamModesResponse.MODE_PRIMARY));
         assertEquals(0, resp.getModeHeight(StreamModesResponse.MODE_PRIMARY));
@@ -226,6 +233,9 @@ public class StreamModesResponseTest {
         assertEquals(0, legacy404.getActiveSessions());
         assertFalse(legacy404.isPrimaryActive());
         assertEquals("", legacy404.getPrimaryViewers());
+        assertFalse(legacy404.isSecondaryActive());
+        assertEquals("", legacy404.getSecondaryViewers());
+        assertFalse(legacy404.hasAnyActiveSession());
     }
 
     @Test
@@ -256,6 +266,11 @@ public class StreamModesResponseTest {
         StringBuilder q3 = new StringBuilder("appid=1");
         NvHTTP.appendSideLanternLaunchQueryParams(q3, "primary", "invalid", false);
         assertEquals("appid=1&sidelantern_mode=primary", q3.toString());
+
+        StringBuilder q4 = new StringBuilder("appid=1");
+        NvHTTP.appendSideLanternLaunchQueryParams(q4, "secondary", "takeover", true);
+        assertEquals("appid=1&sidelantern_mode=secondary&sidelantern_join_policy=takeover&sidelantern_manual_video=1",
+                q4.toString());
     }
 
     @Test
@@ -271,6 +286,11 @@ public class StreamModesResponseTest {
         // Primary with join or takeover policy resumes without cancelling
         assertTrue(NvConnection.shouldResumeExistingSession(10, 20, false, true, "primary", "join"));
         assertTrue(NvConnection.shouldResumeExistingSession(10, 20, false, false, "primary", "takeover"));
+        // Secondary with join/takeover policy or on multiVirtualDisplay host resumes without cancelling
+        assertTrue(NvConnection.shouldResumeExistingSession(10, 20, false, false, "secondary", "join"));
+        assertTrue(NvConnection.shouldResumeExistingSession(10, 20, false, false, "secondary", "takeover"));
+        assertTrue(NvConnection.shouldResumeExistingSession(10, 20, false, true, "secondary", null));
+        assertFalse(NvConnection.shouldResumeExistingSession(10, 20, false, false, "secondary", null));
         // Primary without join policy or resumeAny keeps legacy cancel behavior
         assertFalse(NvConnection.shouldResumeExistingSession(10, 20, false, true, "primary", null));
     }

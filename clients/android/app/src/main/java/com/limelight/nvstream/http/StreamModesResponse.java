@@ -47,6 +47,8 @@ public class StreamModesResponse {
     private int activeSessions;
     private boolean primaryActive;
     private String primaryViewers = "";
+    private boolean secondaryActive;
+    private String secondaryViewers = "";
     private final Map<String, ModeInfo> modes = new HashMap<>();
 
     private static final class ModeInfo {
@@ -86,6 +88,8 @@ public class StreamModesResponse {
         activeSessions = 0;
         primaryActive = false;
         primaryViewers = "";
+        secondaryActive = false;
+        secondaryViewers = "";
         statusCode = 0;
         statusMessage = null;
 
@@ -142,6 +146,9 @@ public class StreamModesResponse {
                         primaryActive = "1".equals(xpp.getAttributeValue(null, "primary_active"));
                         String viewersAttr = xpp.getAttributeValue(null, "primary_viewers");
                         primaryViewers = viewersAttr != null ? viewersAttr.trim() : "";
+                        secondaryActive = "1".equals(xpp.getAttributeValue(null, "secondary_active"));
+                        String secViewersAttr = xpp.getAttributeValue(null, "secondary_viewers");
+                        secondaryViewers = secViewersAttr != null ? secViewersAttr.trim() : "";
                         String msg = xpp.getAttributeValue(null, "status_message");
                         if (msg != null && !msg.isEmpty()) {
                             statusMessage = msg;
@@ -255,6 +262,18 @@ public class StreamModesResponse {
 
     public String getPrimaryViewers() {
         return supportsDisplayModes() && primaryViewers != null ? primaryViewers : "";
+    }
+
+    public boolean isSecondaryActive() {
+        return supportsDisplayModes() && secondaryActive;
+    }
+
+    public String getSecondaryViewers() {
+        return supportsDisplayModes() && secondaryViewers != null ? secondaryViewers : "";
+    }
+
+    public boolean hasAnyActiveSession() {
+        return isPrimaryActive() || isSecondaryActive() || getActiveSessions() > 0;
     }
 
     public boolean isModeVirtual(String mode) {

@@ -476,6 +476,10 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         String primaryViewers = displayModesConfirmed
                 ? DeviceBrowserPrefs.formatViewerSummary(streamModes.getPrimaryViewers())
                 : "";
+        boolean secondaryActive = displayModesConfirmed && streamModes.isSecondaryActive();
+        String secondaryViewers = displayModesConfirmed
+                ? DeviceBrowserPrefs.formatViewerSummary(streamModes.getSecondaryViewers())
+                : "";
         int primaryW = displayModesConfirmed ? streamModes.getModeWidth(StreamModesResponse.MODE_PRIMARY) : 0;
         int primaryH = displayModesConfirmed ? streamModes.getModeHeight(StreamModesResponse.MODE_PRIMARY) : 0;
 
@@ -504,6 +508,8 @@ public class AppView extends Activity implements FileTransferManager.Listener {
                 .append('|').append(effectiveDisplayMode)
                 .append('|').append(primaryActive)
                 .append('|').append(primaryViewers)
+                .append('|').append(secondaryActive)
+                .append('|').append(secondaryViewers)
                 .append('|').append(primaryW).append('x').append(primaryH);
         for (NvApp app : displayedApps) {
             sig.append(',').append(app.getAppId()).append(':').append(hiddenAppIds.contains(app.getAppId()));
@@ -649,10 +655,31 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         chevron.setTypeface(null, Typeface.BOLD);
         chevron.setShadowLayer(4f, 0f, 1f, 0x99000000);
         titleRow.addView(chevron);
+
+        boolean showWatchingBadge =
+                (isPrimaryMode && (primaryActive || secondaryActive))
+                || (StreamModesResponse.MODE_SECONDARY.equals(effectiveDisplayMode)
+                    && (secondaryActive || primaryActive));
+        if (showWatchingBadge) {
+            TextView badge = new TextView(this);
+            badge.setText(R.string.sl_primary_watching_badge);
+            badge.setTextColor(SideLanternTheme.ACCENT_GOLD_DARK);
+            badge.setTextSize(10.5f);
+            badge.setTypeface(null, Typeface.BOLD);
+            badge.setBackground(SideLanternTheme.roundedRectBordered(
+                    0x993D280C, 0x99FFE29E, dp(1), dp(999)));
+            badge.setPadding(dp(8), dp(2), dp(8), dp(2));
+            LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            badgeLp.leftMargin = dp(10);
+            titleRow.addView(badge, badgeLp);
+        }
         vdTextStack.addView(titleRow);
 
         TextView heroSubtitle = new TextView(this);
-        heroSubtitle.setText(buildHeroSubtitle(effectiveDisplayMode, primaryActive, primaryViewers, primaryW, primaryH));
+        heroSubtitle.setText(buildHeroSubtitle(
+                effectiveDisplayMode, primaryActive, primaryViewers,
+                secondaryActive, secondaryViewers, primaryW, primaryH));
         heroSubtitle.setTextColor(0xDDE9F4EC);
         heroSubtitle.setTextSize(12.5f);
         heroSubtitle.setMaxLines(2);
@@ -693,7 +720,7 @@ public class AppView extends Activity implements FileTransferManager.Listener {
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                     Gravity.TOP | Gravity.END);
             View.OnClickListener openPicker = v -> showDisplayModePicker(
-                    effectiveDisplayMode, extendAvailable, secondaryAvailable, primaryActive);
+                    effectiveDisplayMode, extendAvailable, secondaryAvailable, primaryActive, secondaryActive);
             modePill.setOnClickListener(openPicker);
             pillHitArea.setOnClickListener(openPicker);
             TvFocusHelper.applyFocusRing(modePill, 999f);
@@ -902,9 +929,20 @@ public class AppView extends Activity implements FileTransferManager.Listener {
     private String buildHeroSubtitle(String mode,
                                      boolean primaryActive,
                                      String primaryViewers,
+                                     boolean secondaryActive,
+                                     String secondaryViewers,
                                      int primaryW,
                                      int primaryH) {
         if (StreamModesResponse.MODE_SECONDARY.equals(mode)) {
+            if (primaryActive) {
+                return getString(R.string.sl_mode_secondary_hero_sub_primary_active);
+            }
+            if (secondaryActive) {
+                if (secondaryViewers != null && !secondaryViewers.isEmpty()) {
+                    return getString(R.string.sl_mode_secondary_hero_sub_viewers, secondaryViewers);
+                }
+                return getString(R.string.sl_mode_secondary_hero_sub_generic);
+            }
             return getString(R.string.sl_mode_secondary_hero_sub);
         }
         if (StreamModesResponse.MODE_PRIMARY.equals(mode)) {
@@ -913,6 +951,9 @@ public class AppView extends Activity implements FileTransferManager.Listener {
                     return getString(R.string.sl_mode_primary_hero_sub_viewers, primaryViewers);
                 }
                 return getString(R.string.sl_mode_primary_hero_sub_generic);
+            }
+            if (secondaryActive) {
+                return getString(R.string.sl_mode_primary_hero_sub_secondary_active);
             }
             String base = getString(R.string.sl_mode_primary_hero_sub);
             if (primaryW > 0 && primaryH > 0) {
@@ -926,7 +967,8 @@ public class AppView extends Activity implements FileTransferManager.Listener {
     private void showDisplayModePicker(String currentMode,
                                        boolean extendAvailable,
                                        boolean secondaryAvailable,
-                                       boolean primaryActive) {
+                                       boolean primaryActive,
+                                       boolean secondaryActive) {
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(dp(16), dp(8), dp(16), dp(8));
@@ -941,9 +983,11 @@ public class AppView extends Activity implements FileTransferManager.Listener {
                     () -> selectDisplayMode(holder[0], StreamModesResponse.MODE_EXTEND)));
         }
         if (secondaryAvailable) {
+            String secondarySub = getString(R.string.sl_mode_secondary_picker_sub)
+                    + (secondaryActive ? getString(R.string.sl_mode_primary_watching_suffix) : "");
             list.addView(createModeOptionView(
                     getString(R.string.sl_mode_secondary_label),
-                    getString(R.string.sl_mode_secondary_picker_sub),
+                    secondarySub,
                     StreamModesResponse.MODE_SECONDARY.equals(currentMode),
                     () -> selectDisplayMode(holder[0], StreamModesResponse.MODE_SECONDARY)));
         }
@@ -1041,15 +1085,23 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         boolean extendAvailable = displayModesConfirmed && streamModes.isModeAvailable(StreamModesResponse.MODE_EXTEND);
         boolean secondaryAvailable = displayModesConfirmed && streamModes.isModeAvailable(StreamModesResponse.MODE_SECONDARY);
         boolean primaryActive = displayModesConfirmed && streamModes.isPrimaryActive();
+        boolean secondaryActive = displayModesConfirmed && streamModes.isSecondaryActive();
         String selectedMode = DeviceBrowserPrefs.getSelectedDisplayMode(this, uuidString);
 
         DeviceBrowserPrefs.StreamLaunchDecision decision = DeviceBrowserPrefs.resolveStreamLaunchDecision(
-                selectedMode, true, displayModesConfirmed, extendAvailable, secondaryAvailable, primaryActive);
+                selectedMode, true, displayModesConfirmed, extendAvailable, secondaryAvailable,
+                primaryActive, secondaryActive);
 
         if (decision.action == DeviceBrowserPrefs.StreamLaunchDecision.Action.GUARD_SECONDARY_WHILE_PRIMARY_ACTIVE) {
-            showSecondaryGuardDialog(extendAvailable, false,
+            showSecondaryGuardDialog(extendAvailable,
                     () -> launchDesktopEntry(StreamModesResponse.MODE_EXTEND, true, null),
-                    null);
+                    () -> launchDesktopEntry(StreamModesResponse.MODE_PRIMARY, true, StreamModesResponse.JOIN_POLICY_JOIN));
+            return;
+        }
+        if (decision.action == DeviceBrowserPrefs.StreamLaunchDecision.Action.GUARD_PRIMARY_WHILE_SECONDARY_ACTIVE) {
+            showPrimaryBlockedBySecondaryDialog(extendAvailable,
+                    () -> launchDesktopEntry(StreamModesResponse.MODE_EXTEND, true, null),
+                    () -> launchDesktopEntry(StreamModesResponse.MODE_SECONDARY, true, StreamModesResponse.JOIN_POLICY_JOIN));
             return;
         }
         if (decision.action == DeviceBrowserPrefs.StreamLaunchDecision.Action.PRIMARY_CONFLICT) {
@@ -1059,13 +1111,19 @@ public class AppView extends Activity implements FileTransferManager.Listener {
                     () -> launchDesktopEntry(StreamModesResponse.MODE_PRIMARY, true, StreamModesResponse.JOIN_POLICY_TAKEOVER));
             return;
         }
+        if (decision.action == DeviceBrowserPrefs.StreamLaunchDecision.Action.SECONDARY_CONFLICT) {
+            showSecondaryConflictDialog(extendAvailable,
+                    () -> launchDesktopEntry(StreamModesResponse.MODE_SECONDARY, true, StreamModesResponse.JOIN_POLICY_JOIN),
+                    () -> launchDesktopEntry(StreamModesResponse.MODE_EXTEND, true, null),
+                    () -> launchDesktopEntry(StreamModesResponse.MODE_SECONDARY, true, StreamModesResponse.JOIN_POLICY_TAKEOVER));
+            return;
+        }
         launchDesktopEntry(decision.mode, decision.resumeAnyRunningSession, null);
     }
 
     private void showSecondaryGuardDialog(boolean extendAvailable,
-                                          boolean allowSharedPrimary,
                                           Runnable onUseWireless,
-                                          Runnable onOpenSharedPrimary) {
+                                          Runnable onJoinPrimary) {
         int msgRes = extendAvailable
                 ? R.string.sl_vd_secondary_guard_msg
                 : R.string.sl_vd_secondary_guard_msg_no_extend;
@@ -1076,8 +1134,27 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         if (extendAvailable && onUseWireless != null) {
             builder.setPositiveButton(R.string.sl_mode_use_wireless, (d, which) -> onUseWireless.run());
         }
-        if (allowSharedPrimary && onOpenSharedPrimary != null) {
-            builder.setNeutralButton(R.string.sl_app_shared_primary_confirm, (d, which) -> onOpenSharedPrimary.run());
+        if (onJoinPrimary != null) {
+            builder.setNeutralButton(R.string.sl_secondary_guard_join_primary, (d, which) -> onJoinPrimary.run());
+        }
+        builder.show();
+    }
+
+    private void showPrimaryBlockedBySecondaryDialog(boolean extendAvailable,
+                                                     Runnable onUseWireless,
+                                                     Runnable onJoinSecondary) {
+        int msgRes = extendAvailable
+                ? R.string.sl_primary_blocked_secondary_msg
+                : R.string.sl_primary_blocked_secondary_msg_no_extend;
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle(R.string.sl_primary_blocked_secondary_title)
+                .setMessage(msgRes)
+                .setNegativeButton(R.string.sl_cancel, null);
+        if (extendAvailable && onUseWireless != null) {
+            builder.setPositiveButton(R.string.sl_mode_use_wireless, (d, which) -> onUseWireless.run());
+        }
+        if (onJoinSecondary != null) {
+            builder.setNeutralButton(R.string.sl_secondary_conflict_join, (d, which) -> onJoinSecondary.run());
         }
         builder.show();
     }
@@ -1086,6 +1163,40 @@ public class AppView extends Activity implements FileTransferManager.Listener {
                                            Runnable onJoin,
                                            Runnable onUseWireless,
                                            Runnable onTakeover) {
+        showSharedModeConflictDialog(
+                R.string.sl_primary_conflict_title,
+                R.string.sl_primary_conflict_join,
+                R.string.sl_primary_conflict_join_sub,
+                R.string.sl_primary_conflict_takeover,
+                extendAvailable,
+                onJoin,
+                onUseWireless,
+                onTakeover);
+    }
+
+    private void showSecondaryConflictDialog(boolean extendAvailable,
+                                             Runnable onJoin,
+                                             Runnable onUseWireless,
+                                             Runnable onTakeover) {
+        showSharedModeConflictDialog(
+                R.string.sl_secondary_conflict_title,
+                R.string.sl_secondary_conflict_join,
+                R.string.sl_secondary_conflict_join_sub,
+                R.string.sl_secondary_conflict_takeover,
+                extendAvailable,
+                onJoin,
+                onUseWireless,
+                onTakeover);
+    }
+
+    private void showSharedModeConflictDialog(int titleRes,
+                                              int joinTitleRes,
+                                              int joinSubRes,
+                                              int takeoverTitleRes,
+                                              boolean extendAvailable,
+                                              Runnable onJoin,
+                                              Runnable onUseWireless,
+                                              Runnable onTakeover) {
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         list.setPadding(dp(16), dp(8), dp(16), dp(8));
@@ -1093,8 +1204,8 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         final AlertDialog[] holder = new AlertDialog[1];
 
         View joinItem = createConflictOptionView(
-                getString(R.string.sl_primary_conflict_join),
-                getString(R.string.sl_primary_conflict_join_sub),
+                getString(joinTitleRes),
+                getString(joinSubRes),
                 SideLanternTheme.textPrimary(this),
                 () -> {
                     if (holder[0] != null) holder[0].dismiss();
@@ -1115,7 +1226,7 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         }
 
         View takeoverItem = createConflictOptionView(
-                getString(R.string.sl_primary_conflict_takeover),
+                getString(takeoverTitleRes),
                 null,
                 SideLanternTheme.dangerRed(this),
                 () -> {
@@ -1125,7 +1236,7 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         list.addView(takeoverItem);
 
         AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle(R.string.sl_primary_conflict_title)
+                .setTitle(titleRes)
                 .setView(list)
                 .setNegativeButton(R.string.sl_cancel, null)
                 .create();
@@ -1312,17 +1423,27 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         boolean extendAvailable = displayModesConfirmed && streamModes.isModeAvailable(StreamModesResponse.MODE_EXTEND);
         boolean secondaryAvailable = displayModesConfirmed && streamModes.isModeAvailable(StreamModesResponse.MODE_SECONDARY);
         boolean primaryActive = displayModesConfirmed && streamModes.isPrimaryActive();
+        boolean secondaryActive = displayModesConfirmed && streamModes.isSecondaryActive();
         String selectedMode = DeviceBrowserPrefs.getSelectedDisplayMode(this, uuidString);
 
         DeviceBrowserPrefs.StreamLaunchDecision decision = DeviceBrowserPrefs.resolveStreamLaunchDecision(
-                selectedMode, isDesktop, displayModesConfirmed, extendAvailable, secondaryAvailable, primaryActive);
+                selectedMode, isDesktop, displayModesConfirmed, extendAvailable, secondaryAvailable,
+                primaryActive, secondaryActive);
 
         if (decision.action == DeviceBrowserPrefs.StreamLaunchDecision.Action.GUARD_SECONDARY_WHILE_PRIMARY_ACTIVE) {
-            showSecondaryGuardDialog(extendAvailable, true,
+            showSecondaryGuardDialog(extendAvailable,
                     () -> ServerHelper.doStart(AppView.this, app, computer, managerBinder,
                             StreamModesResponse.MODE_EXTEND, true, null),
                     () -> ServerHelper.doStart(AppView.this, app, computer, managerBinder,
                             StreamModesResponse.MODE_PRIMARY, true, StreamModesResponse.JOIN_POLICY_JOIN));
+            return;
+        }
+        if (decision.action == DeviceBrowserPrefs.StreamLaunchDecision.Action.GUARD_PRIMARY_WHILE_SECONDARY_ACTIVE) {
+            showPrimaryBlockedBySecondaryDialog(extendAvailable,
+                    () -> ServerHelper.doStart(AppView.this, app, computer, managerBinder,
+                            StreamModesResponse.MODE_EXTEND, true, null),
+                    () -> ServerHelper.doStart(AppView.this, app, computer, managerBinder,
+                            StreamModesResponse.MODE_SECONDARY, true, StreamModesResponse.JOIN_POLICY_JOIN));
             return;
         }
         if (decision.action == DeviceBrowserPrefs.StreamLaunchDecision.Action.PRIMARY_CONFLICT) {
@@ -1335,6 +1456,16 @@ public class AppView extends Activity implements FileTransferManager.Listener {
                             StreamModesResponse.MODE_PRIMARY, true, StreamModesResponse.JOIN_POLICY_TAKEOVER));
             return;
         }
+        if (decision.action == DeviceBrowserPrefs.StreamLaunchDecision.Action.SECONDARY_CONFLICT) {
+            showSecondaryConflictDialog(extendAvailable,
+                    () -> ServerHelper.doStart(AppView.this, app, computer, managerBinder,
+                            StreamModesResponse.MODE_SECONDARY, true, StreamModesResponse.JOIN_POLICY_JOIN),
+                    () -> ServerHelper.doStart(AppView.this, app, computer, managerBinder,
+                            StreamModesResponse.MODE_EXTEND, true, null),
+                    () -> ServerHelper.doStart(AppView.this, app, computer, managerBinder,
+                            StreamModesResponse.MODE_SECONDARY, true, StreamModesResponse.JOIN_POLICY_TAKEOVER));
+            return;
+        }
 
         boolean resumeAny = decision.resumeAnyRunningSession
                 || StreamModesResponse.MODE_EXTEND.equals(decision.mode)
@@ -1342,9 +1473,8 @@ public class AppView extends Activity implements FileTransferManager.Listener {
 
         if (confirmQuitOtherAppWhenIdlePrimary && lastRunningAppId != 0 && lastRunningAppId != app.getAppId()
                 && !resumeAny) {
-            UiHelper.displayQuitConfirmationDialog(AppView.this,
-                    () -> ServerHelper.doStart(AppView.this, app, computer, managerBinder,
-                            decision.mode, false, null), null);
+            confirmQuitForHostSessions(() -> ServerHelper.doStart(AppView.this, app, computer, managerBinder,
+                    decision.mode, false, null));
             return;
         }
 
@@ -1353,6 +1483,22 @@ public class AppView extends Activity implements FileTransferManager.Listener {
         } else {
             ServerHelper.doStart(this, app, computer, managerBinder, decision.mode, resumeAny, null);
         }
+    }
+
+    private void confirmQuitForHostSessions(final Runnable onConfirm) {
+        if (streamModes != null && streamModes.hasAnyActiveSession()) {
+            new AlertDialog.Builder(this)
+                    .setMessage(R.string.sl_quit_active_sessions_warning)
+                    .setPositiveButton(R.string.yes, (d, which) -> {
+                        if (onConfirm != null) {
+                            onConfirm.run();
+                        }
+                    })
+                    .setNegativeButton(R.string.no, null)
+                    .show();
+            return;
+        }
+        UiHelper.displayQuitConfirmationDialog(this, onConfirm, null);
     }
 
     private void showAppActionMenu(final NvApp app) {
@@ -1367,13 +1513,13 @@ public class AppView extends Activity implements FileTransferManager.Listener {
                 labels.add(getString(R.string.applist_menu_resume));
                 actions.add(() -> launchAppFromMenu(app, false));
                 labels.add(getString(R.string.applist_menu_quit));
-                actions.add(() -> UiHelper.displayQuitConfirmationDialog(AppView.this, () -> {
+                actions.add(() -> confirmQuitForHostSessions(() -> {
                     suspendGridUpdates = true;
                     ServerHelper.doQuit(AppView.this, computer, app, managerBinder, () -> {
                         suspendGridUpdates = false;
                         if (poller != null) poller.pollNow();
                     });
-                }, null));
+                }));
             } else {
                 labels.add(getString(R.string.applist_menu_quit_and_start));
                 actions.add(() -> launchAppFromMenu(app, true));
