@@ -2140,6 +2140,12 @@ namespace display_device {
                                      });
       if (physical_active) {
         DD_DATA.secondary_recovery_state->clear();
+        static_cast<void>(DD_DATA.sm_instance->execute([](auto &settings_iface) {
+          return settings_iface.resetPersistence();
+        }));
+        if (DD_DATA.persistence_watch) {
+          static_cast<void>(DD_DATA.persistence_watch->clear());
+        }
         return true;
       }
       return false;
@@ -3615,6 +3621,19 @@ namespace display_device {
     return targets;
   }
 
+  StringSet active_virtual_display_device_ids() {
+    StringSet ids;
+#ifdef _WIN32
+    std::lock_guard lock {DD_DATA.mutex};
+    for (const auto &[_, session] : DD_DATA.active_sidelantern_vdds) {
+      if (session && !session->torn_down.load() && !session->device_id.empty()) {
+        ids.insert(session->device_id);
+      }
+    }
+#endif
+    return ids;
+  }
+
   EnumeratedDeviceList enumerate_stream_devices() {
     auto devices = enumerate_devices();
 #ifdef _WIN32
@@ -3637,7 +3656,7 @@ namespace display_device {
     return devices;
   }
 
-  stream_display_t select_stream_display(stream_mode_e mode, const EnumeratedDeviceList &devices, std::string_view configured_output, const StringSet &virtual_targets, bool has_secondary_recovery) {
+  stream_display_t select_stream_display(stream_mode_e mode, const EnumeratedDeviceList &devices, std::string_view configured_output, const StringSet &virtual_targets, bool has_secondary_recovery, const StringSet &coexisting_virtual_targets) {
     const auto active = [](const auto &device) {
       return device.m_info && !device.m_device_id.empty() && !device.m_display_name.empty();
     };
@@ -3706,9 +3725,11 @@ namespace display_device {
       return {.reason = "secondary_display_unavailable"};
     }
     const auto needs_activation = !target->m_info;
-    if (mode == stream_mode_e::secondary && std::ranges::count_if(devices, [](const auto &device) {
-                                              return device.m_info.has_value();
-                                            }) != (needs_activation ? 1 : 2)) {
+    const auto non_coexisting_active_count = std::ranges::count_if(devices, [&](const auto &device) {
+      return device.m_info.has_value() &&
+             (device.m_device_id == target->m_device_id || !coexisting_virtual_targets.contains(device.m_device_id));
+    });
+    if (mode == stream_mode_e::secondary && non_coexisting_active_count != (needs_activation ? 1 : 2)) {
       return {.reason = "other_displays_active"};
     }
     return {target->m_device_id, target->m_display_name, {}, needs_activation, virtual_targets.contains(target->m_device_id), valid_resolution(*target), false, target->m_device_id == SIDELANTERN_VDD_DEVICE_ID};
@@ -4074,13 +4095,20 @@ namespace display_device {
               if (restore_windows_virtual_display_hdr && restore_hdr_before_revert) {
                 restore_virtual_hdr_state(*restore_windows_virtual_display_hdr, DD_DATA.get_virtual_hdr_state, DD_DATA.set_virtual_hdr_state);
               }
-              const auto sibling_vdd_ids = active_sibling_sidelantern_vdd_ids_unlocked(virtual_instance_key);
-              const bool has_sibling_vdd = !sibling_vdd_ids.empty();
-              if (stream_mode == stream_mode_e::secondary && has_sibling_vdd) {
-                // Re-enable physical primary while preserving sibling extend virtual displays.
+              auto sibling_vdd_ids = active_sibling_sidelantern_vdd_ids_unlocked(virtual_instance_key);
+              if (stream_mode == stream_mode_e::secondary && (!sibling_vdd_ids.empty() || restore_layout)) {
                 for (int attempt = 0; attempt < 3; ++attempt) {
-                  if (restore_physical_preserving_siblings_unlocked(sibling_vdd_ids)) {
-                    break;
+                  sibling_vdd_ids = active_sibling_sidelantern_vdd_ids_unlocked(virtual_instance_key);
+                  if (!sibling_vdd_ids.empty()) {
+                    // Re-enable physical primary while preserving sibling extend virtual displays.
+                    if (restore_physical_preserving_siblings_unlocked(sibling_vdd_ids)) {
+                      break;
+                    }
+                  } else {
+                    flush_pending_revert_unlocked(false);
+                    if (!DD_DATA.secondary_recovery_state || !DD_DATA.secondary_recovery_state->has_recovery()) {
+                      break;
+                    }
                   }
                   if (attempt + 1 < 3) {
                     lock.unlock();
@@ -4088,20 +4116,11 @@ namespace display_device {
                     lock.lock();
                   }
                 }
-              } else if (restore_layout && !has_sibling_vdd) {
-                const int max_attempts = stream_mode == stream_mode_e::secondary ? 3 : 1;
-                for (int attempt = 0; attempt < max_attempts; ++attempt) {
-                  flush_pending_revert_unlocked(false);
-                  if (!DD_DATA.secondary_recovery_state || !DD_DATA.secondary_recovery_state->has_recovery()) {
-                    break;
-                  }
-                  if (attempt + 1 < max_attempts) {
-                    lock.unlock();
-                    std::this_thread::sleep_for(std::chrono::milliseconds {100});
-                    lock.lock();
-                  }
-                }
+              } else if (restore_layout && sibling_vdd_ids.empty()) {
+                flush_pending_revert_unlocked(false);
               }
+              sibling_vdd_ids = active_sibling_sidelantern_vdd_ids_unlocked(virtual_instance_key);
+              const bool has_sibling_vdd = !sibling_vdd_ids.empty();
               if (stream_mode == stream_mode_e::secondary && DD_DATA.active_secondary_vdd_key == virtual_instance_key) {
                 DD_DATA.active_secondary_vdd_key.clear();
               }
@@ -4484,11 +4503,48 @@ namespace display_device {
       if (!is_device_active(devices, target_device_id)) {
         return false;
       }
-      return std::ranges::all_of(devices, [&](const auto &device) {
+      const bool all_allowed = std::ranges::all_of(devices, [&](const auto &device) {
         return !device.m_info.has_value() ||
                device.m_device_id == target_device_id ||
                allowed_coexisting_ids.contains(device.m_device_id);
       });
+      if (!all_allowed) {
+        return false;
+      }
+      return std::ranges::all_of(allowed_coexisting_ids, [&](const auto &id) {
+        return !is_device_active(before, id) || is_device_active(devices, id);
+      });
+    }
+
+    /**
+     * @brief Apply secondary-display topology while never falling back to `EnsureOnlyDisplay` when siblings exist.
+     * @param target_device_id Real device ID of the secondary virtual display.
+     * @param sibling_vdd_ids Active sibling extend virtual display IDs to preserve.
+     * @param try_restore Optional supplied-topology applier callback.
+     * @param apply_single_display Fallback single-display applier invoked only when @p sibling_vdd_ids is empty.
+     * @return True when topology application succeeded.
+     */
+    [[maybe_unused]] bool apply_secondary_topology_preserving_siblings(
+      const std::string &target_device_id,
+      const StringSet &sibling_vdd_ids,
+      const try_restore_supplied_topology_fn_t &try_restore,
+      const std::function<bool()> &apply_single_display
+    ) {
+      if (!sibling_vdd_ids.empty()) {
+        if (!try_restore) {
+          BOOST_LOG(error) << "Refusing to apply secondary mode alongside active sibling extend virtual displays because supplied topology restoration is unavailable.";
+          return false;
+        }
+        topology_groups_t desired_topology;
+        desired_topology.push_back({target_device_id});
+        for (const auto &sibling_id : sibling_vdd_ids) {
+          if (sibling_id != target_device_id) {
+            desired_topology.push_back({sibling_id});
+          }
+        }
+        return try_restore(desired_topology);
+      }
+      return apply_single_display && apply_single_display();
     }
 
     /**
@@ -5498,11 +5554,19 @@ namespace display_device {
       const bool extend_while_secondary = mode == stream_mode_e::extend && is_secondary_display_claimed();
       const auto rollback_sidelantern_vdd = [&] {
         // Restore physical displays first when topology was changed or recovery snapshot exists.
-        const bool has_sibling_vdd = !sibling_vdd_ids.empty();
-        if (mode == stream_mode_e::secondary && has_sibling_vdd && claim->restore_layout) {
+        auto current_sibling_vdd_ids = active_sibling_sidelantern_vdd_ids_unlocked(map_key);
+        if (claim->restore_layout && mode == stream_mode_e::secondary) {
           for (int attempt = 0; attempt < 3; ++attempt) {
-            if (restore_physical_preserving_siblings_unlocked(sibling_vdd_ids)) {
-              break;
+            current_sibling_vdd_ids = active_sibling_sidelantern_vdd_ids_unlocked(map_key);
+            if (!current_sibling_vdd_ids.empty()) {
+              if (restore_physical_preserving_siblings_unlocked(current_sibling_vdd_ids)) {
+                break;
+              }
+            } else {
+              flush_pending_revert_unlocked(false);
+              if (can_safely_remove_active_sidelantern_vdd_unlocked(real_device_id, false)) {
+                break;
+              }
             }
             if (attempt + 1 < 3) {
               lock.unlock();
@@ -5510,20 +5574,11 @@ namespace display_device {
               lock.lock();
             }
           }
-        } else if (claim->restore_layout && !has_sibling_vdd) {
-          const int max_attempts = mode == stream_mode_e::secondary ? 3 : 1;
-          for (int attempt = 0; attempt < max_attempts; ++attempt) {
-            flush_pending_revert_unlocked(false);
-            if (can_safely_remove_active_sidelantern_vdd_unlocked(real_device_id, false)) {
-              break;
-            }
-            if (attempt + 1 < max_attempts) {
-              lock.unlock();
-              std::this_thread::sleep_for(std::chrono::milliseconds {100});
-              lock.lock();
-            }
-          }
+        } else if (claim->restore_layout && current_sibling_vdd_ids.empty()) {
+          flush_pending_revert_unlocked(false);
         }
+        current_sibling_vdd_ids = active_sibling_sidelantern_vdd_ids_unlocked(map_key);
+        const bool has_sibling_vdd = !current_sibling_vdd_ids.empty();
         if (created_recovery_snapshot && DD_DATA.secondary_recovery_state && DD_DATA.sm_instance) {
           const auto after_revert = DD_DATA.sm_instance->execute([](auto &settings_iface) {
             return settings_iface.enumAvailableDevices();
@@ -5587,24 +5642,22 @@ namespace display_device {
             }
           } clear_hint_guard {DD_DATA.set_pending_single_display_mode};
 
-          if (mode == stream_mode_e::secondary && !sibling_vdd_ids.empty() && DD_DATA.try_restore_supplied_topology) {
-            // Keep sibling active extend virtual displays enabled while disabling physical displays only.
-            topology_groups_t desired_topology;
-            desired_topology.push_back({real_device_id});
-            for (const auto &sibling_id : sibling_vdd_ids) {
-              if (sibling_id != real_device_id) {
-                desired_topology.push_back({sibling_id});
-              }
+          const auto apply_single = [&] {
+            if (mode == stream_mode_e::secondary && hint_res && DD_DATA.set_pending_single_display_mode) {
+              DD_DATA.set_pending_single_display_mode(std::pair {real_device_id, *hint_res});
+              clear_hint_guard.active = true;
             }
-            if (DD_DATA.try_restore_supplied_topology(desired_topology)) {
-              return true;
-            }
+            return settings_iface.applySettings(config) == SettingsManagerInterface::ApplyResult::Ok;
+          };
+          if (mode == stream_mode_e::secondary) {
+            return apply_secondary_topology_preserving_siblings(
+              real_device_id,
+              sibling_vdd_ids,
+              DD_DATA.try_restore_supplied_topology,
+              apply_single
+            );
           }
-          if (mode == stream_mode_e::secondary && hint_res && DD_DATA.set_pending_single_display_mode) {
-            DD_DATA.set_pending_single_display_mode(std::pair {real_device_id, *hint_res});
-            clear_hint_guard.active = true;
-          }
-          return settings_iface.applySettings(config) == SettingsManagerInterface::ApplyResult::Ok;
+          return apply_single();
         };
 
         const std::optional<Resolution> hint_res = mode == stream_mode_e::secondary ? std::optional {target_res} : std::nullopt;
@@ -6350,6 +6403,25 @@ namespace display_device {
   bool test_revert_retry_is_scheduled() {
     std::lock_guard lock {DD_DATA.mutex};
     return is_sm_scheduled_unlocked();
+  }
+
+  bool test_apply_secondary_topology_preserving_siblings(
+    const std::string &target_device_id,
+    const StringSet &sibling_vdd_ids,
+    const std::function<bool(const std::vector<std::vector<std::string>> &)> &try_restore,
+    const std::function<bool()> &apply_single_display
+  ) {
+    return apply_secondary_topology_preserving_siblings(target_device_id, sibling_vdd_ids, try_restore, apply_single_display);
+  }
+
+  bool test_is_stream_topology_prepared(
+    stream_mode_e mode,
+    const EnumeratedDeviceList &before,
+    const EnumeratedDeviceList &devices,
+    const std::string &target_device_id,
+    const StringSet &allowed_coexisting_ids
+  ) {
+    return is_stream_topology_prepared(mode, before, devices, target_device_id, allowed_coexisting_ids);
   }
 
   void test_reset_display_device() {

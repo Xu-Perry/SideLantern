@@ -1299,6 +1299,105 @@ TEST(DisplayStreamMode, DynamicVddKeyHelpersAndSecondaryExclusivity) {
   }
 }
 
+TEST(DisplayStreamMode, SecondarySelectionIgnoresCoexistingSiblingVirtualDisplays) {
+  using enum display_device::stream_mode_e;
+
+  const display_device::EnumeratedDeviceList phys_and_two_extend {
+    active_display("phys-1", true, 0),
+    active_display("ext-1", false, 1920),
+    active_display("ext-2", false, 3840),
+    display_device::EnumeratedDevice {.m_device_id = "sec-vdd", .m_friendly_name = "Secondary VDD"},
+  };
+  const display_device::StringSet virtual_targets {"sec-vdd"};
+  const display_device::StringSet sibling_vdds {"ext-1", "ext-2"};
+
+  // Without excluding sibling virtual displays, secondary selection rejects with other_displays_active.
+  EXPECT_EQ(
+    display_device::select_stream_display(secondary, phys_and_two_extend, "", virtual_targets, false).reason,
+    "other_displays_active"
+  );
+
+  // Excluding active sibling virtual displays allows attaching secondary alongside 2+ extend monitors.
+  const auto selected = display_device::select_stream_display(secondary, phys_and_two_extend, "", virtual_targets, false, sibling_vdds);
+  EXPECT_TRUE(selected.reason.empty()) << selected.reason;
+  EXPECT_EQ(selected.device_id, "sec-vdd");
+  EXPECT_TRUE(selected.needs_activation);
+  EXPECT_TRUE(selected.is_mttvdd);
+
+  // A second active physical display must still trigger other_displays_active.
+  display_device::EnumeratedDeviceList two_phys_and_extend = phys_and_two_extend;
+  two_phys_and_extend.push_back(active_display("phys-2", false, 5760));
+  EXPECT_EQ(
+    display_device::select_stream_display(secondary, two_phys_and_extend, "", virtual_targets, false, sibling_vdds).reason,
+    "other_displays_active"
+  );
+}
+
+TEST(DisplayStreamMode, SecondaryTopologyPreservingSiblingsNeverFallsBackToEnsureOnly) {
+  using enum display_device::stream_mode_e;
+  const display_device::StringSet siblings {"ext-1", "ext-2"};
+  int fallback_calls = 0;
+  const auto fallback = [&] {
+    ++fallback_calls;
+    return true;
+  };
+
+  // Null supplied-topology callback refuses to fall back when siblings exist.
+  EXPECT_FALSE(display_device::test_apply_secondary_topology_preserving_siblings("sec-vdd", siblings, nullptr, fallback));
+  EXPECT_EQ(fallback_calls, 0);
+
+  // Failed supplied-topology callback refuses to fall back when siblings exist.
+  int restore_calls = 0;
+  EXPECT_FALSE(display_device::test_apply_secondary_topology_preserving_siblings(
+    "sec-vdd",
+    siblings,
+    [&](const std::vector<std::vector<std::string>> &) {
+      ++restore_calls;
+      return false;
+    },
+    fallback
+  ));
+  EXPECT_EQ(restore_calls, 1);
+  EXPECT_EQ(fallback_calls, 0);
+
+  // Successful supplied-topology callback keeps target and all siblings without calling fallback.
+  std::vector<std::vector<std::string>> captured_topology;
+  EXPECT_TRUE(display_device::test_apply_secondary_topology_preserving_siblings(
+    "sec-vdd",
+    siblings,
+    [&](const std::vector<std::vector<std::string>> &topology) {
+      captured_topology = topology;
+      return true;
+    },
+    fallback
+  ));
+  EXPECT_EQ(fallback_calls, 0);
+  ASSERT_EQ(captured_topology.size(), 3u);
+  EXPECT_EQ(captured_topology[0], (std::vector<std::string> {"sec-vdd"}));
+
+  // Without sibling virtual displays, normal single-display fallback is invoked.
+  EXPECT_TRUE(display_device::test_apply_secondary_topology_preserving_siblings("sec-vdd", {}, nullptr, fallback));
+  EXPECT_EQ(fallback_calls, 1);
+
+  // is_stream_topology_prepared requires every previously active sibling to remain active.
+  const display_device::EnumeratedDeviceList before {
+    active_display("phys-1", true, 0),
+    active_display("ext-1", false, 1920),
+    active_display("ext-2", false, 3840),
+  };
+  const display_device::EnumeratedDeviceList after_ok {
+    active_display("sec-vdd", true, 0),
+    active_display("ext-1", false, 1920),
+    active_display("ext-2", false, 3840),
+  };
+  const display_device::EnumeratedDeviceList after_dropped_sibling {
+    active_display("sec-vdd", true, 0),
+    active_display("ext-1", false, 1920),
+  };
+  EXPECT_TRUE(display_device::test_is_stream_topology_prepared(secondary, before, after_ok, "sec-vdd", siblings));
+  EXPECT_FALSE(display_device::test_is_stream_topology_prepared(secondary, before, after_dropped_sibling, "sec-vdd", siblings));
+}
+
 TEST(VirtualDisplayControl, VirtualDisplayStateNameCoversAllStates) {
   using enum display_device::virtual_display_state_e;
   EXPECT_EQ(display_device::virtual_display_state_name(unavailable), "unavailable");

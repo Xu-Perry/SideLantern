@@ -2304,7 +2304,14 @@ namespace nvhttp {
      */
     display_device::stream_display_t mode_display([[maybe_unused]] stream_mode_e mode, [[maybe_unused]] const display_device::EnumeratedDeviceList &devices, [[maybe_unused]] const display_device::StringSet &virtual_targets) {
 #ifdef _WIN32
-      return display_device::select_stream_display(mode, devices, config::video.output_name, virtual_targets, display_device::has_secondary_recovery());
+      return display_device::select_stream_display(
+        mode,
+        devices,
+        config::video.output_name,
+        virtual_targets,
+        display_device::has_secondary_recovery(),
+        display_device::active_virtual_display_device_ids()
+      );
 #elif defined(__APPLE__)
       if (mode == stream_mode_e::secondary) {
         const auto virtual_id = std::string {platf::macos::virtual_display::VIRTUAL_DISPLAY_ID};
@@ -2524,6 +2531,24 @@ namespace nvhttp {
         display.reason = "secondary_display_unavailable";
       }
 #endif
+      if (mode == stream_mode_e::extend &&
+          multi_vd &&
+          !virtual_targets.empty() &&
+          display.reason == "secondary_display_unavailable" &&
+          (summary.active_sessions > 0 || primary_busy || secondary_busy)) {
+        if (const auto keyed_id = display_device::multi_virtual_display_id_for_client(client_key); !keyed_id.empty()) {
+          display = display_device::stream_display_t {
+            .device_id = keyed_id,
+            .display_name = {},
+            .reason = {},
+            .needs_activation = true,
+            .is_mttvdd = true,
+            .current_resolution = std::nullopt,
+            .already_sole = false,
+            .is_sidelantern_vdd = display_device::is_dynamic_vdd_device_id(keyed_id),
+          };
+        }
+      }
       if (!display.reason.empty()) {
         reject_stream_mode(tree, display.reason == "unsupported_platform" ? 501 : 503, display.reason, stream_mode_name(mode));
         return std::nullopt;

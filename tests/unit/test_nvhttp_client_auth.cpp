@@ -531,6 +531,38 @@ TEST_F(ClientAuthorizationTest, InterleavedHttpsRequestsUseTheirOwnPairedIdentit
     EXPECT_TRUE(sec_claim_weak.expired());
   }
   {
+    // While secondary is active and no physical primary is present (only the virtual display is active),
+    // /resume?sidelantern_mode=extend on multi_vd hosts synthesizes a keyed virtual display target
+    // instead of failing with 503 secondary_display_unavailable.
+    auto sec_claim = std::make_shared<platf::deinit_t>();
+    auto sec_active = rtsp_stream::test_support::insert_session(
+      first_id,
+      "Secondary host viewer",
+      true,
+      {},
+      {"macos-virtual-sidelantern", sec_claim},
+      "secondary"
+    );
+    auto clear_sec = util::fail_guard([&] {
+      rtsp_stream::test_support::remove_session(sec_active);
+    });
+    if (multi_vd) {
+      boost::property_tree::ptree tree;
+      const auto expected_keyed = display_device::multi_virtual_display_id_for_client("ext-client-key");
+      ASSERT_FALSE(expected_keyed.empty());
+      const auto validated = nvhttp::test_support::validate_stream_request(
+        {{"sidelantern_mode", "extend"}, {"uniqueid", "ext-client-key"}},
+        tree
+      );
+      EXPECT_TRUE(validated.accepted) << tree.get<std::string>("root.sidelantern_reason", "");
+      EXPECT_EQ(validated.device_id, expected_keyed);
+
+      const auto resume_resp = request_mode("/resume?sidelantern_mode=extend&rikeyid=1&rikey=46464646464646464646464646464646").second;
+      EXPECT_EQ(resume_resp.find("secondary_display_unavailable"), std::string::npos) << resume_resp;
+      EXPECT_EQ(resume_resp.find("capture_busy"), std::string::npos) << resume_resp;
+    }
+  }
+  {
     // Rejected takeover request missing required launch params must not terminate active primary tickets.
     auto p_ticket = std::make_shared<rtsp_stream::launch_session_t>();
     p_ticket->id = 9920;

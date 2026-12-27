@@ -378,6 +378,11 @@ namespace display_device {
    */
   [[nodiscard]] StringSet enumerate_mttvdd_targets();
 
+  /** @brief Return the real OS display device IDs of active dynamic multi-virtual-display instances.
+   * @return Active sibling virtual display IDs (empty on platforms without dynamic multi-VDD).
+   */
+  [[nodiscard]] StringSet active_virtual_display_device_ids();
+
   /** @brief Enumerate display devices normalized for SideLantern stream mode selection.
    * @return Display list including inactive/active SideLantern virtual outputs when supported.
    */
@@ -389,6 +394,7 @@ namespace display_device {
    * @param configured_output Host-selected display ID.
    * @param virtual_targets Verified MttVDD outputs eligible for automatic selection.
    * @param has_secondary_recovery True when a SideLantern secondary display recovery snapshot is pending.
+   * @param coexisting_virtual_targets Active sibling virtual display IDs excluded from `other_displays_active` checks.
    * @return Valid display identity or the reason it could not be selected.
    */
   [[nodiscard]] stream_display_t select_stream_display(
@@ -396,7 +402,8 @@ namespace display_device {
     const EnumeratedDeviceList &devices,
     std::string_view configured_output,
     const StringSet &virtual_targets = {},
-    bool has_secondary_recovery = false
+    bool has_secondary_recovery = false,
+    const StringSet &coexisting_virtual_targets = {}
   );
 
   /** @brief Client-requested stream geometry and HDR preference used when configuring temporary virtual displays. */
@@ -831,6 +838,38 @@ namespace display_device {
    * @return True when the revert scheduler will run again.
    */
   [[nodiscard]] bool test_revert_retry_is_scheduled();
+
+  /**
+   * @brief Invoke the production secondary-with-siblings topology application helper.
+   * @param target_device_id Real device ID of the secondary virtual display.
+   * @param sibling_vdd_ids Active sibling extend virtual display IDs that must remain enabled.
+   * @param try_restore Optional supplied-topology applier.
+   * @param apply_single_display Fallback single-display applier (must never run when siblings exist).
+   * @return True when topology application succeeded.
+   */
+  [[nodiscard]] bool test_apply_secondary_topology_preserving_siblings(
+    const std::string &target_device_id,
+    const StringSet &sibling_vdd_ids,
+    const std::function<bool(const std::vector<std::vector<std::string>> &)> &try_restore,
+    const std::function<bool()> &apply_single_display
+  );
+
+  /**
+   * @brief Invoke the production `is_stream_topology_prepared` invariant check.
+   * @param mode Stream mode (`extend` or `secondary`).
+   * @param before Topology snapshot before preparation.
+   * @param devices Topology snapshot after preparation.
+   * @param target_device_id Target display device ID.
+   * @param allowed_coexisting_ids Active sibling extend virtual display IDs allowed to coexist.
+   * @return True when the topology satisfies all invariants.
+   */
+  [[nodiscard]] bool test_is_stream_topology_prepared(
+    stream_mode_e mode,
+    const EnumeratedDeviceList &before,
+    const EnumeratedDeviceList &devices,
+    const std::string &target_device_id,
+    const StringSet &allowed_coexisting_ids = {}
+  );
 
   /**
    * @brief Stop the revert scheduler and drop the test settings manager.
