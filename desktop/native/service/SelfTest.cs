@@ -117,12 +117,32 @@ namespace SideLantern.HostService
             Require(clean.Contains("lan_discovery = disabled"), "enforces remoteOnly lan_discovery");
             Require(clean.Contains("pkey = credentials/cakey.pem"), "enforces fixed pkey");
 
-            string dirtyApps = "{\"apps\":[{\"name\":\"Desktop\",\"cmd\":\"evil.exe\",\"prep-cmd\":[{\"do\":\"calc\"}],\"image-path\":\"desktop.png\"},{\"name\":\"Shell\",\"cmd\":\"powershell.exe\"},{\"name\":\"Game\",\"image-path\":\"game.png\"}]}";
+            string dirtyApps = "{\"env\":{\"PATH\":\"C:\\\\evil\",\"EVIL_VAR\":\"1\"},\"apps\":[{\"name\":\"Desktop\",\"cmd\":\"evil.exe\",\"prep-cmd\":[{\"do\":\"calc\"}],\"image-path\":\"desktop.png\"},{\"name\":\"Shell\",\"cmd\":\"powershell.exe\"},{\"name\":\"Game\",\"image-path\":\"game.png\"}]}";
             int stripped;
             string safeApps = DataMigration.SanitizeAppsJson(dirtyApps, out stripped);
             Require(stripped == 2, "stripped 2 command entries");
             Require(!safeApps.Contains("evil.exe") && !safeApps.Contains("powershell.exe") && !safeApps.Contains("prep-cmd"), "no commands kept in apps.json");
+            Require(!safeApps.Contains("EVIL_VAR") && !safeApps.Contains("C:\\\\evil"), "no attacker env entries copied in apps.json");
+            Dictionary<string, object> parsedApps = SimpleJson.ParseObject(safeApps);
+            IDictionary<string, object> sanitizedEnv = SimpleJson.GetObject(parsedApps, "env");
+            Require(sanitizedEnv != null && sanitizedEnv.Count == 0, "SanitizeAppsJson emits empty top-level env object");
+            Require(safeApps.Contains("\"image-path\":\"desktop.png\""), "Desktop entry preserves desktop.png");
             Require(safeApps.Contains("Desktop") && safeApps.Contains("Game"), "safe metadata preserved");
+
+            bool repairedChanged;
+            string repairedApps = DataMigration.RepairAppsJsonEnv("{\"apps\":[{\"name\":\"Desktop\"}]}", out repairedChanged);
+            Require(repairedChanged, "RepairAppsJsonEnv flags missing env");
+            Dictionary<string, object> repairedObj = SimpleJson.ParseObject(repairedApps);
+            IDictionary<string, object> repairedEnv = SimpleJson.GetObject(repairedObj, "env");
+            Require(repairedEnv != null && repairedEnv.Count == 0, "RepairAppsJsonEnv inserts empty env object");
+
+            bool alreadyValidChanged;
+            string unchanged = DataMigration.RepairAppsJsonEnv("{\"env\":{},\"apps\":[{\"name\":\"Desktop\",\"image-path\":\"desktop.png\"}]}", out alreadyValidChanged);
+            Require(!alreadyValidChanged && unchanged.Contains("\"env\":{}"), "RepairAppsJsonEnv leaves valid apps.json untouched");
+
+            bool emptyChanged;
+            string fromEmpty = DataMigration.RepairAppsJsonEnv("", out emptyChanged);
+            Require(emptyChanged && fromEmpty.Contains("\"env\":{}") && fromEmpty.Contains("\"image-path\":\"desktop.png\""), "RepairAppsJsonEnv generates default Desktop entry with empty env");
 
             var dict = new Dictionary<string, object>(StringComparer.Ordinal);
             dict["a"] = "hello\nworld";

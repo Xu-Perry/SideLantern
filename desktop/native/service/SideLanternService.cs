@@ -806,6 +806,7 @@ namespace SideLantern.HostService
             }
             lock (stateLock) { policy = loaded; }
             EnsureSunshineConfMatchesPolicy(loaded);
+            EnsureAppsJsonHasEnvObject();
         }
 
         private void SaveServicePolicy(ServicePolicy next)
@@ -839,6 +840,12 @@ namespace SideLantern.HostService
                 ProtectedDataPath.EnsureDirectory(HostConfigDirectory, null);
                 ProtectedDataPath.WriteFileAtomic(confPath, Encoding.UTF8.GetBytes(sanitized));
             }
+        }
+
+        private void EnsureAppsJsonHasEnvObject()
+        {
+            string appsPath = Path.Combine(HostConfigDirectory, "apps.json");
+            DataMigration.EnsureAppsJsonEnvObject(appsPath, serviceLog.Append);
         }
 
         private ServicePolicy GetPolicySnapshot()
@@ -961,6 +968,7 @@ namespace SideLantern.HostService
             ProtectedInstallPath.Verify(InstallDirectory);
             ProtectedDataPath.Verify(DataDirectory);
             EnsureSunshineConfMatchesPolicy(p);
+            EnsureAppsJsonHasEnvObject();
             SyncFirewallRules(p.HostPort);
 
             var environment = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);

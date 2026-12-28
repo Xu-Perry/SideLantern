@@ -290,8 +290,101 @@ internal static class DataMigration
             safeApps.Insert(0, desktop);
         }
         var root = new Dictionary<string, object>(StringComparer.Ordinal);
+        root["env"] = new Dictionary<string, object>(StringComparer.Ordinal);
         root["apps"] = safeApps;
         return SimpleJson.Serialize(root) + "\n";
+    }
+
+    /// Ensures apps.json contains a top-level "env" JSON object and "apps" array so Sunshine
+    /// proc::parse() does not fail with "No such node (env)" when upgrading from earlier builds.
+    internal static string RepairAppsJsonEnv(string rawJson, out bool changed)
+    {
+        changed = false;
+        Dictionary<string, object> parsed = null;
+        if (!String.IsNullOrEmpty(rawJson))
+        {
+            try { parsed = SimpleJson.ParseObject(rawJson, MaxConfigBytes); }
+            catch (FormatException) { parsed = null; }
+        }
+        if (parsed == null)
+        {
+            int unused;
+            changed = true;
+            return SanitizeAppsJson("{}", out unused);
+        }
+
+        object envObj;
+        bool hasEnvObject = parsed.TryGetValue("env", out envObj) && envObj is IDictionary<string, object>;
+        object appsObj;
+        bool hasAppsList = parsed.TryGetValue("apps", out appsObj) && appsObj is IList;
+        if (hasEnvObject && hasAppsList)
+            return rawJson;
+
+        var repaired = new Dictionary<string, object>(StringComparer.Ordinal);
+        repaired["env"] = hasEnvObject ? envObj : new Dictionary<string, object>(StringComparer.Ordinal);
+        if (hasAppsList)
+        {
+            repaired["apps"] = appsObj;
+        }
+        else
+        {
+            var desktop = new Dictionary<string, object>(StringComparer.Ordinal);
+            desktop["name"] = "Desktop";
+            desktop["image-path"] = "desktop.png";
+            repaired["apps"] = new List<object> { desktop };
+        }
+        foreach (KeyValuePair<string, object> kv in parsed)
+        {
+            if (String.Equals(kv.Key, "env", StringComparison.Ordinal) ||
+                String.Equals(kv.Key, "apps", StringComparison.Ordinal))
+                continue;
+            repaired[kv.Key] = kv.Value;
+        }
+        changed = true;
+        return SimpleJson.Serialize(repaired) + "\n";
+    }
+
+    internal static bool EnsureAppsJsonEnvObject(string appsPath, Action<string> log)
+    {
+        Action<string> emit = log ?? delegate(string unused) { };
+        try
+        {
+            string raw = null;
+            if (File.Exists(appsPath))
+            {
+                long len;
+                if (!ProtectedDataPath.IsSafeLeafFile(appsPath, out len))
+                {
+                    emit("Skipping apps.json self-heal: path is not a safe leaf file.");
+                    return false;
+                }
+                if (len > MaxConfigBytes)
+                {
+                    emit("Skipping apps.json self-heal: file exceeds maximum allowed size.");
+                    return false;
+                }
+                if (len > 0)
+                {
+                    byte[] bytes = ProtectedDataPath.ReadFileNoFollowBounded(appsPath, MaxConfigBytes);
+                    raw = Encoding.UTF8.GetString(bytes);
+                }
+            }
+            bool changed;
+            string repaired = RepairAppsJsonEnv(raw, out changed);
+            if (!changed)
+                return false;
+            string dir = Path.GetDirectoryName(appsPath);
+            if (!String.IsNullOrEmpty(dir))
+                ProtectedDataPath.EnsureDirectory(dir, null);
+            ProtectedDataPath.WriteFileAtomic(appsPath, Encoding.UTF8.GetBytes(repaired));
+            emit("Repaired apps.json to ensure top-level env object exists.");
+            return true;
+        }
+        catch (Exception error)
+        {
+            emit("Failed to self-heal apps.json: " + error.Message);
+            return false;
+        }
     }
 
     internal static void MigrateFromUserProfile(string ownerSid, string machineDataDir)
@@ -319,7 +412,10 @@ internal static class DataMigration
                     string existingOwner = SimpleJson.GetString(existingCfg, "ownerSid", "");
                     int schema = SimpleJson.GetInt(existingCfg, "schemaVersion", 0);
                     if (schema == 1 && String.Equals(existingOwner, sid.Value, StringComparison.OrdinalIgnoreCase))
+                    {
+                        EnsureAppsJsonEnvObject(Path.Combine(machineDataDir, "host", "config", "apps.json"), emit);
                         return;
+                    }
                     emit("Existing service-config.json is invalid or owned by a different SID; regenerating from migration.");
                 }
             }

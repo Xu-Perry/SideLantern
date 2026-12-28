@@ -140,6 +140,9 @@ test('SideLanternService implements persistent dual-role Item 190 invariants and
   assert.match(migrationSource, /ProfileList\\/);
   assert.match(migrationSource, /SanitizeSunshineConf/);
   assert.match(migrationSource, /SanitizeAppsJson/);
+  assert.match(migrationSource, /root\["env"\]\s*=\s*new Dictionary<string,\s*object>\(StringComparer\.Ordinal\)/);
+  assert.match(migrationSource, /EnsureAppsJsonEnvObject/);
+  assert.match(serviceSource, /EnsureAppsJsonHasEnvObject/);
   assert.match(setupSource, /"start=",\s*"auto"/);
   assert.match(setupSource, /"depend=",\s*"RpcSs\/Tcpip\/NDIS\/AFD"/);
   assert.match(setupSource, /"failure",\s*ServiceName/);
