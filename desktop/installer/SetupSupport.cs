@@ -624,17 +624,23 @@ internal static class SetupSupport
             }
             if (existingImage == null)
             {
-                Sc("create", ServiceName, "binPath=", ServiceCommand(owner), "start=", "demand",
+                Sc("create", ServiceName, "binPath=", ServiceCommand(owner), "start=", "auto",
+                    "depend=", "RpcSs/Tcpip/NDIS/AFD",
                     "obj=", "LocalSystem", "DisplayName=", "SideLantern Streaming Service");
                 createdService = true;
             }
             else
             {
-                Sc("config", ServiceName, "binPath=", ServiceCommand(owner), "start=", "demand",
+                Sc("config", ServiceName, "binPath=", ServiceCommand(owner), "start=", "auto",
+                    "depend=", "RpcSs/Tcpip/NDIS/AFD",
                     "obj=", "LocalSystem", "DisplayName=", "SideLantern Streaming Service");
             }
+            // Bounded SCM recovery: restart after 5s, 10s, 30s; reset failure counter after 24h.
+            Sc("failure", ServiceName, "reset=", "86400", "actions=", "restart/5000/restart/10000/restart/30000");
             // LC is QUERY_STATUS and RP is START. Only SYSTEM and Administrators have full control.
             Sc("sdset", ServiceName, "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;LCRP;;;" + owner + ")");
+            // Idempotent reparse-safe migration from per-user %LOCALAPPDATA%\SideLantern to C:\ProgramData\SideLantern.
+            DataMigration.MigrateFromUserProfile(owner, ProtectedDataPath.DefaultDataDirectory(), Console.Error.WriteLine);
             if (tcpRuleState != RuleOwnership.OwnedExact)
             {
                 if (tcpRuleState == RuleOwnership.OwnedStale)
@@ -693,6 +699,8 @@ internal static class SetupSupport
                 AddDesktopMdnsBlockRule(rules, AppPath);
                 createdDesktopMdnsBlock = true;
             }
+            // Start the persistent auto-start service so pre-login host & overlays come online immediately.
+            TryStartServiceBestEffort();
         }
         catch (Exception cause)
         {
@@ -718,6 +726,25 @@ internal static class SetupSupport
         public RecoveryRequiredException(string message, Exception inner) : base(message, inner) {}
     }
 
+    private static void TryStartServiceBestEffort()
+    {
+        try
+        {
+            using (var service = new ServiceController(ServiceName))
+            {
+                if (service.Status == ServiceControllerStatus.Stopped)
+                {
+                    service.Start();
+                    service.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(15));
+                }
+            }
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine("SideLanternService could not be started during Setup (it will start on boot): " + error.Message);
+        }
+    }
+
     private static bool TryCleanup(Action cleanup)
     {
         try { cleanup(); return true; }
@@ -735,16 +762,14 @@ internal static class SetupSupport
                     throw new InvalidOperationException("Exit SideLantern from the tray before uninstalling.");
             }
         }
-        string owner;
         using (var marker = Registry.LocalMachine.OpenSubKey(SetupKey))
         {
             if (marker == null || !String.Equals(marker.GetValue("SetupIdentifier") as string, SetupIdentifier, StringComparison.Ordinal) ||
                 !String.Equals(marker.GetValue("InstallLocation") as string, InstallPath, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("SideLantern setup registration could not be verified.");
-            owner = marker.GetValue("OwnerSid") as string;
         }
         string image = ServiceImage();
-        if (image != null && !String.Equals(image, ServiceCommand(owner), StringComparison.OrdinalIgnoreCase))
+        if (image != null && !image.StartsWith(Quote(ServicePath), StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The registered Windows service is not owned by this SideLantern installation.");
         dynamic rules = Rules();
         RuleOwnership tcpRuleState = InspectRule(rules, TcpRule, true);

@@ -777,9 +777,23 @@ fn handle_event(
     }
 }
 
+/// Callback forwarding NDJSON helper commands to a remote supervisor (Item 190 Windows service).
+pub type OverlayBrokerSender = Arc<dyn Fn(&Value) -> bool + Send + Sync>;
+/// Async awaited RPC callback forwarding control mutations to a remote supervisor.
+pub type OverlayBrokerRpc = Arc<
+    dyn Fn(
+            String,
+            Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value, String>> + Send>>
+        + Send
+        + Sync,
+>;
+
 /// Supervises the standalone `side-lantern-tsnet` process over NDJSON stdin/stdout.
 pub struct TailscaleController {
     binary_path: StdMutex<Option<PathBuf>>,
+    broker: StdMutex<Option<OverlayBrokerSender>>,
+    broker_rpc: StdMutex<Option<OverlayBrokerRpc>>,
     state_dir: PathBuf,
     config_file: PathBuf,
     base_port: StdMutex<u16>,
@@ -809,6 +823,8 @@ impl TailscaleController {
         let config_file = state_dir.join("config.json");
         Self {
             binary_path: StdMutex::new(binary_path),
+            broker: StdMutex::new(None),
+            broker_rpc: StdMutex::new(None),
             state_dir,
             config_file,
             base_port: StdMutex::new(base_port),
@@ -849,18 +865,100 @@ impl TailscaleController {
             .unwrap_or_else(|_| TailscaleState::new(false, "SideLantern".to_owned(), true))
     }
 
+    /// Attaches or detaches a service broker (Item 190 packaged Windows mode).
+    pub fn set_broker(&self, broker: Option<OverlayBrokerSender>) {
+        self.set_broker_with_rpc(broker, None);
+    }
+
+    /// Attaches both a command sender and an awaited RPC callback for service-brokered mutations.
+    pub fn set_broker_with_rpc(
+        &self,
+        broker: Option<OverlayBrokerSender>,
+        rpc: Option<OverlayBrokerRpc>,
+    ) {
+        let has_broker = broker.is_some();
+        if let Ok(mut g) = self.broker.lock() {
+            *g = broker;
+        }
+        if let Ok(mut g) = self.broker_rpc.lock() {
+            *g = rpc;
+        }
+        if has_broker {
+            if let Ok(mut s) = self.state.lock() {
+                s.available = true;
+                let snap = s.clone();
+                drop(s);
+                (self.on_change)(&snap);
+            }
+        }
+    }
+
+    async fn call_broker_rpc(&self, method: &str, params: Value) -> Result<Value, String> {
+        let rpc = self
+            .broker_rpc
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .ok_or_else(|| "SideLantern service is not connected.".to_owned())?;
+        rpc(method.to_owned(), params).await
+    }
+
+    fn has_broker(&self) -> bool {
+        self.broker.lock().ok().and_then(|g| g.clone()).is_some()
+    }
+
+    /// Processes a parsed NDJSON event object from a local child or service broker.
+    pub fn handle_event_value(&self, event: &Value) {
+        handle_event(
+            event,
+            &self.state,
+            &self.waiters,
+            &self.last_opened_auth_url,
+            &self.open_external,
+            &self.on_change,
+            &self.on_log,
+        );
+    }
+
+    /// Hydrates controller state from a `SideLanternService` `attach` snapshot.
+    pub fn apply_broker_snapshot(&self, snap: &Value) {
+        let available = snap.get("available").and_then(Value::as_bool).unwrap_or(true);
+        let enabled = snap.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+        let listen_port = snap.get("listenPort").and_then(Value::as_u64).unwrap_or(0) as u16;
+        if let Ok(mut g) = self.configured_listen_port.lock() {
+            *g = listen_port;
+        }
+        let changed_snap = {
+            let Ok(mut s) = self.state.lock() else {
+                return;
+            };
+            s.available = available;
+            s.enabled = enabled;
+            s.custom_listen_port = listen_port;
+            if let Some(hosting) = snap.get("hostingEnabled").and_then(Value::as_bool) {
+                s.hosting_enabled = hosting;
+            }
+            if let Some(phase) = snap.get("phase").and_then(Value::as_str) {
+                s.phase = phase.to_owned();
+            }
+            if let Some(url) = snap.get("authUrl").and_then(Value::as_str) {
+                s.auth_url = url.to_owned();
+            }
+            s.clone()
+        };
+        (self.on_change)(&changed_snap);
+        if let Some(status_ev) = snap.get("lastStatus").filter(|v| v.is_object()) {
+            self.handle_event_value(status_ev);
+        }
+        if let Some(peers_ev) = snap.get("lastPeers").filter(|v| v.is_object()) {
+            self.handle_event_value(peers_ev);
+        }
+    }
+
     /// Processes a single raw NDJSON event line (useful for deterministic unit tests).
     pub fn handle_event_line(&self, line: &str) {
         if let Ok(event) = serde_json::from_str::<Value>(line.trim()) {
-            handle_event(
-                &event,
-                &self.state,
-                &self.waiters,
-                &self.last_opened_auth_url,
-                &self.open_external,
-                &self.on_change,
-                &self.on_log,
-            );
+            self.handle_event_value(&event);
         }
     }
 
@@ -903,6 +1001,9 @@ impl TailscaleController {
     }
 
     async fn send_cmd(&self, payload: &Value) -> bool {
+        if let Some(broker) = self.broker.lock().ok().and_then(|g| g.clone()) {
+            return broker(payload);
+        }
         let Ok(line) = serde_json::to_string(payload) else {
             return false;
         };
@@ -914,6 +1015,9 @@ impl TailscaleController {
 
     pub async fn load(&self) -> TailscaleState {
         let _guard = self.op_lock.lock().await;
+        if self.has_broker() {
+            return self.get_state();
+        }
         let cfg = self.load_config();
         let lp = cfg.listen_port.unwrap_or(0);
         if let Ok(mut g) = self.configured_listen_port.lock() {
@@ -1150,6 +1254,16 @@ impl TailscaleController {
 
     pub async fn set_enabled(&self, enabled: bool) -> Result<TailscaleState, String> {
         let _guard = self.op_lock.lock().await;
+        if self.has_broker() {
+            let res = self
+                .call_broker_rpc(
+                    "overlay.set_enabled",
+                    json!({ "provider": PROVIDER_ID, "enabled": enabled }),
+                )
+                .await?;
+            self.apply_broker_snapshot(&res);
+            return Ok(self.get_state());
+        }
         let lp = self.configured_listen_port.lock().map(|g| *g).unwrap_or(0);
         self.save_config(enabled, lp)?;
         if let Ok(mut s) = self.state.lock() {
@@ -1170,6 +1284,16 @@ impl TailscaleController {
     pub async fn set_listen_port(&self, raw: Option<&Value>) -> Result<TailscaleState, String> {
         let _guard = self.op_lock.lock().await;
         let next_port = validate_listen_port(raw)?;
+        if self.has_broker() {
+            let res = self
+                .call_broker_rpc(
+                    "overlay.set_listen_port",
+                    json!({ "provider": PROVIDER_ID, "listenPort": next_port }),
+                )
+                .await?;
+            self.apply_broker_snapshot(&res);
+            return Ok(self.get_state());
+        }
         let (enabled, changed, available) = {
             let current = self.configured_listen_port.lock().map(|g| *g).unwrap_or(0);
             let s = self.state.lock().map_err(|_| "lock poisoned".to_owned())?;
@@ -1416,7 +1540,7 @@ impl TailscaleController {
 
     pub async fn clear_target(&self) -> TailscaleState {
         let _guard = self.op_lock.lock().await;
-        if self.active.lock().await.is_none() {
+        if !self.has_broker() && self.active.lock().await.is_none() {
             if let Ok(mut s) = self.state.lock() {
                 s.active_target = None;
             }
@@ -1440,6 +1564,37 @@ impl TailscaleController {
 
     pub async fn login(&self) -> Result<TailscaleState, String> {
         let _guard = self.op_lock.lock().await;
+        if self.has_broker() {
+            if !self.get_state().enabled {
+                let res = self
+                    .call_broker_rpc(
+                        "overlay.set_enabled",
+                        json!({ "provider": PROVIDER_ID, "enabled": true }),
+                    )
+                    .await?;
+                self.apply_broker_snapshot(&res);
+            }
+            if let Ok(mut prev) = self.last_opened_auth_url.lock() {
+                prev.clear();
+            }
+            let existing_url = self.get_state().auth_url;
+            if !existing_url.is_empty() && is_allowed_auth_url(&existing_url) {
+                if let Ok(mut prev) = self.last_opened_auth_url.lock() {
+                    *prev = existing_url.clone();
+                }
+                let _ = (self.open_external)(&existing_url);
+                return Ok(self.get_state());
+            }
+            let (tx, rx) = oneshot::channel();
+            if let Ok(mut w) = self.waiters.lock() {
+                w.auth.push(tx);
+            }
+            let _ = self
+                .call_broker_rpc("overlay.login", json!({ "provider": PROVIDER_ID }))
+                .await?;
+            let _ = tokio::time::timeout(Duration::from_millis(AUTH_TIMEOUT_MS), rx).await;
+            return Ok(self.get_state());
+        }
         let lp = self.configured_listen_port.lock().map(|g| *g).unwrap_or(0);
         if !self.get_state().enabled {
             self.save_config(true, lp)?;

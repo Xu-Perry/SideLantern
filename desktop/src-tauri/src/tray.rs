@@ -367,11 +367,20 @@ pub fn request_app_quit(app: AppHandle, source: &'static str, force: bool) {
         let lan_step = app
             .try_state::<SharedState>()
             .map(|st| Arc::clone(&st.lan_discovery));
+        let service_step = app
+            .try_state::<SharedState>()
+            .map(|st| Arc::clone(&st.service_client));
+        let sleep_step = app
+            .try_state::<SharedState>()
+            .map(|st| Arc::clone(&st.sleep_guard));
         let steps = vec![
             TeardownStep {
                 name: "clipboardSync",
                 run: Box::new(move || {
                     Box::pin(async move {
+                        if let Some(sg) = sleep_step {
+                            sg.stop();
+                        }
                         if let Some(cb) = clipboard_step {
                             cb.stop("app_quit").await;
                         }
@@ -392,7 +401,21 @@ pub fn request_app_quit(app: AppHandle, source: &'static str, force: bool) {
                 name: "host",
                 run: Box::new(move || {
                     Box::pin(async move {
-                        let _ = host_step.stop().await;
+                        // On persistent Windows service mode, detaching the pipe keeps the host
+                        // and overlay tunnels online when preLoginEnabled is true.
+                        let has_service = match service_step.as_ref() {
+                            Some(slot) => slot.lock().await.is_some(),
+                            None => false,
+                        };
+                        if has_service {
+                            if let Some(slot) = service_step {
+                                if let Some(client) = slot.lock().await.take() {
+                                    client.close().await;
+                                }
+                            }
+                        } else {
+                            let _ = host_step.stop().await;
+                        }
                         Ok(())
                     })
                 }),

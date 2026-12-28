@@ -528,10 +528,33 @@ impl DiagnosticsLog {
                 },
             );
         }
+        #[cfg(target_os = "windows")]
+        let (sunshine_log_file, engine_console_log_file) = {
+            let machine_host = std::env::var("ProgramData")
+                .ok()
+                .map(|pd| PathBuf::from(pd).join("SideLantern").join("host"))
+                .filter(|p| p.is_dir());
+            if let Some(host_root) = machine_host {
+                (
+                    host_root.join("config").join("sunshine.log"),
+                    host_root.join("logs").join("engine-console.log"),
+                )
+            } else {
+                (
+                    dir.join("host").join("config").join("sunshine.log"),
+                    dir.join("host").join("logs").join("engine-console.log"),
+                )
+            }
+        };
+        #[cfg(not(target_os = "windows"))]
+        let (sunshine_log_file, engine_console_log_file) = (
+            dir.join("host").join("config").join("sunshine.log"),
+            dir.join("host").join("logs").join("engine-console.log"),
+        );
         Self {
             logs_directory: dir.join("logs"),
-            sunshine_log_file: dir.join("host").join("config").join("sunshine.log"),
-            engine_console_log_file: dir.join("host").join("logs").join("engine-console.log"),
+            sunshine_log_file,
+            engine_console_log_file,
             max_bytes: max_bytes.max(256),
             states: Mutex::new(states),
         }

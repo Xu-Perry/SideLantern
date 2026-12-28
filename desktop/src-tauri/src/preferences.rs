@@ -161,6 +161,10 @@ pub struct Preferences {
     pub remote_only_mode: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_only_previous_bind_address: Option<String>,
+    #[serde(default = "default_true")]
+    pub pre_login_enabled: bool,
+    #[serde(default)]
+    pub prevent_sleep: bool,
 }
 
 fn default_true() -> bool {
@@ -178,6 +182,8 @@ impl Default for Preferences {
             pairing_popup_enabled: true,
             remote_only_mode: false,
             remote_only_previous_bind_address: None,
+            pre_login_enabled: true,
+            prevent_sleep: false,
         }
     }
 }
@@ -194,6 +200,8 @@ pub struct PreferencesPatch {
     pub pairing_popup_enabled: Option<bool>,
     pub remote_only_mode: Option<bool>,
     pub remote_only_previous_bind_address: Option<String>,
+    pub pre_login_enabled: Option<bool>,
+    pub prevent_sleep: Option<bool>,
 }
 
 /// Validates a complete `Preferences` struct, matching `desktop/lib/preferences.cjs`.
@@ -242,6 +250,8 @@ pub fn validate_preferences(value: &Preferences, default_language: &str) -> Resu
         pairing_popup_enabled: value.pairing_popup_enabled,
         remote_only_mode: value.remote_only_mode,
         remote_only_previous_bind_address,
+        pre_login_enabled: value.pre_login_enabled,
+        prevent_sleep: value.prevent_sleep,
     })
 }
 
@@ -281,6 +291,12 @@ pub fn merge_and_validate_patch(
             Some(trimmed.to_owned())
         };
     }
+    if let Some(pre_login_enabled) = patch.pre_login_enabled {
+        candidate.pre_login_enabled = pre_login_enabled;
+    }
+    if let Some(prevent_sleep) = patch.prevent_sleep {
+        candidate.prevent_sleep = prevent_sleep;
+    }
     validate_preferences(&candidate, default_language)
 }
 
@@ -292,6 +308,16 @@ pub fn resolve_pairing_popup_enabled(preferences: Option<&Preferences>) -> bool 
 /// Returns whether Host remote-only mode is enabled.
 pub fn resolve_remote_only_mode(preferences: Option<&Preferences>) -> bool {
     preferences.map(|p| p.remote_only_mode).unwrap_or(false)
+}
+
+/// Returns whether automatic system sleep prevention while hosting is enabled (defaults to `false`).
+pub fn resolve_prevent_sleep(preferences: Option<&Preferences>) -> bool {
+    preferences.map(|p| p.prevent_sleep).unwrap_or(false)
+}
+
+/// Returns whether Windows cold-boot pre-login streaming is enabled (defaults to `true`).
+pub fn resolve_pre_login_enabled(preferences: Option<&Preferences>) -> bool {
+    preferences.map(|p| p.pre_login_enabled).unwrap_or(true)
 }
 
 /// Returns the saved pre-remote-only custom bind address, trimmed.

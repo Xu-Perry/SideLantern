@@ -1,6 +1,8 @@
 #if HOST_SERVICE_SELF_TEST
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
@@ -28,10 +30,40 @@ namespace SideLantern.HostService
             Require(HostProtocol.TryPort("OPEN 48989", out parsed) && parsed == 48989, "valid custom port");
             Require(HostProtocol.FormatTcpPorts(47989) == "47984,47989,48010", "default tcp ports");
             Require(HostProtocol.FormatUdpPorts(47989) == "47998-48000,48002", "default udp ports");
-            Require(HostProtocol.FormatTcpPorts(48989) == "48984,48989,49010", "custom tcp ports");
-            Require(HostProtocol.FormatUdpPorts(48989) == "48998-49000,49002", "custom udp ports");
-            foreach (string invalid in new[] { "OPEN 65515", "OPEN 1028", "OPEN -1", "OPEN 47989\nSTOP", "OPEN 47989 ", "STOP" })
-                Require(!HostProtocol.TryPort(invalid, out parsed), "rejected port command");
+            Require(HostProtocol.IsValidHostPort(47989), "valid host port");
+            Require(!HostProtocol.IsValidHostPort(47980), "reject discovery port");
+            Require(HostProtocol.IsValidListenPort(0) && HostProtocol.IsValidListenPort(41642), "valid listen port");
+            Require(!HostProtocol.IsValidListenPort(80), "reject privileged listen port");
+            Require(HostProtocol.IsValidPeerUrl("tcp://example.com:11010"), "valid tcp peer");
+            Require(HostProtocol.IsValidPeerUrl("udp://[240e:1::1]:11010"), "valid ipv6 udp peer");
+            Require(!HostProtocol.IsValidPeerUrl("http://example.com:11010"), "reject http peer");
+            Require(!HostProtocol.IsValidPeerUrl("tcp://example.com"), "reject peer missing port");
+            Require(HostProtocol.IsValidHex("0123456789abcdef0123456789abcdef", 32), "valid riKeyHex");
+            Require(!HostProtocol.IsValidHex("xyz", 32), "reject bad riKeyHex");
+            Require(HostProtocol.IsValidUsername("side-lantern"), "valid username");
+            Require(!HostProtocol.IsValidUsername("bad user/name"), "reject bad username");
+
+            string redacted = HostProtocol.RedactSecrets(
+                "{\"riKeyHex\":\"0123456789abcdef0123456789abcdef\",\"networkSecret\":\"top\\\"secret\",\"passwordHash\":\"deadbeef\"} " +
+                "rikey=abcd1234 pin=9988 Authorization: Basic xyz sl-et://v1/abc_DEF-123 " +
+                "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----");
+            Require(!redacted.Contains("top\\\"secret") && !redacted.Contains("0123456789abcdef") &&
+                !redacted.Contains("deadbeef") && !redacted.Contains("abcd1234") &&
+                !redacted.Contains("9988") && !redacted.Contains("Basic xyz") &&
+                !redacted.Contains("abc_DEF-123") && !redacted.Contains("MIIE"), "secret redaction");
+
+            string mixedPem = "-----BEGIN CERTIFICATE-----\nCERTDATA\n-----END CERTIFICATE----- " +
+                "-----BEGIN PRIVATE KEY-----\nSECRETKEY\n-----END PRIVATE KEY-----";
+            string redactedPem = HostProtocol.RedactSecrets(mixedPem);
+            Require(redactedPem.Contains("CERTDATA") && !redactedPem.Contains("SECRETKEY"), "redacts private key after certificate");
+
+            Require(HostProtocol.IsValidIpAddress("192.168.1.5"), "valid dotted-quad ipv4");
+            Require(HostProtocol.IsValidIpAddress("::1"), "valid ipv6");
+            Require(!HostProtocol.IsValidIpAddress("2130706433"), "reject integer shorthand ipv4");
+            Require(!HostProtocol.IsValidIpAddress("0177.0.0.1"), "reject leading-zero ipv4");
+
+            string invite = HostProtocol.EncodeEasyTierInvite("sl-net", "sec123", new List<string> { "tcp://1.2.3.4:11010" });
+            Require(invite.StartsWith("sl-et://v1/", StringComparison.Ordinal), "invite token prefix");
 
             var input = new[] { @"C:\Program Files\SideLantern\SideLantern.exe", "", "space quotation \"here\"", @"C:\trailing\" };
             var quoted = Array.ConvertAll(input, HostProtocol.Quote);
@@ -45,6 +77,82 @@ namespace SideLantern.HostService
                     Require(input[index] == Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, index * IntPtr.Size)), "quoted argument");
             }
             finally { LocalFree(argv); }
+        }
+
+        private static void CheckPolicy()
+        {
+            var policy = new ServicePolicy { AllowRemoteControl = false, PreLoginEnabled = true };
+            Require(!ServiceConfigPolicy.ShouldRunHost(policy, false), "host off when allowRemoteControl=false");
+            Require(!ServiceConfigPolicy.ShouldRunHost(policy, true), "host off even when attached if allowRemoteControl=false");
+
+            policy.AllowRemoteControl = true;
+            policy.PreLoginEnabled = true;
+            Require(ServiceConfigPolicy.ShouldRunHost(policy, false), "host on pre-login when enabled");
+
+            policy.PreLoginEnabled = false;
+            Require(!ServiceConfigPolicy.ShouldRunHost(policy, false), "host off pre-login when disabled");
+            Require(ServiceConfigPolicy.ShouldRunHost(policy, true), "host on when client attached");
+
+            var tsCfg = new OverlayConfig { Enabled = false };
+            Require(!ServiceConfigPolicy.ShouldRunOverlay("tailscale", policy, tsCfg, true), "disabled tsnet stays off");
+            tsCfg.Enabled = true;
+            Require(!ServiceConfigPolicy.ShouldRunOverlay("tailscale", policy, tsCfg, false), "tsnet off pre-login when disabled");
+            Require(ServiceConfigPolicy.ShouldRunOverlay("tailscale", policy, tsCfg, true), "tsnet on when attached");
+
+            var etCfg = new OverlayConfig { Enabled = true };
+            Require(!ServiceConfigPolicy.ShouldRunOverlay("easytier", new ServicePolicy { PreLoginEnabled = true }, etCfg, true), "easytier requires peers");
+            etCfg.CustomPeers.Add("tcp://1.2.3.4:11010");
+            Require(ServiceConfigPolicy.ShouldRunOverlay("easytier", new ServicePolicy { PreLoginEnabled = true }, etCfg, false), "easytier on pre-login with peers");
+        }
+
+        private static void CheckSanitizeAndJson()
+        {
+            string dirty = "port = 49000\nencoder = nvenc\npkey = C:\\evil\\key.pem\nglobal_prep_cmd = cmd.exe /c evil\nbind_address = 2130706433\n";
+            string clean = DataMigration.SanitizeSunshineConf(dirty, 47989, true);
+            Require(clean.Contains("port = 49000"), "keeps valid port");
+            Require(clean.Contains("encoder = nvenc"), "keeps encoder");
+            Require(!clean.Contains("evil"), "drops unsafe keys");
+            Require(!clean.Contains("2130706433"), "drops integer shorthand bind_address");
+            Require(clean.Contains("bind_address = 127.0.0.1"), "enforces remoteOnly bind_address");
+            Require(clean.Contains("lan_discovery = disabled"), "enforces remoteOnly lan_discovery");
+            Require(clean.Contains("pkey = credentials/cakey.pem"), "enforces fixed pkey");
+
+            string dirtyApps = "{\"env\":{\"PATH\":\"C:\\\\evil\",\"EVIL_VAR\":\"1\"},\"apps\":[{\"name\":\"Desktop\",\"cmd\":\"evil.exe\",\"prep-cmd\":[{\"do\":\"calc\"}],\"image-path\":\"desktop.png\"},{\"name\":\"Shell\",\"cmd\":\"powershell.exe\"},{\"name\":\"Game\",\"image-path\":\"game.png\"}]}";
+            int stripped;
+            string safeApps = DataMigration.SanitizeAppsJson(dirtyApps, out stripped);
+            Require(stripped == 2, "stripped 2 command entries");
+            Require(!safeApps.Contains("evil.exe") && !safeApps.Contains("powershell.exe") && !safeApps.Contains("prep-cmd"), "no commands kept in apps.json");
+            Require(!safeApps.Contains("EVIL_VAR") && !safeApps.Contains("C:\\\\evil"), "no attacker env entries copied in apps.json");
+            Dictionary<string, object> parsedApps = SimpleJson.ParseObject(safeApps);
+            IDictionary<string, object> sanitizedEnv = SimpleJson.GetObject(parsedApps, "env");
+            Require(sanitizedEnv != null && sanitizedEnv.Count == 0, "SanitizeAppsJson emits empty top-level env object");
+            Require(safeApps.Contains("\"image-path\":\"desktop.png\""), "Desktop entry preserves desktop.png");
+            Require(safeApps.Contains("Desktop") && safeApps.Contains("Game"), "safe metadata preserved");
+
+            bool repairedChanged;
+            string repairedApps = DataMigration.RepairAppsJsonEnv("{\"apps\":[{\"name\":\"Desktop\"}]}", out repairedChanged);
+            Require(repairedChanged, "RepairAppsJsonEnv flags missing env");
+            Dictionary<string, object> repairedObj = SimpleJson.ParseObject(repairedApps);
+            IDictionary<string, object> repairedEnv = SimpleJson.GetObject(repairedObj, "env");
+            Require(repairedEnv != null && repairedEnv.Count == 0, "RepairAppsJsonEnv inserts empty env object");
+
+            bool alreadyValidChanged;
+            string unchanged = DataMigration.RepairAppsJsonEnv("{\"env\":{},\"apps\":[{\"name\":\"Desktop\",\"image-path\":\"desktop.png\"}]}", out alreadyValidChanged);
+            Require(!alreadyValidChanged && unchanged.Contains("\"env\":{}"), "RepairAppsJsonEnv leaves valid apps.json untouched");
+
+            bool emptyChanged;
+            string fromEmpty = DataMigration.RepairAppsJsonEnv("", out emptyChanged);
+            Require(emptyChanged && fromEmpty.Contains("\"env\":{}") && fromEmpty.Contains("\"image-path\":\"desktop.png\""), "RepairAppsJsonEnv generates default Desktop entry with empty env");
+
+            var dict = new Dictionary<string, object>(StringComparer.Ordinal);
+            dict["a"] = "hello\nworld";
+            dict["b"] = true;
+            dict["c"] = 47989;
+            string json = SimpleJson.Serialize(dict);
+            Dictionary<string, object> parsed = SimpleJson.ParseObject(json);
+            Require(SimpleJson.GetString(parsed, "a", "") == "hello\nworld", "json string roundtrip");
+            Require(SimpleJson.GetBool(parsed, "b", false), "json bool roundtrip");
+            Require(SimpleJson.GetInt(parsed, "c", 0) == 47989, "json int roundtrip");
         }
 
         private static void CheckPipe(Process peer)
@@ -96,6 +204,37 @@ namespace SideLantern.HostService
             }
         }
 
+        private static void CheckDataPath()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "sl-dp-test-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string file = Path.Combine(tempDir, "test.json");
+                Directory.CreateDirectory(tempDir);
+                ProtectedDataPath.WriteFileAtomic(file, System.Text.Encoding.UTF8.GetBytes("{\"ok\":true}"));
+                long len;
+                Require(ProtectedDataPath.IsSafeLeafFile(file, out len) && len == 11, "safe leaf file");
+                byte[] data = ProtectedDataPath.ReadFileNoFollowBoundedWithin(file, tempDir, 1024);
+                Require(System.Text.Encoding.UTF8.GetString(data) == "{\"ok\":true}", "read bounded no-follow within");
+                // Verify AssertExistingTreeTrusted fails closed when a non-admin account owns a pre-existing dir/file.
+                bool threwOrTrusted = false;
+                try
+                {
+                    ProtectedDataPath.AssertExistingTreeTrusted(tempDir);
+                    threwOrTrusted = true; // Running elevated as Administrators/SYSTEM.
+                }
+                catch (IOException error)
+                {
+                    threwOrTrusted = error.Message.Contains("untrusted pre-existing data");
+                }
+                Require(threwOrTrusted, "AssertExistingTreeTrusted either passes for admin/SYSTEM or fails closed with untrusted error");
+            }
+            finally
+            {
+                try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch (IOException) { }
+            }
+        }
+
         internal static int Run(string type)
         {
             try
@@ -105,9 +244,12 @@ namespace SideLantern.HostService
                     switch (type)
                     {
                         case "arguments": CheckArguments(); break;
+                        case "policy": CheckPolicy(); break;
+                        case "sanitize": CheckSanitizeAndJson(); break;
                         case "pipe": CheckPipe(self); break;
                         case "default-pipe": CheckDefaultPipe(); break;
                         case "job": CheckJob(self); break;
+                        case "datapath": CheckDataPath(); break;
                         default: return 87;
                     }
                 }

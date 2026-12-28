@@ -283,7 +283,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'ProbeVirtualDisplay could not be built.' }
     & $compiler /nologo /platform:x64 /target:exe /main:SetupSupport /r:System.ServiceProcess.dll /r:Microsoft.CSharp.dll `
         "/out:$(Join-Path $resources 'SetupSupport.exe')" (Join-Path $PSScriptRoot 'SetupSupport.cs') (Join-Path $PSScriptRoot 'InstallVirtualDisplay.cs') `
-        (Join-Path $desktop 'native\ProtectedInstallPath.cs') (Join-Path $desktop 'native\ProbeVirtualDisplay.cs')
+        (Join-Path $desktop 'native\ProtectedInstallPath.cs') (Join-Path $desktop 'native\ProtectedDataPath.cs') `
+        (Join-Path $desktop 'native\SimpleJson.cs') (Join-Path $desktop 'native\DataMigration.cs') `
+        (Join-Path $desktop 'native\ProbeVirtualDisplay.cs')
     if ($LASTEXITCODE -ne 0) { throw 'SideLantern Setup helper could not be built.' }
 
     $cleanup = Join-Path $stageDirectory 'payload-cleanup.nsh'
