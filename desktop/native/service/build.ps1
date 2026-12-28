@@ -14,11 +14,17 @@ $target = [System.IO.Path]::GetFullPath($OutFile)
 [System.IO.Directory]::CreateDirectory([System.IO.Path]::GetDirectoryName($target)) | Out-Null
 $sourceSet = Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.cs' -File |
     Sort-Object Name | ForEach-Object { $_.FullName }
-$protectedPathSource = Join-Path (Split-Path -Parent $PSScriptRoot) 'ProtectedInstallPath.cs'
+$nativeDir = Split-Path -Parent $PSScriptRoot
+$sharedSources = @(
+    (Join-Path $nativeDir 'ProtectedInstallPath.cs'),
+    (Join-Path $nativeDir 'ProtectedDataPath.cs'),
+    (Join-Path $nativeDir 'SimpleJson.cs'),
+    (Join-Path $nativeDir 'DataMigration.cs')
+)
 $serviceAssembly = Join-Path $framework 'System.ServiceProcess.dll'
 $csharpAssembly = Join-Path $framework 'Microsoft.CSharp.dll'
 $testSwitches = @()
 if ($IncludeSelfTests) { $testSwitches += '/define:HOST_SERVICE_SELF_TEST' }
-& $compiler /nologo /target:exe /platform:x64 /warn:4 /warnaserror+ "/r:$serviceAssembly" "/r:$csharpAssembly" "/out:$target" @testSwitches @sourceSet $protectedPathSource
+& $compiler /nologo /target:exe /platform:x64 /warn:4 /warnaserror+ "/r:$serviceAssembly" "/r:$csharpAssembly" "/out:$target" @testSwitches @sourceSet @sharedSources
 if ($LASTEXITCODE -ne 0) { throw "SideLanternService compilation failed ($LASTEXITCODE)." }
 Get-Item -LiteralPath $target

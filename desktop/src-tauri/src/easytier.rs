@@ -4,7 +4,7 @@
 //! Keeps `side-lantern-easytier` (`panic = "abort"`) strictly out-of-process.
 
 use crate::preferences::write_file_atomic;
-use crate::tailscale::{ActiveTarget, OverlayPeer, ProbeResult, WaitDirectResult};
+use crate::tailscale::{ActiveTarget, OverlayBrokerSender, OverlayPeer, ProbeResult, WaitDirectResult};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use rand::rngs::OsRng;
@@ -1211,6 +1211,7 @@ impl EasyTierRuntimeRefs {
 /// Supervises the standalone `side-lantern-easytier` process over NDJSON stdin/stdout.
 pub struct EasyTierController {
     binary_path: Arc<StdMutex<Option<PathBuf>>>,
+    broker: StdMutex<Option<OverlayBrokerSender>>,
     state_dir: PathBuf,
     config_file: PathBuf,
     base_port: Arc<StdMutex<u16>>,
@@ -1242,6 +1243,7 @@ impl EasyTierController {
         let config_file = state_dir.join("config.json");
         Self {
             binary_path: Arc::new(StdMutex::new(binary_path)),
+            broker: StdMutex::new(None),
             state_dir,
             config_file,
             base_port: Arc::new(StdMutex::new(base_port)),
@@ -1428,7 +1430,105 @@ impl EasyTierController {
         false
     }
 
+    /// Attaches or detaches a service broker (Item 190 packaged Windows mode).
+    pub fn set_broker(&self, broker: Option<OverlayBrokerSender>) {
+        let has_broker = broker.is_some();
+        if let Ok(mut g) = self.broker.lock() {
+            *g = broker;
+        }
+        if has_broker {
+            if let Ok(mut s) = self.state.lock() {
+                s.available = true;
+                let snap = s.clone();
+                drop(s);
+                (self.on_change)(&snap);
+            }
+        }
+    }
+
+    fn has_broker(&self) -> bool {
+        self.broker.lock().ok().and_then(|g| g.clone()).is_some()
+    }
+
+    /// Processes a parsed NDJSON event object from a local child or service broker.
+    pub fn handle_event_value(&self, event: &Value) {
+        handle_event(
+            event,
+            &self.state,
+            &self.waiters,
+            &self.consecutive_restarts,
+            &self.on_change,
+            &self.on_log,
+        );
+    }
+
+    /// Hydrates controller state from a `SideLanternService` `attach` snapshot.
+    pub fn apply_broker_snapshot(&self, snap: &Value) {
+        let available = snap.get("available").and_then(Value::as_bool).unwrap_or(true);
+        let enabled = snap.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+        let listen_port = snap.get("listenPort").and_then(Value::as_u64).unwrap_or(0) as u16;
+        let network_name = snap
+            .get("networkName")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_owned();
+        let has_credentials = snap
+            .get("hasCredentials")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        let custom_peers: Vec<String> = snap
+            .get("customPeers")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Ok(mut cfg) = self.config.lock() {
+            cfg.enabled = enabled;
+            cfg.listen_port = (listen_port > 0).then_some(listen_port);
+            if !network_name.is_empty() {
+                cfg.network_name = network_name.clone();
+            }
+            cfg.custom_peers = custom_peers.clone();
+        }
+        let changed_snap = {
+            let Ok(mut s) = self.state.lock() else {
+                return;
+            };
+            s.available = available;
+            s.enabled = enabled;
+            s.custom_listen_port = listen_port;
+            s.network_name = network_name;
+            s.has_credentials = has_credentials;
+            s.custom_peers = custom_peers.clone();
+            s.effective_peers = custom_peers;
+            if let Some(hosting) = snap.get("hostingEnabled").and_then(Value::as_bool) {
+                s.hosting_enabled = hosting;
+            }
+            if let Some(du) = snap.get("disableUpnp").and_then(Value::as_bool) {
+                s.disable_upnp = du;
+            }
+            if let Some(phase) = snap.get("phase").and_then(Value::as_str) {
+                s.phase = phase.to_owned();
+            }
+            s.clone()
+        };
+        (self.on_change)(&changed_snap);
+        if let Some(status_ev) = snap.get("lastStatus").filter(|v| v.is_object()) {
+            self.handle_event_value(status_ev);
+        }
+        if let Some(peers_ev) = snap.get("lastPeers").filter(|v| v.is_object()) {
+            self.handle_event_value(peers_ev);
+        }
+    }
+
     async fn send_cmd(&self, payload: &Value) -> bool {
+        if let Some(broker) = self.broker.lock().ok().and_then(|g| g.clone()) {
+            return broker(payload);
+        }
         let Ok(line) = serde_json::to_string(payload) else {
             return false;
         };
@@ -1440,6 +1540,9 @@ impl EasyTierController {
 
     pub async fn load(&self) -> EasyTierState {
         let _guard = self.op_lock.lock().await;
+        if self.has_broker() {
+            return self.get_state();
+        }
         let mut cfg = self.load_config();
         let mut dirty = false;
         if cfg.enabled && cfg.custom_peers.is_empty() {
@@ -1523,6 +1626,23 @@ impl EasyTierController {
 
     pub async fn set_enabled(&self, enabled: bool) -> Result<EasyTierState, String> {
         let _guard = self.op_lock.lock().await;
+        if self.has_broker() {
+            {
+                let mut cfg = self.config.lock().map_err(|_| "lock poisoned".to_owned())?;
+                if enabled && cfg.custom_peers.is_empty() {
+                    return Err(MISSING_PEERS_ERROR.to_owned());
+                }
+                cfg.enabled = enabled;
+            }
+            if !self
+                .send_cmd(&json!({ "type": "broker_set_enabled", "enabled": enabled }))
+                .await
+            {
+                return Err("SideLantern service is not connected.".to_owned());
+            }
+            self.sync_config_to_state();
+            return Ok(self.get_state());
+        }
         {
             let mut cfg = self.config.lock().map_err(|_| "lock poisoned".to_owned())?;
             if enabled && cfg.custom_peers.is_empty() {
@@ -1584,6 +1704,9 @@ impl EasyTierController {
             (self.on_change)(&snap);
             changed
         };
+        if self.has_broker() {
+            return Ok(self.get_state());
+        }
         if changed && self.active.lock().await.is_some() {
             self.restart_if_enabled_locked().await?;
         }
@@ -1641,6 +1764,23 @@ impl EasyTierController {
             }
             (changed, cfg.clone())
         };
+        if self.has_broker() {
+            if !self
+                .send_cmd(&json!({
+                    "type": "broker_set_config",
+                    "networkName": cfg.network_name,
+                    "networkSecret": cfg.network_secret,
+                    "customPeers": cfg.custom_peers,
+                    "enabled": cfg.enabled,
+                    "listenPort": cfg.listen_port.unwrap_or(0),
+                }))
+                .await
+            {
+                return Err("SideLantern service is not connected.".to_owned());
+            }
+            self.sync_config_to_state();
+            return Ok(self.get_state());
+        }
         self.save_config(&cfg)?;
         self.sync_config_to_state();
         if cfg.enabled && (changed || self.active.lock().await.is_none()) {
@@ -1651,6 +1791,12 @@ impl EasyTierController {
 
     pub async fn regenerate_credentials(&self) -> Result<EasyTierState, String> {
         let _guard = self.op_lock.lock().await;
+        if self.has_broker() {
+            if !self.send_cmd(&json!({ "type": "broker_regenerate" })).await {
+                return Err("SideLantern service is not connected.".to_owned());
+            }
+            return Ok(self.get_state());
+        }
         let (name, secret) = generate_credentials();
         let cfg = {
             let mut cfg = self.config.lock().map_err(|_| "lock poisoned".to_owned())?;
@@ -1674,6 +1820,20 @@ impl EasyTierController {
                 cfg.enabled = false;
                 cfg.clone()
             };
+            if self.has_broker() {
+                if !self
+                    .send_cmd(&json!({
+                        "type": "broker_set_config",
+                        "customPeers": [],
+                        "enabled": false,
+                    }))
+                    .await
+                {
+                    return Err("SideLantern service is not connected.".to_owned());
+                }
+                self.sync_config_to_state();
+                return Ok(self.get_state());
+            }
             self.save_config(&cfg)?;
             self.sync_config_to_state();
             self.stop_helper_locked().await;
@@ -1685,6 +1845,19 @@ impl EasyTierController {
             cfg.custom_peers = normalized;
             (changed, cfg.enabled, cfg.clone())
         };
+        if self.has_broker() {
+            if !self
+                .send_cmd(&json!({
+                    "type": "broker_set_config",
+                    "customPeers": cfg.custom_peers,
+                }))
+                .await
+            {
+                return Err("SideLantern service is not connected.".to_owned());
+            }
+            self.sync_config_to_state();
+            return Ok(self.get_state());
+        }
         self.save_config(&cfg)?;
         self.sync_config_to_state();
         if enabled && (changed || self.active.lock().await.is_none()) {
@@ -1696,6 +1869,20 @@ impl EasyTierController {
     pub async fn set_listen_port(&self, raw: Option<&Value>) -> Result<EasyTierState, String> {
         let _guard = self.op_lock.lock().await;
         let next_port = validate_listen_port(raw)?;
+        if self.has_broker() {
+            {
+                let mut cfg = self.config.lock().map_err(|_| "lock poisoned".to_owned())?;
+                cfg.listen_port = (next_port > 0).then_some(next_port);
+            }
+            if !self
+                .send_cmd(&json!({ "type": "broker_set_listen_port", "listenPort": next_port }))
+                .await
+            {
+                return Err("SideLantern service is not connected.".to_owned());
+            }
+            self.sync_config_to_state();
+            return Ok(self.get_state());
+        }
         let (changed, cfg) = {
             let mut cfg = self.config.lock().map_err(|_| "lock poisoned".to_owned())?;
             let changed = cfg.listen_port.unwrap_or(0) != next_port;

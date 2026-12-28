@@ -1,22 +1,29 @@
-//! Windows `SideLanternService` named-pipe client (`\\.\pipe\SideLantern.Host.v1`).
+//! Windows `SideLanternService` named-pipe client (`\\.\pipe\SideLantern.Control.v1`).
 //!
-//! Mirrors `desktop/lib/windows-service.cjs`. The protocol state machine is
-//! platform-agnostic so it is unit-tested on macOS via `tokio::io::duplex`.
+//! Provides both the persistent NDJSON RPC/event [`ControlClient`] used for Item 190
+//! cold-boot pre-login supervision and the legacy handshake helpers kept for unit tests.
 
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex};
 
 /// Maximum bytes accepted for a single protocol line from `SideLanternService`.
-pub const MAX_LINE_BYTES: usize = 8192;
+pub const MAX_LINE_BYTES: usize = 1024 * 1024;
 /// Windows error code for `ERROR_FILE_NOT_FOUND`.
 pub const WIN_ERROR_FILE_NOT_FOUND: i32 = 2;
 /// Windows error code for `ERROR_PIPE_BUSY`.
 pub const WIN_ERROR_PIPE_BUSY: i32 = 231;
 
-/// Named pipe exposed by `SideLanternService.exe`.
+/// Persistent control pipe exposed by `SideLanternService.exe` (Item 190).
+pub const CONTROL_PIPE_NAME: &str = r"\\.\pipe\SideLantern.Control.v1";
+/// Legacy single-shot named pipe identifier retained for compatibility tests.
 pub const PIPE_NAME: &str = r"\\.\pipe\SideLantern.Host.v1";
+/// Default timeout for control pipe RPC calls.
+pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(12);
 /// Windows service name.
 pub const SERVICE_NAME: &str = "SideLanternService";
 /// Error code when the service pipe disconnects unexpectedly.
@@ -37,6 +44,234 @@ pub struct ServiceError {
 impl std::fmt::Display for ServiceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.message)
+    }
+}
+
+/// Persistent NDJSON RPC/event client connected to `\\.\pipe\SideLantern.Control.v1`.
+#[derive(Clone)]
+pub struct ControlClient {
+    cmd_tx: mpsc::UnboundedSender<String>,
+    pending: Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>>,
+    connected: Arc<AtomicBool>,
+    next_id: Arc<AtomicU64>,
+    close_tx: Arc<Mutex<Option<oneshot::Sender<()>>>>,
+}
+
+impl ControlClient {
+    /// Connects over any async byte stream (real Windows named pipe or `tokio::io::duplex` in tests).
+    pub fn connect_stream<S, F>(stream: S, on_event: F) -> Self
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+        F: Fn(&str, &Value) + Send + Sync + 'static,
+    {
+        let (reader, mut writer) = tokio::io::split(stream);
+        let mut lines = BufReader::new(reader);
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<String>();
+        let (close_tx, mut close_rx) = oneshot::channel::<()>();
+        let pending: Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let connected = Arc::new(AtomicBool::new(true));
+
+        let pending_reader = Arc::clone(&pending);
+        let connected_reader = Arc::clone(&connected);
+        let on_event = Arc::new(on_event);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = &mut close_rx => {
+                        break;
+                    }
+                    outgoing = cmd_rx.recv() => {
+                        match outgoing {
+                            Some(line) => {
+                                if writer.write_all(line.as_bytes()).await.is_err()
+                                    || writer.write_all(b"\n").await.is_err()
+                                    || writer.flush().await.is_err()
+                                {
+                                    break;
+                                }
+                            }
+                            None => break,
+                        }
+                    }
+                    incoming = read_bounded_line(&mut lines, MAX_LINE_BYTES) => {
+                        match incoming {
+                            Ok(Some(raw)) => {
+                                let trimmed = raw.trim_end_matches(['\r', '\n']);
+                                if trimmed.is_empty() {
+                                    continue;
+                                }
+                                let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+                                    continue;
+                                };
+                                if let Some(event_name) = val.get("event").and_then(Value::as_str) {
+                                    let data = val.get("data").unwrap_or(&Value::Null);
+                                    on_event(event_name, data);
+                                    continue;
+                                }
+                                if let Some(id) = val.get("id").and_then(Value::as_str) {
+                                    let tx = pending_reader.lock().await.remove(id);
+                                    if let Some(sender) = tx {
+                                        if val.get("ok").and_then(Value::as_bool) == Some(true) {
+                                            let result = val.get("result").cloned().unwrap_or(Value::Null);
+                                            let _ = sender.send(Ok(result));
+                                        } else {
+                                            let msg = val
+                                                .pointer("/error/message")
+                                                .and_then(Value::as_str)
+                                                .unwrap_or("SideLantern service request failed.")
+                                                .to_owned();
+                                            let _ = sender.send(Err(msg));
+                                        }
+                                    }
+                                }
+                            }
+                            Ok(None) | Err(_) => break,
+                        }
+                    }
+                }
+            }
+            connected_reader.store(false, Ordering::SeqCst);
+            let mut waiters = pending_reader.lock().await;
+            for (_, tx) in waiters.drain() {
+                let _ = tx.send(Err("SideLantern service disconnected.".to_owned()));
+            }
+        });
+
+        Self {
+            cmd_tx,
+            pending,
+            connected,
+            next_id: Arc::new(AtomicU64::new(1)),
+            close_tx: Arc::new(Mutex::new(Some(close_tx))),
+        }
+    }
+
+    /// Opens `\\.\pipe\SideLantern.Control.v1`, starting `SideLanternService` if stopped.
+    #[cfg(target_os = "windows")]
+    pub async fn connect_windows<F>(timeout: Duration, on_event: F) -> Result<Self, ServiceError>
+    where
+        F: Fn(&str, &Value) + Send + Sync + 'static,
+    {
+        use tokio::net::windows::named_pipe::ClientOptions;
+
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut retry_start_at = tokio::time::Instant::now();
+        loop {
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return Err(ServiceError {
+                    code: ERR_DISCONNECTED.to_owned(),
+                    service_error_code: None,
+                    message: "Timed out waiting for SideLanternService control pipe.".to_owned(),
+                });
+            }
+            match ClientOptions::new().open(CONTROL_PIPE_NAME) {
+                Ok(client) => return Ok(Self::connect_stream(client, on_event)),
+                Err(err) => {
+                    if !is_transient_pipe_error(&err) {
+                        return Err(ServiceError {
+                            code: ERR_DISCONNECTED.to_owned(),
+                            service_error_code: err.raw_os_error().map(|c| c as u32),
+                            message: format!("Unable to open SideLantern control pipe: {err}"),
+                        });
+                    }
+                    if now >= retry_start_at {
+                        let _ = start_windows_service().await;
+                        retry_start_at = tokio::time::Instant::now() + Duration::from_millis(500);
+                    } else {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns `true` while the underlying pipe reader/writer task is still connected.
+    pub fn is_connected(&self) -> bool {
+        self.connected.load(Ordering::SeqCst)
+    }
+
+    /// Closes the pipe connection gracefully (the persistent service stays running).
+    pub async fn close(&self) {
+        if let Some(tx) = self.close_tx.lock().await.take() {
+            let _ = tx.send(());
+        }
+        self.connected.store(false, Ordering::SeqCst);
+    }
+
+    /// Sends an RPC request and waits for the matching response.
+    pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        if !self.is_connected() {
+            return Err("SideLantern service is not connected.".to_owned());
+        }
+        let seq = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let id = format!("r{seq}");
+        let (tx, rx) = oneshot::channel();
+        self.pending.lock().await.insert(id.clone(), tx);
+        let line = serde_json::to_string(&json!({
+            "id": id,
+            "method": method,
+            "params": params,
+        }))
+        .map_err(|e| format!("Failed to serialize service request: {e}"))?;
+        if self.cmd_tx.send(line).is_err() {
+            self.pending.lock().await.remove(&id);
+            return Err("SideLantern service disconnected.".to_owned());
+        }
+        match tokio::time::timeout(DEFAULT_RPC_TIMEOUT, rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err("SideLantern service disconnected.".to_owned()),
+            Err(_) => {
+                self.pending.lock().await.remove(&id);
+                Err(format!("Timed out waiting for service RPC '{method}'."))
+            }
+        }
+    }
+
+    /// Requests the current full snapshot from the service.
+    pub async fn attach(&self) -> Result<Value, String> {
+        self.call("attach", json!({})).await
+    }
+
+    /// Updates machine-level host policy persisted in `C:\ProgramData\SideLantern\service-config.json`.
+    pub async fn set_policy(&self, patch: Value) -> Result<Value, String> {
+        self.call("host.set_policy", patch).await
+    }
+
+    /// Atomically updates `sl-management.json` inside `C:\ProgramData\SideLantern\host\config\`.
+    pub async fn set_management_creds(
+        &self,
+        username: &str,
+        salt: &str,
+        password_hash: &str,
+    ) -> Result<(), String> {
+        self.call(
+            "host.set_management_creds",
+            json!({
+                "username": username,
+                "salt": salt,
+                "passwordHash": password_hash,
+            }),
+        )
+        .await
+        .map(|_| ())
+    }
+
+    /// Requests a bounded tail of a service-managed log file.
+    pub async fn logs_tail(&self, source: &str, limit: usize) -> Result<Vec<String>, String> {
+        let val = self
+            .call("logs.tail", json!({ "source": source, "limit": limit }))
+            .await?;
+        Ok(val
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default())
     }
 }
 
@@ -453,5 +688,47 @@ mod tests {
         assert!(!is_transient_pipe_error(&std::io::Error::from(
             std::io::ErrorKind::InvalidData
         )));
+    }
+
+    #[tokio::test]
+    async fn control_client_handles_rpc_events_and_disconnect() {
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let events = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let events_cb = Arc::clone(&events);
+        let client = ControlClient::connect_stream(client_io, move |name, data| {
+            let mut list = events_cb.try_lock().unwrap();
+            list.push((name.to_owned(), data.clone()));
+        });
+
+        let server = tokio::spawn(async move {
+            let (reader, mut writer) = tokio::io::split(server_io);
+            let mut lines = BufReader::new(reader);
+            writer
+                .write_all(b"{\"event\":\"policy\",\"data\":{\"preLoginEnabled\":true}}\n")
+                .await
+                .unwrap();
+            let mut req = String::new();
+            lines.read_line(&mut req).await.unwrap();
+            let parsed: Value = serde_json::from_str(req.trim()).unwrap();
+            let id = parsed["id"].as_str().unwrap().to_owned();
+            assert_eq!(parsed["method"], "host.set_policy");
+            assert_eq!(parsed["params"]["preLoginEnabled"], false);
+            let resp = json!({ "id": id, "ok": true, "result": { "preLoginEnabled": false } });
+            writer
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .unwrap();
+        });
+
+        let res = client
+            .set_policy(json!({ "preLoginEnabled": false }))
+            .await
+            .unwrap();
+        assert_eq!(res["preLoginEnabled"], false);
+        server.await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(events.lock().await.len(), 1);
+        assert_eq!(events.lock().await[0].0, "policy");
+        client.close().await;
     }
 }

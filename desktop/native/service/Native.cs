@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
@@ -14,6 +15,7 @@ namespace SideLantern.HostService
     internal static class Native
     {
         internal const uint Running = 258;
+        internal const uint InvalidSessionId = 0xFFFFFFFF;
         internal const uint Synchronize = 0x00100000;
         internal const uint QueryProcess = 0x1000;
         internal const uint TokenQuery = 0x0008;
@@ -79,6 +81,9 @@ namespace SideLantern.HostService
             internal UIntPtr ProcessMemory, JobMemory, PeakProcessMemory, PeakJobMemory;
         }
 
+        [DllImport("kernel32.dll")]
+        internal static extern uint WTSGetActiveConsoleSessionId();
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern SafePipeHandle CreateNamedPipe(string name, uint openMode, uint pipeMode,
             uint maxInstances, uint outputSize, uint inputSize, uint timeout, ref SecurityAttributes security);
@@ -136,6 +141,9 @@ namespace SideLantern.HostService
         [DllImport("kernel32.dll", SetLastError = true)]
         internal static extern bool AssignProcessToJobObject(SafeFileHandle job, SafeFileHandle process);
 
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool AssignProcessToJobObject(SafeFileHandle job, IntPtr process);
+
         [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         private static extern bool CreateProcessAsUser(SafeFileHandle token, string application, StringBuilder commandLine,
             IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint flags, IntPtr environment,
@@ -154,7 +162,7 @@ namespace SideLantern.HostService
         internal static extern bool GetExitCodeProcess(SafeFileHandle process, out uint exitCode);
 
         internal static NamedPipeServerStream CreateControlPipe(SecurityIdentifier owner,
-            string name = @"\\.\pipe\SideLantern.Host.v1")
+            string name = HostProtocol.ControlPipeName)
         {
             const uint duplex = 3;
             const uint overlapped = 0x40000000;
@@ -162,7 +170,9 @@ namespace SideLantern.HostService
             const uint rejectRemote = 0x00000008;
             var security = new PipeSecurity();
             var system = new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null);
+            var admins = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
             security.AddAccessRule(new PipeAccessRule(system, PipeAccessRights.FullControl, AccessControlType.Allow));
+            security.AddAccessRule(new PipeAccessRule(admins, PipeAccessRights.FullControl, AccessControlType.Allow));
             // Windows GENERIC_WRITE includes FILE_CREATE_PIPE_INSTANCE. The first-instance
             // flag and single-instance limit keep it exclusive while the service is running.
             security.AddAccessRule(new PipeAccessRule(owner,
@@ -175,7 +185,7 @@ namespace SideLantern.HostService
                     Length = Marshal.SizeOf(typeof(SecurityAttributes)), Descriptor = descriptor.AddrOfPinnedObject()
                 };
                 var pipe = CreateNamedPipe(name, duplex | overlapped | firstInstance,
-                    rejectRemote, 1, 128, 128, 0, ref attrs);
+                    rejectRemote, 1, 65536, 65536, 0, ref attrs);
                 if (pipe.IsInvalid)
                 {
                     int error = Marshal.GetLastWin32Error();
@@ -317,6 +327,32 @@ namespace SideLantern.HostService
                 return new Child(process.Process, process.Thread, process.ProcessId);
             }
             finally { data.Free(); }
+        }
+
+        internal static Process LaunchPipedSession0(string application, SafeFileHandle job)
+        {
+            var startInfo = new ProcessStartInfo(application)
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                WorkingDirectory = Path.GetDirectoryName(application),
+                StandardOutputEncoding = new UTF8Encoding(false),
+                StandardErrorEncoding = new UTF8Encoding(false)
+            };
+            var process = Process.Start(startInfo);
+            if (process == null)
+                throw new InvalidOperationException("Failed to start " + Path.GetFileName(application) + ".");
+            if (!AssignProcessToJobObject(job, process.Handle))
+            {
+                int error = Marshal.GetLastWin32Error();
+                try { process.Kill(); } catch (InvalidOperationException) { } catch (Win32Exception) { }
+                process.Dispose();
+                throw new Win32Exception(error);
+            }
+            return process;
         }
 
         internal static void ThrowLastError() { throw new Win32Exception(Marshal.GetLastWin32Error()); }

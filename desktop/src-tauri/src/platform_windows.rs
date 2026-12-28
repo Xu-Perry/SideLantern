@@ -1,6 +1,6 @@
 //! Windows-native helpers for file reveal, shell open, and user data path resolution.
 
-#[cfg(target_os = "windows")]
+#[cfg(any(target_os = "windows", test))]
 use std::path::Path;
 #[cfg(any(not(target_os = "macos"), test))]
 use std::path::PathBuf;
@@ -74,6 +74,63 @@ pub fn default_user_data_dir() -> PathBuf {
     resolve_windows_user_data_dir(local_appdata.as_deref(), appdata.as_deref())
 }
 
+/// Windows Run registry key used for per-user tray autostart.
+pub const RUN_KEY_PATH: &str = r"HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
+/// Windows Run registry value name for SideLantern.
+pub const RUN_VALUE_NAME: &str = "SideLantern";
+
+/// Formats the quoted `HKCU\...\Run` command launching SideLantern into the system tray.
+#[cfg(any(target_os = "windows", test))]
+pub fn format_launch_at_login_command(exe_path: &Path) -> Result<String, String> {
+    let raw = exe_path.to_string_lossy();
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains('"') || trimmed.bytes().any(|b| b < 0x20 || b == 0x7f) {
+        return Err("Invalid executable path for Windows startup registration.".to_owned());
+    }
+    Ok(format!("\"{trimmed}\" --tray"))
+}
+
+/// Registers or removes the per-user `HKCU\...\Run\SideLantern` entry on Windows.
+#[cfg(target_os = "windows")]
+pub fn sync_launch_at_login_registry(enabled: bool, exe_path: &Path) -> Result<(), String> {
+    let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+    let reg = format!(r"{sys_root}\System32\reg.exe");
+    let mut cmd = std::process::Command::new(reg);
+    hide_std_window(&mut cmd);
+    if enabled {
+        let value = format_launch_at_login_command(exe_path)?;
+        cmd.args([
+            "add",
+            RUN_KEY_PATH,
+            "/v",
+            RUN_VALUE_NAME,
+            "/t",
+            "REG_SZ",
+            "/d",
+            &value,
+            "/f",
+        ]);
+    } else {
+        cmd.args(["delete", RUN_KEY_PATH, "/v", RUN_VALUE_NAME, "/f"]);
+    }
+    let output = cmd
+        .output()
+        .map_err(|e| format!("Failed to update Windows startup entry: {e}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    if !enabled {
+        // Deleting a value that is already absent is idempotent.
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(format!(
+        "Failed to register Windows startup entry ({}): {}",
+        output.status.code().unwrap_or(-1),
+        stderr.trim()
+    ))
+}
+
 /// Non-Windows fallback helper returning the default user data directory on Linux/other Unix.
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub fn default_user_data_dir() -> PathBuf {
@@ -115,6 +172,15 @@ mod tests {
         hide_std_window(&mut std_cmd);
         let mut tokio_cmd = tokio::process::Command::new("stub");
         hide_tokio_window(&mut tokio_cmd);
+    }
+
+    #[test]
+    fn formats_windows_launch_at_login_run_command() {
+        let cmd = format_launch_at_login_command(Path::new(r"C:\Program Files\SideLantern\SideLantern.exe"))
+            .unwrap();
+        assert_eq!(cmd, r#""C:\Program Files\SideLantern\SideLantern.exe" --tray"#);
+        assert!(format_launch_at_login_command(Path::new(r#"C:\bad"path\SideLantern.exe"#)).is_err());
+        assert!(format_launch_at_login_command(Path::new("")).is_err());
     }
 
     #[test]

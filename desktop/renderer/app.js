@@ -1346,6 +1346,18 @@ async function applyHostPort(nextPort) {
   }
 }
 
+function renderHostPreLogin(snapshot) {
+  const card = byId('host-pre-login-card');
+  const toggle = byId('host-pre-login-switch');
+  if (!card || !toggle) return;
+  const isWindows = snapshot?.platform === 'win32';
+  card.hidden = !isWindows;
+  if (!isWindows) return;
+  const enabled = snapshot?.preLoginEnabled !== false && snapshot?.preferences?.preLoginEnabled !== false;
+  toggle.setAttribute('aria-checked', String(enabled));
+  toggle.disabled = busy;
+}
+
 function renderHostPort(snapshot) {
   const input = byId('host-port');
   const rangeNote = byId('host-port-range');
@@ -1412,6 +1424,7 @@ function renderHostPort(snapshot) {
 }
 
 function renderStream(snapshot) {
+  renderHostPreLogin(snapshot);
   renderHostPort(snapshot);
   const active = snapshot.phase === 'running';
   const isMac = snapshot.platform === 'darwin';
@@ -2811,6 +2824,23 @@ byId('pin-form').addEventListener('submit', async (event) => {
   }
 });
 
+byId('host-pre-login-switch')?.addEventListener('click', async () => {
+  if (!state || busy || !api?.setPreLoginEnabled) return;
+  const current = state.preLoginEnabled !== false && state.preferences?.preLoginEnabled !== false;
+  const feedback = byId('host-pre-login-feedback');
+  if (feedback) {
+    feedback.hidden = true;
+    feedback.textContent = '';
+  }
+  try {
+    await run(() => api.setPreLoginEnabled(!current));
+  } catch (error) {
+    if (feedback) {
+      feedback.textContent = error?.message || t('preLoginFailed');
+      feedback.hidden = false;
+    }
+  }
+});
 byId('host-port')?.addEventListener('input', () => {
   hostPortDirty = true;
   if (hostPortFeedback.isError || hostPortFeedback.key === 'hostPortSaved') {

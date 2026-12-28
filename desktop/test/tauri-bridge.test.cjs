@@ -112,7 +112,7 @@ test('tauri-bridge exposes 100% API parity with desktop/preload.cjs', () => {
 
   const electronKeys = Object.keys(electronApi).sort();
   const tauriKeys = Object.keys(win.sideLantern).sort();
-  assert.equal(electronKeys.length, 61, 'expected 61 live window.sideLantern endpoints (including setRemoteOnlyMode)');
+  assert.equal(electronKeys.length, 62, 'expected 62 live window.sideLantern endpoints (including setRemoteOnlyMode and setPreLoginEnabled)');
   assert.deepEqual(tauriKeys, electronKeys);
 
   for (const key of tauriKeys) {

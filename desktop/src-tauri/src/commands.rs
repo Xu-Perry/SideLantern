@@ -31,8 +31,8 @@ use crate::pairing_prompt::{
 use crate::player_controller::{resolve_launch_network_plan, PlayerController, PlayerState};
 use crate::preferences::{
     merge_and_validate_patch, resolve_active_host_port, resolve_pairing_popup_enabled,
-    resolve_remote_only_mode, resolve_remote_only_previous_bind_address, Preferences,
-    PreferencesPatch, PreferencesStore, DEFAULT_HOST_PORT,
+    resolve_pre_login_enabled, resolve_remote_only_mode, resolve_remote_only_previous_bind_address,
+    Preferences, PreferencesPatch, PreferencesStore, DEFAULT_HOST_PORT,
 };
 use crate::remote_devices::{merge_remote_devices, RemoteDevice};
 use crate::remote_error::{format_remote_error, RemoteErrorInfo};
@@ -50,7 +50,7 @@ use crate::virtual_display::{
     format_mac_status, format_windows_managed_status, is_device_uuid_braced,
     is_windows_display_name, merge_windows_managed_with_probe, supported_modes, ProbeResult,
 };
-use crate::windows_service::ServiceSession;
+use crate::windows_service::{ControlClient, ServiceSession};
 use crate::virtual_mic::{get_virtual_mic_status, DEFAULT_INSTALL_PATH};
 #[cfg(not(target_os = "windows"))]
 use crate::virtual_mic::{install_mac_driver, uninstall_mac_driver, SystemVirtualMicOps};
@@ -82,6 +82,7 @@ pub const MAIN_COMMAND_NAMES: &[&str] = &[
     "stop_host",
     "restart_host",
     "set_allow_remote_control",
+    "set_pre_login_enabled",
     "reveal_app_in_finder",
     "start_app_drag",
     "save_settings",
@@ -160,6 +161,7 @@ pub struct AppState {
     pub mac_app_path: String,
     pub preferences: Preferences,
     pub remote_only_mode: bool,
+    pub pre_login_enabled: bool,
     pub display: Value,
     pub virtual_mic: Value,
     pub remote_access: Value,
@@ -207,6 +209,8 @@ enum ManagedEngineBackend {
     Direct(EngineHandle),
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     Service(ServiceSession),
+    #[allow(dead_code)]
+    ControlPipe(Arc<ControlClient>),
 }
 
 impl ManagedEngineBackend {
@@ -214,6 +218,12 @@ impl ManagedEngineBackend {
         match self {
             Self::Direct(handle) => handle.stop().await,
             Self::Service(session) => session.stop().await,
+            Self::ControlPipe(client) => {
+                client
+                    .call("host.stop", json!({}))
+                    .await
+                    .map(|_| ())
+            }
         }
     }
 }
@@ -350,11 +360,180 @@ impl HostSession for ManagedHostSession {
     }
 }
 
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn map_overlay_command_to_rpc(
+    provider: &str,
+    payload: &Value,
+) -> Option<(String, Value)> {
+    let cmd_type = payload
+        .get("type")
+        .or_else(|| payload.get("cmd"))
+        .and_then(Value::as_str)?;
+    let mut params = payload.as_object().cloned().unwrap_or_default();
+    params.remove("type");
+    params.remove("cmd");
+    let method = match cmd_type {
+        "broker_set_enabled" => {
+            params.insert("provider".to_owned(), json!(provider));
+            "overlay.set_enabled"
+        }
+        "broker_set_listen_port" => {
+            params.insert("provider".to_owned(), json!(provider));
+            "overlay.set_listen_port"
+        }
+        "broker_set_config" => "easytier.set_config",
+        "broker_regenerate" => "easytier.regenerate",
+        "login" => {
+            params.insert("provider".to_owned(), json!(provider));
+            "overlay.login"
+        }
+        "logout" => {
+            params.insert("provider".to_owned(), json!(provider));
+            "overlay.logout"
+        }
+        "refresh_peers" => {
+            params.insert("provider".to_owned(), json!(provider));
+            "overlay.refresh_peers"
+        }
+        "probe_host" => {
+            params.insert("provider".to_owned(), json!(provider));
+            "overlay.probe_host"
+        }
+        "warmup" => {
+            params.insert("provider".to_owned(), json!(provider));
+            "overlay.warmup"
+        }
+        "wait_direct" => {
+            params.insert("provider".to_owned(), json!(provider));
+            "overlay.wait_direct"
+        }
+        "select_target" => {
+            params.insert("provider".to_owned(), json!(provider));
+            "overlay.select_target"
+        }
+        "set_target_rtsp_key" => {
+            params.insert("provider".to_owned(), json!(provider));
+            "overlay.set_target_rtsp_key"
+        }
+        "clear_target" => {
+            params.insert("provider".to_owned(), json!(provider));
+            "overlay.clear_target"
+        }
+        "set_hosting" => return None,
+        _ => return None,
+    };
+    Some((method.to_owned(), Value::Object(params)))
+}
+
+#[cfg(target_os = "windows")]
+fn make_overlay_broker(
+    provider: &'static str,
+    client: Arc<ControlClient>,
+) -> crate::tailscale::OverlayBrokerSender {
+    Arc::new(move |payload| {
+        if !client.is_connected() {
+            return false;
+        }
+        let Some((method, params)) = map_overlay_command_to_rpc(provider, payload) else {
+            return true;
+        };
+        let c = Arc::clone(&client);
+        spawn_async_safe(async move {
+            let _ = c.call(&method, params).await;
+        });
+        true
+    })
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn apply_service_event_to_controllers(
+    event_name: &str,
+    data: &Value,
+    inner: &Arc<Mutex<RuntimeState>>,
+    tailscale: &Arc<TailscaleController>,
+    easytier: &Arc<crate::easytier::EasyTierController>,
+    app_handle: &Arc<Mutex<Option<AppHandle>>>,
+) {
+    match event_name {
+        "snapshot" => {
+            if let Some(policy) = data.get("policy") {
+                apply_service_policy_to_runtime(policy, inner);
+            }
+            if let Some(ts) = data.get("tailscale") {
+                tailscale.apply_broker_snapshot(ts);
+            }
+            if let Some(et) = data.get("easytier") {
+                easytier.apply_broker_snapshot(et);
+            }
+        }
+        "policy" => {
+            apply_service_policy_to_runtime(data, inner);
+        }
+        "tailscale.event" => {
+            tailscale.handle_event_value(data);
+        }
+        "easytier.event" => {
+            easytier.handle_event_value(data);
+        }
+        "host.state" => {
+            if let Ok(mut g) = inner.lock() {
+                if let Some(phase) = data.get("phase").and_then(Value::as_str) {
+                    g.host_state.phase = phase.to_owned();
+                }
+                if let Some(err) = data.get("error").and_then(Value::as_str) {
+                    g.host_state.error = if err.is_empty() {
+                        None
+                    } else {
+                        Some(err.to_owned())
+                    };
+                }
+            }
+        }
+        _ => return,
+    }
+    if let Some(app) = app_handle.lock().ok().and_then(|g| g.clone()) {
+        if let Some(st) = app.try_state::<SharedState>() {
+            let _ = app.emit(EVENT_STATE, &st.build_snapshot());
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn apply_service_policy_to_runtime(policy: &Value, inner: &Arc<Mutex<RuntimeState>>) {
+    let Ok(mut g) = inner.lock() else {
+        return;
+    };
+    if let Some(allow) = policy.get("allowRemoteControl").and_then(Value::as_bool) {
+        if g.client_store.get_state().allow_remote_control != allow {
+            let _ = g.client_store.set_allow_remote_control(allow);
+        }
+    }
+    let pre_login = policy.get("preLoginEnabled").and_then(Value::as_bool);
+    let remote_only = policy.get("remoteOnlyMode").and_then(Value::as_bool);
+    let host_port = policy
+        .get("hostPort")
+        .and_then(Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok());
+    if let Some(port) = host_port {
+        g.host_port = port;
+    }
+    if pre_login.is_some() || remote_only.is_some() || host_port.is_some() {
+        let _ = g.apply_preferences_patch(PreferencesPatch {
+            pre_login_enabled: pre_login,
+            remote_only_mode: remote_only,
+            host_port,
+            ..Default::default()
+        });
+    }
+}
+
 struct DefaultHostOpener {
     inner: Arc<Mutex<RuntimeState>>,
     resource_dir: Arc<Mutex<Option<PathBuf>>>,
     storage: Arc<dyn SecretStorage>,
     diagnostics: Arc<DiagnosticsLog>,
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    service_client: Arc<tokio::sync::Mutex<Option<Arc<ControlClient>>>>,
 }
 
 impl DefaultHostOpener {
@@ -477,6 +656,72 @@ impl HostOpener for DefaultHostOpener {
 
             #[cfg(target_os = "windows")]
             {
+                let maybe_client = self.service_client.lock().await.clone();
+                if let Some(client) = maybe_client {
+                    // Sync per-user management credential hash (never plaintext password) so
+                    // Sunshine's ProgramData sl-management.json always matches management.dpapi.
+                    if let Ok(raw_creds) = std::fs::read_to_string(&profile.credentials) {
+                        if let Ok(creds_val) = serde_json::from_str::<Value>(&raw_creds) {
+                            if let (Some(u), Some(s), Some(p)) = (
+                                creds_val.get("username").and_then(Value::as_str),
+                                creds_val.get("salt").and_then(Value::as_str),
+                                creds_val.get("password").and_then(Value::as_str),
+                            ) {
+                                let _ = client.set_management_creds(u, s, p).await;
+                            }
+                        }
+                    }
+                    client
+                        .call("host.start", json!({}))
+                        .await
+                        .map_err(HostError::message)?;
+                    let deadline = tokio::time::Instant::now() + ENGINE_STARTUP_TIMEOUT;
+                    let mut last_err = String::new();
+                    let mut cached_client = None;
+                    let machine_cert = std::env::var("ProgramData")
+                        .ok()
+                        .map(|pd| {
+                            PathBuf::from(pd)
+                                .join("SideLantern")
+                                .join("host")
+                                .join("config")
+                                .join("credentials")
+                                .join("cacert.pem")
+                        })
+                        .filter(|p| p.is_file());
+                    let mut effective_profile = profile.clone();
+                    if let Some(cert_path) = machine_cert {
+                        effective_profile.certificate = cert_path;
+                    }
+                    while tokio::time::Instant::now() < deadline {
+                        match probe_sunshine_ready_cached(
+                            &effective_profile,
+                            mgmt_port,
+                            &mut cached_client,
+                        )
+                        .await
+                        {
+                            Ok((api, (initial_settings, initial_output_id))) => {
+                                return Ok(Arc::new(ManagedHostSession {
+                                    api,
+                                    initial_settings,
+                                    initial_output_id,
+                                    backend: ManagedEngineBackend::ControlPipe(client),
+                                }) as Arc<dyn HostSession>);
+                            }
+                            Err(err) => {
+                                last_err = err;
+                                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                            }
+                        }
+                    }
+                    return Err(HostError::message(if last_err.is_empty() {
+                        "串流引擎未就绪。请查看引擎日志。".to_owned()
+                    } else {
+                        format!("串流引擎未就绪。请查看引擎日志。（{last_err}）")
+                    }));
+                }
+
                 let service = crate::windows_service::launch_service_engine(
                     port,
                     ENGINE_STARTUP_TIMEOUT,
@@ -1085,6 +1330,7 @@ impl RuntimeState {
             mac_app_path: platform_macos::get_mac_app_bundle_path(),
             preferences: self.preferences.clone(),
             remote_only_mode: resolve_remote_only_mode(Some(&self.preferences)),
+            pre_login_enabled: resolve_pre_login_enabled(Some(&self.preferences)),
             display: self.display.clone(),
             virtual_mic: self.virtual_mic.clone(),
             remote_access: self.remote_access_json.clone(),
@@ -1258,6 +1504,7 @@ pub struct SharedState {
     pub pair_abort_seq: Arc<std::sync::atomic::AtomicU64>,
     pub resource_dir: Arc<Mutex<Option<PathBuf>>>,
     pub display_refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    pub service_client: Arc<tokio::sync::Mutex<Option<Arc<ControlClient>>>>,
     pub app_handle: Arc<Mutex<Option<AppHandle>>>,
     pub quit_in_progress: AtomicBool,
 }
@@ -1419,12 +1666,15 @@ impl SharedState {
         let prompt_host = Arc::clone(&pairing_prompt);
         let guard_host = Arc::clone(&pairing_popup_guard);
         let resource_dir: Arc<Mutex<Option<PathBuf>>> = Arc::new(Mutex::new(None));
+        let service_client: Arc<tokio::sync::Mutex<Option<Arc<ControlClient>>>> =
+            Arc::new(tokio::sync::Mutex::new(None));
         let host = Arc::new(HostController::new(
             Arc::new(DefaultHostOpener {
                 inner: Arc::clone(&inner),
                 resource_dir: Arc::clone(&resource_dir),
                 storage: Arc::from(default_secret_storage()),
                 diagnostics: Arc::clone(&diagnostics),
+                service_client: Arc::clone(&service_client),
             }),
             Arc::new(move |host_state| {
                 let (popup_enabled, language) = if let Ok(mut g) = inner_host.lock() {
@@ -1530,6 +1780,7 @@ impl SharedState {
             pair_abort_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             resource_dir,
             display_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
+            service_client,
             app_handle,
             quit_in_progress: AtomicBool::new(false),
         }
@@ -1810,6 +2061,63 @@ impl SharedState {
             .set_hosting(allow_remote_control, host_port)
             .await;
 
+        #[cfg(target_os = "windows")]
+        {
+            let is_installed = self
+                .inner
+                .lock()
+                .map(|g| g.installed)
+                .unwrap_or(false);
+            if is_installed {
+                let diag_svc = Arc::clone(&diagnostics);
+                let ts_ref = Arc::clone(&self.network_router.tailscale);
+                let et_ref = Arc::clone(&self.network_router.easytier);
+                let inner_ref = Arc::clone(&self.inner);
+                let app_ref = Arc::clone(&self.app_handle);
+                match ControlClient::connect_windows(
+                    std::time::Duration::from_secs(10),
+                    move |event_name, data| {
+                        apply_service_event_to_controllers(
+                            event_name,
+                            data,
+                            &inner_ref,
+                            &ts_ref,
+                            &et_ref,
+                            &app_ref,
+                        );
+                    },
+                )
+                .await
+                {
+                    Ok(client) => {
+                        let client_arc = Arc::new(client);
+                        *self.service_client.lock().await = Some(Arc::clone(&client_arc));
+                        self.network_router
+                            .tailscale
+                            .set_broker(Some(make_overlay_broker("tailscale", Arc::clone(&client_arc))));
+                        self.network_router
+                            .easytier
+                            .set_broker(Some(make_overlay_broker("easytier", Arc::clone(&client_arc))));
+                        if let Ok(snap) = client_arc.attach().await {
+                            if let Some(ts_snap) = snap.get("tailscale") {
+                                self.network_router.tailscale.apply_broker_snapshot(ts_snap);
+                            }
+                            if let Some(et_snap) = snap.get("easytier") {
+                                self.network_router.easytier.apply_broker_snapshot(et_snap);
+                            }
+                        }
+                        diag_svc.append("desktop", "attached to SideLanternService control pipe");
+                    }
+                    Err(err) => {
+                        diag_svc.append(
+                            "desktop",
+                            &format!("control pipe attach failed, falling back: {err}"),
+                        );
+                    }
+                }
+            }
+        }
+
         let router = Arc::clone(&self.network_router);
         let overlay_task = async move {
             router.load().await;
@@ -1843,21 +2151,73 @@ impl SharedState {
         }
     }
 
-    /// Updates `allowRemoteControl`, syncs overlay hosting, and starts or stops the host engine
-    /// to match `desktop/main.cjs` `setAllowRemoteControl()`.
-    pub async fn set_allow_remote_control_core(&self, enabled: bool) -> Result<AppState, String> {
-        let host_port = {
+    /// Sends a policy patch to `SideLanternService` when attached to the control pipe.
+    pub async fn sync_service_policy(&self, patch: Value) -> Result<(), String> {
+        let maybe_client = self.service_client.lock().await.clone();
+        if let Some(client) = maybe_client {
+            client.set_policy(patch).await?;
+        }
+        Ok(())
+    }
+
+    /// Updates `preLoginEnabled` (Windows cold-boot pre-login toggle) and syncs it to
+    /// `SideLanternService`, rolling back local preferences if the service IPC fails.
+    pub async fn set_pre_login_enabled_core(&self, enabled: bool) -> Result<AppState, String> {
+        let prev = {
             let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| "Application state lock poisoned.".to_owned())?;
+            let prev = guard.preferences.pre_login_enabled;
+            let _ = guard.apply_preferences_patch(PreferencesPatch {
+                pre_login_enabled: Some(enabled),
+                ..Default::default()
+            })?;
+            guard
+                .diagnostics
+                .append("desktop", &format!("preLoginEnabled -> {enabled}"));
+            prev
+        };
+        if let Err(err) = self
+            .sync_service_policy(json!({ "preLoginEnabled": enabled }))
+            .await
+        {
+            if let Ok(mut guard) = self.inner.lock() {
+                let _ = guard.apply_preferences_patch(PreferencesPatch {
+                    pre_login_enabled: Some(prev),
+                    ..Default::default()
+                });
+            }
+            return Err(err);
+        }
+        Ok(self.build_snapshot())
+    }
+
+    /// Updates `allowRemoteControl`, syncs service policy + overlay hosting, and starts or stops
+    /// the host engine to match `desktop/main.cjs` `setAllowRemoteControl()`, rolling back on failure.
+    pub async fn set_allow_remote_control_core(&self, enabled: bool) -> Result<AppState, String> {
+        let (prev_allow, host_port) = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| "Application state lock poisoned.".to_owned())?;
+            let prev = guard.client_store.get_state().allow_remote_control;
             guard.diagnostics.append(
                 "desktop",
                 &format!("allowRemoteControl -> {enabled}"),
             );
             guard.client_store.set_allow_remote_control(enabled)?;
-            guard.host_port
+            (prev, guard.host_port)
         };
+        if let Err(err) = self
+            .sync_service_policy(json!({ "allowRemoteControl": enabled }))
+            .await
+        {
+            if let Ok(mut guard) = self.inner.lock() {
+                let _ = guard.client_store.set_allow_remote_control(prev_allow);
+            }
+            return Err(err);
+        }
         self.network_router.set_hosting(enabled, host_port).await;
         if enabled {
             if self.host.get_state().await.phase != "running" {
@@ -1912,7 +2272,26 @@ impl SharedState {
             language,
             pending_token,
         };
-        apply_remote_only_mode_change(&hooks, enabled, current_enabled, &saved_bind).await?;
+        if let Err(err) = self
+            .sync_service_policy(json!({
+                "remoteOnlyMode": enabled,
+                "remoteOnlyPreviousBindAddress": saved_bind,
+            }))
+            .await
+        {
+            return Err(err);
+        }
+        if let Err(err) =
+            apply_remote_only_mode_change(&hooks, enabled, current_enabled, &saved_bind).await
+        {
+            let _ = self
+                .sync_service_policy(json!({
+                    "remoteOnlyMode": current_enabled,
+                    "remoteOnlyPreviousBindAddress": saved_bind,
+                }))
+                .await;
+            return Err(err);
+        }
         drop(hooks);
         Ok(self.build_snapshot())
     }
@@ -2630,6 +3009,19 @@ pub async fn set_allow_remote_control(
 }
 
 #[tauri::command]
+pub async fn set_pre_login_enabled(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+    value: Option<bool>,
+) -> Result<AppState, String> {
+    let snapshot = state
+        .set_pre_login_enabled_core(value.unwrap_or(true))
+        .await?;
+    emit_state(&app, &snapshot);
+    Ok(snapshot)
+}
+
+#[tauri::command]
 pub fn reveal_app_in_finder() -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
@@ -2740,6 +3132,20 @@ pub async fn set_host_port(
         &language,
     )
     .await?;
+    let next_port = lock_state(&state)?.host_port;
+    if let Err(err) = state
+        .sync_service_policy(json!({ "hostPort": next_port }))
+        .await
+    {
+        if let Ok(mut guard) = lock_state(&state) {
+            guard.host_port = current_port;
+            let _ = guard.apply_preferences_patch(PreferencesPatch {
+                host_port: Some(current_port),
+                ..Default::default()
+            });
+        }
+        return Err(err);
+    }
     let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
@@ -3844,11 +4250,23 @@ pub fn set_preferences(
     state: State<'_, SharedState>,
     value: Option<PreferencesPatch>,
 ) -> Result<AppState, String> {
-    let popup = {
+    let (popup, launch_change) = {
         let mut guard = lock_state(&state)?;
+        let prev_launch = guard.preferences.launch_at_login;
+        let installed = guard.installed;
         let _ = guard.apply_preferences_patch(value.unwrap_or_default())?;
-        guard.pairing_snapshot()
+        let next_launch = guard.preferences.launch_at_login;
+        let change = (installed && next_launch != prev_launch).then_some(next_launch);
+        (guard.pairing_snapshot(), change)
     };
+    #[cfg(target_os = "windows")]
+    if let Some(enabled) = launch_change {
+        if let Ok(exe) = std::env::current_exe() {
+            let _ = crate::platform_windows::sync_launch_at_login_registry(enabled, &exe);
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = launch_change;
     let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     let _ = app.emit(EVENT_PAIRING_STATE, &popup);
@@ -4345,14 +4763,15 @@ mod tests {
     fn command_registry_matches_live_66_endpoint_contract() {
         let main_unique: BTreeSet<&str> = MAIN_COMMAND_NAMES.iter().copied().collect();
         let pairing_unique: BTreeSet<&str> = PAIRING_COMMAND_NAMES.iter().copied().collect();
-        assert_eq!(main_unique.len(), 58, "expected 58 unique main window commands");
+        assert_eq!(main_unique.len(), 59, "expected 59 unique main window commands");
         assert_eq!(pairing_unique.len(), 4, "expected 4 unique pairing popup commands");
         assert!(
             main_unique.is_disjoint(&pairing_unique),
             "main and pairing command names must not collide"
         );
         assert!(main_unique.contains("set_remote_only_mode"));
-        assert_eq!(main_unique.len() + 3, 61);
+        assert!(main_unique.contains("set_pre_login_enabled"));
+        assert_eq!(main_unique.len() + 3, 62);
         assert_eq!(pairing_unique.len() + 1, 5);
     }
 
@@ -4608,6 +5027,7 @@ mod tests {
             resource_dir: Arc::clone(&shared.resource_dir),
             storage: Arc::new(crate::profile::MacLocalSecretStorage),
             diagnostics: Arc::new(DiagnosticsLog::new(&data_dir, DEFAULT_MAX_LOG_BYTES)),
+            service_client: Arc::clone(&shared.service_client),
         };
 
         // Missing source directory fails cleanly without panicking.
@@ -4986,6 +5406,7 @@ mod tests {
             resource_dir: Arc::clone(&shared.resource_dir),
             storage: Arc::new(crate::profile::MacLocalSecretStorage),
             diagnostics: Arc::new(DiagnosticsLog::new(&data_dir, DEFAULT_MAX_LOG_BYTES)),
+            service_client: Arc::clone(&shared.service_client),
         });
         let test_opener = Arc::new(PrepareProfileTestOpener {
             opener: default_opener,
@@ -5916,6 +6337,182 @@ mod tests {
                 .unwrap()
                 .contains("SideLantern 虚拟显示驱动已就绪"));
         }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    fn item190_temp_dir(label: &str) -> PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("sl-item190-{label}-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn pre_login_toggle_syncs_via_service_pipe_and_rolls_back_on_error() {
+        let base = item190_temp_dir("pre-login-policy");
+        let shared = SharedState::new(base.clone(), "zh-CN", true);
+        assert!(shared.build_snapshot().pre_login_enabled);
+
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let client = Arc::new(ControlClient::connect_stream(client_io, |_, _| {}));
+        *shared.service_client.lock().await = Some(Arc::clone(&client));
+
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+            let (reader, mut writer) = tokio::io::split(server_io);
+            let mut lines = BufReader::new(reader);
+            for expected in [false, true] {
+                let mut line = String::new();
+                lines.read_line(&mut line).await.unwrap();
+                let parsed: Value = serde_json::from_str(line.trim()).unwrap();
+                assert_eq!(parsed["method"], "host.set_policy");
+                assert_eq!(parsed["params"]["preLoginEnabled"], expected);
+                let id = parsed["id"].as_str().unwrap();
+                let resp = json!({ "id": id, "ok": true, "result": { "preLoginEnabled": expected } });
+                writer
+                    .write_all(format!("{resp}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            // Third call fails to verify rollback.
+            let mut line = String::new();
+            lines.read_line(&mut line).await.unwrap();
+            let parsed: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = parsed["id"].as_str().unwrap();
+            let resp = json!({
+                "id": id,
+                "ok": false,
+                "error": { "code": "FAILED", "message": "simulated failure" }
+            });
+            writer
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .unwrap();
+        });
+
+        let off = shared.set_pre_login_enabled_core(false).await.unwrap();
+        assert!(!off.pre_login_enabled);
+        assert!(!off.preferences.pre_login_enabled);
+
+        let on = shared.set_pre_login_enabled_core(true).await.unwrap();
+        assert!(on.pre_login_enabled);
+        assert!(on.preferences.pre_login_enabled);
+
+        let err = shared.set_pre_login_enabled_core(false).await.unwrap_err();
+        assert!(err.contains("simulated failure"));
+        assert!(shared.build_snapshot().pre_login_enabled);
+
+        server.await.unwrap();
+        client.close().await;
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn allow_remote_control_rolls_back_when_service_policy_fails() {
+        let base = item190_temp_dir("allow-remote-rollback");
+        let shared = SharedState::new(base.clone(), "zh-CN", true);
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let client = Arc::new(ControlClient::connect_stream(client_io, |_, _| {}));
+        *shared.service_client.lock().await = Some(Arc::clone(&client));
+
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+            let (reader, mut writer) = tokio::io::split(server_io);
+            let mut lines = BufReader::new(reader);
+            let mut line = String::new();
+            lines.read_line(&mut line).await.unwrap();
+            let parsed: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(parsed["method"], "host.set_policy");
+            assert_eq!(parsed["params"]["allowRemoteControl"], true);
+            let id = parsed["id"].as_str().unwrap();
+            let resp = json!({
+                "id": id,
+                "ok": false,
+                "error": { "code": "DENIED", "message": "policy write denied" }
+            });
+            writer
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .unwrap();
+        });
+
+        assert!(!shared.build_snapshot().allow_remote_control);
+        let err = shared.set_allow_remote_control_core(true).await.unwrap_err();
+        assert!(err.contains("policy write denied"));
+        assert!(!shared.build_snapshot().allow_remote_control);
+
+        server.await.unwrap();
+        client.close().await;
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn maps_overlay_commands_and_hydrates_broker_snapshot_events() {
+        let (m, p) = map_overlay_command_to_rpc(
+            "tailscale",
+            &json!({ "type": "select_target", "targetIp": "100.64.0.9", "basePort": 47989 }),
+        )
+        .unwrap();
+        assert_eq!(m, "overlay.select_target");
+        assert_eq!(p["provider"], "tailscale");
+        assert_eq!(p["targetIp"], "100.64.0.9");
+
+        let (m, p) = map_overlay_command_to_rpc(
+            "easytier",
+            &json!({ "type": "broker_set_config", "customPeers": ["tcp://1.2.3.4:11010"] }),
+        )
+        .unwrap();
+        assert_eq!(m, "easytier.set_config");
+        assert_eq!(p["customPeers"][0], "tcp://1.2.3.4:11010");
+
+        assert!(map_overlay_command_to_rpc("tailscale", &json!({ "type": "set_hosting" })).is_none());
+
+        let base = item190_temp_dir("broker-snapshot");
+        let shared = SharedState::new(base.clone(), "en", true);
+        let snap = json!({
+            "policy": {
+                "allowRemoteControl": true,
+                "preLoginEnabled": false,
+                "hostPort": 49000,
+                "remoteOnlyMode": true
+            },
+            "tailscale": {
+                "available": true,
+                "enabled": true,
+                "listenPort": 41645,
+                "phase": "running",
+                "lastStatus": { "type": "status", "phase": "running", "ip": "100.64.0.10" }
+            },
+            "easytier": {
+                "available": true,
+                "enabled": true,
+                "customPeers": ["tcp://example.com:11010"],
+                "phase": "starting"
+            }
+        });
+        apply_service_event_to_controllers(
+            "snapshot",
+            &snap,
+            &shared.inner,
+            &shared.network_router.tailscale,
+            &shared.network_router.easytier,
+            &shared.app_handle,
+        );
+        let state = shared.build_snapshot();
+        assert!(state.allow_remote_control);
+        assert!(!state.pre_login_enabled);
+        assert_eq!(state.host_port, 49000);
+        assert!(state.remote_only_mode);
+        assert_eq!(shared.network_router.tailscale.get_state().ip, "100.64.0.10");
+        assert_eq!(shared.network_router.easytier.get_state().enabled, true);
+        assert_eq!(
+            shared.network_router.easytier.get_state().custom_peers,
+            vec!["tcp://example.com:11010"]
+        );
 
         let _ = std::fs::remove_dir_all(&base);
     }

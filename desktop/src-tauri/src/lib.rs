@@ -89,6 +89,7 @@ pub fn run() {
             commands::stop_host,
             commands::restart_host,
             commands::set_allow_remote_control,
+            commands::set_pre_login_enabled,
             commands::reveal_app_in_finder,
             commands::start_app_drag,
             commands::save_settings,

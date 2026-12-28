@@ -777,9 +777,13 @@ fn handle_event(
     }
 }
 
+/// Callback forwarding NDJSON helper commands to a remote supervisor (Item 190 Windows service).
+pub type OverlayBrokerSender = Arc<dyn Fn(&Value) -> bool + Send + Sync>;
+
 /// Supervises the standalone `side-lantern-tsnet` process over NDJSON stdin/stdout.
 pub struct TailscaleController {
     binary_path: StdMutex<Option<PathBuf>>,
+    broker: StdMutex<Option<OverlayBrokerSender>>,
     state_dir: PathBuf,
     config_file: PathBuf,
     base_port: StdMutex<u16>,
@@ -809,6 +813,7 @@ impl TailscaleController {
         let config_file = state_dir.join("config.json");
         Self {
             binary_path: StdMutex::new(binary_path),
+            broker: StdMutex::new(None),
             state_dir,
             config_file,
             base_port: StdMutex::new(base_port),
@@ -849,18 +854,78 @@ impl TailscaleController {
             .unwrap_or_else(|_| TailscaleState::new(false, "SideLantern".to_owned(), true))
     }
 
+    /// Attaches or detaches a service broker (Item 190 packaged Windows mode).
+    pub fn set_broker(&self, broker: Option<OverlayBrokerSender>) {
+        let has_broker = broker.is_some();
+        if let Ok(mut g) = self.broker.lock() {
+            *g = broker;
+        }
+        if has_broker {
+            if let Ok(mut s) = self.state.lock() {
+                s.available = true;
+                let snap = s.clone();
+                drop(s);
+                (self.on_change)(&snap);
+            }
+        }
+    }
+
+    fn has_broker(&self) -> bool {
+        self.broker.lock().ok().and_then(|g| g.clone()).is_some()
+    }
+
+    /// Processes a parsed NDJSON event object from a local child or service broker.
+    pub fn handle_event_value(&self, event: &Value) {
+        handle_event(
+            event,
+            &self.state,
+            &self.waiters,
+            &self.last_opened_auth_url,
+            &self.open_external,
+            &self.on_change,
+            &self.on_log,
+        );
+    }
+
+    /// Hydrates controller state from a `SideLanternService` `attach` snapshot.
+    pub fn apply_broker_snapshot(&self, snap: &Value) {
+        let available = snap.get("available").and_then(Value::as_bool).unwrap_or(true);
+        let enabled = snap.get("enabled").and_then(Value::as_bool).unwrap_or(false);
+        let listen_port = snap.get("listenPort").and_then(Value::as_u64).unwrap_or(0) as u16;
+        if let Ok(mut g) = self.configured_listen_port.lock() {
+            *g = listen_port;
+        }
+        let changed_snap = {
+            let Ok(mut s) = self.state.lock() else {
+                return;
+            };
+            s.available = available;
+            s.enabled = enabled;
+            s.custom_listen_port = listen_port;
+            if let Some(hosting) = snap.get("hostingEnabled").and_then(Value::as_bool) {
+                s.hosting_enabled = hosting;
+            }
+            if let Some(phase) = snap.get("phase").and_then(Value::as_str) {
+                s.phase = phase.to_owned();
+            }
+            if let Some(url) = snap.get("authUrl").and_then(Value::as_str) {
+                s.auth_url = url.to_owned();
+            }
+            s.clone()
+        };
+        (self.on_change)(&changed_snap);
+        if let Some(status_ev) = snap.get("lastStatus").filter(|v| v.is_object()) {
+            self.handle_event_value(status_ev);
+        }
+        if let Some(peers_ev) = snap.get("lastPeers").filter(|v| v.is_object()) {
+            self.handle_event_value(peers_ev);
+        }
+    }
+
     /// Processes a single raw NDJSON event line (useful for deterministic unit tests).
     pub fn handle_event_line(&self, line: &str) {
         if let Ok(event) = serde_json::from_str::<Value>(line.trim()) {
-            handle_event(
-                &event,
-                &self.state,
-                &self.waiters,
-                &self.last_opened_auth_url,
-                &self.open_external,
-                &self.on_change,
-                &self.on_log,
-            );
+            self.handle_event_value(&event);
         }
     }
 
@@ -903,6 +968,9 @@ impl TailscaleController {
     }
 
     async fn send_cmd(&self, payload: &Value) -> bool {
+        if let Some(broker) = self.broker.lock().ok().and_then(|g| g.clone()) {
+            return broker(payload);
+        }
         let Ok(line) = serde_json::to_string(payload) else {
             return false;
         };
@@ -914,6 +982,9 @@ impl TailscaleController {
 
     pub async fn load(&self) -> TailscaleState {
         let _guard = self.op_lock.lock().await;
+        if self.has_broker() {
+            return self.get_state();
+        }
         let cfg = self.load_config();
         let lp = cfg.listen_port.unwrap_or(0);
         if let Ok(mut g) = self.configured_listen_port.lock() {
@@ -1150,6 +1221,22 @@ impl TailscaleController {
 
     pub async fn set_enabled(&self, enabled: bool) -> Result<TailscaleState, String> {
         let _guard = self.op_lock.lock().await;
+        if self.has_broker() {
+            if let Ok(mut s) = self.state.lock() {
+                s.enabled = enabled;
+                s.error = None;
+                let snap = s.clone();
+                drop(s);
+                (self.on_change)(&snap);
+            }
+            if !self
+                .send_cmd(&json!({ "type": "broker_set_enabled", "enabled": enabled }))
+                .await
+            {
+                return Err("SideLantern service is not connected.".to_owned());
+            }
+            return Ok(self.get_state());
+        }
         let lp = self.configured_listen_port.lock().map(|g| *g).unwrap_or(0);
         self.save_config(enabled, lp)?;
         if let Ok(mut s) = self.state.lock() {
@@ -1170,6 +1257,25 @@ impl TailscaleController {
     pub async fn set_listen_port(&self, raw: Option<&Value>) -> Result<TailscaleState, String> {
         let _guard = self.op_lock.lock().await;
         let next_port = validate_listen_port(raw)?;
+        if self.has_broker() {
+            if let Ok(mut g) = self.configured_listen_port.lock() {
+                *g = next_port;
+            }
+            if let Ok(mut s) = self.state.lock() {
+                s.custom_listen_port = next_port;
+                s.error = None;
+                let snap = s.clone();
+                drop(s);
+                (self.on_change)(&snap);
+            }
+            if !self
+                .send_cmd(&json!({ "type": "broker_set_listen_port", "listenPort": next_port }))
+                .await
+            {
+                return Err("SideLantern service is not connected.".to_owned());
+            }
+            return Ok(self.get_state());
+        }
         let (enabled, changed, available) = {
             let current = self.configured_listen_port.lock().map(|g| *g).unwrap_or(0);
             let s = self.state.lock().map_err(|_| "lock poisoned".to_owned())?;

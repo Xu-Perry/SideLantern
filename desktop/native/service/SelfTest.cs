@@ -1,6 +1,8 @@
 #if HOST_SERVICE_SELF_TEST
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
+using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
@@ -28,10 +30,21 @@ namespace SideLantern.HostService
             Require(HostProtocol.TryPort("OPEN 48989", out parsed) && parsed == 48989, "valid custom port");
             Require(HostProtocol.FormatTcpPorts(47989) == "47984,47989,48010", "default tcp ports");
             Require(HostProtocol.FormatUdpPorts(47989) == "47998-48000,48002", "default udp ports");
-            Require(HostProtocol.FormatTcpPorts(48989) == "48984,48989,49010", "custom tcp ports");
-            Require(HostProtocol.FormatUdpPorts(48989) == "48998-49000,49002", "custom udp ports");
-            foreach (string invalid in new[] { "OPEN 65515", "OPEN 1028", "OPEN -1", "OPEN 47989\nSTOP", "OPEN 47989 ", "STOP" })
-                Require(!HostProtocol.TryPort(invalid, out parsed), "rejected port command");
+            Require(HostProtocol.IsValidHostPort(47989), "valid host port");
+            Require(!HostProtocol.IsValidHostPort(47980), "reject discovery port");
+            Require(HostProtocol.IsValidListenPort(0) && HostProtocol.IsValidListenPort(41642), "valid listen port");
+            Require(!HostProtocol.IsValidListenPort(80), "reject privileged listen port");
+            Require(HostProtocol.IsValidPeerUrl("tcp://example.com:11010"), "valid tcp peer");
+            Require(HostProtocol.IsValidPeerUrl("udp://[240e:1::1]:11010"), "valid ipv6 udp peer");
+            Require(!HostProtocol.IsValidPeerUrl("http://example.com:11010"), "reject http peer");
+            Require(!HostProtocol.IsValidPeerUrl("tcp://example.com"), "reject peer missing port");
+            Require(HostProtocol.IsValidHex("0123456789abcdef0123456789abcdef", 32), "valid riKeyHex");
+            Require(!HostProtocol.IsValidHex("xyz", 32), "reject bad riKeyHex");
+            Require(HostProtocol.IsValidUsername("side-lantern"), "valid username");
+            Require(!HostProtocol.IsValidUsername("bad user/name"), "reject bad username");
+
+            string redacted = HostProtocol.RedactSecrets("{\"riKeyHex\":\"0123456789abcdef0123456789abcdef\",\"networkSecret\":\"topsecret\"}");
+            Require(!redacted.Contains("topsecret") && !redacted.Contains("0123456789abcdef"), "secret redaction");
 
             var input = new[] { @"C:\Program Files\SideLantern\SideLantern.exe", "", "space quotation \"here\"", @"C:\trailing\" };
             var quoted = Array.ConvertAll(input, HostProtocol.Quote);
@@ -45,6 +58,54 @@ namespace SideLantern.HostService
                     Require(input[index] == Marshal.PtrToStringUni(Marshal.ReadIntPtr(argv, index * IntPtr.Size)), "quoted argument");
             }
             finally { LocalFree(argv); }
+        }
+
+        private static void CheckPolicy()
+        {
+            var policy = new ServicePolicy { AllowRemoteControl = false, PreLoginEnabled = true };
+            Require(!ServiceConfigPolicy.ShouldRunHost(policy, false), "host off when allowRemoteControl=false");
+            Require(!ServiceConfigPolicy.ShouldRunHost(policy, true), "host off even when attached if allowRemoteControl=false");
+
+            policy.AllowRemoteControl = true;
+            policy.PreLoginEnabled = true;
+            Require(ServiceConfigPolicy.ShouldRunHost(policy, false), "host on pre-login when enabled");
+
+            policy.PreLoginEnabled = false;
+            Require(!ServiceConfigPolicy.ShouldRunHost(policy, false), "host off pre-login when disabled");
+            Require(ServiceConfigPolicy.ShouldRunHost(policy, true), "host on when client attached");
+
+            var tsCfg = new OverlayConfig { Enabled = false };
+            Require(!ServiceConfigPolicy.ShouldRunOverlay("tailscale", policy, tsCfg, true), "disabled tsnet stays off");
+            tsCfg.Enabled = true;
+            Require(!ServiceConfigPolicy.ShouldRunOverlay("tailscale", policy, tsCfg, false), "tsnet off pre-login when disabled");
+            Require(ServiceConfigPolicy.ShouldRunOverlay("tailscale", policy, tsCfg, true), "tsnet on when attached");
+
+            var etCfg = new OverlayConfig { Enabled = true };
+            Require(!ServiceConfigPolicy.ShouldRunOverlay("easytier", new ServicePolicy { PreLoginEnabled = true }, etCfg, true), "easytier requires peers");
+            etCfg.CustomPeers.Add("tcp://1.2.3.4:11010");
+            Require(ServiceConfigPolicy.ShouldRunOverlay("easytier", new ServicePolicy { PreLoginEnabled = true }, etCfg, false), "easytier on pre-login with peers");
+        }
+
+        private static void CheckSanitizeAndJson()
+        {
+            string dirty = "port = 49000\nencoder = nvenc\npkey = C:\\evil\\key.pem\nglobal_prep_cmd = cmd.exe /c evil\nbind_address = 192.168.1.5\n";
+            string clean = DataMigration.SanitizeSunshineConf(dirty, 47989, true);
+            Require(clean.Contains("port = 49000"), "keeps valid port");
+            Require(clean.Contains("encoder = nvenc"), "keeps encoder");
+            Require(!clean.Contains("evil"), "drops unsafe keys");
+            Require(clean.Contains("bind_address = 127.0.0.1"), "enforces remoteOnly bind_address");
+            Require(clean.Contains("lan_discovery = disabled"), "enforces remoteOnly lan_discovery");
+            Require(clean.Contains("pkey = credentials/cakey.pem"), "enforces fixed pkey");
+
+            var dict = new Dictionary<string, object>(StringComparer.Ordinal);
+            dict["a"] = "hello\nworld";
+            dict["b"] = true;
+            dict["c"] = 47989;
+            string json = SimpleJson.Serialize(dict);
+            Dictionary<string, object> parsed = SimpleJson.ParseObject(json);
+            Require(SimpleJson.GetString(parsed, "a", "") == "hello\nworld", "json string roundtrip");
+            Require(SimpleJson.GetBool(parsed, "b", false), "json bool roundtrip");
+            Require(SimpleJson.GetInt(parsed, "c", 0) == 47989, "json int roundtrip");
         }
 
         private static void CheckPipe(Process peer)
@@ -96,6 +157,25 @@ namespace SideLantern.HostService
             }
         }
 
+        private static void CheckDataPath()
+        {
+            string tempDir = Path.Combine(Path.GetTempPath(), "sl-dp-test-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string file = Path.Combine(tempDir, "test.json");
+                Directory.CreateDirectory(tempDir);
+                ProtectedDataPath.WriteFileAtomic(file, System.Text.Encoding.UTF8.GetBytes("{\"ok\":true}"));
+                long len;
+                Require(ProtectedDataPath.IsSafeLeafFile(file, out len) && len == 11, "safe leaf file");
+                byte[] data = ProtectedDataPath.ReadFileNoFollowBounded(file, 1024);
+                Require(System.Text.Encoding.UTF8.GetString(data) == "{\"ok\":true}", "read bounded no-follow");
+            }
+            finally
+            {
+                try { if (Directory.Exists(tempDir)) Directory.Delete(tempDir, true); } catch (IOException) { }
+            }
+        }
+
         internal static int Run(string type)
         {
             try
@@ -105,9 +185,12 @@ namespace SideLantern.HostService
                     switch (type)
                     {
                         case "arguments": CheckArguments(); break;
+                        case "policy": CheckPolicy(); break;
+                        case "sanitize": CheckSanitizeAndJson(); break;
                         case "pipe": CheckPipe(self); break;
                         case "default-pipe": CheckDefaultPipe(); break;
                         case "job": CheckJob(self); break;
+                        case "datapath": CheckDataPath(); break;
                         default: return 87;
                     }
                 }

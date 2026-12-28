@@ -469,6 +469,16 @@
           </div>
 
           <div data-host-panel="settings" hidden>
+            <section class="card host-settings-section" id="host-pre-login-card" aria-labelledby="host-pre-login-label" hidden>
+              <div class="setting-row">
+                <div>
+                  <strong id="host-pre-login-label" data-i18n="preLoginTitle">开机未登录时保持在线</strong>
+                  <p data-i18n="preLoginHelp">冷启动停在 Windows 锁屏界面时自动上线，无需设置自动登录。</p>
+                </div>
+                <button type="button" class="switch" role="switch" id="host-pre-login-switch" aria-checked="true" aria-label="开机未登录时保持在线" data-i18n-label="preLoginTitle"></button>
+              </div>
+              <p id="host-pre-login-feedback" class="inline-message error" role="status" hidden></p>
+            </section>
             <section class="card host-settings-section" id="host-port-card" aria-labelledby="host-port-label">
               <form id="host-port-form">
                 <div class="setting-row host-port-row">

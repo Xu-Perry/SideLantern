@@ -103,21 +103,41 @@ test('rejects malformed commands and fails closed on a rejected or disconnected 
   assert.equal(engine.failure(), 'SIDE_LANTERN_SERVICE_DISCONNECTED');
 });
 
-test('SideLanternService enforces active session, image path, and owner SID checks without rejecting elevated tokens', async () => {
-  const serviceDir = path.join(__dirname, '..', 'native', 'service');
+test('SideLanternService implements persistent dual-role Item 190 invariants and strict security checks', async () => {
+  const nativeDir = path.join(__dirname, '..', 'native');
+  const serviceDir = path.join(nativeDir, 'service');
   const serviceSource = await fs.readFile(path.join(serviceDir, 'SideLanternService.cs'), 'utf8');
   const nativeSource = await fs.readFile(path.join(serviceDir, 'Native.cs'), 'utf8');
+  const protocolSource = await fs.readFile(path.join(serviceDir, 'HostProtocol.cs'), 'utf8');
+  const dataPathSource = await fs.readFile(path.join(nativeDir, 'ProtectedDataPath.cs'), 'utf8');
+  const migrationSource = await fs.readFile(path.join(nativeDir, 'DataMigration.cs'), 'utf8');
+  const setupSource = await fs.readFile(path.join(__dirname, '..', 'installer', 'SetupSupport.cs'), 'utf8');
 
-  assert.match(serviceSource, /actualSession == 0 \|\| !Native\.IsActiveSession\(actualSession\)/);
-  assert.match(serviceSource, /SessionChangeReason\.SessionLogoff/);
-  assert.match(serviceSource, /SessionChangeReason\.ConsoleDisconnect/);
-  assert.match(serviceSource, /SessionChangeReason\.RemoteDisconnect/);
+  // Persistent control pipe & strict caller auth.
+  assert.match(protocolSource, /\\\\\.\\pipe\\SideLantern\.Control\.v1/);
+  assert.match(serviceSource, /actualSession == 0/);
   assert.match(serviceSource, /String\.Equals\(DesktopBinary,\s*Native\.ImagePath\(desktop\),\s*StringComparison\.OrdinalIgnoreCase\)/);
   assert.match(serviceSource, /!owner\.Equals\(Native\.User\(desktopToken\)\)/);
-  assert.match(serviceSource, /!owner\.Equals\(Native\.User\(userToken\)\)/);
   assert.doesNotMatch(serviceSource, /\bIsElevated\b/);
   assert.doesNotMatch(nativeSource, /\bIsElevated\b/);
   assert.doesNotMatch(nativeSource, /\bTokenElevation\b/);
-  assert.doesNotMatch(serviceSource, /new Win32Exception\(5\)/);
-  assert.equal((serviceSource.match(/new Win32Exception\(5,\s*"[^"]+"/g) || []).length, 4);
+
+  // Session 1 Sunshine restarts ONLY on ConsoleConnect to a different active console session.
+  assert.match(serviceSource, /SessionChangeReason\.ConsoleConnect/);
+  assert.match(serviceSource, /WTSGetActiveConsoleSessionId/);
+  assert.match(serviceSource, /environment\.Remove\("ProgramData"\)/);
+  assert.match(serviceSource, /ClearOutboundTarget\(\)/);
+  assert.doesNotMatch(serviceSource, /SessionChangeReason\.SessionLogoff/);
+  assert.doesNotMatch(serviceSource, /SessionChangeReason\.ConsoleDisconnect/);
+  assert.doesNotMatch(serviceSource, /SessionChangeReason\.RemoteDisconnect/);
+  assert.doesNotMatch(serviceSource, /WTSQueryUserToken/);
+
+  // ProtectedDataPath & safe migration + auto-start service.
+  assert.match(dataPathSource, /FileFlagOpenReparsePoint/);
+  assert.match(dataPathSource, /SetSecurityInfo/);
+  assert.match(migrationSource, /ProfileList\\/);
+  assert.match(migrationSource, /SanitizeSunshineConf/);
+  assert.match(setupSource, /"start=",\s*"auto"/);
+  assert.match(setupSource, /"failure",\s*ServiceName/);
+  assert.match(setupSource, /DataMigration\.MigrateFromUserProfile/);
 });

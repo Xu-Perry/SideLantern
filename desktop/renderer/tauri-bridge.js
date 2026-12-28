@@ -90,6 +90,7 @@
       stop: () => invoke('stop_host'),
       restartHost: () => invoke('restart_host'),
       setAllowRemoteControl: value => invoke('set_allow_remote_control', { value }),
+      setPreLoginEnabled: value => invoke('set_pre_login_enabled', { value }),
       revealAppInFinder: () => invoke('reveal_app_in_finder'),
       startAppDrag: () => {
         Promise.resolve(invoke('start_app_drag')).catch(() => {});
