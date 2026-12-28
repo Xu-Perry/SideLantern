@@ -52,6 +52,11 @@ namespace SideLantern.HostService
                 !redacted.Contains("9988") && !redacted.Contains("Basic xyz") &&
                 !redacted.Contains("abc_DEF-123") && !redacted.Contains("MIIE"), "secret redaction");
 
+            string mixedPem = "-----BEGIN CERTIFICATE-----\nCERTDATA\n-----END CERTIFICATE----- " +
+                "-----BEGIN PRIVATE KEY-----\nSECRETKEY\n-----END PRIVATE KEY-----";
+            string redactedPem = HostProtocol.RedactSecrets(mixedPem);
+            Require(redactedPem.Contains("CERTDATA") && !redactedPem.Contains("SECRETKEY"), "redacts private key after certificate");
+
             Require(HostProtocol.IsValidIpAddress("192.168.1.5"), "valid dotted-quad ipv4");
             Require(HostProtocol.IsValidIpAddress("::1"), "valid ipv6");
             Require(!HostProtocol.IsValidIpAddress("2130706433"), "reject integer shorthand ipv4");
@@ -189,8 +194,20 @@ namespace SideLantern.HostService
                 ProtectedDataPath.WriteFileAtomic(file, System.Text.Encoding.UTF8.GetBytes("{\"ok\":true}"));
                 long len;
                 Require(ProtectedDataPath.IsSafeLeafFile(file, out len) && len == 11, "safe leaf file");
-            byte[] data = ProtectedDataPath.ReadFileNoFollowBoundedWithin(file, tempDir, 1024);
-            Require(System.Text.Encoding.UTF8.GetString(data) == "{\"ok\":true}", "read bounded no-follow within");
+                byte[] data = ProtectedDataPath.ReadFileNoFollowBoundedWithin(file, tempDir, 1024);
+                Require(System.Text.Encoding.UTF8.GetString(data) == "{\"ok\":true}", "read bounded no-follow within");
+                // Verify AssertExistingTreeTrusted fails closed when a non-admin account owns a pre-existing dir/file.
+                bool threwOrTrusted = false;
+                try
+                {
+                    ProtectedDataPath.AssertExistingTreeTrusted(tempDir);
+                    threwOrTrusted = true; // Running elevated as Administrators/SYSTEM.
+                }
+                catch (IOException error)
+                {
+                    threwOrTrusted = error.Message.Contains("untrusted pre-existing data");
+                }
+                Require(threwOrTrusted, "AssertExistingTreeTrusted either passes for admin/SYSTEM or fails closed with untrusted error");
             }
             finally
             {

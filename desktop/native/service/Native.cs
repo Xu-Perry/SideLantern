@@ -166,7 +166,7 @@ namespace SideLantern.HostService
         private const int PowerRequestSystemRequired = 1;
         private static readonly IntPtr InvalidHandle = new IntPtr(-1);
 
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        [StructLayout(LayoutKind.Sequential, Size = 32, CharSet = CharSet.Unicode)]
         private struct ReasonContext
         {
             public uint Version;
@@ -194,11 +194,13 @@ namespace SideLantern.HostService
         {
             private readonly object gate = new object();
             private IntPtr handle = IntPtr.Zero;
+            private bool disposed;
 
             internal void SetActive(bool active, string reason)
             {
                 lock (gate)
                 {
+                    if (disposed) return;
                     if (active)
                     {
                         if (handle != IntPtr.Zero) return;
@@ -234,7 +236,11 @@ namespace SideLantern.HostService
 
             public void Dispose()
             {
-                lock (gate) { ClearLocked(); }
+                lock (gate)
+                {
+                    disposed = true;
+                    ClearLocked();
+                }
             }
         }
 

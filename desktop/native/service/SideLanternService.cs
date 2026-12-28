@@ -846,14 +846,38 @@ namespace SideLantern.HostService
             lock (stateLock) { return policy.Clone(); }
         }
 
+        private static bool EnsureEasyTierCredentials(OverlayConfig cfg)
+        {
+            if (cfg == null) return false;
+            bool needName = String.IsNullOrEmpty(cfg.NetworkName);
+            bool needSecret = String.IsNullOrEmpty(cfg.NetworkSecret);
+            if (!needName && !needSecret) return false;
+            var nameBytes = new byte[8];
+            var secretBytes = new byte[16];
+            using (var rng = System.Security.Cryptography.RandomNumberGenerator.Create())
+            {
+                if (needName) rng.GetBytes(nameBytes);
+                if (needSecret) rng.GetBytes(secretBytes);
+            }
+            if (needName)
+                cfg.NetworkName = "sl-" + BitConverter.ToString(nameBytes).Replace("-", "").ToLowerInvariant();
+            if (needSecret)
+                cfg.NetworkSecret = BitConverter.ToString(secretBytes).Replace("-", "").ToLowerInvariant();
+            return true;
+        }
+
         private void ApplyDesiredStates()
         {
+            if (stop.WaitOne(0)) return;
             ServicePolicy p = GetPolicySnapshot();
             bool attached = clientAttached;
             bool shouldRunHost = !hostManuallyStopped && ServiceConfigPolicy.ShouldRunHost(p, attached);
-            sleepGuard.SetActive(
-                shouldRunHost && p.PreventSleep,
-                "SideLantern is keeping this computer awake for remote access");
+            if (!stop.WaitOne(0))
+            {
+                sleepGuard.SetActive(
+                    shouldRunHost && p.PreventSleep,
+                    "SideLantern is keeping this computer awake for remote access");
+            }
             tsnet.UpdateDesired(
                 ServiceConfigPolicy.ShouldRunOverlay("tailscale", p, tsnet.GetConfig(), attached),
                 p.AllowRemoteControl,
@@ -1268,12 +1292,15 @@ namespace SideLantern.HostService
 
             if (method == "overlay.set_enabled")
             {
-                OverlaySupervisor sup = ResolveOverlay(SimpleJson.GetString(p, "provider", ""));
+                string provider = SimpleJson.GetString(p, "provider", "");
+                OverlaySupervisor sup = ResolveOverlay(provider);
                 bool enabled;
                 if (!SimpleJson.HasBool(p, "enabled", out enabled))
                     throw new ArgumentException("Missing enabled boolean.");
                 OverlayConfig cfg = sup.GetConfig();
                 cfg.Enabled = enabled;
+                if (provider == "easytier" && enabled)
+                    EnsureEasyTierCredentials(cfg);
                 sup.SaveConfig(cfg);
                 ApplyDesiredStates();
                 return sup.BuildSnapshot();
@@ -1349,6 +1376,8 @@ namespace SideLantern.HostService
                 bool en;
                 if (SimpleJson.HasBool(p, "enabled", out en))
                     cfg.Enabled = en;
+                if (cfg.Enabled)
+                    EnsureEasyTierCredentials(cfg);
                 easytier.SaveConfig(cfg);
                 if (cfg.Enabled && wasEnabled)
                     easytier.RestartIfDesired();

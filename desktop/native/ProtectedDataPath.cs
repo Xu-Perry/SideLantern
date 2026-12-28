@@ -328,6 +328,35 @@ internal static class ProtectedDataPath
             VerifyTree(subdirs[i]);
     }
 
+    private static void CheckOwnerAndNoReparse(string path, bool expectDirectory)
+    {
+        FileAttributes attrs = File.GetAttributes(path);
+        if ((attrs & FileAttributes.ReparsePoint) != 0)
+            throw new IOException("Refusing pre-existing reparse point in protected data path: " + path);
+        bool isDir = (attrs & FileAttributes.Directory) != 0;
+        if (isDir != expectDirectory)
+            throw new IOException("Unexpected entry type in protected data path: " + path);
+        FileSystemSecurity security = expectDirectory
+            ? (FileSystemSecurity)Directory.GetAccessControl(path, AccessControlSections.Owner)
+            : (FileSystemSecurity)File.GetAccessControl(path, AccessControlSections.Owner);
+        var owner = (SecurityIdentifier)security.GetOwner(typeof(SecurityIdentifier));
+        if (!Trusted(owner))
+            throw new IOException("Refusing untrusted pre-existing data owned by non-admin account (" + owner.Value + "): " + path);
+    }
+
+    /// Fails closed before any ACL rewrite if a pre-existing tree contains a reparse point or
+    /// any directory/file owned by a non-SYSTEM, non-Administrators, non-TrustedInstaller account.
+    internal static void AssertExistingTreeTrusted(string rootDir)
+    {
+        CheckOwnerAndNoReparse(rootDir, true);
+        string[] files = Directory.GetFiles(rootDir);
+        for (int i = 0; i < files.Length; i++)
+            CheckOwnerAndNoReparse(files[i], false);
+        string[] subdirs = Directory.GetDirectories(rootDir);
+        for (int i = 0; i < subdirs.Length; i++)
+            AssertExistingTreeTrusted(subdirs[i]);
+    }
+
     internal static string EnsureDirectory(string path, SecurityIdentifier readOnlyUser)
     {
         string full = ValidateLocalPath(path);
@@ -335,7 +364,12 @@ internal static class ProtectedDataPath
         if (!String.IsNullOrEmpty(parent))
             CheckNoReparsePointsToRoot(parent, false);
         DirectorySecurity security = BuildSecurity(readOnlyUser);
-        if (!TryApplySecurityNoFollow(full, security, true))
+        if (Directory.Exists(full) || File.Exists(full))
+        {
+            AssertExistingTreeTrusted(full);
+            TryApplySecurityNoFollow(full, security, true);
+        }
+        else
         {
             if (!String.IsNullOrEmpty(parent) && !Directory.Exists(parent))
                 Directory.CreateDirectory(parent);
@@ -352,7 +386,13 @@ internal static class ProtectedDataPath
         string parent = Path.GetDirectoryName(full);
         if (!String.IsNullOrEmpty(parent))
             CheckNoReparsePointsToRoot(parent, false);
-        if (!TryApplySecurityNoFollow(full, BuildSecurity(null), true))
+        if (Directory.Exists(full) || File.Exists(full))
+        {
+            // Never launder ownership of attacker-planted pre-existing directories or files.
+            AssertExistingTreeTrusted(full);
+            TryApplySecurityNoFollow(full, BuildSecurity(null), true);
+        }
+        else
         {
             if (!String.IsNullOrEmpty(parent) && !Directory.Exists(parent))
                 Directory.CreateDirectory(parent);
@@ -373,7 +413,10 @@ internal static class ProtectedDataPath
         string[] rootFiles = Directory.GetFiles(full);
         FileSecurity privateFileSec = BuildFileSecurity(null);
         for (int i = 0; i < rootFiles.Length; i++)
+        {
+            CheckOwnerAndNoReparse(rootFiles[i], false);
             TryApplySecurityNoFollow(rootFiles[i], privateFileSec, false);
+        }
         CheckDirectoryAcl(full);
         for (int i = 0; i < rootFiles.Length; i++)
             CheckFileAcl(rootFiles[i]);

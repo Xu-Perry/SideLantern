@@ -6832,8 +6832,27 @@ mod tests {
         assert!(calls.lock().unwrap().iter().any(|(m, _)| m == "easytier.get_invite"));
 
         let calls_ts = Arc::clone(&calls);
-        let ts_ref = Arc::clone(&shared.network_router.tailscale);
-        shared.network_router.tailscale.set_broker_with_rpc(
+        let opened_urls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let opened_cb = Arc::clone(&opened_urls);
+        let ts_ctrl = Arc::new(TailscaleController::new(
+            None,
+            base.join("tailscale-broker-test"),
+            "test-host".to_owned(),
+            47989,
+            Arc::new(move |url| {
+                opened_cb.lock().unwrap().push(url.to_owned());
+                Ok(())
+            }),
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        ));
+        ts_ctrl.apply_broker_snapshot(&json!({
+            "available": true,
+            "enabled": true,
+            "phase": "needs_login"
+        }));
+        let ts_ref = Arc::clone(&ts_ctrl);
+        ts_ctrl.set_broker_with_rpc(
             Some(Arc::new(|_| true)),
             Some(Arc::new(move |method, params| {
                 calls_ts.lock().unwrap().push((method.clone(), params));
@@ -6849,8 +6868,12 @@ mod tests {
                 })
             })),
         );
-        let ts_state = shared.network_router.tailscale.login().await.unwrap();
+        let ts_state = ts_ctrl.login().await.unwrap();
         assert_eq!(ts_state.auth_url, "https://login.tailscale.com/a/test123");
+        assert_eq!(
+            *opened_urls.lock().unwrap(),
+            vec!["https://login.tailscale.com/a/test123".to_owned()]
+        );
         assert!(calls.lock().unwrap().iter().any(|(m, _)| m == "overlay.login"));
 
         let _ = std::fs::remove_dir_all(&base);

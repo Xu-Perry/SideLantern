@@ -158,14 +158,22 @@ namespace SideLantern.HostService
             if (String.IsNullOrEmpty(line))
                 return "";
             string result = line;
-            // Redact PEM private key blocks.
-            int pemStart;
-            while ((pemStart = result.IndexOf("-----BEGIN ", StringComparison.OrdinalIgnoreCase)) >= 0)
+            // Redact PEM private key blocks (advance past non-key headers like CERTIFICATE).
+            int searchFrom = 0;
+            while (searchFrom < result.Length)
             {
-                int keyMarker = result.IndexOf("PRIVATE KEY-----", pemStart, StringComparison.OrdinalIgnoreCase);
-                int headerEnd = result.IndexOf("-----", pemStart + 11, StringComparison.Ordinal);
-                if (keyMarker < 0 || (headerEnd >= 0 && keyMarker > headerEnd + 5))
+                int pemStart = result.IndexOf("-----BEGIN ", searchFrom, StringComparison.OrdinalIgnoreCase);
+                if (pemStart < 0)
                     break;
+                int headerEnd = result.IndexOf("-----", pemStart + 11, StringComparison.Ordinal);
+                if (headerEnd < 0)
+                    break;
+                int keyMarker = result.IndexOf("PRIVATE KEY-----", pemStart, headerEnd + 5 - pemStart, StringComparison.OrdinalIgnoreCase);
+                if (keyMarker < 0)
+                {
+                    searchFrom = headerEnd + 5;
+                    continue;
+                }
                 int endIdx = result.IndexOf("-----END ", keyMarker, StringComparison.OrdinalIgnoreCase);
                 if (endIdx < 0)
                 {
@@ -175,6 +183,7 @@ namespace SideLantern.HostService
                 int closeDashes = result.IndexOf("-----", endIdx + 9, StringComparison.Ordinal);
                 int stopAt = closeDashes >= 0 ? closeDashes + 5 : result.Length;
                 result = result.Substring(0, pemStart) + "[REDACTED_PEM_KEY]" + result.Substring(stopAt);
+                searchFrom = pemStart + "[REDACTED_PEM_KEY]".Length;
             }
 
             // Redact EasyTier invite tokens.

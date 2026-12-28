@@ -108,6 +108,9 @@ impl CaffeinateGuard {
                 let pid = std::process::id().to_string();
                 let child = std::process::Command::new("/usr/bin/caffeinate")
                     .args(["-i", "-w", &pid])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
                     .spawn()
                     .map_err(|e| format!("Failed to start caffeinate: {e}"))?;
                 *guard = Some(child);
