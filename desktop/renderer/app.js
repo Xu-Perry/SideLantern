@@ -1346,26 +1346,6 @@ async function applyHostPort(nextPort) {
   }
 }
 
-function renderHostPreventSleep(snapshot) {
-  const toggle = byId('host-prevent-sleep-switch');
-  if (!toggle) return;
-  const enabled = snapshot?.preventSleep === true || snapshot?.preferences?.preventSleep === true;
-  toggle.setAttribute('aria-checked', String(enabled));
-  toggle.disabled = busy;
-}
-
-function renderHostPreLogin(snapshot) {
-  const card = byId('host-pre-login-card');
-  const toggle = byId('host-pre-login-switch');
-  if (!card || !toggle) return;
-  const isWindows = snapshot?.platform === 'win32';
-  card.hidden = !isWindows;
-  if (!isWindows) return;
-  const enabled = snapshot?.preLoginEnabled !== false && snapshot?.preferences?.preLoginEnabled !== false;
-  toggle.setAttribute('aria-checked', String(enabled));
-  toggle.disabled = busy;
-}
-
 function renderHostPort(snapshot) {
   const input = byId('host-port');
   const rangeNote = byId('host-port-range');
@@ -1432,8 +1412,6 @@ function renderHostPort(snapshot) {
 }
 
 function renderStream(snapshot) {
-  renderHostPreventSleep(snapshot);
-  renderHostPreLogin(snapshot);
   renderHostPort(snapshot);
   const active = snapshot.phase === 'running';
   const isMac = snapshot.platform === 'darwin';
@@ -1771,23 +1749,36 @@ function renderDisplay(snapshot) {
 
 function renderPreferences(snapshot) {
   const preferences = snapshot.preferences;
+  const preventSleepToggle = byId('prevent-sleep');
   if (preferences) {
     const theme = preferences.theme || 'system';
     ui.documentElement.dataset.theme = theme;
     byId('theme').value = theme;
     byId('language').value = language;
     byId('launch-login').checked = preferences.launchAtLogin === true;
+    if (preventSleepToggle) {
+      preventSleepToggle.checked = snapshot.preventSleep === true || preferences.preventSleep === true;
+    }
     byId('pairing-popup-enabled').checked = preferences.pairingPopupEnabled !== false;
   }
   byId('theme').disabled = busy || !preferences;
   byId('language').disabled = busy || !preferences;
   byId('launch-login').disabled = busy || !preferences;
+  if (preventSleepToggle) preventSleepToggle.disabled = busy || !preferences;
   byId('pairing-popup-enabled').disabled = busy || !preferences;
+  const isMac = snapshot.platform === 'darwin';
+  const isWindows = snapshot.platform === 'win32';
   const launchLabel = byId('launch-login-label');
-  const launchKey = snapshot.platform === 'darwin' ? 'launchAtLoginMac' : 'launchAtLogin';
+  const launchKey = isMac ? 'launchAtLoginMac' : 'launchAtLogin';
   if (launchLabel) {
     launchLabel.dataset.i18n = launchKey;
     launchLabel.textContent = t(launchKey);
+  }
+  const launchHelp = byId('launch-login-help');
+  const launchHelpKey = isWindows ? 'launchAtLoginWinHelp' : 'launchAtLoginHelp';
+  if (launchHelp) {
+    launchHelp.dataset.i18n = launchHelpKey;
+    launchHelp.textContent = t(launchHelpKey);
   }
   setText('version', snapshot.version || t('versionUnknown'));
 }
@@ -2833,32 +2824,6 @@ byId('pin-form').addEventListener('submit', async (event) => {
   }
 });
 
-byId('host-prevent-sleep-switch')?.addEventListener('click', () => {
-  if (!state || busy || !api?.setPreventSleep) return;
-  const current = state.preventSleep === true || state.preferences?.preventSleep === true;
-  const feedback = byId('host-prevent-sleep-feedback');
-  void run(
-    () => api.setPreventSleep(!current),
-    (message) => {
-      if (!feedback) return;
-      feedback.textContent = message || '';
-      feedback.hidden = !message;
-    }
-  );
-});
-byId('host-pre-login-switch')?.addEventListener('click', () => {
-  if (!state || busy || !api?.setPreLoginEnabled) return;
-  const current = state.preLoginEnabled !== false && state.preferences?.preLoginEnabled !== false;
-  const feedback = byId('host-pre-login-feedback');
-  void run(
-    () => api.setPreLoginEnabled(!current),
-    (message) => {
-      if (!feedback) return;
-      feedback.textContent = message || '';
-      feedback.hidden = !message;
-    }
-  );
-});
 byId('host-port')?.addEventListener('input', () => {
   hostPortDirty = true;
   if (hostPortFeedback.isError || hostPortFeedback.key === 'hostPortSaved') {
@@ -3069,7 +3034,6 @@ async function updatePreferences() {
   if (busy || !state?.preferences) return;
   const changes = {
     theme: byId('theme').value,
-    launchAtLogin: byId('launch-login').checked,
     pairingPopupEnabled: byId('pairing-popup-enabled').checked,
     language: byId('language').value
   };
@@ -3083,7 +3047,16 @@ async function updatePreferences() {
 }
 byId('theme').addEventListener('change', updatePreferences);
 byId('language').addEventListener('change', updatePreferences);
-byId('launch-login').addEventListener('change', updatePreferences);
+byId('launch-login').addEventListener('change', () => {
+  if (busy || !state?.preferences || !api?.setLaunchAtLogin) return;
+  const enabled = Boolean(byId('launch-login').checked);
+  return run(() => api.setLaunchAtLogin(enabled), (message) => setStatusMessage('preferences-feedback', message));
+});
+byId('prevent-sleep')?.addEventListener('change', () => {
+  if (busy || !state?.preferences || !api?.setPreventSleep) return;
+  const enabled = Boolean(byId('prevent-sleep').checked);
+  return run(() => api.setPreventSleep(enabled), (message) => setStatusMessage('preferences-feedback', message));
+});
 byId('pairing-popup-enabled').addEventListener('change', updatePreferences);
 byId('open-logs').addEventListener('click', () => {
   run(() => api.openLogs(), (message) => setStatusMessage('preferences-feedback', message));

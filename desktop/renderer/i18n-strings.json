@@ -1788,8 +1788,8 @@
     "深色"
   ],
   "launchAtLogin": [
-    "Launch at Windows sign-in",
-    "登录 Windows 时启动"
+    "Launch at startup",
+    "开机自启"
   ],
   "launchAtLoginMac": [
     "Launch at macOS sign-in",
@@ -1798,6 +1798,10 @@
   "launchAtLoginHelp": [
     "Start in the tray after sign-in.",
     "登录后在托盘启动。"
+  ],
+  "launchAtLoginWinHelp": [
+    "Start host service at boot (reachable at the Windows lock screen) and open the tray icon after sign-in.",
+    "开机即在后台启动服务（锁屏未登录时也可连接），登录后自动显示托盘图标"
   ],
   "logs": [
     "Logs",
@@ -1960,24 +1964,12 @@
     "防止系统自动睡眠（仅息屏）"
   ],
   "preventSleepHelp": [
-    "Keep the system awake while hosting is enabled. The display can still turn off automatically.",
-    "允许远程控制时阻止系统进入自动睡眠，显示器仍可按系统设置自动熄灭。"
+    "Keep the computer awake while remote control is enabled so it stays reachable; the display can still turn off.",
+    "允许远程控制时保持电脑唤醒，屏幕仍可自动熄灭；避免进入深度睡眠导致无法远程连接"
   ],
   "preventSleepFailed": [
     "Could not update sleep prevention setting.",
     "无法更新防止系统自动睡眠设置。"
-  ],
-  "preLoginTitle": [
-    "Keep online before Windows login",
-    "开机未登录时保持在线"
-  ],
-  "preLoginHelp": [
-    "Come online automatically at the Windows lock screen after cold boot without auto-login.",
-    "冷启动停在 Windows 锁屏界面时自动上线，无需设置自动登录。"
-  ],
-  "preLoginFailed": [
-    "Could not update pre-login streaming setting.",
-    "无法更新开机未登录保持在线设置。"
   ],
   "hostPortTitle": [
     "Engine port",

@@ -83,7 +83,7 @@ pub const MAIN_COMMAND_NAMES: &[&str] = &[
     "stop_host",
     "restart_host",
     "set_allow_remote_control",
-    "set_pre_login_enabled",
+    "set_launch_at_login",
     "set_prevent_sleep",
     "reveal_app_in_finder",
     "start_app_drag",
@@ -529,8 +529,14 @@ fn apply_service_policy_to_runtime(policy: &Value, inner: &Arc<Mutex<RuntimeStat
     if let Some(port) = host_port {
         g.host_port = port;
     }
-    if pre_login.is_some() || prevent_sleep.is_some() || remote_only.is_some() || host_port.is_some() {
+    let changed = pre_login.is_some_and(|v| {
+        g.preferences.pre_login_enabled != v || g.preferences.launch_at_login != v
+    }) || prevent_sleep.is_some_and(|v| g.preferences.prevent_sleep != v)
+        || remote_only.is_some_and(|v| g.preferences.remote_only_mode != v)
+        || host_port.is_some_and(|p| g.preferences.host_port != Some(p));
+    if changed {
         let _ = g.apply_preferences_patch(PreferencesPatch {
+            launch_at_login: pre_login,
             pre_login_enabled: pre_login,
             prevent_sleep,
             remote_only_mode: remote_only,
@@ -2155,6 +2161,26 @@ impl SharedState {
                                 {
                                     effective_port = port;
                                 }
+                                if let Some(pre_login_enabled) = policy
+                                    .get("preLoginEnabled")
+                                    .and_then(Value::as_bool)
+                                {
+                                    if let Ok(exe) = std::env::current_exe() {
+                                        if let Err(err) =
+                                            crate::platform_windows::sync_launch_at_login_registry(
+                                                pre_login_enabled,
+                                                &exe,
+                                            )
+                                        {
+                                            diag_svc.append(
+                                                "desktop",
+                                                &format!(
+                                                    "startup launchAtLogin registry reconcile failed: {err}"
+                                                ),
+                                            );
+                                        }
+                                    }
+                                }
                             }
                             if let Some(ts_snap) = snap.get("tailscale") {
                                 self.network_router.tailscale.apply_broker_snapshot(ts_snap);
@@ -2232,36 +2258,115 @@ impl SharedState {
         Ok(())
     }
 
-    /// Updates `preLoginEnabled` (Windows cold-boot pre-login toggle) and syncs it to
-    /// `SideLanternService`, rolling back local preferences if the service IPC fails.
-    pub async fn set_pre_login_enabled_core(&self, enabled: bool) -> Result<AppState, String> {
-        let prev = {
+    /// Updates the unified startup toggle (`launchAtLogin` on all platforms, coordinated with
+    /// `SideLanternService` `preLoginEnabled` and `HKCU\...\Run` on packaged Windows).
+    pub async fn set_launch_at_login_core(&self, enabled: bool) -> Result<AppState, String> {
+        let is_windows = cfg!(target_os = "windows");
+        self.set_launch_at_login_with_sync(enabled, is_windows, |target| {
+            #[cfg(target_os = "windows")]
+            {
+                let exe = std::env::current_exe()
+                    .map_err(|e| format!("Failed to locate executable: {e}"))?;
+                crate::platform_windows::sync_launch_at_login_registry(target, &exe)
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let _ = target;
+                Ok(())
+            }
+        })
+        .await
+    }
+
+    /// Coordinates local `preferences.json`, `SideLanternService` `preLoginEnabled`, and the
+    /// per-user Windows `HKCU\...\Run` entry, rolling back prior state if either step fails.
+    pub(crate) async fn set_launch_at_login_with_sync<F>(
+        &self,
+        enabled: bool,
+        is_windows: bool,
+        sync_registry: F,
+    ) -> Result<AppState, String>
+    where
+        F: FnOnce(bool) -> Result<(), String>,
+    {
+        let (prev_launch, prev_pre_login, installed, diagnostics) = {
             let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| "Application state lock poisoned.".to_owned())?;
-            let prev = guard.preferences.pre_login_enabled;
-            let _ = guard.apply_preferences_patch(PreferencesPatch {
-                pre_login_enabled: Some(enabled),
-                ..Default::default()
-            })?;
-            guard
-                .diagnostics
-                .append("desktop", &format!("preLoginEnabled -> {enabled}"));
-            prev
-        };
-        if let Err(err) = self
-            .sync_service_policy(json!({ "preLoginEnabled": enabled }))
-            .await
-        {
-            if let Ok(mut guard) = self.inner.lock() {
-                let _ = guard.apply_preferences_patch(PreferencesPatch {
-                    pre_login_enabled: Some(prev),
+            let prev_launch = guard.preferences.launch_at_login;
+            let prev_pre_login = guard.preferences.pre_login_enabled;
+            let installed = guard.installed;
+            let diagnostics = Arc::clone(&guard.diagnostics);
+            let patch = if is_windows {
+                PreferencesPatch {
+                    launch_at_login: Some(enabled),
+                    pre_login_enabled: Some(enabled),
                     ..Default::default()
-                });
-            }
-            return Err(err);
+                }
+            } else {
+                PreferencesPatch {
+                    launch_at_login: Some(enabled),
+                    ..Default::default()
+                }
+            };
+            let _ = guard.apply_preferences_patch(patch)?;
+            diagnostics.append(
+                "desktop",
+                &format!(
+                    "launchAtLogin -> {enabled} (windows={is_windows}, installed={installed})"
+                ),
+            );
+            (prev_launch, prev_pre_login, installed, diagnostics)
+        };
+
+        if !is_windows {
+            return Ok(self.build_snapshot());
         }
+
+        let has_service = self.service_client.lock().await.is_some();
+        if has_service {
+            if let Err(err) = self
+                .sync_service_policy(json!({ "preLoginEnabled": enabled }))
+                .await
+            {
+                if let Ok(mut guard) = self.inner.lock() {
+                    let _ = guard.apply_preferences_patch(PreferencesPatch {
+                        launch_at_login: Some(prev_launch),
+                        pre_login_enabled: Some(prev_pre_login),
+                        ..Default::default()
+                    });
+                }
+                return Err(err);
+            }
+        }
+
+        if installed {
+            if let Err(err) = sync_registry(enabled) {
+                if has_service {
+                    if let Err(rb_err) = self
+                        .sync_service_policy(json!({ "preLoginEnabled": prev_pre_login }))
+                        .await
+                    {
+                        diagnostics.append(
+                            "desktop",
+                            &format!(
+                                "failed to roll back preLoginEnabled after registry error: {rb_err}"
+                            ),
+                        );
+                    }
+                }
+                if let Ok(mut guard) = self.inner.lock() {
+                    let _ = guard.apply_preferences_patch(PreferencesPatch {
+                        launch_at_login: Some(prev_launch),
+                        pre_login_enabled: Some(prev_pre_login),
+                        ..Default::default()
+                    });
+                }
+                return Err(err);
+            }
+        }
+
         Ok(self.build_snapshot())
     }
 
@@ -3156,14 +3261,15 @@ pub async fn set_allow_remote_control(
 }
 
 #[tauri::command]
-pub async fn set_pre_login_enabled(
+pub async fn set_launch_at_login(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
     value: Option<bool>,
 ) -> Result<AppState, String> {
-    let enabled = value.ok_or_else(|| "Missing preLoginEnabled value.".to_owned())?;
-    let snapshot = state.set_pre_login_enabled_core(enabled).await?;
+    let enabled = value.ok_or_else(|| "Missing launchAtLogin value.".to_owned())?;
+    let snapshot = state.set_launch_at_login_core(enabled).await?;
     emit_state(&app, &snapshot);
+    crate::tray::refresh_tray_menu(&app);
     Ok(snapshot)
 }
 
@@ -4390,37 +4496,25 @@ pub fn copy_text(state: State<'_, SharedState>, value: Option<String>) -> Result
 }
 
 #[tauri::command]
-pub fn set_preferences(
+pub async fn set_preferences(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
     value: Option<PreferencesPatch>,
 ) -> Result<AppState, String> {
-    let (popup, prev_launch, launch_change) = {
+    let mut patch = value.unwrap_or_default();
+    let requested_launch = patch.launch_at_login.take();
+    let (popup, launch_change) = {
         let mut guard = lock_state(&state)?;
         let prev_launch = guard.preferences.launch_at_login;
-        let installed = guard.installed;
-        let _ = guard.apply_preferences_patch(value.unwrap_or_default())?;
-        let next_launch = guard.preferences.launch_at_login;
-        let change = (installed && next_launch != prev_launch).then_some(next_launch);
-        (guard.pairing_snapshot(), prev_launch, change)
+        let _ = guard.apply_preferences_patch(patch)?;
+        let change = requested_launch.filter(|&next| next != prev_launch);
+        (guard.pairing_snapshot(), change)
     };
-    #[cfg(target_os = "windows")]
-    if let Some(enabled) = launch_change {
-        let exe_res = std::env::current_exe().map_err(|e| format!("Failed to locate executable: {e}"));
-        let sync_res = exe_res.and_then(|exe| crate::platform_windows::sync_launch_at_login_registry(enabled, &exe));
-        if let Err(err) = sync_res {
-            if let Ok(mut guard) = lock_state(&state) {
-                let _ = guard.apply_preferences_patch(PreferencesPatch {
-                    launch_at_login: Some(prev_launch),
-                    ..Default::default()
-                });
-            }
-            return Err(err);
-        }
-    }
-    #[cfg(not(target_os = "windows"))]
-    let _ = (prev_launch, launch_change);
-    let snapshot = state.build_snapshot();
+    let snapshot = if let Some(enabled) = launch_change {
+        state.set_launch_at_login_core(enabled).await?
+    } else {
+        state.build_snapshot()
+    };
     emit_state(&app, &snapshot);
     let _ = app.emit(EVENT_PAIRING_STATE, &popup);
     crate::tray::refresh_tray_menu(&app);
@@ -4974,7 +5068,7 @@ mod tests {
             "main and pairing command names must not collide"
         );
         assert!(main_unique.contains("set_remote_only_mode"));
-        assert!(main_unique.contains("set_pre_login_enabled"));
+        assert!(main_unique.contains("set_launch_at_login"));
         assert!(main_unique.contains("set_prevent_sleep"));
         assert_eq!(main_unique.len() + 3, 63);
         assert_eq!(pairing_unique.len() + 1, 5);
@@ -6560,10 +6654,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn pre_login_toggle_syncs_via_service_pipe_and_rolls_back_on_error() {
-        let base = item190_temp_dir("pre-login-policy");
+    async fn windows_unified_launch_at_login_syncs_service_and_registry_and_rolls_back_both() {
+        let base = item190_temp_dir("unified-launch-at-login");
         let shared = SharedState::new(base.clone(), "zh-CN", true);
-        assert!(shared.build_snapshot().pre_login_enabled);
+        let initial = shared.build_snapshot();
+        assert!(initial.pre_login_enabled);
+        assert!(!initial.preferences.launch_at_login);
 
         let (client_io, server_io) = tokio::io::duplex(4096);
         let client = Arc::new(ControlClient::connect_stream(client_io, |_, _| {}));
@@ -6573,7 +6669,8 @@ mod tests {
             use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
             let (reader, mut writer) = tokio::io::split(server_io);
             let mut lines = BufReader::new(reader);
-            for expected in [false, true] {
+            // 1. true, 2. false, 3. true succeed.
+            for expected in [true, false, true] {
                 let mut line = String::new();
                 lines.read_line(&mut line).await.unwrap();
                 let parsed: Value = serde_json::from_str(line.trim()).unwrap();
@@ -6586,36 +6683,150 @@ mod tests {
                     .await
                     .unwrap();
             }
-            // Third call fails to verify rollback.
+            // 4. Service IPC failure during false toggle.
             let mut line = String::new();
             lines.read_line(&mut line).await.unwrap();
             let parsed: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(parsed["params"]["preLoginEnabled"], false);
             let id = parsed["id"].as_str().unwrap();
             let resp = json!({
                 "id": id,
                 "ok": false,
-                "error": { "code": "FAILED", "message": "simulated failure" }
+                "error": { "code": "FAILED", "message": "simulated service failure" }
             });
             writer
                 .write_all(format!("{resp}\n").as_bytes())
                 .await
                 .unwrap();
+
+            // 5. Service IPC succeeds (false), registry fails -> rollback sends true.
+            let mut line = String::new();
+            lines.read_line(&mut line).await.unwrap();
+            let parsed: Value = serde_json::from_str(line.trim()).unwrap();
+            assert_eq!(parsed["params"]["preLoginEnabled"], false);
+            let id = parsed["id"].as_str().unwrap();
+            let resp = json!({ "id": id, "ok": true, "result": { "preLoginEnabled": false } });
+            writer
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .unwrap();
+
+            let mut rb_line = String::new();
+            lines.read_line(&mut rb_line).await.unwrap();
+            let rb_parsed: Value = serde_json::from_str(rb_line.trim()).unwrap();
+            assert_eq!(rb_parsed["method"], "host.set_policy");
+            assert_eq!(rb_parsed["params"]["preLoginEnabled"], true);
+            let rb_id = rb_parsed["id"].as_str().unwrap();
+            let rb_resp = json!({ "id": rb_id, "ok": true, "result": { "preLoginEnabled": true } });
+            writer
+                .write_all(format!("{rb_resp}\n").as_bytes())
+                .await
+                .unwrap();
         });
 
-        let off = shared.set_pre_login_enabled_core(false).await.unwrap();
-        assert!(!off.pre_login_enabled);
-        assert!(!off.preferences.pre_login_enabled);
+        let reg_calls = std::cell::RefCell::new(Vec::<bool>::new());
 
-        let on = shared.set_pre_login_enabled_core(true).await.unwrap();
+        let on = shared
+            .set_launch_at_login_with_sync(true, true, |v| {
+                reg_calls.borrow_mut().push(v);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(on.preferences.launch_at_login);
         assert!(on.pre_login_enabled);
         assert!(on.preferences.pre_login_enabled);
 
-        let err = shared.set_pre_login_enabled_core(false).await.unwrap_err();
-        assert!(err.contains("simulated failure"));
-        assert!(shared.build_snapshot().pre_login_enabled);
+        let off = shared
+            .set_launch_at_login_with_sync(false, true, |v| {
+                reg_calls.borrow_mut().push(v);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(!off.preferences.launch_at_login);
+        assert!(!off.pre_login_enabled);
+        assert!(!off.preferences.pre_login_enabled);
+
+        let on_again = shared
+            .set_launch_at_login_with_sync(true, true, |v| {
+                reg_calls.borrow_mut().push(v);
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert!(on_again.preferences.launch_at_login);
+        assert!(on_again.pre_login_enabled);
+        assert_eq!(*reg_calls.borrow(), vec![true, false, true]);
+
+        // Service failure must roll back local prefs without touching registry.
+        let svc_err = shared
+            .set_launch_at_login_with_sync(false, true, |v| {
+                reg_calls.borrow_mut().push(v);
+                Ok(())
+            })
+            .await
+            .unwrap_err();
+        assert!(svc_err.contains("simulated service failure"));
+        let after_svc_err = shared.build_snapshot();
+        assert!(after_svc_err.preferences.launch_at_login);
+        assert!(after_svc_err.pre_login_enabled);
+        assert_eq!(*reg_calls.borrow(), vec![true, false, true]);
+
+        // Registry failure after service IPC success must roll back BOTH service and local prefs.
+        let reg_err = shared
+            .set_launch_at_login_with_sync(false, true, |v| {
+                reg_calls.borrow_mut().push(v);
+                Err("registry access denied".to_owned())
+            })
+            .await
+            .unwrap_err();
+        assert!(reg_err.contains("registry access denied"));
+        let after_reg_err = shared.build_snapshot();
+        assert!(after_reg_err.preferences.launch_at_login);
+        assert!(after_reg_err.pre_login_enabled);
+        assert!(after_reg_err.preferences.pre_login_enabled);
+        assert_eq!(*reg_calls.borrow(), vec![true, false, true, false]);
+
+        let persisted = PreferencesStore::new(&base, "zh-CN").load();
+        assert!(persisted.launch_at_login);
+        assert!(persisted.pre_login_enabled);
 
         server.await.unwrap();
         client.close().await;
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn macos_launch_at_login_updates_prefs_without_service_or_registry() {
+        let base = item190_temp_dir("macos-launch-at-login");
+        let shared = SharedState::new(base.clone(), "en", true);
+        assert!(!shared.build_snapshot().preferences.launch_at_login);
+        assert!(shared.build_snapshot().pre_login_enabled);
+
+        let reg_called = std::cell::Cell::new(false);
+        let on = shared
+            .set_launch_at_login_with_sync(true, false, |_| {
+                reg_called.set(true);
+                Err("must not run on macOS".to_owned())
+            })
+            .await
+            .unwrap();
+        assert!(on.preferences.launch_at_login);
+        assert!(on.pre_login_enabled);
+        assert!(!reg_called.get());
+
+        let off = shared
+            .set_launch_at_login_with_sync(false, false, |_| {
+                reg_called.set(true);
+                Err("must not run on macOS".to_owned())
+            })
+            .await
+            .unwrap();
+        assert!(!off.preferences.launch_at_login);
+        assert!(off.pre_login_enabled);
+        assert!(!reg_called.get());
+
         let _ = std::fs::remove_dir_all(&base);
     }
 
@@ -6730,6 +6941,7 @@ mod tests {
         let state = shared.build_snapshot();
         assert!(state.allow_remote_control);
         assert!(!state.pre_login_enabled);
+        assert!(!state.preferences.launch_at_login);
         assert_eq!(state.host_port, 49000);
         assert!(state.remote_only_mode);
         assert_eq!(shared.network_router.tailscale.get_state().ip, "100.64.0.10");
@@ -6738,6 +6950,19 @@ mod tests {
             shared.network_router.easytier.get_state().custom_peers,
             vec!["tcp://example.com:11010"]
         );
+
+        // Policy event with preLoginEnabled: true reconciles launch_at_login ON (e.g. upgraded host).
+        apply_service_event_to_controllers(
+            "policy",
+            &json!({ "preLoginEnabled": true }),
+            &shared.inner,
+            &shared.network_router.tailscale,
+            &shared.network_router.easytier,
+            &shared.app_handle,
+        );
+        let reconciled = shared.build_snapshot();
+        assert!(reconciled.pre_login_enabled);
+        assert!(reconciled.preferences.launch_at_login);
 
         let _ = std::fs::remove_dir_all(&base);
     }
