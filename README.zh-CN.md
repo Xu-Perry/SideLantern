@@ -23,7 +23,7 @@ SideLantern 基于 [Sunshine](https://github.com/LizardByte/Sunshine) 与 [Moonl
 - **跨端麦克风透传**：按需触发，仅在主机应用实际开始录音时开启客户端麦克风，录音结束立即释放，闲置期间完整保留 AirPods 等蓝牙耳机的 A2DP 立体声音质。适合语音通话、线上会议，或远程给 AI 编程工具口述输入。采用 Opus 48 kHz 编码并内置回声消除（AEC）与自动避让降音，直接复用现有 mTLS 加密连接（无需额外端口）。主机端在 macOS 上提供已公证的纯输入 CoreAudio 虚拟麦克风，在 Windows 上复用 `Steam Streaming Microphone`。
 - **剪贴板同步与文件传输**：支持跨端双向纯文本剪贴板同步（主机端可开关），以及移动端与 Windows 主机之间的目录浏览与双向文件传输（复用已配对设备证书，走证书固定 HTTPS）。
 - **可选内置 Tailscale 与 EasyTier**：桌面端与移动端均内置用户态 Tailscale（按主机名哈希在 `UDP 41642–41649` 确定性选端口）与 EasyTier（自备节点），无需安装系统级 VPN 客户端；局域网 mDNS 发现与外部 VPN 均不受影响。
-- **唤醒与锁屏直连**：发起串流前唤醒休眠显示器，直接串流 Windows 或 macOS 锁屏界面，通过客户端键盘即可输入密码解锁。
+- **唤醒、开机未登录直连与防睡眠**：发起串流前自动唤醒休眠显示器，直接串流 Windows 或 macOS 锁屏界面，通过客户端键盘即可输入密码或 PIN 解锁。Windows 支持冷启动后在锁屏未登录状态下自动上线（内置 Tailscale / EasyTier 与主机引擎同步就绪），无需开启系统自动登录或保存密码即可连接解锁（可在「主机设置」中关闭）。Windows 与 macOS 均提供可选的「防止系统自动睡眠（仅息屏）」开关（默认关闭），在允许显示器自动熄灭的同时保持主机可远程连接。
 - **Moonlight 兼容与 Sunshine 共存**：主机端完整兼容原版 Moonlight 客户端；在桌面端「主机设置」中可自定义主机基准端口，与原版 Sunshine 同机共存。
 - **诊断日志与多语言主题**：应用内可直接查看和导出脱敏轮转日志（`desktop`、`player`、`tsnet`、`sunshine`），支持中英文界面与浅色/深色主题。
 
@@ -62,7 +62,7 @@ SideLantern 支持多台已配对设备同时从同一台主机串流。下表�
 | 路径 | 模块 | 说明 |
 | --- | --- | --- |
 | `src/`、`CMakeLists.txt` | **主机串流引擎** | Windows（x64 + SideLanternVDD 虚拟屏）与 macOS（ScreenCaptureKit + VideoToolbox + CGVirtualDisplay 虚拟屏）原生采集编码引擎。 |
-| `desktop/` | **桌面端控制面** | Electron 双角色应用，管理主机被控、设备发现（LAN mDNS + Tailscale）、配对、显示器、权限与诊断日志。 |
+| `desktop/` | **桌面端控制面** | Tauri v2 双角色应用，管理主机被控、设备发现（LAN mDNS + Tailscale）、配对、显示器、权限与诊断日志。 |
 | `player/` | **桌面端原生播放器** | 轻量纯 C++ **SDL3** 播放器（`sidelantern-player`），支持 VideoToolbox / D3D11VA 硬解、原生 10-bit `P010` HDR10、自定义分辨率与 6 行实时性能 HUD（`Ctrl+Alt+Shift+S`）。 |
 | `desktop/native/tsnet/` | **桌面端内置 Tailscale** | 双向用户态 Go `tsnet` 模块（按主机名哈希选定 `UDP 41642–41649` 端口、4 MiB netstack UDP 缓冲、入站 6 端口转发 + 出站回环代理）。 |
 | `desktop/native/tsnet-mobile/` | **移动端内置 Tailscale** | 基于 `gomobile` 构建的移动端库，产出 iOS `TsnetMobile.xcframework` 与 Android `tsnet-mobile.aar`。 |
