@@ -8,7 +8,7 @@ contextBridge.exposeInMainWorld('sideLantern', {
   stop: () => invoke('stop'),
   restartHost: () => invoke('restartHost'),
   setAllowRemoteControl: value => invoke('setAllowRemoteControl', value),
-  setPreLoginEnabled: value => invoke('setPreLoginEnabled', value),
+  setLaunchAtLogin: value => invoke('setLaunchAtLogin', value),
   setPreventSleep: value => invoke('setPreventSleep', value),
   revealAppInFinder: () => invoke('revealAppInFinder'),
   startAppDrag: () => ipcRenderer.send('side-lantern:startAppDrag'),

@@ -469,26 +469,6 @@
           </div>
 
           <div data-host-panel="settings" hidden>
-            <section class="card host-settings-section" id="host-prevent-sleep-card" aria-labelledby="host-prevent-sleep-label">
-              <div class="setting-row">
-                <div>
-                  <strong id="host-prevent-sleep-label" data-i18n="preventSleepTitle">防止系统自动睡眠（仅息屏）</strong>
-                  <p data-i18n="preventSleepHelp">允许远程控制时阻止系统进入自动睡眠，显示器仍可按系统设置自动熄灭。</p>
-                </div>
-                <button type="button" class="switch" role="switch" id="host-prevent-sleep-switch" aria-checked="false" aria-label="防止系统自动睡眠（仅息屏）" data-i18n-label="preventSleepTitle"></button>
-              </div>
-              <p id="host-prevent-sleep-feedback" class="inline-message error" role="status" hidden></p>
-            </section>
-            <section class="card host-settings-section" id="host-pre-login-card" aria-labelledby="host-pre-login-label" hidden>
-              <div class="setting-row">
-                <div>
-                  <strong id="host-pre-login-label" data-i18n="preLoginTitle">开机未登录时保持在线</strong>
-                  <p data-i18n="preLoginHelp">冷启动停在 Windows 锁屏界面时自动上线，无需设置自动登录。</p>
-                </div>
-                <button type="button" class="switch" role="switch" id="host-pre-login-switch" aria-checked="true" aria-label="开机未登录时保持在线" data-i18n-label="preLoginTitle"></button>
-              </div>
-              <p id="host-pre-login-feedback" class="inline-message error" role="status" hidden></p>
-            </section>
             <section class="card host-settings-section" id="host-port-card" aria-labelledby="host-port-label">
               <form id="host-port-form">
                 <div class="setting-row host-port-row">
@@ -814,8 +794,12 @@
       <select id="theme" disabled><option value="system" data-i18n="systemTheme">跟随系统</option><option value="light" data-i18n="lightTheme">浅色</option><option value="dark" data-i18n="darkTheme">深色</option></select>
     </div>
     <div class="setting-row">
-      <div><label for="launch-login" id="launch-login-label" data-i18n="launchAtLogin">登录 Windows 时启动</label><p data-i18n="launchAtLoginHelp">登录后在托盘启动。</p></div>
+      <div><label for="launch-login" id="launch-login-label" data-i18n="launchAtLogin">开机自启</label><p id="launch-login-help" data-i18n="launchAtLoginWinHelp">开机即在后台启动服务（锁屏未登录时也可连接），登录后自动显示托盘图标</p></div>
       <label class="switch-label"><input type="checkbox" id="launch-login" disabled><span data-i18n="enabled">启用</span></label>
+    </div>
+    <div class="setting-row">
+      <div><label for="prevent-sleep" id="prevent-sleep-label" data-i18n="preventSleepTitle">防止系统自动睡眠（仅息屏）</label><p id="prevent-sleep-help" data-i18n="preventSleepHelp">允许远程控制时保持电脑唤醒，屏幕仍可自动熄灭；避免进入深度睡眠导致无法远程连接</p></div>
+      <label class="switch-label"><input type="checkbox" id="prevent-sleep" disabled><span data-i18n="enabled">启用</span></label>
     </div>
     <div class="setting-row">
       <div>

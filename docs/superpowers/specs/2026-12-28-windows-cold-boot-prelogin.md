@@ -14,9 +14,11 @@ Allow a Windows PC running SideLantern to come online automatically after a cold
    - All host engine config/identity/pairing state (`host\config\`), overlay state (`tailscale\`, `easytier\`), and service policy (`service-config.json`) live under `C:\ProgramData\SideLantern` (resolved via `Environment.SpecialFolder.CommonApplicationData`).
    - Client-only UI state (`client\`, `client-state.json`, `preferences.json`, `logs\desktop.log`) and **per-user DPAPI `host\management.dpapi`** remain in `%LOCALAPPDATA%\SideLantern`.
    - `sunshine.exe` never reads `management.dpapi`; it only reads `sl-management.json` (`{ username, salt, password }`). `SideLanternService` never needs the plaintext management password and never uses `CRYPTPROTECT_LOCAL_MACHINE`.
-2. **Product default — `preLoginEnabled`:**
-   - Defaults to `true` whenever `allowRemoteControl == true`.
-   - Windows-only toggle in Host Settings: **「开机未登录时保持在线」 / "Keep online before Windows login"**. Hidden on macOS.
+2. **Product default — unified Windows startup (`preLoginEnabled` + `launchAtLogin`):**
+   - `preLoginEnabled` defaults to `true` whenever `allowRemoteControl == true` in `service-config.json`.
+   - Windows unifies `preLoginEnabled` and `launchAtLogin` under a single toggle in **App Settings (应用设置)**: **「开机自启」 / "Launch at startup"** (no separate pre-login row in Host Settings).
+   - Toggling `set_launch_at_login(enabled)` on packaged Windows atomically coordinates `SideLanternService` `host.set_policy({ preLoginEnabled })`, `preferences.json` (`launchAtLogin` + `preLoginEnabled`), and `HKCU\SOFTWARE\Microsoft\Windows\CurrentVersion\Run\SideLantern`, rolling back prior state if either step fails. On startup `attach()`, `launchAtLogin` and `HKCU\Run` are reconciled against the authoritative service `policy.preLoginEnabled` (best-effort for the registry sync so startup never fails).
+   - macOS keeps its existing **「登录 macOS 时启动」 / "Launch at macOS sign-in"** label and hint unchanged.
    - When `preLoginEnabled == false`, the service does not auto-start host or overlays at cold boot; it behaves on-demand only while the owner's desktop app is attached.
 3. **Service startup type — `start= auto` with network dependencies:**
    - Registered as `LocalSystem` with `start= auto` (not `delayed-auto`, avoiding Windows' ~2-minute delay) and `depend= RpcSs/Tcpip/NDIS/AFD`.
@@ -24,7 +26,7 @@ Allow a Windows PC running SideLantern to come online automatically after a cold
    - Configured with bounded SCM failure recovery (`sc.exe failure`).
    - `OnStart` dispatches startup work to a background thread so SCM marks the service running immediately; `OnStop` calls `RequestAdditionalTime(25000)` and stops `tsnet`, `easytier`, and `host` in parallel.
 4. **Optional `preventSleep` toggle (default `false`, Windows + macOS):**
-   - Host Settings toggle: **「防止系统自动睡眠（仅息屏）」 / "Prevent automatic sleep (display may still sleep)"**.
+   - **App Settings (应用设置)** toggle placed directly below the startup toggle: **「防止系统自动睡眠（仅息屏）」 / "Prevent automatic sleep (display may still sleep)"**.
    - **Windows:** When `allowRemoteControl == true` (and host is eligible to run, including pre-login) AND `preventSleep == true`, `SideLanternService` holds `PowerRequestSystemRequired` via Win32 `PowerCreateRequest` / `PowerSetRequest` (never `PowerRequestDisplayRequired`, so displays still turn off). Released immediately when disabled or on `OnStop()`.
    - **macOS:** Manages `/usr/bin/caffeinate -i -w <self_pid>` (idle system sleep only; display may still sleep; auto-exits if SideLantern crashes).
 5. **Deferred follow-ups (tracked separately):**

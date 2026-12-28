@@ -279,7 +279,7 @@ test('changing language immediately translates the existing page and preserves d
   assert.equal(renderer.hostSubPanels.find(panel => panel.dataset.hostPanel === 'settings').hidden, false);
   assert.equal(renderer.element('preferences-dialog').open, true);
   assert.equal(fields.maxBitrateMbps.value, '35');
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ theme: 'system', launchAtLogin: false, pairingPopupEnabled: true, language: 'en' }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ theme: 'system', pairingPopupEnabled: true, language: 'en' }]);
   persist();
   await change;
   assert.equal(renderer.element('language').value, 'en');
@@ -484,7 +484,7 @@ test('auto-opens permission guide dialog once on first run when core permissions
   assert.deepEqual({ ...readyState.preferences.permissionGuide }, { step: 4, complete: true });
 });
 
-test('toggles encoder options and login label for macOS vs Windows', async () => {
+test('toggles encoder options and startup copy for macOS vs Windows', async () => {
   const options = ['auto', 'videotoolbox', 'nvenc', 'quicksync', 'amdvce', 'software'].map(value => ({ value, hidden: false }));
   const renderer = mount(getState({ platform: 'darwin' }));
   renderer.element('stream-form').elements.encoder.options = options;
@@ -493,12 +493,94 @@ test('toggles encoder options and login label for macOS vs Windows', async () =>
   assert.equal(options.find(o => o.value === 'nvenc').hidden, true);
   assert.equal(renderer.element('launch-login-label').dataset.i18n, 'launchAtLoginMac');
   assert.match(renderer.element('launch-login-label').textContent, /macOS/);
+  assert.equal(renderer.element('launch-login-help').dataset.i18n, 'launchAtLoginHelp');
+  assert.match(renderer.element('launch-login-help').textContent, /登录后在托盘启动/);
 
   renderer.publish(getState({ platform: 'win32' }));
   assert.equal(options.find(o => o.value === 'videotoolbox').hidden, true);
   assert.equal(options.find(o => o.value === 'nvenc').hidden, false);
   assert.equal(renderer.element('launch-login-label').dataset.i18n, 'launchAtLogin');
-  assert.match(renderer.element('launch-login-label').textContent, /Windows/);
+  assert.equal(renderer.element('launch-login-label').textContent, '开机自启');
+  assert.equal(renderer.element('launch-login-help').dataset.i18n, 'launchAtLoginWinHelp');
+  assert.match(renderer.element('launch-login-help').textContent, /锁屏未登录时也可连接/);
+
+  renderer.publish(getState({ platform: 'win32', preferences: { theme: 'system', launchAtLogin: false, language: 'en' } }));
+  assert.equal(renderer.element('launch-login-label').textContent, 'Launch at startup');
+  assert.match(renderer.element('launch-login-help').textContent, /lock screen/);
+});
+
+test('places preventSleep and unified startup toggle in App Settings and reverts on IPC failure', async () => {
+  const prefsMarkup = markup.match(/<dialog id="preferences-dialog"[\s\S]*?<\/dialog>/)[0];
+  const hostSettingsMarkup = markup.match(/<div data-host-panel="settings"[\s\S]*?<\/div>\s*<\/section>/)[0];
+  assert.ok(prefsMarkup.indexOf('id="launch-login"') >= 0);
+  assert.ok(prefsMarkup.indexOf('id="prevent-sleep"') > prefsMarkup.indexOf('id="launch-login"'));
+  assert.ok(prefsMarkup.indexOf('id="prevent-sleep"') < prefsMarkup.indexOf('id="pairing-popup-enabled"'));
+  assert.doesNotMatch(hostSettingsMarkup, /host-prevent-sleep|host-pre-login/);
+
+  const launchCalls = [];
+  const sleepCalls = [];
+  let failNext = false;
+  const renderer = mount(
+    getState({
+      platform: 'win32',
+      preLoginEnabled: false,
+      preventSleep: false,
+      preferences: { theme: 'system', launchAtLogin: false, preLoginEnabled: false, preventSleep: false, language: 'zh-CN' }
+    }),
+    undefined,
+    undefined,
+    {
+      async setLaunchAtLogin(enabled) {
+        launchCalls.push(enabled);
+        if (failNext) throw new Error('registry denied');
+        return getState({
+          platform: 'win32',
+          preLoginEnabled: enabled,
+          preventSleep: sleepCalls.at(-1) ?? false,
+          preferences: { theme: 'system', launchAtLogin: enabled, preLoginEnabled: enabled, preventSleep: sleepCalls.at(-1) ?? false, language: 'zh-CN' }
+        });
+      },
+      async setPreventSleep(enabled) {
+        sleepCalls.push(enabled);
+        if (failNext) throw new Error('sleep ipc failed');
+        return getState({
+          platform: 'win32',
+          preLoginEnabled: launchCalls.at(-1) ?? false,
+          preventSleep: enabled,
+          preferences: { theme: 'system', launchAtLogin: launchCalls.at(-1) ?? false, preLoginEnabled: launchCalls.at(-1) ?? false, preventSleep: enabled, language: 'zh-CN' }
+        });
+      }
+    }
+  );
+  await nextTurn();
+
+  const launchToggle = renderer.element('launch-login');
+  const sleepToggle = renderer.element('prevent-sleep');
+  assert.equal(launchToggle.checked, false);
+  assert.equal(sleepToggle.checked, false);
+
+  launchToggle.checked = true;
+  await launchToggle.handlers.get('change')();
+  assert.deepEqual(launchCalls, [true]);
+  assert.equal(launchToggle.checked, true);
+
+  sleepToggle.checked = true;
+  await sleepToggle.handlers.get('change')();
+  assert.deepEqual(sleepCalls, [true]);
+  assert.equal(sleepToggle.checked, true);
+
+  failNext = true;
+  launchToggle.checked = false;
+  await launchToggle.handlers.get('change')();
+  assert.equal(renderer.element('preferences-feedback').hidden, false);
+  assert.match(renderer.element('preferences-feedback').textContent, /registry denied/);
+  assert.equal(launchToggle.checked, true);
+
+  sleepToggle.checked = false;
+  await sleepToggle.handlers.get('change')();
+  assert.equal(renderer.element('preferences-feedback').hidden, false);
+  assert.match(renderer.element('preferences-feedback').textContent, /sleep ipc failed/);
+  assert.equal(sleepToggle.checked, true);
 });
 
 test('controls a controllable macOS virtual display and applies mode changes', async () => {
