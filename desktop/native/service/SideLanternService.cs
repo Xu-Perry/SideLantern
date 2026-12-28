@@ -1427,7 +1427,7 @@ namespace SideLantern.HostService
                         exited = (engineExitSeq != targetSeq);
                     }
                     if (!exited)
-                        throw new TimeoutException("Timed out waiting for the previous streaming engine instance to exit.");
+                        throw new System.TimeoutException("Timed out waiting for the previous streaming engine instance to exit.");
                 }
                 return BuildHostSnapshot(activeEngineSessionId);
             }

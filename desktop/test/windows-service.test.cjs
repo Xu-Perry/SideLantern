@@ -178,7 +178,7 @@ test('SideLanternService implements persistent dual-role Item 190 invariants and
   assert.match(serviceSource, /new SideLanternService\(ownerSid,\s*startupRepaired\)/);
   assert.match(serviceSource, /IsLockedManagementCredsFile\(credsPath\)/);
   assert.match(serviceSource, /engineStarting/);
-  assert.match(serviceSource, /throw new TimeoutException\(/);
+  assert.match(serviceSource, /throw new System\.TimeoutException\(/);
   assert.match(serviceSource, /ProtectedDataPath\.VerifyOrRepairTree\(/);
   assert.match(serviceSource, /lastLaunchError/);
   assert.match(serviceSource, /engineExitSeq/);
