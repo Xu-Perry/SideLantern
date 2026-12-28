@@ -650,6 +650,12 @@ async fn exchange_http1<S: AsyncRead + AsyncWrite + Unpin>(
     }
 
     let Some(header_end) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+        if raw.is_empty() {
+            return Err(GameStreamError::message(
+                "Host closed the connection without responding (the streaming engine may be restarting or unreachable).",
+            )
+            .with_code("HOST_EMPTY_RESPONSE"));
+        }
         return Err(GameStreamError::message("Malformed HTTP response from host."));
     };
     let head = String::from_utf8_lossy(&raw[..header_end]);
@@ -1872,5 +1878,42 @@ mod tests {
     fn rewrites_rtsp_url_for_loopback_forwarding() {
         let rewritten = rewrite_rtsp_for_loopback("rtspenc://100.64.0.2:48010/session", 54321);
         assert_eq!(rewritten, "rtspenc://127.0.0.1:54321/session");
+    }
+
+    #[tokio::test]
+    async fn distinguishes_empty_eof_from_malformed_http_response() {
+        let (client, server) = tokio::io::duplex(256);
+        let server_task = tokio::spawn(async move {
+            let (mut reader, writer) = tokio::io::split(server);
+            let mut buf = [0u8; 256];
+            let _ = reader.read(&mut buf).await;
+            drop(writer);
+        });
+        let err = exchange_http1(client, "127.0.0.1:47989", "GET", "/serverinfo", &[], None, 4096)
+            .await
+            .err()
+            .expect("empty EOF must fail");
+        server_task.await.unwrap();
+        assert_eq!(err.code.as_deref(), Some("HOST_EMPTY_RESPONSE"));
+        assert!(
+            err.message.contains("restarting or unreachable"),
+            "unexpected message: {}",
+            err.message
+        );
+
+        let (client2, server2) = tokio::io::duplex(256);
+        let server_task2 = tokio::spawn(async move {
+            let (mut reader, mut writer) = tokio::io::split(server2);
+            let mut buf = [0u8; 256];
+            let _ = reader.read(&mut buf).await;
+            let _ = writer.write_all(b"NOT_HTTP_NO_HEADERS").await;
+        });
+        let err2 = exchange_http1(client2, "127.0.0.1:47989", "GET", "/serverinfo", &[], None, 4096)
+            .await
+            .err()
+            .expect("malformed bytes must fail");
+        server_task2.await.unwrap();
+        assert_eq!(err2.code, None);
+        assert_eq!(err2.message, "Malformed HTTP response from host.");
     }
 }

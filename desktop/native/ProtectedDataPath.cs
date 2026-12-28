@@ -6,6 +6,13 @@ using System.Security.AccessControl;
 using System.Security.Principal;
 using System.Text;
 
+internal sealed class UnexpectedWriteAclException : UnauthorizedAccessException
+{
+    internal UnexpectedWriteAclException(string message) : base(message)
+    {
+    }
+}
+
 internal static class ProtectedDataPath
 {
     private static readonly SecurityIdentifier Administrators = new SecurityIdentifier(WellKnownSidType.BuiltinAdministratorsSid, null);
@@ -268,7 +275,7 @@ internal static class ProtectedDataPath
             if (rule.AccessControlType == AccessControlType.Allow &&
                 !Trusted((SecurityIdentifier)rule.IdentityReference) &&
                 (unchecked((uint)rule.FileSystemRights) & forbidden) != 0)
-                throw new IOException("A non-admin account has write or inheritable write access to " + label + ".");
+                throw new UnexpectedWriteAclException("A non-admin account has write or inheritable write access to " + label + ".");
         }
     }
 
@@ -427,6 +434,35 @@ internal static class ProtectedDataPath
         string full = ValidateLocalPath(path);
         CheckNoReparsePointsToRoot(full, true);
         VerifyTree(full);
+    }
+
+    /// Verifies the protected data tree. If and only if an unexpected non-trusted write ACE is
+    /// found (never for reparse points or untrusted owners), asserts the whole existing tree is
+    /// owned by SYSTEM/Administrators/TrustedInstaller with no reparse points, re-hardens the
+    /// DACLs to the strict layout (owner RX on logs only), runs optional defense-in-depth config
+    /// sanitization, and re-verifies the entire tree.
+    internal static void VerifyOrRepairTree(string root, SecurityIdentifier ownerSid,
+        Action sanitizeAfterRepair, out bool repaired, out string repairDetail)
+    {
+        repaired = false;
+        repairDetail = "";
+        try
+        {
+            Verify(root);
+            return;
+        }
+        catch (UnexpectedWriteAclException error)
+        {
+            string full = ValidateLocalPath(root);
+            CheckNoReparsePointsToRoot(full, true);
+            AssertExistingTreeTrusted(full);
+            EnsureLayout(full, ownerSid);
+            if (sanitizeAfterRepair != null)
+                sanitizeAfterRepair();
+            Verify(full);
+            repaired = true;
+            repairDetail = error.Message;
+        }
     }
 
     internal static bool IsSafeLeafFile(string path, out long length)

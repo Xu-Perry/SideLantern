@@ -358,6 +358,17 @@ impl HostSession for ManagedHostSession {
         let api = Arc::clone(&self.api);
         Box::pin(async move { api.request_permission(&id).await })
     }
+    fn restart_inplace(
+        &self,
+    ) -> crate::host_controller::BoxFuture<'_, Option<Result<(), String>>> {
+        match &self.backend {
+            ManagedEngineBackend::ControlPipe(client) => {
+                let client = Arc::clone(client);
+                Box::pin(async move { Some(client.host_restart().await) })
+            }
+            _ => Box::pin(async { None }),
+        }
+    }
     fn stop(&self) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
         Box::pin(async move { self.backend.stop().await })
     }
