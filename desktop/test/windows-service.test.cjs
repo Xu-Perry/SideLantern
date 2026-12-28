@@ -162,10 +162,17 @@ test('SideLanternService implements persistent dual-role Item 190 invariants and
   assert.match(migrationSource, /"encoding_quality_preset"/);
   assert.match(migrationSource, /"virtual_display_sync_resolution"/);
   assert.match(migrationSource, /SanitizeExistingHostConfig\(/);
+  assert.match(migrationSource, /IsSafeLeafFile\(credsPath,\s*out credsLen\)[\s\S]*File\.Delete\(credsPath\)/);
   assert.doesNotMatch(migrationSource, /AllowedSunshineKeys[\s\S]*?"global_prep_cmd"/);
   assert.doesNotMatch(migrationSource, /AllowedSunshineKeys[\s\S]*?"file_apps"/);
   assert.doesNotMatch(migrationSource, /AllowedSunshineKeys[\s\S]*?"credentials_file"/);
+  assert.match(serviceSource, /class HostRestartPolicy/);
+  assert.match(serviceSource, /ShouldResetCrashAttempts/);
+  assert.match(serviceSource, /FormatFailureMessage/);
   assert.match(serviceSource, /exitCode = InvalidEngineExit;/);
+  assert.match(serviceSource, /credsInvalidatedByAclRepair/);
+  assert.match(serviceSource, /engineStarting/);
+  assert.match(serviceSource, /throw new TimeoutException\(/);
   assert.match(serviceSource, /ProtectedDataPath\.VerifyOrRepairTree\(/);
   assert.match(serviceSource, /lastLaunchError/);
   assert.match(serviceSource, /engineExitSeq/);

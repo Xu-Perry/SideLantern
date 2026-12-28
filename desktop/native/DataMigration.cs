@@ -396,12 +396,21 @@ internal static class DataMigration
         }
     }
 
-    /// Defense-in-depth sanitization of existing host\config\apps.json and (optionally)
-    /// sunshine.conf after repairing an unexpected non-trusted write ACE on ProgramData.
+    /// Defense-in-depth sanitization of existing host\config\apps.json, sl-management.json,
+    /// and (optionally) sunshine.conf after repairing an unexpected non-trusted write ACE on ProgramData.
     internal static void SanitizeExistingHostConfig(string hostConfigDir, bool sanitizeSunshineConf,
         int hostPort, bool remoteOnlyMode, string restoreBindAddress, Action<string> log)
     {
         Action<string> emit = log ?? delegate(string unused) { };
+        string credsPath = Path.Combine(hostConfigDir, "sl-management.json");
+        if (File.Exists(credsPath))
+        {
+            long credsLen;
+            if (!ProtectedDataPath.IsSafeLeafFile(credsPath, out credsLen))
+                throw new IOException("Refusing to invalidate unsafe sl-management.json.");
+            File.Delete(credsPath);
+            emit("Deleted sl-management.json after ACL repair to prevent tampered management credentials; desktop app will re-sync on attach.");
+        }
         string appsPath = Path.Combine(hostConfigDir, "apps.json");
         if (File.Exists(appsPath))
         {

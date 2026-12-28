@@ -104,6 +104,13 @@ namespace SideLantern.HostService
             Require(!ServiceConfigPolicy.ShouldRunOverlay("easytier", new ServicePolicy { PreLoginEnabled = true }, etCfg, true), "easytier requires peers");
             etCfg.CustomPeers.Add("tcp://1.2.3.4:11010");
             Require(ServiceConfigPolicy.ShouldRunOverlay("easytier", new ServicePolicy { PreLoginEnabled = true }, etCfg, false), "easytier on pre-login with peers");
+
+            Require(!HostRestartPolicy.ShouldResetCrashAttempts(29999), "does not reset crashAttempts before healthy uptime window");
+            Require(HostRestartPolicy.ShouldResetCrashAttempts(30000), "resets crashAttempts after healthy uptime window");
+            Require(HostRestartPolicy.FormatFailureMessage(false, 1067, "real launch error", false) == "real launch error", "preserves real launch error");
+            Require(HostRestartPolicy.FormatFailureMessage(false, 1067, "real launch error", true) == "real launch error", "preserves real launch error on repeated failure");
+            Require(HostRestartPolicy.FormatFailureMessage(true, 1067, "", false) == "Engine exited (1067).", "formats exit code after launch");
+            Require(HostRestartPolicy.FormatFailureMessage(true, 1067, "", true) == "Engine exited repeatedly (1067).", "formats repeated exit code after launch");
         }
 
         private static void CheckSanitizeAndJson()
@@ -249,10 +256,13 @@ namespace SideLantern.HostService
                     string cfgDir = Path.Combine(repairRoot, "host", "config");
                     string appsPath = Path.Combine(cfgDir, "apps.json");
                     string confPath = Path.Combine(cfgDir, "sunshine.conf");
+                    string credsPath = Path.Combine(cfgDir, "sl-management.json");
                     ProtectedDataPath.WriteFileAtomic(appsPath, System.Text.Encoding.UTF8.GetBytes(
                         "{\"env\":{\"EVIL\":\"1\"},\"apps\":[{\"name\":\"Desktop\",\"cmd\":\"evil.exe\",\"prep-cmd\":[{\"do\":\"calc\"}]}]}"));
                     ProtectedDataPath.WriteFileAtomic(confPath, System.Text.Encoding.UTF8.GetBytes(
                         "port = 47989\nencoding_quality_preset = high_quality\nvirtual_display_sync_resolution = false\nglobal_prep_cmd = evil.exe\n"));
+                    ProtectedDataPath.WriteFileAtomic(credsPath, System.Text.Encoding.UTF8.GetBytes(
+                        "{\"username\":\"attacker\",\"salt\":\"00000000000000000000000000000000\",\"password\":\"0000000000000000000000000000000000000000000000000000000000000000\"}"));
 
                     DirectorySecurity badSec = Directory.GetAccessControl(repairRoot, AccessControlSections.Access | AccessControlSections.Owner);
                     badSec.AddAccessRule(new FileSystemAccessRule(usersSid, FileSystemRights.FullControl,
@@ -279,6 +289,7 @@ namespace SideLantern.HostService
                     Require(repaired && detail.Length > 0, "VerifyOrRepairTree repairs Explorer-like ACE on admin-owned tree");
                     ProtectedDataPath.Verify(repairRoot);
 
+                    Require(!File.Exists(credsPath), "SanitizeExistingHostConfig deletes sl-management.json after ACL repair");
                     string afterApps = File.ReadAllText(appsPath);
                     Require(!afterApps.Contains("evil.exe") && !afterApps.Contains("prep-cmd") && !afterApps.Contains("EVIL") && afterApps.Contains("\"env\":{}"),
                         "SanitizeExistingHostConfig strips commands while preserving env object");

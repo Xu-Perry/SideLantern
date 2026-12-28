@@ -604,6 +604,26 @@ namespace SideLantern.HostService
         }
     }
 
+    internal static class HostRestartPolicy
+    {
+        internal const long HealthyUptimeResetMs = 30000;
+
+        internal static bool ShouldResetCrashAttempts(long uptimeMs)
+        {
+            return uptimeMs >= HealthyUptimeResetMs;
+        }
+
+        internal static string FormatFailureMessage(bool launched, uint exitCode, string launchError, bool repeated)
+        {
+            if (launched)
+            {
+                return (repeated ? "Engine exited repeatedly (" : "Engine exited (")
+                    + exitCode.ToString(CultureInfo.InvariantCulture) + ").";
+            }
+            return !String.IsNullOrEmpty(launchError) ? launchError : "Engine failed to launch.";
+        }
+    }
+
     internal sealed class SideLanternService : ServiceBase
     {
         internal const string Name = "SideLanternService";
@@ -645,6 +665,8 @@ namespace SideLantern.HostService
         private volatile string hostPhase = "stopped";
         private volatile string hostError = "";
         private volatile bool hostForceRestart;
+        private volatile bool credsInvalidatedByAclRepair;
+        private bool engineStarting;
         private bool engineRunning;
         private long engineExitSeq;
         private string lastLaunchError = "";
@@ -941,29 +963,32 @@ namespace SideLantern.HostService
                 hostForceRestart = false;
                 uint exitCode = InvalidEngineExit;
                 bool normalStop = false;
+                bool launched = false;
+                long uptimeMs = 0;
+                string launchError = "";
                 try
                 {
-                    RunSunshineOnce(consoleSessionId, p, out exitCode, out normalStop);
-                    lastLaunchError = "";
+                    RunSunshineOnce(consoleSessionId, p, out exitCode, out normalStop, out launched, out uptimeMs);
                 }
                 catch (Exception error)
                 {
-                    string message = error.Message ?? error.GetType().Name;
-                    if (!String.Equals(lastLaunchError, message, StringComparison.Ordinal))
+                    launchError = error.Message ?? error.GetType().Name;
+                    if (!String.Equals(lastLaunchError, launchError, StringComparison.Ordinal))
                     {
-                        serviceLog.Append("engine launch error: " + message);
-                        lastLaunchError = message;
+                        serviceLog.Append("engine launch error: " + launchError);
+                        lastLaunchError = launchError;
                     }
-                    SetHostState("error", message, 0);
+                    SetHostState("error", launchError, 0);
                 }
 
                 if (stop.WaitOne(0)) break;
-                if (normalStop || hostForceRestart)
+                if (normalStop || hostForceRestart || HostRestartPolicy.ShouldResetCrashAttempts(uptimeMs))
                 {
                     crashAttempts = 0;
-                    continue;
+                    if (normalStop || hostForceRestart)
+                        continue;
                 }
-                if (exitCode == 0)
+                if (launched && exitCode == 0)
                 {
                     crashAttempts = 0;
                     hostWake.WaitOne(1000);
@@ -971,96 +996,108 @@ namespace SideLantern.HostService
                 }
                 if (crashAttempts >= HostRestartDelaysMs.Length)
                 {
-                    SetHostState("error", "Engine exited repeatedly (" + exitCode.ToString(CultureInfo.InvariantCulture) + ").", 0);
+                    SetHostState("error", HostRestartPolicy.FormatFailureMessage(launched, exitCode, launchError, true), 0);
                     hostWake.WaitOne(10000);
                     crashAttempts = 0;
                     continue;
                 }
                 int delay = HostRestartDelaysMs[crashAttempts];
                 crashAttempts++;
-                serviceLog.Append("engine exited (" + exitCode.ToString(CultureInfo.InvariantCulture) + "); retrying in " + delay.ToString(CultureInfo.InvariantCulture) + "ms");
-                SetHostState("error", "Engine exited (" + exitCode.ToString(CultureInfo.InvariantCulture) + ").", 0);
+                if (launched)
+                    serviceLog.Append("engine exited (" + exitCode.ToString(CultureInfo.InvariantCulture) + "); retrying in " + delay.ToString(CultureInfo.InvariantCulture) + "ms");
+                SetHostState("error", HostRestartPolicy.FormatFailureMessage(launched, exitCode, launchError, false), 0);
                 hostWake.WaitOne(delay);
             }
             SetHostState("stopped", "", 0);
         }
 
-        private void RunSunshineOnce(uint consoleSessionId, ServicePolicy p, out uint exitCode, out bool normalStop)
+        private void RunSunshineOnce(uint consoleSessionId, ServicePolicy p, out uint exitCode, out bool normalStop, out bool launched, out long uptimeMs)
         {
             exitCode = InvalidEngineExit;
             normalStop = false;
-            ProtectedInstallPath.Verify(InstallDirectory);
-            bool aclRepaired;
-            string aclDetail;
-            ProtectedDataPath.VerifyOrRepairTree(DataDirectory, owner, delegate()
+            launched = false;
+            uptimeMs = 0;
+            lock (engineSeqLock) { engineStarting = true; }
+            try
             {
-                DataMigration.SanitizeExistingHostConfig(
-                    HostConfigDirectory,
-                    true,
-                    p.HostPort,
-                    p.RemoteOnlyMode,
-                    p.RemoteOnlyPreviousBindAddress,
-                    serviceLog.Append);
-            }, out aclRepaired, out aclDetail);
-            if (aclRepaired)
-            {
-                serviceLog.Append("warning: auto-repaired unexpected non-admin write ACE on protected data directory (" + aclDetail + "); host config re-sanitized");
-            }
-            EnsureSunshineConfMatchesPolicy(p);
-            EnsureAppsJsonHasEnvObject();
-            SyncFirewallRules(p.HostPort);
-
-            var environment = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables())
-            {
-                string k = entry.Key as string;
-                string v = entry.Value as string;
-                if (!String.IsNullOrEmpty(k) && v != null)
-                    environment[k] = v;
-            }
-            // Explicit fork config directory under protected ProgramData; remove ProgramData env
-            // so Sunshine continues to skip NVIDIA profile mutations (nvprefs invariant).
-            environment["SIDELANTERN_ENGINE_CONFIG_DIR"] = HostConfigDirectory;
-            environment.Remove("ProgramData");
-            environment.Remove("ELECTRON_RUN_AS_NODE");
-
-            string[] args = {
-                "port=" + p.HostPort.ToString(CultureInfo.InvariantCulture),
-                "origin_web_ui_allowed=pc",
-                "system_tray=disabled",
-                "upnp=disabled",
-                "credentials_file=sl-management.json",
-                "file_state=sunshine_state.json",
-                "file_apps=apps.json",
-                "pkey=credentials/cakey.pem",
-                "cert=credentials/cacert.pem",
-                "log_path=sunshine.log",
-                "install_steam_audio_drivers=disabled",
-                "nvenc_opengl_vulkan_on_dxgi=disabled"
-            };
-
-            using (var engineToken = Native.DuplicateProcessTokenForSession(consoleSessionId))
-            using (var job = Native.CreateKillOnCloseJob())
-            using (var engine = Native.Launch(engineToken, EngineBinary, args, environment, Native.Suspended | Native.NoWindow))
-            {
-                if (!Native.AssignProcessToJobObject(job, engine.Process))
+                ProtectedInstallPath.Verify(InstallDirectory);
+                bool aclRepaired;
+                string aclDetail;
+                ProtectedDataPath.VerifyOrRepairTree(DataDirectory, owner, delegate()
                 {
-                    int err = Marshal.GetLastWin32Error();
-                    Native.TerminateProcess(engine.Process, InvalidEngineExit);
-                    throw new Win32Exception(err);
+                    DataMigration.SanitizeExistingHostConfig(
+                        HostConfigDirectory,
+                        true,
+                        p.HostPort,
+                        p.RemoteOnlyMode,
+                        p.RemoteOnlyPreviousBindAddress,
+                        serviceLog.Append);
+                }, out aclRepaired, out aclDetail);
+                if (aclRepaired)
+                {
+                    credsInvalidatedByAclRepair = true;
+                    serviceLog.Append("warning: auto-repaired unexpected non-admin write ACE on protected data directory (" + aclDetail + "); host config re-sanitized");
                 }
-                if (Native.ResumeThread(engine.Thread) == UInt32.MaxValue)
-                    Native.ThrowLastError();
+                EnsureSunshineConfMatchesPolicy(p);
+                EnsureAppsJsonHasEnvObject();
+                SyncFirewallRules(p.HostPort);
 
-                exitCode = 0;
-                activeEngineSessionId = consoleSessionId;
-                lock (engineSeqLock) { engineRunning = true; }
-                SetHostState("running", "", consoleSessionId);
-                serviceLog.Append("sunshine started session=" + consoleSessionId.ToString(CultureInfo.InvariantCulture) +
-                    " port=" + p.HostPort.ToString(CultureInfo.InvariantCulture));
-
-                try
+                var environment = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (DictionaryEntry entry in Environment.GetEnvironmentVariables())
                 {
+                    string k = entry.Key as string;
+                    string v = entry.Value as string;
+                    if (!String.IsNullOrEmpty(k) && v != null)
+                        environment[k] = v;
+                }
+                // Explicit fork config directory under protected ProgramData; remove ProgramData env
+                // so Sunshine continues to skip NVIDIA profile mutations (nvprefs invariant).
+                environment["SIDELANTERN_ENGINE_CONFIG_DIR"] = HostConfigDirectory;
+                environment.Remove("ProgramData");
+                environment.Remove("ELECTRON_RUN_AS_NODE");
+
+                string[] args = {
+                    "port=" + p.HostPort.ToString(CultureInfo.InvariantCulture),
+                    "origin_web_ui_allowed=pc",
+                    "system_tray=disabled",
+                    "upnp=disabled",
+                    "credentials_file=sl-management.json",
+                    "file_state=sunshine_state.json",
+                    "file_apps=apps.json",
+                    "pkey=credentials/cakey.pem",
+                    "cert=credentials/cacert.pem",
+                    "log_path=sunshine.log",
+                    "install_steam_audio_drivers=disabled",
+                    "nvenc_opengl_vulkan_on_dxgi=disabled"
+                };
+
+                using (var engineToken = Native.DuplicateProcessTokenForSession(consoleSessionId))
+                using (var job = Native.CreateKillOnCloseJob())
+                using (var engine = Native.Launch(engineToken, EngineBinary, args, environment, Native.Suspended | Native.NoWindow))
+                {
+                    if (!Native.AssignProcessToJobObject(job, engine.Process))
+                    {
+                        int err = Marshal.GetLastWin32Error();
+                        Native.TerminateProcess(engine.Process, InvalidEngineExit);
+                        throw new Win32Exception(err);
+                    }
+                    if (Native.ResumeThread(engine.Thread) == UInt32.MaxValue)
+                        Native.ThrowLastError();
+
+                    launched = true;
+                    exitCode = 0;
+                    lastLaunchError = "";
+                    Stopwatch uptime = Stopwatch.StartNew();
+                    activeEngineSessionId = consoleSessionId;
+                    lock (engineSeqLock)
+                    {
+                        engineStarting = false;
+                        engineRunning = true;
+                    }
+                    SetHostState("running", "", consoleSessionId);
+                    serviceLog.Append("sunshine started session=" + consoleSessionId.ToString(CultureInfo.InvariantCulture) +
+                        " port=" + p.HostPort.ToString(CultureInfo.InvariantCulture));
+
                     while (!stop.WaitOne(0))
                     {
                         if (!Alive(engine.Process))
@@ -1089,18 +1126,21 @@ namespace SideLantern.HostService
                     {
                         RequestGracefulStop(engine, engineToken, environment);
                     }
+                    uptime.Stop();
+                    uptimeMs = uptime.ElapsedMilliseconds;
+                    serviceLog.Append("sunshine stopped (exit=" + exitCode.ToString(CultureInfo.InvariantCulture) + ", normal=" + (normalStop ? "true" : "false") + ")");
                 }
-                finally
+            }
+            finally
+            {
+                activeEngineSessionId = 0;
+                lock (engineSeqLock)
                 {
-                    activeEngineSessionId = 0;
-                    lock (engineSeqLock)
-                    {
-                        engineRunning = false;
-                        engineExitSeq++;
-                        Monitor.PulseAll(engineSeqLock);
-                    }
+                    engineStarting = false;
+                    engineRunning = false;
+                    engineExitSeq++;
+                    Monitor.PulseAll(engineSeqLock);
                 }
-                serviceLog.Append("sunshine stopped (exit=" + exitCode.ToString(CultureInfo.InvariantCulture) + ", normal=" + (normalStop ? "true" : "false") + ")");
             }
         }
 
@@ -1321,10 +1361,24 @@ namespace SideLantern.HostService
                 creds["username"] = username;
                 creds["salt"] = salt;
                 creds["password"] = hash.ToUpperInvariant();
+                string credsPath = Path.Combine(HostConfigDirectory, "sl-management.json");
+                bool credsExisted = File.Exists(credsPath);
                 ProtectedDataPath.EnsureDirectory(HostConfigDirectory, null);
                 ProtectedDataPath.WriteFileAtomic(
-                    Path.Combine(HostConfigDirectory, "sl-management.json"),
+                    credsPath,
                     Encoding.UTF8.GetBytes(SimpleJson.Serialize(creds) + "\n"));
+                bool needsReload = credsInvalidatedByAclRepair || !credsExisted;
+                credsInvalidatedByAclRepair = false;
+                if (needsReload)
+                {
+                    bool engineActive;
+                    lock (engineSeqLock) { engineActive = engineRunning || engineStarting; }
+                    if (engineActive)
+                    {
+                        hostForceRestart = true;
+                        ApplyDesiredStates();
+                    }
+                }
                 return true;
             }
 
@@ -1349,7 +1403,7 @@ namespace SideLantern.HostService
                 long targetSeq;
                 lock (engineSeqLock)
                 {
-                    shouldWait = engineRunning;
+                    shouldWait = engineRunning || engineStarting;
                     targetSeq = engineExitSeq;
                 }
                 hostManuallyStopped = false;
@@ -1359,6 +1413,7 @@ namespace SideLantern.HostService
                 {
                     int remainingMs = 9000;
                     int startedTick = Environment.TickCount;
+                    bool exited = false;
                     lock (engineSeqLock)
                     {
                         while (engineExitSeq == targetSeq && !stop.WaitOne(0) && remainingMs > 0)
@@ -1367,7 +1422,10 @@ namespace SideLantern.HostService
                             int elapsed = unchecked(Environment.TickCount - startedTick);
                             remainingMs = 9000 - elapsed;
                         }
+                        exited = (engineExitSeq != targetSeq);
                     }
+                    if (!exited)
+                        throw new TimeoutException("Timed out waiting for the previous streaming engine instance to exit.");
                 }
                 return BuildHostSnapshot(activeEngineSessionId);
             }

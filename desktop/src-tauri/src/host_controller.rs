@@ -679,7 +679,25 @@ impl HostController {
                 drop(inner);
                 self.start_internal().await
             }
-            Some(Err(err)) => Err(err),
+            Some(Err(err)) => {
+                let snap = {
+                    let mut inner = self.inner.lock().await;
+                    inner.current = None;
+                    inner.session_gen = inner.session_gen.wrapping_add(1);
+                    inner.mutation_gen = inner.mutation_gen.wrapping_add(1);
+                    inner.state.phase = "error".to_owned();
+                    inner.state.error = Some(err.clone());
+                    inner.state.port_conflict = None;
+                    inner.state.recovery = None;
+                    inner.state.pairings.clear();
+                    inner.state.sessions = None;
+                    inner.state.permissions = None;
+                    inner.state.legacy_pairing = false;
+                    inner.state.clone()
+                };
+                self.emit_state(&snap).await;
+                Err(err)
+            }
             None => {
                 self.stop_internal().await?;
                 self.start_internal().await
@@ -1396,5 +1414,10 @@ mod tests {
         assert_eq!(err_session.restarts.load(Ordering::Relaxed), 1);
         assert!(!err_session.stops.load(Ordering::Relaxed));
         assert_eq!(err_opener.opens.load(Ordering::Relaxed), 1);
+        let err_state = err_controller.get_state().await;
+        assert_eq!(err_state.phase, "error");
+        assert_eq!(err_state.error.as_deref(), Some("restart failed"));
+        assert!(err_state.sessions.is_none());
+        assert!(err_state.pairings.is_empty());
     }
 }

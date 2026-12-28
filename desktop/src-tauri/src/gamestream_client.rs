@@ -642,7 +642,7 @@ async fn exchange_http1<S: AsyncRead + AsyncWrite + Unpin>(
                 }
                 raw.extend_from_slice(&buf[..n]);
             }
-            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof && !raw.is_empty() => break,
+            Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
             Err(e) => {
                 return Err(GameStreamError::message(format!("GameStream read error: {e}")));
             }
@@ -1915,5 +1915,53 @@ mod tests {
         server_task2.await.unwrap();
         assert_eq!(err2.code, None);
         assert_eq!(err2.message, "Malformed HTTP response from host.");
+
+        struct UnexpectedEofStream;
+        impl AsyncRead for UnexpectedEofStream {
+            fn poll_read(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+                _buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "tls close without notify",
+                )))
+            }
+        }
+        impl AsyncWrite for UnexpectedEofStream {
+            fn poll_write(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+                buf: &[u8],
+            ) -> std::task::Poll<std::io::Result<usize>> {
+                std::task::Poll::Ready(Ok(buf.len()))
+            }
+            fn poll_flush(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+            fn poll_shutdown(
+                self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                std::task::Poll::Ready(Ok(()))
+            }
+        }
+        let err3 = exchange_http1(
+            UnexpectedEofStream,
+            "127.0.0.1:47984",
+            "GET",
+            "/serverinfo",
+            &[],
+            None,
+            4096,
+        )
+        .await
+        .err()
+        .expect("empty UnexpectedEof must fail");
+        assert_eq!(err3.code.as_deref(), Some("HOST_EMPTY_RESPONSE"));
     }
 }
