@@ -137,6 +137,11 @@ pub trait HostSession: Send + Sync {
     fn cancel_pairing(&self, id: String) -> BoxFuture<'_, Result<(), String>>;
     fn unpair(&self, id: String) -> BoxFuture<'_, Result<(), String>>;
     fn request_permission(&self, id: String) -> BoxFuture<'_, Result<(), String>>;
+    /// Requests an atomic in-place engine restart (for backends such as Windows `SideLanternService`).
+    /// Returns `None` when the caller should fall back to `stop_internal()` + `start_internal()`.
+    fn restart_inplace(&self) -> BoxFuture<'_, Option<Result<(), String>>> {
+        Box::pin(async { None })
+    }
     fn stop(&self) -> BoxFuture<'_, Result<(), String>>;
 }
 
@@ -660,8 +665,44 @@ impl HostController {
             }
         }
         sess.save_settings(settings, output_id).await?;
-        self.stop_internal().await?;
-        self.start_internal().await
+        match sess.restart_inplace().await {
+            Some(Ok(())) => {
+                let mut inner = self.inner.lock().await;
+                inner.current = None;
+                inner.session_gen = inner.session_gen.wrapping_add(1);
+                inner.mutation_gen = inner.mutation_gen.wrapping_add(1);
+                inner.state.phase = "stopped".to_owned();
+                inner.state.pairings.clear();
+                inner.state.sessions = None;
+                inner.state.permissions = None;
+                inner.state.legacy_pairing = false;
+                drop(inner);
+                self.start_internal().await
+            }
+            Some(Err(err)) => {
+                let snap = {
+                    let mut inner = self.inner.lock().await;
+                    inner.current = None;
+                    inner.session_gen = inner.session_gen.wrapping_add(1);
+                    inner.mutation_gen = inner.mutation_gen.wrapping_add(1);
+                    inner.state.phase = "error".to_owned();
+                    inner.state.error = Some(err.clone());
+                    inner.state.port_conflict = None;
+                    inner.state.recovery = None;
+                    inner.state.pairings.clear();
+                    inner.state.sessions = None;
+                    inner.state.permissions = None;
+                    inner.state.legacy_pairing = false;
+                    inner.state.clone()
+                };
+                self.emit_state(&snap).await;
+                Err(err)
+            }
+            None => {
+                self.stop_internal().await?;
+                self.start_internal().await
+            }
+        }
     }
 
     pub async fn get_applications(&self) -> Result<Vec<Value>, String> {
@@ -769,7 +810,7 @@ impl HostController {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     struct MockSession {
         sessions: Mutex<Vec<Value>>,
@@ -1280,5 +1321,103 @@ mod tests {
             controller.get_state().await.pairings.is_empty(),
             "stale refresh_pairings from old session must not overwrite restarted session"
         );
+    }
+
+    #[tokio::test]
+    async fn save_settings_uses_restart_inplace_without_async_stop_when_supported() {
+        struct InplaceSession {
+            restarts: AtomicUsize,
+            stops: AtomicBool,
+            fail_restart: bool,
+        }
+        impl HostSession for InplaceSession {
+            fn initial_settings(&self) -> Value { default_host_settings() }
+            fn initial_output_id(&self) -> String { String::new() }
+            fn get_devices(&self) -> BoxFuture<'_, Result<Vec<Value>, String>> { Box::pin(async { Ok(vec![]) }) }
+            fn get_pairings(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>> { Box::pin(async { Ok(Some(vec![])) }) }
+            fn get_sessions(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>> { Box::pin(async { Ok(Some(vec![])) }) }
+            fn get_permissions(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>> { Box::pin(async { Ok(None) }) }
+            fn get_displays(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>> { Box::pin(async { Ok(None) }) }
+            fn get_virtual_display(&self) -> BoxFuture<'_, Result<Option<Value>, String>> { Box::pin(async { Ok(None) }) }
+            fn set_virtual_display(&self, _p: Value) -> BoxFuture<'_, Result<Value, String>> { Box::pin(async { Ok(json!({})) }) }
+            fn get_virtual_mic(&self) -> BoxFuture<'_, Result<Option<Value>, String>> { Box::pin(async { Ok(None) }) }
+            fn install_virtual_mic(&self) -> BoxFuture<'_, Result<Option<Value>, String>> { Box::pin(async { Ok(None) }) }
+            fn set_remote_access(&self, _p: Value) -> BoxFuture<'_, Result<Option<Value>, String>> { Box::pin(async { Ok(None) }) }
+            fn get_applications(&self) -> BoxFuture<'_, Result<Vec<Value>, String>> { Box::pin(async { Ok(vec![]) }) }
+            fn save_application(&self, _i: Value) -> BoxFuture<'_, Result<(), String>> { Box::pin(async { Ok(()) }) }
+            fn delete_application(&self, _i: Value) -> BoxFuture<'_, Result<(), String>> { Box::pin(async { Ok(()) }) }
+            fn save_settings(&self, _s: Value, _o: Option<String>) -> BoxFuture<'_, Result<Value, String>> {
+                Box::pin(async { Ok(default_host_settings()) })
+            }
+            fn approve_pairing(&self, _p: Value) -> BoxFuture<'_, Result<(), String>> { Box::pin(async { Ok(()) }) }
+            fn cancel_pairing(&self, _id: String) -> BoxFuture<'_, Result<(), String>> { Box::pin(async { Ok(()) }) }
+            fn unpair(&self, _id: String) -> BoxFuture<'_, Result<(), String>> { Box::pin(async { Ok(()) }) }
+            fn request_permission(&self, _id: String) -> BoxFuture<'_, Result<(), String>> { Box::pin(async { Ok(()) }) }
+            fn restart_inplace(&self) -> BoxFuture<'_, Option<Result<(), String>>> {
+                self.restarts.fetch_add(1, Ordering::Relaxed);
+                let fail = self.fail_restart;
+                Box::pin(async move {
+                    if fail {
+                        Some(Err("restart failed".to_owned()))
+                    } else {
+                        Some(Ok(()))
+                    }
+                })
+            }
+            fn stop(&self) -> BoxFuture<'_, Result<(), String>> {
+                self.stops.store(true, Ordering::Relaxed);
+                Box::pin(async { Ok(()) })
+            }
+        }
+        struct InplaceOpener {
+            session: Arc<InplaceSession>,
+            opens: AtomicUsize,
+        }
+        impl HostOpener for InplaceOpener {
+            fn open(&self) -> BoxFuture<'_, Result<Arc<dyn HostSession>, HostError>> {
+                self.opens.fetch_add(1, Ordering::Relaxed);
+                let s = Arc::clone(&self.session);
+                Box::pin(async move { Ok(s as Arc<dyn HostSession>) })
+            }
+        }
+
+        let ok_session = Arc::new(InplaceSession {
+            restarts: AtomicUsize::new(0),
+            stops: AtomicBool::new(false),
+            fail_restart: false,
+        });
+        let ok_opener = Arc::new(InplaceOpener {
+            session: Arc::clone(&ok_session),
+            opens: AtomicUsize::new(0),
+        });
+        let controller = HostController::new(ok_opener.clone(), Arc::new(|_| {}), Arc::new(|_| {}));
+        controller.start().await.unwrap();
+        let after = controller.save_settings(default_host_settings(), None).await.unwrap();
+        assert_eq!(after.phase, "running");
+        assert_eq!(ok_session.restarts.load(Ordering::Relaxed), 1);
+        assert!(!ok_session.stops.load(Ordering::Relaxed));
+        assert_eq!(ok_opener.opens.load(Ordering::Relaxed), 2);
+
+        let err_session = Arc::new(InplaceSession {
+            restarts: AtomicUsize::new(0),
+            stops: AtomicBool::new(false),
+            fail_restart: true,
+        });
+        let err_opener = Arc::new(InplaceOpener {
+            session: Arc::clone(&err_session),
+            opens: AtomicUsize::new(0),
+        });
+        let err_controller = HostController::new(err_opener.clone(), Arc::new(|_| {}), Arc::new(|_| {}));
+        err_controller.start().await.unwrap();
+        let err = err_controller.save_settings(default_host_settings(), None).await.unwrap_err();
+        assert_eq!(err, "restart failed");
+        assert_eq!(err_session.restarts.load(Ordering::Relaxed), 1);
+        assert!(!err_session.stops.load(Ordering::Relaxed));
+        assert_eq!(err_opener.opens.load(Ordering::Relaxed), 1);
+        let err_state = err_controller.get_state().await;
+        assert_eq!(err_state.phase, "error");
+        assert_eq!(err_state.error.as_deref(), Some("restart failed"));
+        assert!(err_state.sessions.is_none());
+        assert!(err_state.pairings.is_empty());
     }
 }

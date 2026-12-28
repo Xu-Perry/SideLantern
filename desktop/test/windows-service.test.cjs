@@ -152,4 +152,35 @@ test('SideLanternService implements persistent dual-role Item 190 invariants and
   assert.match(serviceSource, /SystemSleepGuard/);
   assert.match(nativeSource, /PowerCreateRequest/);
   assert.match(nativeSource, /PowerRequestSystemRequired/);
+
+  // Item 196: safe ACL self-heal (strict CheckAccessRules + AssertExistingTreeTrusted),
+  // AllowedSunshineKeys completeness, non-zero pre-launch exitCode backoff, and synchronized host.restart.
+  assert.match(dataPathSource, /class UnexpectedWriteAclException\s*:\s*UnauthorizedAccessException/);
+  assert.match(dataPathSource, /throw new UnexpectedWriteAclException\(/);
+  assert.match(dataPathSource, /VerifyOrRepairTree\(/);
+  assert.match(dataPathSource, /catch \(UnexpectedWriteAclException error\)\s*\{[\s\S]*AssertExistingTreeTrusted\(full\);[\s\S]*EnsureLayout\(full,\s*ownerSid\);[\s\S]*Verify\(full\);/);
+  assert.match(migrationSource, /"encoding_quality_preset"/);
+  assert.match(migrationSource, /"virtual_display_sync_resolution"/);
+  assert.match(migrationSource, /SanitizeExistingHostConfig\(/);
+  assert.match(migrationSource, /BuildLockedManagementCredsJson\(/);
+  assert.match(migrationSource, /RNGCryptoServiceProvider/);
+  assert.match(migrationSource, /LockedCredentialUsernamePrefix\s*=\s*"sl-locked-"/);
+  assert.match(migrationSource, /IsLockedManagementCredsFile\(/);
+  assert.doesNotMatch(migrationSource, /File\.Delete\(credsPath\)/);
+  assert.doesNotMatch(migrationSource, /AllowedSunshineKeys[\s\S]*?"global_prep_cmd"/);
+  assert.doesNotMatch(migrationSource, /AllowedSunshineKeys[\s\S]*?"file_apps"/);
+  assert.doesNotMatch(migrationSource, /AllowedSunshineKeys[\s\S]*?"credentials_file"/);
+  assert.match(serviceSource, /class HostRestartPolicy/);
+  assert.match(serviceSource, /ShouldResetCrashAttempts/);
+  assert.match(serviceSource, /FormatFailureMessage/);
+  assert.match(serviceSource, /exitCode = InvalidEngineExit;/);
+  assert.match(serviceSource, /credsInvalidatedByAclRepair/);
+  assert.match(serviceSource, /new SideLanternService\(ownerSid,\s*startupRepaired\)/);
+  assert.match(serviceSource, /IsLockedManagementCredsFile\(credsPath\)/);
+  assert.match(serviceSource, /engineStarting/);
+  assert.match(serviceSource, /throw new System\.TimeoutException\(/);
+  assert.match(serviceSource, /ProtectedDataPath\.VerifyOrRepairTree\(/);
+  assert.match(serviceSource, /lastLaunchError/);
+  assert.match(serviceSource, /engineExitSeq/);
+  assert.match(serviceSource, /Monitor\.Wait\(engineSeqLock/);
 });

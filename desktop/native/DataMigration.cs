@@ -26,19 +26,28 @@ internal static class DataMigration
         "port", "bind_address", "lan_discovery", "address_family",
         "origin_web_ui_allowed", "system_tray", "upnp",
         "hostname", "sunshine_name", "locale", "min_log_level",
-        "encoder", "capture", "adapter_name", "output_name",
+        "encoder", "encoding_quality_preset", "capture", "adapter_name", "output_name",
+        "virtual_display_sync_resolution",
         "hevc_mode", "av1_mode", "sw_preset", "sw_tune",
         "nvenc_preset", "nvenc_twopass", "nvenc_spatial_aq", "nvenc_vbv_increase",
         "nvenc_opengl_vulkan_on_dxgi", "nvenc_h264_cavlc",
+        "nvenc_realtime_hags", "nvenc_latency_over_power", "nvenc_split_encode",
         "qsv_preset", "qsv_coder", "qsv_slow_hevc",
-        "amd_usage", "amd_rc", "amd_quality", "amd_preanalysis", "amd_vbaq", "amd_enforce_hrd",
-        "qp", "min_threads", "max_bitrate", "fec_percentage",
+        "amd_usage", "amd_rc", "amd_quality", "amd_coder",
+        "amd_preanalysis", "amd_vbaq", "amd_enforce_hrd",
+        "qp", "min_threads", "max_bitrate", "max_stream_resolution",
+        "minimum_fps_target", "fp16_sdr_gamma_encoded",
+        "fec_percentage", "dscp_tagging", "packetsize",
         "channels", "audio_sink", "virtual_sink", "stream_audio", "external_audio",
         "install_steam_audio_drivers", "gamepad", "gamepad_driver",
         "dd_configuration_option", "dd_resolution_option", "dd_refresh_rate_option",
+        "dd_manual_resolution", "dd_manual_refresh_rate",
         "dd_hdr_option", "dd_wa_hdr_toggle_delay", "dd_config_revert_delay",
         "dd_config_revert_on_disconnect", "dd_mode_remapping", "dd_always_restore_from_golden",
         "fps", "resolutions", "adaptive_streaming", "clipboard_sync", "mic_forwarding",
+        "always_send_scancodes", "back_button_timeout", "ds4_back_as_touchpad_click",
+        "high_resolution_scrolling", "key_rightalt_to_key_win", "motion_as_ds4",
+        "touchpad_as_ds4", "native_pen_touch", "virtualhid_randomize_mac",
         "key_repeat_delay", "key_repeat_frequency", "mouse_acceleration",
         "ping_timeout", "stream_timeout", "lan_encryption_mode", "wan_encryption_mode"
     };
@@ -384,6 +393,111 @@ internal static class DataMigration
         {
             emit("Failed to self-heal apps.json: " + error.Message);
             return false;
+        }
+    }
+
+    internal const string LockedCredentialUsernamePrefix = "sl-locked-";
+
+    /// Generates an unguessable, schema-valid Sunshine management credential payload so
+    /// config::sunshine.username stays non-empty and unauthenticated /api/password stays closed.
+    internal static string BuildLockedManagementCredsJson()
+    {
+        var userBytes = new byte[16];
+        var saltBytes = new byte[16];
+        var secretBytes = new byte[32];
+        using (var rng = new System.Security.Cryptography.RNGCryptoServiceProvider())
+        {
+            rng.GetBytes(userBytes);
+            rng.GetBytes(saltBytes);
+            rng.GetBytes(secretBytes);
+        }
+        string username = LockedCredentialUsernamePrefix + BitConverter.ToString(userBytes).Replace("-", "").ToLowerInvariant();
+        string salt = BitConverter.ToString(saltBytes).Replace("-", "").ToLowerInvariant();
+        byte[] material = Encoding.UTF8.GetBytes(BitConverter.ToString(secretBytes).Replace("-", "").ToLowerInvariant() + salt);
+        string passwordHash;
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+        {
+            passwordHash = BitConverter.ToString(sha.ComputeHash(material)).Replace("-", "").ToUpperInvariant();
+        }
+        var creds = new Dictionary<string, object>(StringComparer.Ordinal);
+        creds["username"] = username;
+        creds["salt"] = salt;
+        creds["password"] = passwordHash;
+        return SimpleJson.Serialize(creds) + "\n";
+    }
+
+    /// Returns true when sl-management.json currently holds a locked placeholder credential.
+    internal static bool IsLockedManagementCredsFile(string credsPath)
+    {
+        try
+        {
+            long len;
+            if (!ProtectedDataPath.IsSafeLeafFile(credsPath, out len) || len <= 0 || len > 64 * 1024)
+                return false;
+            byte[] raw = ProtectedDataPath.ReadFileNoFollowBounded(credsPath, 64 * 1024);
+            Dictionary<string, object> parsed = SimpleJson.ParseObject(Encoding.UTF8.GetString(raw), 64 * 1024);
+            string username = SimpleJson.GetString(parsed, "username", "");
+            return username.StartsWith(LockedCredentialUsernamePrefix, StringComparison.Ordinal);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// Defense-in-depth sanitization of existing host\config\apps.json, sl-management.json,
+    /// and (optionally) sunshine.conf after repairing an unexpected non-trusted write ACE on ProgramData.
+    /// Replaces sl-management.json with a CSPRNG locked credential rather than deleting it, so
+    /// Sunshine never enters unauthenticated first-run /api/password mode.
+    internal static void SanitizeExistingHostConfig(string hostConfigDir, bool sanitizeSunshineConf,
+        int hostPort, bool remoteOnlyMode, string restoreBindAddress, Action<string> log)
+    {
+        Action<string> emit = log ?? delegate(string unused) { };
+        string credsPath = Path.Combine(hostConfigDir, "sl-management.json");
+        if (File.Exists(credsPath))
+        {
+            long credsLen;
+            if (!ProtectedDataPath.IsSafeLeafFile(credsPath, out credsLen))
+                throw new IOException("Refusing to invalidate unsafe sl-management.json.");
+        }
+        ProtectedDataPath.WriteFileAtomic(credsPath, Encoding.UTF8.GetBytes(BuildLockedManagementCredsJson()));
+        emit("Replaced sl-management.json with locked random credentials after ACL repair; desktop app will re-sync on attach.");
+        string appsPath = Path.Combine(hostConfigDir, "apps.json");
+        if (File.Exists(appsPath))
+        {
+            long appsLen;
+            if (!ProtectedDataPath.IsSafeLeafFile(appsPath, out appsLen) || appsLen > MaxConfigBytes)
+                throw new IOException("Refusing to sanitize unsafe apps.json.");
+            string rawApps = appsLen > 0
+                ? Encoding.UTF8.GetString(ProtectedDataPath.ReadFileNoFollowBounded(appsPath, MaxConfigBytes))
+                : "";
+            int stripped;
+            string safeApps = SanitizeAppsJson(rawApps, out stripped);
+            if (!String.Equals(rawApps, safeApps, StringComparison.Ordinal))
+            {
+                ProtectedDataPath.WriteFileAtomic(appsPath, Encoding.UTF8.GetBytes(safeApps));
+                if (stripped > 0)
+                    emit("Stripped " + stripped.ToString(CultureInfo.InvariantCulture) + " command-bearing entries from apps.json after ACL repair.");
+            }
+        }
+        if (sanitizeSunshineConf)
+        {
+            string confPath = Path.Combine(hostConfigDir, "sunshine.conf");
+            if (File.Exists(confPath))
+            {
+                long confLen;
+                if (!ProtectedDataPath.IsSafeLeafFile(confPath, out confLen) || confLen > 1024 * 1024)
+                    throw new IOException("Refusing to sanitize unsafe sunshine.conf.");
+                string rawConf = confLen > 0
+                    ? Encoding.UTF8.GetString(ProtectedDataPath.ReadFileNoFollowBounded(confPath, 1024 * 1024))
+                    : "";
+                string safeConf = SanitizeSunshineConf(rawConf, hostPort, remoteOnlyMode, restoreBindAddress, true);
+                if (!String.Equals(rawConf, safeConf, StringComparison.Ordinal))
+                {
+                    ProtectedDataPath.WriteFileAtomic(confPath, Encoding.UTF8.GetBytes(safeConf));
+                    emit("Re-sanitized sunshine.conf after ACL repair.");
+                }
+            }
         }
     }
 

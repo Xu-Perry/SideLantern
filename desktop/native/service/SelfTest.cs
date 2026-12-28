@@ -5,6 +5,7 @@ using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Security.AccessControl;
 using System.Security.Principal;
 using Microsoft.Win32.SafeHandles;
 
@@ -103,15 +104,29 @@ namespace SideLantern.HostService
             Require(!ServiceConfigPolicy.ShouldRunOverlay("easytier", new ServicePolicy { PreLoginEnabled = true }, etCfg, true), "easytier requires peers");
             etCfg.CustomPeers.Add("tcp://1.2.3.4:11010");
             Require(ServiceConfigPolicy.ShouldRunOverlay("easytier", new ServicePolicy { PreLoginEnabled = true }, etCfg, false), "easytier on pre-login with peers");
+
+            Require(!HostRestartPolicy.ShouldResetCrashAttempts(29999), "does not reset crashAttempts before healthy uptime window");
+            Require(HostRestartPolicy.ShouldResetCrashAttempts(30000), "resets crashAttempts after healthy uptime window");
+            Require(HostRestartPolicy.FormatFailureMessage(false, 1067, "real launch error", false) == "real launch error", "preserves real launch error");
+            Require(HostRestartPolicy.FormatFailureMessage(false, 1067, "real launch error", true) == "real launch error", "preserves real launch error on repeated failure");
+            Require(HostRestartPolicy.FormatFailureMessage(true, 1067, "", false) == "Engine exited (1067).", "formats exit code after launch");
+            Require(HostRestartPolicy.FormatFailureMessage(true, 1067, "", true) == "Engine exited repeatedly (1067).", "formats repeated exit code after launch");
         }
 
         private static void CheckSanitizeAndJson()
         {
-            string dirty = "port = 49000\nencoder = nvenc\npkey = C:\\evil\\key.pem\nglobal_prep_cmd = cmd.exe /c evil\nbind_address = 2130706433\n";
+            string dirty = "port = 49000\nencoder = nvenc\nencoding_quality_preset = high_quality\nvirtual_display_sync_resolution = false\nnvenc_realtime_hags = enabled\nmax_stream_resolution = 2560x1440\namd_coder = cabac\npkey = C:\\evil\\key.pem\nglobal_prep_cmd = cmd.exe /c evil\nprep_cmd = whoami\ncsrf_allowed_origins = https://evil.example\nbind_address = 2130706433\n";
             string clean = DataMigration.SanitizeSunshineConf(dirty, 47989, true);
             Require(clean.Contains("port = 49000"), "keeps valid port");
             Require(clean.Contains("encoder = nvenc"), "keeps encoder");
+            Require(clean.Contains("encoding_quality_preset = high_quality"), "keeps encoding_quality_preset");
+            Require(clean.Contains("virtual_display_sync_resolution = false"), "keeps virtual_display_sync_resolution");
+            Require(clean.Contains("nvenc_realtime_hags = enabled"), "keeps nvenc_realtime_hags");
+            Require(clean.Contains("max_stream_resolution = 2560x1440"), "keeps max_stream_resolution");
+            Require(clean.Contains("amd_coder = cabac"), "keeps amd_coder");
             Require(!clean.Contains("evil"), "drops unsafe keys");
+            Require(!clean.Contains("prep_cmd"), "drops prep_cmd");
+            Require(!clean.Contains("csrf_allowed_origins"), "drops csrf_allowed_origins");
             Require(!clean.Contains("2130706433"), "drops integer shorthand bind_address");
             Require(clean.Contains("bind_address = 127.0.0.1"), "enforces remoteOnly bind_address");
             Require(clean.Contains("lan_discovery = disabled"), "enforces remoteOnly lan_discovery");
@@ -218,16 +233,129 @@ namespace SideLantern.HostService
                 Require(System.Text.Encoding.UTF8.GetString(data) == "{\"ok\":true}", "read bounded no-follow within");
                 // Verify AssertExistingTreeTrusted fails closed when a non-admin account owns a pre-existing dir/file.
                 bool threwOrTrusted = false;
+                bool isTrustedOwner = false;
                 try
                 {
                     ProtectedDataPath.AssertExistingTreeTrusted(tempDir);
                     threwOrTrusted = true; // Running elevated as Administrators/SYSTEM.
+                    isTrustedOwner = true;
                 }
                 catch (IOException error)
                 {
                     threwOrTrusted = error.Message.Contains("untrusted pre-existing data");
                 }
                 Require(threwOrTrusted, "AssertExistingTreeTrusted either passes for admin/SYSTEM or fails closed with untrusted error");
+
+                var ownerSid = new SecurityIdentifier(WellKnownSidType.AuthenticatedUserSid, null);
+                var usersSid = new SecurityIdentifier(WellKnownSidType.BuiltinUsersSid, null);
+                if (isTrustedOwner)
+                {
+                    // Set up protected layout with tampered apps.json and sunshine.conf, then simulate Explorer ACE on root.
+                    string repairRoot = Path.Combine(tempDir, "repair-root");
+                    ProtectedDataPath.EnsureLayout(repairRoot, ownerSid);
+                    string cfgDir = Path.Combine(repairRoot, "host", "config");
+                    string appsPath = Path.Combine(cfgDir, "apps.json");
+                    string confPath = Path.Combine(cfgDir, "sunshine.conf");
+                    string credsPath = Path.Combine(cfgDir, "sl-management.json");
+                    ProtectedDataPath.WriteFileAtomic(appsPath, System.Text.Encoding.UTF8.GetBytes(
+                        "{\"env\":{\"EVIL\":\"1\"},\"apps\":[{\"name\":\"Desktop\",\"cmd\":\"evil.exe\",\"prep-cmd\":[{\"do\":\"calc\"}]}]}"));
+                    ProtectedDataPath.WriteFileAtomic(confPath, System.Text.Encoding.UTF8.GetBytes(
+                        "port = 47989\nencoding_quality_preset = high_quality\nvirtual_display_sync_resolution = false\nglobal_prep_cmd = evil.exe\n"));
+                    ProtectedDataPath.WriteFileAtomic(credsPath, System.Text.Encoding.UTF8.GetBytes(
+                        "{\"username\":\"attacker\",\"salt\":\"00000000000000000000000000000000\",\"password\":\"0000000000000000000000000000000000000000000000000000000000000000\"}"));
+
+                    DirectorySecurity badSec = Directory.GetAccessControl(repairRoot, AccessControlSections.Access | AccessControlSections.Owner);
+                    badSec.AddAccessRule(new FileSystemAccessRule(usersSid, FileSystemRights.FullControl,
+                        InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit, PropagationFlags.None, AccessControlType.Allow));
+                    Directory.SetAccessControl(repairRoot, badSec);
+
+                    bool verifyThrewUnauthorized = false;
+                    try
+                    {
+                        ProtectedDataPath.Verify(repairRoot);
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        verifyThrewUnauthorized = true;
+                    }
+                    Require(verifyThrewUnauthorized, "Verify must reject non-trusted write ACE with UnauthorizedAccessException");
+
+                    bool repaired;
+                    string detail;
+                    ProtectedDataPath.VerifyOrRepairTree(repairRoot, ownerSid, delegate()
+                    {
+                        DataMigration.SanitizeExistingHostConfig(cfgDir, true, 47989, false, "", null);
+                    }, out repaired, out detail);
+                    Require(repaired && detail.Length > 0, "VerifyOrRepairTree repairs Explorer-like ACE on admin-owned tree");
+                    ProtectedDataPath.Verify(repairRoot);
+
+                    Require(File.Exists(credsPath), "SanitizeExistingHostConfig keeps sl-management.json present after ACL repair");
+                    Require(DataMigration.IsLockedManagementCredsFile(credsPath), "SanitizeExistingHostConfig writes locked credential prefix");
+                    string lockedRaw = File.ReadAllText(credsPath);
+                    Dictionary<string, object> lockedCreds = SimpleJson.ParseObject(lockedRaw);
+                    string lockedUser = SimpleJson.GetString(lockedCreds, "username", "");
+                    string lockedSalt = SimpleJson.GetString(lockedCreds, "salt", "");
+                    string lockedPass = SimpleJson.GetString(lockedCreds, "password", "");
+                    Require(lockedUser.StartsWith(DataMigration.LockedCredentialUsernamePrefix, StringComparison.Ordinal) && lockedUser.Length > DataMigration.LockedCredentialUsernamePrefix.Length,
+                        "locked credential has non-empty sl-locked- username");
+                    Require(lockedSalt.Length == 32 && lockedPass.Length == 64, "locked credential has CSPRNG salt and SHA-256 password hash");
+                    Require(!lockedRaw.Contains("attacker") && !lockedPass.Equals("0000000000000000000000000000000000000000000000000000000000000000", StringComparison.Ordinal),
+                        "locked credential replaces tampered attacker values");
+                    string afterApps = File.ReadAllText(appsPath);
+                    Require(!afterApps.Contains("evil.exe") && !afterApps.Contains("prep-cmd") && !afterApps.Contains("EVIL") && afterApps.Contains("\"env\":{}"),
+                        "SanitizeExistingHostConfig strips commands while preserving env object");
+                    string afterConf = File.ReadAllText(confPath);
+                    Require(afterConf.Contains("encoding_quality_preset = high_quality") &&
+                        afterConf.Contains("virtual_display_sync_resolution = false") &&
+                        !afterConf.Contains("global_prep_cmd") && !afterConf.Contains("evil.exe"),
+                        "SanitizeExistingHostConfig preserves SideLantern keys and drops disallowed keys");
+
+                    // Reparse point (junction) inside tree must always fail closed and never be repaired.
+                    string junctionTarget = Path.Combine(tempDir, "junction-target");
+                    string junctionLink = Path.Combine(repairRoot, "host", "bad-junction");
+                    Directory.CreateDirectory(junctionTarget);
+                    var mklink = new ProcessStartInfo("cmd.exe", "/c mklink /J \"" + junctionLink + "\" \"" + junctionTarget + "\"") {
+                        UseShellExecute = false, CreateNoWindow = true
+                    };
+                    using (var proc = Process.Start(mklink))
+                    {
+                        Require(proc != null && proc.WaitForExit(5000) && proc.ExitCode == 0, "create test junction");
+                    }
+                    try
+                    {
+                        bool junctionFailedClosed = false;
+                        try
+                        {
+                            bool jRepaired;
+                            string jDetail;
+                            ProtectedDataPath.VerifyOrRepairTree(repairRoot, ownerSid, null, out jRepaired, out jDetail);
+                        }
+                        catch (IOException)
+                        {
+                            junctionFailedClosed = true;
+                        }
+                        Require(junctionFailedClosed, "VerifyOrRepairTree must fail closed on reparse point");
+                    }
+                    finally
+                    {
+                        try { if (Directory.Exists(junctionLink)) Directory.Delete(junctionLink, false); } catch (IOException) { }
+                    }
+                }
+                else
+                {
+                    bool nonAdminFailedClosed = false;
+                    try
+                    {
+                        bool nRepaired;
+                        string nDetail;
+                        ProtectedDataPath.VerifyOrRepairTree(tempDir, ownerSid, null, out nRepaired, out nDetail);
+                    }
+                    catch (IOException error)
+                    {
+                        nonAdminFailedClosed = error.Message.Contains("untrusted pre-existing data");
+                    }
+                    Require(nonAdminFailedClosed, "VerifyOrRepairTree must fail closed for untrusted owner");
+                }
             }
             finally
             {
