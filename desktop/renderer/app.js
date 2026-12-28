@@ -1346,6 +1346,14 @@ async function applyHostPort(nextPort) {
   }
 }
 
+function renderHostPreventSleep(snapshot) {
+  const toggle = byId('host-prevent-sleep-switch');
+  if (!toggle) return;
+  const enabled = snapshot?.preventSleep === true || snapshot?.preferences?.preventSleep === true;
+  toggle.setAttribute('aria-checked', String(enabled));
+  toggle.disabled = busy;
+}
+
 function renderHostPreLogin(snapshot) {
   const card = byId('host-pre-login-card');
   const toggle = byId('host-pre-login-switch');
@@ -1424,6 +1432,7 @@ function renderHostPort(snapshot) {
 }
 
 function renderStream(snapshot) {
+  renderHostPreventSleep(snapshot);
   renderHostPreLogin(snapshot);
   renderHostPort(snapshot);
   const active = snapshot.phase === 'running';
@@ -2824,22 +2833,31 @@ byId('pin-form').addEventListener('submit', async (event) => {
   }
 });
 
-byId('host-pre-login-switch')?.addEventListener('click', async () => {
+byId('host-prevent-sleep-switch')?.addEventListener('click', () => {
+  if (!state || busy || !api?.setPreventSleep) return;
+  const current = state.preventSleep === true || state.preferences?.preventSleep === true;
+  const feedback = byId('host-prevent-sleep-feedback');
+  void run(
+    () => api.setPreventSleep(!current),
+    (message) => {
+      if (!feedback) return;
+      feedback.textContent = message || '';
+      feedback.hidden = !message;
+    }
+  );
+});
+byId('host-pre-login-switch')?.addEventListener('click', () => {
   if (!state || busy || !api?.setPreLoginEnabled) return;
   const current = state.preLoginEnabled !== false && state.preferences?.preLoginEnabled !== false;
   const feedback = byId('host-pre-login-feedback');
-  if (feedback) {
-    feedback.hidden = true;
-    feedback.textContent = '';
-  }
-  try {
-    await run(() => api.setPreLoginEnabled(!current));
-  } catch (error) {
-    if (feedback) {
-      feedback.textContent = error?.message || t('preLoginFailed');
-      feedback.hidden = false;
+  void run(
+    () => api.setPreLoginEnabled(!current),
+    (message) => {
+      if (!feedback) return;
+      feedback.textContent = message || '';
+      feedback.hidden = !message;
     }
-  }
+  );
 });
 byId('host-port')?.addEventListener('input', () => {
   hostPortDirty = true;

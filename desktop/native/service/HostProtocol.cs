@@ -98,10 +98,32 @@ namespace SideLantern.HostService
 
         internal static bool IsValidIpAddress(string raw)
         {
-            if (String.IsNullOrWhiteSpace(raw))
-                return false;
-            System.Net.IPAddress parsed;
-            return System.Net.IPAddress.TryParse(raw.Trim(), out parsed);
+            return DataMigration.IsValidStrictIpAddress(raw);
+        }
+
+        internal static string EncodeEasyTierInvite(string networkName, string networkSecret, IList<string> peers)
+        {
+            if (!IsValidNetworkField(networkName, 64) || !IsValidNetworkField(networkSecret, 128))
+                throw new ArgumentException("EasyTier credentials are missing or invalid.");
+            var validPeers = new List<string>();
+            if (peers != null)
+            {
+                for (int i = 0; i < peers.Count; i++)
+                {
+                    if (IsValidPeerUrl(peers[i]))
+                        validPeers.Add(peers[i].Trim());
+                }
+            }
+            if (validPeers.Count == 0)
+                throw new ArgumentException("At least one valid EasyTier peer URL is required.");
+            var payload = new Dictionary<string, object>(StringComparer.Ordinal);
+            payload["n"] = networkName.Trim();
+            payload["s"] = networkSecret.Trim();
+            payload["p"] = validPeers;
+            string json = SimpleJson.Serialize(payload);
+            string b64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(json))
+                .Replace('+', '-').Replace('/', '_').TrimEnd('=');
+            return "sl-et://v1/" + b64;
         }
 
         internal static string FormatHostLabel(string raw)
@@ -135,29 +157,51 @@ namespace SideLantern.HostService
         {
             if (String.IsNullOrEmpty(line))
                 return "";
-            string[] keys = new[] { "riKeyHex", "networkSecret", "passwordHash", "password" };
             string result = line;
-            for (int i = 0; i < keys.Length; i++)
+            // Redact PEM private key blocks.
+            int pemStart;
+            while ((pemStart = result.IndexOf("-----BEGIN ", StringComparison.OrdinalIgnoreCase)) >= 0)
             {
-                string marker = "\"" + keys[i] + "\"";
-                int idx = result.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
-                if (idx >= 0)
+                int keyMarker = result.IndexOf("PRIVATE KEY-----", pemStart, StringComparison.OrdinalIgnoreCase);
+                int headerEnd = result.IndexOf("-----", pemStart + 11, StringComparison.Ordinal);
+                if (keyMarker < 0 || (headerEnd >= 0 && keyMarker > headerEnd + 5))
+                    break;
+                int endIdx = result.IndexOf("-----END ", keyMarker, StringComparison.OrdinalIgnoreCase);
+                if (endIdx < 0)
                 {
-                    int colon = result.IndexOf(':', idx + marker.Length);
-                    if (colon >= 0)
-                    {
-                        int q1 = result.IndexOf('"', colon + 1);
-                        if (q1 >= 0)
-                        {
-                            int q2 = result.IndexOf('"', q1 + 1);
-                            if (q2 > q1)
-                            {
-                                result = result.Substring(0, q1 + 1) + "[REDACTED]" + result.Substring(q2);
-                            }
-                        }
-                    }
+                    result = result.Substring(0, pemStart) + "[REDACTED_PEM_KEY]";
+                    break;
                 }
+                int closeDashes = result.IndexOf("-----", endIdx + 9, StringComparison.Ordinal);
+                int stopAt = closeDashes >= 0 ? closeDashes + 5 : result.Length;
+                result = result.Substring(0, pemStart) + "[REDACTED_PEM_KEY]" + result.Substring(stopAt);
             }
+
+            // Redact EasyTier invite tokens.
+            result = System.Text.RegularExpressions.Regex.Replace(
+                result,
+                @"sl-et://v1/[A-Za-z0-9\-_]+",
+                "sl-et://v1/[REDACTED]");
+
+            // Redact all occurrences of secret JSON string keys (handling escaped quotes).
+            result = System.Text.RegularExpressions.Regex.Replace(
+                result,
+                "(\"(?:riKeyHex|networkSecret|network_secret|passwordHash|password)\"\\s*:\\s*\")(?:\\\\.|[^\"\\\\])*(\")",
+                "$1[REDACTED]$2",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
+            // Redact query/header secrets: rikey=..., pin=..., Authorization: ...
+            result = System.Text.RegularExpressions.Regex.Replace(
+                result,
+                @"((?:rikey|pin)\s*=\s*)[^\s&;""']+",
+                "$1[REDACTED]",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            result = System.Text.RegularExpressions.Regex.Replace(
+                result,
+                @"(Authorization\s*:\s*)[^\r\n""]+",
+                "$1[REDACTED]",
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+
             return result;
         }
 

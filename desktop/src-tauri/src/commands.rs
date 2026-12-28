@@ -31,8 +31,9 @@ use crate::pairing_prompt::{
 use crate::player_controller::{resolve_launch_network_plan, PlayerController, PlayerState};
 use crate::preferences::{
     merge_and_validate_patch, resolve_active_host_port, resolve_pairing_popup_enabled,
-    resolve_pre_login_enabled, resolve_remote_only_mode, resolve_remote_only_previous_bind_address,
-    Preferences, PreferencesPatch, PreferencesStore, DEFAULT_HOST_PORT,
+    resolve_pre_login_enabled, resolve_prevent_sleep, resolve_remote_only_mode,
+    resolve_remote_only_previous_bind_address, Preferences, PreferencesPatch, PreferencesStore,
+    DEFAULT_HOST_PORT,
 };
 use crate::remote_devices::{merge_remote_devices, RemoteDevice};
 use crate::remote_error::{format_remote_error, RemoteErrorInfo};
@@ -83,6 +84,7 @@ pub const MAIN_COMMAND_NAMES: &[&str] = &[
     "restart_host",
     "set_allow_remote_control",
     "set_pre_login_enabled",
+    "set_prevent_sleep",
     "reveal_app_in_finder",
     "start_app_drag",
     "save_settings",
@@ -162,6 +164,7 @@ pub struct AppState {
     pub preferences: Preferences,
     pub remote_only_mode: bool,
     pub pre_login_enabled: bool,
+    pub prevent_sleep: bool,
     pub display: Value,
     pub virtual_mic: Value,
     pub remote_access: Value,
@@ -399,11 +402,11 @@ pub(crate) fn map_overlay_command_to_rpc(
             params.insert("provider".to_owned(), json!(provider));
             "overlay.probe_host"
         }
-        "warmup" => {
+        "warmup" | "warmup_peers" => {
             params.insert("provider".to_owned(), json!(provider));
             "overlay.warmup"
         }
-        "wait_direct" => {
+        "wait_direct" | "wait_for_direct" => {
             params.insert("provider".to_owned(), json!(provider));
             "overlay.wait_direct"
         }
@@ -442,6 +445,14 @@ fn make_overlay_broker(
             let _ = c.call(&method, params).await;
         });
         true
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn make_overlay_broker_rpc(client: Arc<ControlClient>) -> crate::tailscale::OverlayBrokerRpc {
+    Arc::new(move |method, params| {
+        let c = Arc::clone(&client);
+        Box::pin(async move { c.call(&method, params).await })
     })
 }
 
@@ -509,6 +520,7 @@ fn apply_service_policy_to_runtime(policy: &Value, inner: &Arc<Mutex<RuntimeStat
         }
     }
     let pre_login = policy.get("preLoginEnabled").and_then(Value::as_bool);
+    let prevent_sleep = policy.get("preventSleep").and_then(Value::as_bool);
     let remote_only = policy.get("remoteOnlyMode").and_then(Value::as_bool);
     let host_port = policy
         .get("hostPort")
@@ -517,9 +529,10 @@ fn apply_service_policy_to_runtime(policy: &Value, inner: &Arc<Mutex<RuntimeStat
     if let Some(port) = host_port {
         g.host_port = port;
     }
-    if pre_login.is_some() || remote_only.is_some() || host_port.is_some() {
+    if pre_login.is_some() || prevent_sleep.is_some() || remote_only.is_some() || host_port.is_some() {
         let _ = g.apply_preferences_patch(PreferencesPatch {
             pre_login_enabled: pre_login,
+            prevent_sleep,
             remote_only_mode: remote_only,
             host_port,
             ..Default::default()
@@ -660,6 +673,7 @@ impl HostOpener for DefaultHostOpener {
                 if let Some(client) = maybe_client {
                     // Sync per-user management credential hash (never plaintext password) so
                     // Sunshine's ProgramData sl-management.json always matches management.dpapi.
+                    // Propagate errors instead of silently continuing with mismatched creds.
                     if let Ok(raw_creds) = std::fs::read_to_string(&profile.credentials) {
                         if let Ok(creds_val) = serde_json::from_str::<Value>(&raw_creds) {
                             if let (Some(u), Some(s), Some(p)) = (
@@ -667,7 +681,10 @@ impl HostOpener for DefaultHostOpener {
                                 creds_val.get("salt").and_then(Value::as_str),
                                 creds_val.get("password").and_then(Value::as_str),
                             ) {
-                                let _ = client.set_management_creds(u, s, p).await;
+                                client
+                                    .set_management_creds(u, s, p)
+                                    .await
+                                    .map_err(HostError::message)?;
                             }
                         }
                     }
@@ -678,6 +695,7 @@ impl HostOpener for DefaultHostOpener {
                     let deadline = tokio::time::Instant::now() + ENGINE_STARTUP_TIMEOUT;
                     let mut last_err = String::new();
                     let mut cached_client = None;
+                    let mut effective_profile = profile.clone();
                     let machine_cert = std::env::var("ProgramData")
                         .ok()
                         .map(|pd| {
@@ -689,11 +707,26 @@ impl HostOpener for DefaultHostOpener {
                                 .join("cacert.pem")
                         })
                         .filter(|p| p.is_file());
-                    let mut effective_profile = profile.clone();
+                    let mut temp_cert_path: Option<PathBuf> = None;
                     if let Some(cert_path) = machine_cert {
                         effective_profile.certificate = cert_path;
+                    } else if let Ok(cert_pem) = client.get_cert().await {
+                        let fallback_cert = profile.root.join("service-cacert.pem");
+                        if std::fs::write(&fallback_cert, cert_pem.as_bytes()).is_ok() {
+                            effective_profile.certificate = fallback_cert.clone();
+                            temp_cert_path = Some(fallback_cert);
+                        }
                     }
                     while tokio::time::Instant::now() < deadline {
+                        if !effective_profile.certificate.is_file() {
+                            if let Ok(cert_pem) = client.get_cert().await {
+                                let fallback_cert = profile.root.join("service-cacert.pem");
+                                if std::fs::write(&fallback_cert, cert_pem.as_bytes()).is_ok() {
+                                    effective_profile.certificate = fallback_cert.clone();
+                                    temp_cert_path = Some(fallback_cert);
+                                }
+                            }
+                        }
                         match probe_sunshine_ready_cached(
                             &effective_profile,
                             mgmt_port,
@@ -702,6 +735,7 @@ impl HostOpener for DefaultHostOpener {
                         .await
                         {
                             Ok((api, (initial_settings, initial_output_id))) => {
+                                let _ = temp_cert_path;
                                 return Ok(Arc::new(ManagedHostSession {
                                     api,
                                     initial_settings,
@@ -1331,6 +1365,7 @@ impl RuntimeState {
             preferences: self.preferences.clone(),
             remote_only_mode: resolve_remote_only_mode(Some(&self.preferences)),
             pre_login_enabled: resolve_pre_login_enabled(Some(&self.preferences)),
+            prevent_sleep: resolve_prevent_sleep(Some(&self.preferences)),
             display: self.display.clone(),
             virtual_mic: self.virtual_mic.clone(),
             remote_access: self.remote_access_json.clone(),
@@ -1505,6 +1540,7 @@ pub struct SharedState {
     pub resource_dir: Arc<Mutex<Option<PathBuf>>>,
     pub display_refresh_lock: Arc<tokio::sync::Mutex<()>>,
     pub service_client: Arc<tokio::sync::Mutex<Option<Arc<ControlClient>>>>,
+    pub sleep_guard: Arc<platform_macos::CaffeinateGuard>,
     pub app_handle: Arc<Mutex<Option<AppHandle>>>,
     pub quit_in_progress: AtomicBool,
 }
@@ -1781,6 +1817,7 @@ impl SharedState {
             resource_dir,
             display_refresh_lock: Arc::new(tokio::sync::Mutex::new(())),
             service_client,
+            sleep_guard: Arc::new(platform_macos::CaffeinateGuard::new()),
             app_handle,
             quit_in_progress: AtomicBool::new(false),
         }
@@ -2062,7 +2099,9 @@ impl SharedState {
             .await;
 
         #[cfg(target_os = "windows")]
-        {
+        let (allow_remote_control, host_port) = {
+            let mut effective_allow = allow_remote_control;
+            let mut effective_port = host_port;
             let is_installed = self
                 .inner
                 .lock()
@@ -2092,13 +2131,31 @@ impl SharedState {
                     Ok(client) => {
                         let client_arc = Arc::new(client);
                         *self.service_client.lock().await = Some(Arc::clone(&client_arc));
-                        self.network_router
-                            .tailscale
-                            .set_broker(Some(make_overlay_broker("tailscale", Arc::clone(&client_arc))));
-                        self.network_router
-                            .easytier
-                            .set_broker(Some(make_overlay_broker("easytier", Arc::clone(&client_arc))));
+                        self.network_router.tailscale.set_broker_with_rpc(
+                            Some(make_overlay_broker("tailscale", Arc::clone(&client_arc))),
+                            Some(make_overlay_broker_rpc(Arc::clone(&client_arc))),
+                        );
+                        self.network_router.easytier.set_broker_with_rpc(
+                            Some(make_overlay_broker("easytier", Arc::clone(&client_arc))),
+                            Some(make_overlay_broker_rpc(Arc::clone(&client_arc))),
+                        );
                         if let Ok(snap) = client_arc.attach().await {
+                            // Apply authoritative service policy synchronously before deciding startup actions.
+                            if let Some(policy) = snap.get("policy") {
+                                apply_service_policy_to_runtime(policy, &self.inner);
+                                if let Some(allow) =
+                                    policy.get("allowRemoteControl").and_then(Value::as_bool)
+                                {
+                                    effective_allow = allow;
+                                }
+                                if let Some(port) = policy
+                                    .get("hostPort")
+                                    .and_then(Value::as_u64)
+                                    .and_then(|p| u16::try_from(p).ok())
+                                {
+                                    effective_port = port;
+                                }
+                            }
                             if let Some(ts_snap) = snap.get("tailscale") {
                                 self.network_router.tailscale.apply_broker_snapshot(ts_snap);
                             }
@@ -2106,6 +2163,9 @@ impl SharedState {
                                 self.network_router.easytier.apply_broker_snapshot(et_snap);
                             }
                         }
+                        self.network_router
+                            .set_hosting(effective_allow, effective_port)
+                            .await;
                         diag_svc.append("desktop", "attached to SideLanternService control pipe");
                     }
                     Err(err) => {
@@ -2116,6 +2176,18 @@ impl SharedState {
                     }
                 }
             }
+            (effective_allow, effective_port)
+        };
+        #[cfg(not(target_os = "windows"))]
+        {
+            let prevent_sleep = self
+                .inner
+                .lock()
+                .map(|g| resolve_prevent_sleep(Some(&g.preferences)))
+                .unwrap_or(false);
+            let _ = self
+                .sleep_guard
+                .set_active(allow_remote_control && prevent_sleep);
         }
 
         let router = Arc::clone(&self.network_router);
@@ -2193,22 +2265,93 @@ impl SharedState {
         Ok(self.build_snapshot())
     }
 
-    /// Updates `allowRemoteControl`, syncs service policy + overlay hosting, and starts or stops
-    /// the host engine to match `desktop/main.cjs` `setAllowRemoteControl()`, rolling back on failure.
+    /// Updates `preventSleep` (system-only sleep prevention while hosting; display may still sleep)
+    /// and syncs it to `SideLanternService` (Windows) or `caffeinate` (macOS), rolling back on failure.
+    pub async fn set_prevent_sleep_core(&self, enabled: bool) -> Result<AppState, String> {
+        let (prev, allow_remote) = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| "Application state lock poisoned.".to_owned())?;
+            let prev = guard.preferences.prevent_sleep;
+            let allow = guard.client_store.get_state().allow_remote_control;
+            let _ = guard.apply_preferences_patch(PreferencesPatch {
+                prevent_sleep: Some(enabled),
+                ..Default::default()
+            })?;
+            guard
+                .diagnostics
+                .append("desktop", &format!("preventSleep -> {enabled}"));
+            (prev, allow)
+        };
+        if let Err(err) = self
+            .sync_service_policy(json!({ "preventSleep": enabled }))
+            .await
+        {
+            if let Ok(mut guard) = self.inner.lock() {
+                let _ = guard.apply_preferences_patch(PreferencesPatch {
+                    prevent_sleep: Some(prev),
+                    ..Default::default()
+                });
+            }
+            return Err(err);
+        }
+        if let Err(err) = self.sleep_guard.set_active(allow_remote && enabled) {
+            if let Ok(mut guard) = self.inner.lock() {
+                let _ = guard.apply_preferences_patch(PreferencesPatch {
+                    prevent_sleep: Some(prev),
+                    ..Default::default()
+                });
+            }
+            return Err(err);
+        }
+        Ok(self.build_snapshot())
+    }
+
+    /// Updates `allowRemoteControl`, syncs management creds (before enabling), service policy,
+    /// overlay hosting, sleep guard, and host engine — rolling back on failure.
     pub async fn set_allow_remote_control_core(&self, enabled: bool) -> Result<AppState, String> {
-        let (prev_allow, host_port) = {
+        let (prev_allow, host_port, prevent_sleep, creds_path) = {
             let mut guard = self
                 .inner
                 .lock()
                 .map_err(|_| "Application state lock poisoned.".to_owned())?;
             let prev = guard.client_store.get_state().allow_remote_control;
+            let ps = resolve_prevent_sleep(Some(&guard.preferences));
+            let creds = guard
+                .data_dir
+                .join("host")
+                .join("config")
+                .join("sl-management.json");
             guard.diagnostics.append(
                 "desktop",
                 &format!("allowRemoteControl -> {enabled}"),
             );
             guard.client_store.set_allow_remote_control(enabled)?;
-            (prev, guard.host_port)
+            (prev, guard.host_port, ps, creds)
         };
+        // P1-7: Push management credential hash BEFORE flipping allowRemoteControl=true
+        // so Sunshine never boots with stale/mismatched sl-management.json.
+        if enabled {
+            if let Some(client) = self.service_client.lock().await.clone() {
+                if let Ok(raw_creds) = std::fs::read_to_string(&creds_path) {
+                    if let Ok(creds_val) = serde_json::from_str::<Value>(&raw_creds) {
+                        if let (Some(u), Some(s), Some(p)) = (
+                            creds_val.get("username").and_then(Value::as_str),
+                            creds_val.get("salt").and_then(Value::as_str),
+                            creds_val.get("password").and_then(Value::as_str),
+                        ) {
+                            if let Err(err) = client.set_management_creds(u, s, p).await {
+                                if let Ok(mut guard) = self.inner.lock() {
+                                    let _ = guard.client_store.set_allow_remote_control(prev_allow);
+                                }
+                                return Err(err);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         if let Err(err) = self
             .sync_service_policy(json!({ "allowRemoteControl": enabled }))
             .await
@@ -2218,6 +2361,7 @@ impl SharedState {
             }
             return Err(err);
         }
+        let _ = self.sleep_guard.set_active(enabled && prevent_sleep);
         self.network_router.set_hosting(enabled, host_port).await;
         if enabled {
             if self.host.get_state().await.phase != "running" {
@@ -2266,32 +2410,14 @@ impl SharedState {
             network_router: Arc::clone(&self.network_router),
             resource_dir: Arc::clone(&self.resource_dir),
             display_refresh_lock: Arc::clone(&self.display_refresh_lock),
+            service_client: Arc::clone(&self.service_client),
             conf_path,
             initial_phase,
             player_active,
             language,
             pending_token,
         };
-        if let Err(err) = self
-            .sync_service_policy(json!({
-                "remoteOnlyMode": enabled,
-                "remoteOnlyPreviousBindAddress": saved_bind,
-            }))
-            .await
-        {
-            return Err(err);
-        }
-        if let Err(err) =
-            apply_remote_only_mode_change(&hooks, enabled, current_enabled, &saved_bind).await
-        {
-            let _ = self
-                .sync_service_policy(json!({
-                    "remoteOnlyMode": current_enabled,
-                    "remoteOnlyPreviousBindAddress": saved_bind,
-                }))
-                .await;
-            return Err(err);
-        }
+        apply_remote_only_mode_change(&hooks, enabled, current_enabled, &saved_bind).await?;
         drop(hooks);
         Ok(self.build_snapshot())
     }
@@ -2587,6 +2713,7 @@ struct AppHostPortHooks {
     network_router: Arc<NetworkRouter>,
     resource_dir: Arc<Mutex<Option<PathBuf>>>,
     display_refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    service_client: Arc<tokio::sync::Mutex<Option<Arc<ControlClient>>>>,
     conf_path: PathBuf,
     initial_phase: String,
     language: String,
@@ -2631,6 +2758,9 @@ impl HostPortHooks for AppHostPortHooks {
         }
     }
     async fn sync_config_port(&self, port: u16) -> Result<(), String> {
+        if let Some(client) = self.service_client.lock().await.clone() {
+            client.set_policy(json!({ "hostPort": port })).await?;
+        }
         if !self.conf_path.exists() {
             return Ok(());
         }
@@ -2683,6 +2813,7 @@ struct AppRemoteOnlyHooks {
     network_router: Arc<NetworkRouter>,
     resource_dir: Arc<Mutex<Option<PathBuf>>>,
     display_refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    service_client: Arc<tokio::sync::Mutex<Option<Arc<ControlClient>>>>,
     conf_path: PathBuf,
     initial_phase: String,
     player_active: bool,
@@ -2727,7 +2858,21 @@ impl RemoteOnlyHooks for AppRemoteOnlyHooks {
         enabled: bool,
         restore_bind_address: &str,
     ) -> Result<SyncRemoteOnlyResult, String> {
-        sync_remote_only_config(&self.conf_path, enabled, restore_bind_address)
+        let local = sync_remote_only_config(&self.conf_path, enabled, restore_bind_address)?;
+        let effective_prev = if !local.previous_bind_address.is_empty() {
+            local.previous_bind_address.as_str()
+        } else {
+            restore_bind_address
+        };
+        if let Some(client) = self.service_client.lock().await.clone() {
+            client
+                .set_policy(json!({
+                    "remoteOnlyMode": enabled,
+                    "remoteOnlyPreviousBindAddress": effective_prev,
+                }))
+                .await?;
+        }
+        Ok(local)
     }
     fn set_pending_mode(&self, enabled: bool, restore_bind_address: &str) {
         if let Ok(mut guard) = self.inner.lock() {
@@ -2982,8 +3127,10 @@ pub async fn restart_host(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
 ) -> Result<AppState, String> {
-    let host_state = state.host.restart().await?;
-    {
+    if let Some(client) = state.service_client.lock().await.clone() {
+        client.host_restart().await?;
+    } else {
+        let host_state = state.host.restart().await?;
         let mut guard = lock_state(&state)?;
         guard.host_state = host_state;
     }
@@ -3014,9 +3161,20 @@ pub async fn set_pre_login_enabled(
     state: State<'_, SharedState>,
     value: Option<bool>,
 ) -> Result<AppState, String> {
-    let snapshot = state
-        .set_pre_login_enabled_core(value.unwrap_or(true))
-        .await?;
+    let enabled = value.ok_or_else(|| "Missing preLoginEnabled value.".to_owned())?;
+    let snapshot = state.set_pre_login_enabled_core(enabled).await?;
+    emit_state(&app, &snapshot);
+    Ok(snapshot)
+}
+
+#[tauri::command]
+pub async fn set_prevent_sleep(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+    value: Option<bool>,
+) -> Result<AppState, String> {
+    let enabled = value.ok_or_else(|| "Missing preventSleep value.".to_owned())?;
+    let snapshot = state.set_prevent_sleep_core(enabled).await?;
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -3119,6 +3277,7 @@ pub async fn set_host_port(
         network_router: Arc::clone(&state.network_router),
         resource_dir: Arc::clone(&state.resource_dir),
         display_refresh_lock: Arc::clone(&state.display_refresh_lock),
+        service_client: Arc::clone(&state.service_client),
         conf_path,
         initial_phase,
         language: language.clone(),
@@ -3132,20 +3291,6 @@ pub async fn set_host_port(
         &language,
     )
     .await?;
-    let next_port = lock_state(&state)?.host_port;
-    if let Err(err) = state
-        .sync_service_policy(json!({ "hostPort": next_port }))
-        .await
-    {
-        if let Ok(mut guard) = lock_state(&state) {
-            guard.host_port = current_port;
-            let _ = guard.apply_preferences_patch(PreferencesPatch {
-                host_port: Some(current_port),
-                ..Default::default()
-            });
-        }
-        return Err(err);
-    }
     let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
@@ -4250,23 +4395,31 @@ pub fn set_preferences(
     state: State<'_, SharedState>,
     value: Option<PreferencesPatch>,
 ) -> Result<AppState, String> {
-    let (popup, launch_change) = {
+    let (popup, prev_launch, launch_change) = {
         let mut guard = lock_state(&state)?;
         let prev_launch = guard.preferences.launch_at_login;
         let installed = guard.installed;
         let _ = guard.apply_preferences_patch(value.unwrap_or_default())?;
         let next_launch = guard.preferences.launch_at_login;
         let change = (installed && next_launch != prev_launch).then_some(next_launch);
-        (guard.pairing_snapshot(), change)
+        (guard.pairing_snapshot(), prev_launch, change)
     };
     #[cfg(target_os = "windows")]
     if let Some(enabled) = launch_change {
-        if let Ok(exe) = std::env::current_exe() {
-            let _ = crate::platform_windows::sync_launch_at_login_registry(enabled, &exe);
+        let exe_res = std::env::current_exe().map_err(|e| format!("Failed to locate executable: {e}"));
+        let sync_res = exe_res.and_then(|exe| crate::platform_windows::sync_launch_at_login_registry(enabled, &exe));
+        if let Err(err) = sync_res {
+            if let Ok(mut guard) = lock_state(&state) {
+                let _ = guard.apply_preferences_patch(PreferencesPatch {
+                    launch_at_login: Some(prev_launch),
+                    ..Default::default()
+                });
+            }
+            return Err(err);
         }
     }
     #[cfg(not(target_os = "windows"))]
-    let _ = launch_change;
+    let _ = (prev_launch, launch_change);
     let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     let _ = app.emit(EVENT_PAIRING_STATE, &popup);
@@ -4414,7 +4567,7 @@ pub fn open_logs(state: State<'_, SharedState>) -> Result<bool, String> {
 }
 
 #[tauri::command]
-pub fn get_logs(state: State<'_, SharedState>, options: Option<Value>) -> Result<Value, String> {
+pub async fn get_logs(state: State<'_, SharedState>, options: Option<Value>) -> Result<Value, String> {
     let source = options
         .as_ref()
         .and_then(|o| o.get("source"))
@@ -4424,12 +4577,43 @@ pub fn get_logs(state: State<'_, SharedState>, options: Option<Value>) -> Result
         .and_then(|o| o.get("maxLines"))
         .and_then(Value::as_u64)
         .map(|n| n as usize);
-    let snapshot = lock_state(&state)?.diagnostics.read_logs(source, max_lines);
+    let mut snapshot = lock_state(&state)?.diagnostics.read_logs(source, max_lines);
+    if let Some(client) = state.service_client.lock().await.clone() {
+        let limit = max_lines.unwrap_or(200).clamp(1, 500);
+        let svc_sources: &[(&str, &str)] = match source {
+            Some("sunshine") => &[("sunshine", "sunshine"), ("engine-console", "sunshine")],
+            Some("tsnet") => &[("tsnet", "tsnet")],
+            Some("easytier") => &[("easytier", "easytier")],
+            Some("service") => &[("service", "desktop")],
+            Some("all") | None => &[
+                ("service", "desktop"),
+                ("tsnet", "tsnet"),
+                ("easytier", "easytier"),
+                ("sunshine", "sunshine"),
+                ("engine-console", "sunshine"),
+            ],
+            _ => &[],
+        };
+        for &(svc_key, target_source) in svc_sources {
+            if let Ok(lines) = client.logs_tail(svc_key, limit).await {
+                for text in lines {
+                    snapshot.entries.push(crate::diagnostics_log::LogEntry {
+                        source: target_source.to_owned(),
+                        text,
+                    });
+                }
+            }
+        }
+        if snapshot.entries.len() > limit {
+            let drop_count = snapshot.entries.len() - limit;
+            snapshot.entries.drain(0..drop_count);
+        }
+    }
     serde_json::to_value(snapshot).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn export_logs(state: State<'_, SharedState>) -> Result<Value, String> {
+pub async fn export_logs(state: State<'_, SharedState>) -> Result<Value, String> {
     let live_snapshot = state.build_snapshot();
     let (language, diag, packaged) = {
         let guard = lock_state(&state)?;
@@ -4460,6 +4644,26 @@ pub fn export_logs(state: State<'_, SharedState>) -> Result<Value, String> {
         }),
     );
     let written = diag.export_diagnostic_bundle(&target_file, &summary, 400)?;
+    if let Some(client) = state.service_client.lock().await.clone() {
+        let mut extra = String::new();
+        for key in ["service", "tsnet", "easytier", "sunshine", "engine-console"] {
+            if let Ok(lines) = client.logs_tail(key, 200).await {
+                if !lines.is_empty() {
+                    extra.push_str(&format!("\n===== Service log: {key} =====\n"));
+                    for line in lines {
+                        extra.push_str(&line);
+                        extra.push('\n');
+                    }
+                }
+            }
+        }
+        if !extra.is_empty() {
+            if let Ok(mut file) = std::fs::OpenOptions::new().append(true).open(&target_file) {
+                use std::io::Write;
+                let _ = file.write_all(extra.as_bytes());
+            }
+        }
+    }
     diag.append(
         "desktop",
         &format!("exported diagnostic bundle ({} bytes)", written.bytes),
@@ -4763,7 +4967,7 @@ mod tests {
     fn command_registry_matches_live_66_endpoint_contract() {
         let main_unique: BTreeSet<&str> = MAIN_COMMAND_NAMES.iter().copied().collect();
         let pairing_unique: BTreeSet<&str> = PAIRING_COMMAND_NAMES.iter().copied().collect();
-        assert_eq!(main_unique.len(), 59, "expected 59 unique main window commands");
+        assert_eq!(main_unique.len(), 60, "expected 60 unique main window commands");
         assert_eq!(pairing_unique.len(), 4, "expected 4 unique pairing popup commands");
         assert!(
             main_unique.is_disjoint(&pairing_unique),
@@ -4771,7 +4975,8 @@ mod tests {
         );
         assert!(main_unique.contains("set_remote_only_mode"));
         assert!(main_unique.contains("set_pre_login_enabled"));
-        assert_eq!(main_unique.len() + 3, 62);
+        assert!(main_unique.contains("set_prevent_sleep"));
+        assert_eq!(main_unique.len() + 3, 63);
         assert_eq!(pairing_unique.len() + 1, 5);
     }
 
@@ -5642,6 +5847,7 @@ mod tests {
             network_router: Arc::clone(&shared.network_router),
             resource_dir: Arc::clone(&shared.resource_dir),
             display_refresh_lock: Arc::clone(&shared.display_refresh_lock),
+            service_client: Arc::clone(&shared.service_client),
             conf_path: conf_path.clone(),
             initial_phase: "running".to_owned(),
             player_active: false,
@@ -6169,6 +6375,7 @@ mod tests {
             network_router: Arc::clone(&shared.network_router),
             resource_dir: Arc::clone(&shared.resource_dir),
             display_refresh_lock: Arc::clone(&shared.display_refresh_lock),
+            service_client: Arc::clone(&shared.service_client),
             conf_path: dir.join("sunshine.conf"),
             initial_phase: "running".to_owned(),
             language: "en".to_owned(),
@@ -6194,6 +6401,7 @@ mod tests {
             network_router: Arc::clone(&shared.network_router),
             resource_dir: Arc::clone(&shared.resource_dir),
             display_refresh_lock: Arc::clone(&shared.display_refresh_lock),
+            service_client: Arc::clone(&shared.service_client),
             conf_path: dir.join("sunshine.conf"),
             initial_phase: "running".to_owned(),
             player_active: false,
@@ -6469,6 +6677,23 @@ mod tests {
         assert_eq!(m, "easytier.set_config");
         assert_eq!(p["customPeers"][0], "tcp://1.2.3.4:11010");
 
+        let (m, p) = map_overlay_command_to_rpc(
+            "tailscale",
+            &json!({ "type": "warmup_peers", "targetIps": ["100.64.0.9"] }),
+        )
+        .unwrap();
+        assert_eq!(m, "overlay.warmup");
+        assert_eq!(p["targetIps"][0], "100.64.0.9");
+
+        let (m, p) = map_overlay_command_to_rpc(
+            "easytier",
+            &json!({ "type": "wait_for_direct", "targetIp": "10.126.126.2", "timeoutMs": 1500 }),
+        )
+        .unwrap();
+        assert_eq!(m, "overlay.wait_direct");
+        assert_eq!(p["provider"], "easytier");
+        assert_eq!(p["timeoutMs"], 1500);
+
         assert!(map_overlay_command_to_rpc("tailscale", &json!({ "type": "set_hosting" })).is_none());
 
         let base = item190_temp_dir("broker-snapshot");
@@ -6513,6 +6738,120 @@ mod tests {
             shared.network_router.easytier.get_state().custom_peers,
             vec!["tcp://example.com:11010"]
         );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn prevent_sleep_defaults_false_toggles_both_ways_and_rolls_back_on_error() {
+        let base = item190_temp_dir("prevent-sleep");
+        let shared = SharedState::new(base.clone(), "en", true);
+        assert!(!shared.build_snapshot().prevent_sleep);
+        assert!(!shared.build_snapshot().preferences.prevent_sleep);
+
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let client = Arc::new(ControlClient::connect_stream(client_io, |_, _| {}));
+        *shared.service_client.lock().await = Some(Arc::clone(&client));
+
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+            let (reader, mut writer) = tokio::io::split(server_io);
+            let mut lines = BufReader::new(reader);
+            for expected in [true, false] {
+                let mut line = String::new();
+                lines.read_line(&mut line).await.unwrap();
+                let parsed: Value = serde_json::from_str(line.trim()).unwrap();
+                assert_eq!(parsed["method"], "host.set_policy");
+                assert_eq!(parsed["params"]["preventSleep"], expected);
+                let id = parsed["id"].as_str().unwrap();
+                let resp = json!({ "id": id, "ok": true, "result": { "preventSleep": expected } });
+                writer
+                    .write_all(format!("{resp}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            let mut line = String::new();
+            lines.read_line(&mut line).await.unwrap();
+            let parsed: Value = serde_json::from_str(line.trim()).unwrap();
+            let id = parsed["id"].as_str().unwrap();
+            let resp = json!({
+                "id": id,
+                "ok": false,
+                "error": { "code": "FAILED", "message": "sleep ipc error" }
+            });
+            writer
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .unwrap();
+        });
+
+        let on = shared.set_prevent_sleep_core(true).await.unwrap();
+        assert!(on.prevent_sleep);
+        assert!(on.preferences.prevent_sleep);
+
+        let off = shared.set_prevent_sleep_core(false).await.unwrap();
+        assert!(!off.prevent_sleep);
+        assert!(!off.preferences.prevent_sleep);
+
+        let err = shared.set_prevent_sleep_core(true).await.unwrap_err();
+        assert!(err.contains("sleep ipc error"));
+        assert!(!shared.build_snapshot().prevent_sleep);
+
+        shared.sleep_guard.stop();
+        server.await.unwrap();
+        client.close().await;
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn brokered_easytier_invite_and_tailscale_login_use_service_rpc() {
+        let base = item190_temp_dir("broker-rpc");
+        let shared = SharedState::new(base.clone(), "en", true);
+        let calls = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+        let calls_et = Arc::clone(&calls);
+        shared.network_router.easytier.set_broker_with_rpc(
+            Some(Arc::new(|_| true)),
+            Some(Arc::new(move |method, params| {
+                calls_et.lock().unwrap().push((method.clone(), params));
+                Box::pin(async move {
+                    if method == "easytier.get_invite" {
+                        Ok(json!({ "token": "sl-et://v1/testtoken" }))
+                    } else {
+                        Ok(json!({ "enabled": true, "customPeers": ["tcp://1.2.3.4:11010"] }))
+                    }
+                })
+            })),
+        );
+        let token = shared
+            .network_router
+            .easytier
+            .get_invite_token()
+            .await
+            .unwrap();
+        assert_eq!(token, "sl-et://v1/testtoken");
+        assert!(calls.lock().unwrap().iter().any(|(m, _)| m == "easytier.get_invite"));
+
+        let calls_ts = Arc::clone(&calls);
+        let ts_ref = Arc::clone(&shared.network_router.tailscale);
+        shared.network_router.tailscale.set_broker_with_rpc(
+            Some(Arc::new(|_| true)),
+            Some(Arc::new(move |method, params| {
+                calls_ts.lock().unwrap().push((method.clone(), params));
+                let ts_ev = Arc::clone(&ts_ref);
+                Box::pin(async move {
+                    if method == "overlay.login" {
+                        ts_ev.handle_event_value(&json!({
+                            "type": "auth_url",
+                            "url": "https://login.tailscale.com/a/test123"
+                        }));
+                    }
+                    Ok(json!({ "enabled": true }))
+                })
+            })),
+        );
+        let ts_state = shared.network_router.tailscale.login().await.unwrap();
+        assert_eq!(ts_state.auth_url, "https://login.tailscale.com/a/test123");
+        assert!(calls.lock().unwrap().iter().any(|(m, _)| m == "overlay.login"));
 
         let _ = std::fs::remove_dir_all(&base);
     }

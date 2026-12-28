@@ -469,6 +469,16 @@
           </div>
 
           <div data-host-panel="settings" hidden>
+            <section class="card host-settings-section" id="host-prevent-sleep-card" aria-labelledby="host-prevent-sleep-label">
+              <div class="setting-row">
+                <div>
+                  <strong id="host-prevent-sleep-label" data-i18n="preventSleepTitle">防止系统自动睡眠（仅息屏）</strong>
+                  <p data-i18n="preventSleepHelp">允许远程控制时阻止系统进入自动睡眠，显示器仍可按系统设置自动熄灭。</p>
+                </div>
+                <button type="button" class="switch" role="switch" id="host-prevent-sleep-switch" aria-checked="false" aria-label="防止系统自动睡眠（仅息屏）" data-i18n-label="preventSleepTitle"></button>
+              </div>
+              <p id="host-prevent-sleep-feedback" class="inline-message error" role="status" hidden></p>
+            </section>
             <section class="card host-settings-section" id="host-pre-login-card" aria-labelledby="host-pre-login-label" hidden>
               <div class="setting-row">
                 <div>

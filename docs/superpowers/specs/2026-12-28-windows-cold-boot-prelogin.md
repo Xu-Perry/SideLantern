@@ -18,11 +18,16 @@ Allow a Windows PC running SideLantern to come online automatically after a cold
    - Defaults to `true` whenever `allowRemoteControl == true`.
    - Windows-only toggle in Host Settings: **「开机未登录时保持在线」 / "Keep online before Windows login"**. Hidden on macOS.
    - When `preLoginEnabled == false`, the service does not auto-start host or overlays at cold boot; it behaves on-demand only while the owner's desktop app is attached.
-3. **Service startup type — `start= auto`:**
-   - Registered as `LocalSystem` with `start= auto` (not `delayed-auto`, avoiding Windows' ~2-minute delay).
+3. **Service startup type — `start= auto` with network dependencies:**
+   - Registered as `LocalSystem` with `start= auto` (not `delayed-auto`, avoiding Windows' ~2-minute delay) and `depend= RpcSs/Tcpip/NDIS/AFD`.
    - Uses bounded internal retry/backoff waiting for active console session (`WTSGetActiveConsoleSessionId() != 0xFFFFFFFF`), network, and GPU readiness.
    - Configured with bounded SCM failure recovery (`sc.exe failure`).
-4. **Deferred follow-ups (tracked separately):**
+   - `OnStart` dispatches startup work to a background thread so SCM marks the service running immediately; `OnStop` calls `RequestAdditionalTime(25000)` and stops `tsnet`, `easytier`, and `host` in parallel.
+4. **Optional `preventSleep` toggle (default `false`, Windows + macOS):**
+   - Host Settings toggle: **「防止系统自动睡眠（仅息屏）」 / "Prevent automatic sleep (display may still sleep)"**.
+   - **Windows:** When `allowRemoteControl == true` (and host is eligible to run, including pre-login) AND `preventSleep == true`, `SideLanternService` holds `PowerRequestSystemRequired` via Win32 `PowerCreateRequest` / `PowerSetRequest` (never `PowerRequestDisplayRequired`, so displays still turn off). Released immediately when disabled or on `OnStop()`.
+   - **macOS:** Manages `/usr/bin/caffeinate -i -w <self_pid>` (idle system sleep only; display may still sleep; auto-exits if SideLantern crashes).
+5. **Deferred follow-ups (tracked separately):**
    - `SendSAS` (`Ctrl+Alt+Del`) support — deferred unless FUXI cold-boot testing shows `libvirtualhid` cannot unlock a policy-enforced SAS lock screen.
    - Least-privilege Session 0 service account for `tsnet` / `easytier` — deferred to a follow-up hardening PR.
 
@@ -95,8 +100,9 @@ During elevated `SetupSupport.exe install`:
 3. If `service-config.json` does not exist yet, perform an idempotent, reparse-safe migration from `<Profile>\AppData\Local\SideLantern`:
    - Open every source file/directory with `FILE_FLAG_OPEN_REPARSE_POINT` and reject reparse points.
    - Strict allowlist of filenames and bounded file sizes.
-   - Sanitize `sunshine.conf` directives against an allowlist (dropping unknown/path-override keys).
-   - Copy `sunshine_state.json`, `apps.json`, `sl-management.json`, `credentials\{cakey.pem,cacert.pem}`, `tailscale\{config.json,tailscaled.state,certs\*}`, `easytier\{config.json,instance_id}`.
+   - Sanitize `sunshine.conf` directives against an allowlist (dropping unknown/path-override keys and validating strict dotted-quad IPv4 / colon IPv6 `bind_address`).
+   - Sanitize `apps.json` by stripping all executable command fields (`cmd`, `prep-cmd`, `detached`, `working-dir`, `output`, `env`, `elevated`, `auto-detach`) so user-writable profiles cannot inject `LocalSystem` commands, while always ensuring a safe Desktop entry.
+   - Copy `sunshine_state.json`, `sl-management.json`, `credentials\{cakey.pem,cacert.pem}`, `tailscale\{config.json,tailscaled.state,certs\*}`, `easytier\{config.json,instance_id}` using single-read pinned handles verified with `GetFinalPathNameByHandleW`.
    - Initialize `service-config.json` with `allowRemoteControl` (from `client-state.json`, defaulting to `true` when `sunshine_state.json` exists), `preLoginEnabled: true`, `hostPort`, `remoteOnlyMode`, `remoteOnlyPreviousBindAddress`.
 4. Leave original `%LOCALAPPDATA%\SideLantern` files intact as backup so `management.dpapi`, client identity, saved hosts, and rollback remain valid with **zero re-pairing** and **zero Tailscale re-login**.
 5. Normal uninstall preserves `C:\ProgramData\SideLantern` so reinstall retains pairings and overlay identity.

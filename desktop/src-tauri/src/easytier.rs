@@ -4,7 +4,9 @@
 //! Keeps `side-lantern-easytier` (`panic = "abort"`) strictly out-of-process.
 
 use crate::preferences::write_file_atomic;
-use crate::tailscale::{ActiveTarget, OverlayBrokerSender, OverlayPeer, ProbeResult, WaitDirectResult};
+use crate::tailscale::{
+    ActiveTarget, OverlayBrokerRpc, OverlayBrokerSender, OverlayPeer, ProbeResult, WaitDirectResult,
+};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use rand::rngs::OsRng;
@@ -1212,6 +1214,7 @@ impl EasyTierRuntimeRefs {
 pub struct EasyTierController {
     binary_path: Arc<StdMutex<Option<PathBuf>>>,
     broker: StdMutex<Option<OverlayBrokerSender>>,
+    broker_rpc: StdMutex<Option<OverlayBrokerRpc>>,
     state_dir: PathBuf,
     config_file: PathBuf,
     base_port: Arc<StdMutex<u16>>,
@@ -1244,6 +1247,7 @@ impl EasyTierController {
         Self {
             binary_path: Arc::new(StdMutex::new(binary_path)),
             broker: StdMutex::new(None),
+            broker_rpc: StdMutex::new(None),
             state_dir,
             config_file,
             base_port: Arc::new(StdMutex::new(base_port)),
@@ -1432,9 +1436,21 @@ impl EasyTierController {
 
     /// Attaches or detaches a service broker (Item 190 packaged Windows mode).
     pub fn set_broker(&self, broker: Option<OverlayBrokerSender>) {
+        self.set_broker_with_rpc(broker, None);
+    }
+
+    /// Attaches both a command sender and an awaited RPC callback for service-brokered mutations.
+    pub fn set_broker_with_rpc(
+        &self,
+        broker: Option<OverlayBrokerSender>,
+        rpc: Option<OverlayBrokerRpc>,
+    ) {
         let has_broker = broker.is_some();
         if let Ok(mut g) = self.broker.lock() {
             *g = broker;
+        }
+        if let Ok(mut g) = self.broker_rpc.lock() {
+            *g = rpc;
         }
         if has_broker {
             if let Ok(mut s) = self.state.lock() {
@@ -1444,6 +1460,16 @@ impl EasyTierController {
                 (self.on_change)(&snap);
             }
         }
+    }
+
+    async fn call_broker_rpc(&self, method: &str, params: Value) -> Result<Value, String> {
+        let rpc = self
+            .broker_rpc
+            .lock()
+            .ok()
+            .and_then(|g| g.clone())
+            .ok_or_else(|| "SideLantern service is not connected.".to_owned())?;
+        rpc(method.to_owned(), params).await
     }
 
     fn has_broker(&self) -> bool {
@@ -1627,20 +1653,22 @@ impl EasyTierController {
     pub async fn set_enabled(&self, enabled: bool) -> Result<EasyTierState, String> {
         let _guard = self.op_lock.lock().await;
         if self.has_broker() {
-            {
-                let mut cfg = self.config.lock().map_err(|_| "lock poisoned".to_owned())?;
-                if enabled && cfg.custom_peers.is_empty() {
-                    return Err(MISSING_PEERS_ERROR.to_owned());
-                }
-                cfg.enabled = enabled;
+            let peers_empty = self
+                .config
+                .lock()
+                .map_err(|_| "lock poisoned".to_owned())?
+                .custom_peers
+                .is_empty();
+            if enabled && peers_empty {
+                return Err(MISSING_PEERS_ERROR.to_owned());
             }
-            if !self
-                .send_cmd(&json!({ "type": "broker_set_enabled", "enabled": enabled }))
-                .await
-            {
-                return Err("SideLantern service is not connected.".to_owned());
-            }
-            self.sync_config_to_state();
+            let res = self
+                .call_broker_rpc(
+                    "overlay.set_enabled",
+                    json!({ "provider": PROVIDER_ID, "enabled": enabled }),
+                )
+                .await?;
+            self.apply_broker_snapshot(&res);
             return Ok(self.get_state());
         }
         {
@@ -1721,6 +1749,15 @@ impl EasyTierController {
 
     pub async fn get_invite_token(&self) -> Result<String, String> {
         let _guard = self.op_lock.lock().await;
+        if self.has_broker() {
+            let res = self.call_broker_rpc("easytier.get_invite", json!({})).await?;
+            return res
+                .get("token")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| MISSING_PEERS_FOR_INVITE_ERROR.to_owned());
+        }
         let peers_empty = self
             .config
             .lock()
@@ -1765,20 +1802,19 @@ impl EasyTierController {
             (changed, cfg.clone())
         };
         if self.has_broker() {
-            if !self
-                .send_cmd(&json!({
-                    "type": "broker_set_config",
-                    "networkName": cfg.network_name,
-                    "networkSecret": cfg.network_secret,
-                    "customPeers": cfg.custom_peers,
-                    "enabled": cfg.enabled,
-                    "listenPort": cfg.listen_port.unwrap_or(0),
-                }))
-                .await
-            {
-                return Err("SideLantern service is not connected.".to_owned());
-            }
-            self.sync_config_to_state();
+            let res = self
+                .call_broker_rpc(
+                    "easytier.set_config",
+                    json!({
+                        "networkName": cfg.network_name,
+                        "networkSecret": cfg.network_secret,
+                        "customPeers": cfg.custom_peers,
+                        "enabled": cfg.enabled,
+                        "listenPort": cfg.listen_port.unwrap_or(0),
+                    }),
+                )
+                .await?;
+            self.apply_broker_snapshot(&res);
             return Ok(self.get_state());
         }
         self.save_config(&cfg)?;
@@ -1792,9 +1828,8 @@ impl EasyTierController {
     pub async fn regenerate_credentials(&self) -> Result<EasyTierState, String> {
         let _guard = self.op_lock.lock().await;
         if self.has_broker() {
-            if !self.send_cmd(&json!({ "type": "broker_regenerate" })).await {
-                return Err("SideLantern service is not connected.".to_owned());
-            }
+            let res = self.call_broker_rpc("easytier.regenerate", json!({})).await?;
+            self.apply_broker_snapshot(&res);
             return Ok(self.get_state());
         }
         let (name, secret) = generate_credentials();
@@ -1821,17 +1856,16 @@ impl EasyTierController {
                 cfg.clone()
             };
             if self.has_broker() {
-                if !self
-                    .send_cmd(&json!({
-                        "type": "broker_set_config",
-                        "customPeers": [],
-                        "enabled": false,
-                    }))
-                    .await
-                {
-                    return Err("SideLantern service is not connected.".to_owned());
-                }
-                self.sync_config_to_state();
+                let res = self
+                    .call_broker_rpc(
+                        "easytier.set_config",
+                        json!({
+                            "customPeers": [],
+                            "enabled": false,
+                        }),
+                    )
+                    .await?;
+                self.apply_broker_snapshot(&res);
                 return Ok(self.get_state());
             }
             self.save_config(&cfg)?;
@@ -1846,16 +1880,15 @@ impl EasyTierController {
             (changed, cfg.enabled, cfg.clone())
         };
         if self.has_broker() {
-            if !self
-                .send_cmd(&json!({
-                    "type": "broker_set_config",
-                    "customPeers": cfg.custom_peers,
-                }))
-                .await
-            {
-                return Err("SideLantern service is not connected.".to_owned());
-            }
-            self.sync_config_to_state();
+            let res = self
+                .call_broker_rpc(
+                    "easytier.set_config",
+                    json!({
+                        "customPeers": cfg.custom_peers,
+                    }),
+                )
+                .await?;
+            self.apply_broker_snapshot(&res);
             return Ok(self.get_state());
         }
         self.save_config(&cfg)?;
@@ -1870,17 +1903,13 @@ impl EasyTierController {
         let _guard = self.op_lock.lock().await;
         let next_port = validate_listen_port(raw)?;
         if self.has_broker() {
-            {
-                let mut cfg = self.config.lock().map_err(|_| "lock poisoned".to_owned())?;
-                cfg.listen_port = (next_port > 0).then_some(next_port);
-            }
-            if !self
-                .send_cmd(&json!({ "type": "broker_set_listen_port", "listenPort": next_port }))
-                .await
-            {
-                return Err("SideLantern service is not connected.".to_owned());
-            }
-            self.sync_config_to_state();
+            let res = self
+                .call_broker_rpc(
+                    "overlay.set_listen_port",
+                    json!({ "provider": PROVIDER_ID, "listenPort": next_port }),
+                )
+                .await?;
+            self.apply_broker_snapshot(&res);
             return Ok(self.get_state());
         }
         let (changed, cfg) = {
@@ -2106,7 +2135,7 @@ impl EasyTierController {
 
     pub async fn clear_target(&self) -> EasyTierState {
         let _guard = self.op_lock.lock().await;
-        if self.active.lock().await.is_none() {
+        if !self.has_broker() && self.active.lock().await.is_none() {
             if let Ok(mut s) = self.state.lock() {
                 s.active_target = None;
             }

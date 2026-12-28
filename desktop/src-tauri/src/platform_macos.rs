@@ -51,6 +51,94 @@ pub fn get_mac_app_bundle_path() -> String {
 }
 
 /// Opens a macOS System Settings privacy pane with fallback.
+/// Lightweight idle-sleep guard wrapping `/usr/bin/caffeinate -i -w <pid>`.
+///
+/// Only prevents idle system sleep (`-i`), allowing the display to sleep normally.
+/// `-w <self_pid>` ensures macOS reaps `caffeinate` automatically if SideLantern crashes.
+#[derive(Default)]
+pub struct CaffeinateGuard {
+    #[cfg(target_os = "macos")]
+    child: std::sync::Mutex<Option<std::process::Child>>,
+}
+
+impl CaffeinateGuard {
+    /// Creates an inactive guard.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns `true` when `caffeinate` is currently active.
+    pub fn is_active(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            let Ok(mut guard) = self.child.lock() else {
+                return false;
+            };
+            if let Some(child) = guard.as_mut() {
+                if let Ok(None) = child.try_wait() {
+                    return true;
+                }
+                *guard = None;
+            }
+            false
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            false
+        }
+    }
+
+    /// Activates or deactivates `/usr/bin/caffeinate -i -w <self_pid>`.
+    pub fn set_active(&self, active: bool) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        {
+            let mut guard = self
+                .child
+                .lock()
+                .map_err(|_| "Sleep guard lock poisoned.".to_owned())?;
+            if let Some(child) = guard.as_mut() {
+                if let Ok(Some(_)) = child.try_wait() {
+                    *guard = None;
+                }
+            }
+            if active {
+                if guard.is_some() {
+                    return Ok(());
+                }
+                let pid = std::process::id().to_string();
+                let child = std::process::Command::new("/usr/bin/caffeinate")
+                    .args(["-i", "-w", &pid])
+                    .spawn()
+                    .map_err(|e| format!("Failed to start caffeinate: {e}"))?;
+                *guard = Some(child);
+                Ok(())
+            } else {
+                if let Some(mut child) = guard.take() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                }
+                Ok(())
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = active;
+            Ok(())
+        }
+    }
+
+    /// Immediately stops and reaps any active `caffeinate` child process.
+    pub fn stop(&self) {
+        let _ = self.set_active(false);
+    }
+}
+
+impl Drop for CaffeinateGuard {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 #[cfg(target_os = "macos")]
 pub fn open_permission_settings(id: &str) -> Result<(), String> {
     let (primary, fallback) = permission_settings_urls(id)?;

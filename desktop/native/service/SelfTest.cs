@@ -43,8 +43,22 @@ namespace SideLantern.HostService
             Require(HostProtocol.IsValidUsername("side-lantern"), "valid username");
             Require(!HostProtocol.IsValidUsername("bad user/name"), "reject bad username");
 
-            string redacted = HostProtocol.RedactSecrets("{\"riKeyHex\":\"0123456789abcdef0123456789abcdef\",\"networkSecret\":\"topsecret\"}");
-            Require(!redacted.Contains("topsecret") && !redacted.Contains("0123456789abcdef"), "secret redaction");
+            string redacted = HostProtocol.RedactSecrets(
+                "{\"riKeyHex\":\"0123456789abcdef0123456789abcdef\",\"networkSecret\":\"top\\\"secret\",\"passwordHash\":\"deadbeef\"} " +
+                "rikey=abcd1234 pin=9988 Authorization: Basic xyz sl-et://v1/abc_DEF-123 " +
+                "-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----");
+            Require(!redacted.Contains("top\\\"secret") && !redacted.Contains("0123456789abcdef") &&
+                !redacted.Contains("deadbeef") && !redacted.Contains("abcd1234") &&
+                !redacted.Contains("9988") && !redacted.Contains("Basic xyz") &&
+                !redacted.Contains("abc_DEF-123") && !redacted.Contains("MIIE"), "secret redaction");
+
+            Require(HostProtocol.IsValidIpAddress("192.168.1.5"), "valid dotted-quad ipv4");
+            Require(HostProtocol.IsValidIpAddress("::1"), "valid ipv6");
+            Require(!HostProtocol.IsValidIpAddress("2130706433"), "reject integer shorthand ipv4");
+            Require(!HostProtocol.IsValidIpAddress("0177.0.0.1"), "reject leading-zero ipv4");
+
+            string invite = HostProtocol.EncodeEasyTierInvite("sl-net", "sec123", new List<string> { "tcp://1.2.3.4:11010" });
+            Require(invite.StartsWith("sl-et://v1/", StringComparison.Ordinal), "invite token prefix");
 
             var input = new[] { @"C:\Program Files\SideLantern\SideLantern.exe", "", "space quotation \"here\"", @"C:\trailing\" };
             var quoted = Array.ConvertAll(input, HostProtocol.Quote);
@@ -88,14 +102,22 @@ namespace SideLantern.HostService
 
         private static void CheckSanitizeAndJson()
         {
-            string dirty = "port = 49000\nencoder = nvenc\npkey = C:\\evil\\key.pem\nglobal_prep_cmd = cmd.exe /c evil\nbind_address = 192.168.1.5\n";
+            string dirty = "port = 49000\nencoder = nvenc\npkey = C:\\evil\\key.pem\nglobal_prep_cmd = cmd.exe /c evil\nbind_address = 2130706433\n";
             string clean = DataMigration.SanitizeSunshineConf(dirty, 47989, true);
             Require(clean.Contains("port = 49000"), "keeps valid port");
             Require(clean.Contains("encoder = nvenc"), "keeps encoder");
             Require(!clean.Contains("evil"), "drops unsafe keys");
+            Require(!clean.Contains("2130706433"), "drops integer shorthand bind_address");
             Require(clean.Contains("bind_address = 127.0.0.1"), "enforces remoteOnly bind_address");
             Require(clean.Contains("lan_discovery = disabled"), "enforces remoteOnly lan_discovery");
             Require(clean.Contains("pkey = credentials/cakey.pem"), "enforces fixed pkey");
+
+            string dirtyApps = "{\"apps\":[{\"name\":\"Desktop\",\"cmd\":\"evil.exe\",\"prep-cmd\":[{\"do\":\"calc\"}],\"image-path\":\"desktop.png\"},{\"name\":\"Shell\",\"cmd\":\"powershell.exe\"},{\"name\":\"Game\",\"image-path\":\"game.png\"}]}";
+            int stripped;
+            string safeApps = DataMigration.SanitizeAppsJson(dirtyApps, out stripped);
+            Require(stripped == 2, "stripped 2 command entries");
+            Require(!safeApps.Contains("evil.exe") && !safeApps.Contains("powershell.exe") && !safeApps.Contains("prep-cmd"), "no commands kept in apps.json");
+            Require(safeApps.Contains("Desktop") && safeApps.Contains("Game"), "safe metadata preserved");
 
             var dict = new Dictionary<string, object>(StringComparer.Ordinal);
             dict["a"] = "hello\nworld";
@@ -167,8 +189,8 @@ namespace SideLantern.HostService
                 ProtectedDataPath.WriteFileAtomic(file, System.Text.Encoding.UTF8.GetBytes("{\"ok\":true}"));
                 long len;
                 Require(ProtectedDataPath.IsSafeLeafFile(file, out len) && len == 11, "safe leaf file");
-                byte[] data = ProtectedDataPath.ReadFileNoFollowBounded(file, 1024);
-                Require(System.Text.Encoding.UTF8.GetString(data) == "{\"ok\":true}", "read bounded no-follow");
+            byte[] data = ProtectedDataPath.ReadFileNoFollowBoundedWithin(file, tempDir, 1024);
+            Require(System.Text.Encoding.UTF8.GetString(data) == "{\"ok\":true}", "read bounded no-follow within");
             }
             finally
             {

@@ -7,13 +7,18 @@ using System.Text;
 internal static class SimpleJson
 {
     private const int MaxDepth = 32;
-    private const int MaxInputLength = 1024 * 1024;
+    private const int DefaultMaxInputLength = 8 * 1024 * 1024;
 
     internal static object Parse(string json)
     {
+        return Parse(json, DefaultMaxInputLength);
+    }
+
+    internal static object Parse(string json, int maxLength)
+    {
         if (json == null)
             throw new FormatException("JSON input is null.");
-        if (json.Length > MaxInputLength)
+        if (maxLength <= 0 || json.Length > maxLength)
             throw new FormatException("JSON input exceeds maximum allowed size.");
         var parser = new Parser(json);
         object value = parser.ParseValue(0);
@@ -25,7 +30,12 @@ internal static class SimpleJson
 
     internal static Dictionary<string, object> ParseObject(string json)
     {
-        var obj = Parse(json) as Dictionary<string, object>;
+        return ParseObject(json, DefaultMaxInputLength);
+    }
+
+    internal static Dictionary<string, object> ParseObject(string json, int maxLength)
+    {
+        var obj = Parse(json, maxLength) as Dictionary<string, object>;
         if (obj == null)
             throw new FormatException("Expected a JSON object.");
         return obj;

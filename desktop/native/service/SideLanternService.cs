@@ -96,6 +96,7 @@ namespace SideLantern.HostService
     {
         internal bool AllowRemoteControl;
         internal bool PreLoginEnabled = true;
+        internal bool PreventSleep;
         internal int HostPort = HostProtocol.DefaultHostPort;
         internal bool RemoteOnlyMode;
         internal string RemoteOnlyPreviousBindAddress = "";
@@ -106,6 +107,7 @@ namespace SideLantern.HostService
             var dict = new Dictionary<string, object>(StringComparer.Ordinal);
             dict["allowRemoteControl"] = AllowRemoteControl;
             dict["preLoginEnabled"] = PreLoginEnabled;
+            dict["preventSleep"] = PreventSleep;
             dict["hostPort"] = HostPort;
             dict["remoteOnlyMode"] = RemoteOnlyMode;
             dict["remoteOnlyPreviousBindAddress"] = RemoteOnlyPreviousBindAddress ?? "";
@@ -118,6 +120,7 @@ namespace SideLantern.HostService
             {
                 AllowRemoteControl = AllowRemoteControl,
                 PreLoginEnabled = PreLoginEnabled,
+                PreventSleep = PreventSleep,
                 HostPort = HostPort,
                 RemoteOnlyMode = RemoteOnlyMode,
                 RemoteOnlyPreviousBindAddress = RemoteOnlyPreviousBindAddress ?? "",
@@ -166,7 +169,7 @@ namespace SideLantern.HostService
 
     internal sealed class OverlaySupervisor
     {
-        private static readonly int[] RestartDelaysMs = new[] { 1500, 3000, 6000, 12000, 30000 };
+        private static readonly int[] RestartDelaysMs = new[] { 1500, 3000, 6000, 12000, 30000, 60000 };
         private readonly string provider;
         private readonly string binaryPath;
         private readonly string stateDir;
@@ -588,13 +591,12 @@ namespace SideLantern.HostService
         private void ScheduleRestartLocked()
         {
             CancelRestartTimerLocked();
-            if (restartAttempts >= RestartDelaysMs.Length)
-            {
-                log.Append(provider + " exceeded max restart attempts");
-                return;
-            }
-            int delay = RestartDelaysMs[restartAttempts];
-            restartAttempts++;
+            int index = restartAttempts < RestartDelaysMs.Length
+                ? restartAttempts
+                : RestartDelaysMs.Length - 1;
+            int delay = RestartDelaysMs[index];
+            if (restartAttempts < RestartDelaysMs.Length)
+                restartAttempts++;
             restartTimer = new Timer(delegate(object unused)
             {
                 StartProcess();
@@ -632,14 +634,17 @@ namespace SideLantern.HostService
         private readonly BoundedLogFile serviceLog;
         private readonly OverlaySupervisor tsnet;
         private readonly OverlaySupervisor easytier;
+        private readonly Native.SystemSleepGuard sleepGuard = new Native.SystemSleepGuard();
 
         private ServicePolicy policy = new ServicePolicy();
         private volatile bool clientAttached;
+        private volatile bool hostManuallyStopped;
         private NamedPipeServerStream activePipe;
         private volatile uint activeEngineSessionId;
         private volatile string hostPhase = "stopped";
         private volatile string hostError = "";
         private volatile bool hostForceRestart;
+        private Thread startupThread;
         private Thread hostThread;
         private Thread pipeThread;
 
@@ -719,25 +724,41 @@ namespace SideLantern.HostService
 
         protected override void OnStart(string[] args)
         {
-            LoadServicePolicy();
-            tsnet.LoadConfig();
-            easytier.LoadConfig();
-            ApplyDesiredStates();
-            serviceLog.Append("service started (owner=" + owner.Value + ")");
-            hostThread = new Thread(HostSupervisorLoop) { IsBackground = true };
-            pipeThread = new Thread(ControlPipeLoop) { IsBackground = true };
-            hostThread.Start();
-            pipeThread.Start();
+            // Keep OnStart non-blocking so SCM marks the service running immediately during cold boot.
+            startupThread = new Thread(delegate()
+            {
+                if (stop.WaitOne(0)) return;
+                LoadServicePolicy();
+                tsnet.LoadConfig();
+                easytier.LoadConfig();
+                if (stop.WaitOne(0)) return;
+                ApplyDesiredStates();
+                serviceLog.Append("service started (owner=" + owner.Value + ")");
+                hostThread = new Thread(HostSupervisorLoop) { IsBackground = true };
+                pipeThread = new Thread(ControlPipeLoop) { IsBackground = true };
+                hostThread.Start();
+                pipeThread.Start();
+            }) { IsBackground = true };
+            startupThread.Start();
         }
 
         protected override void OnStop()
         {
+            try { RequestAdditionalTime(25000); } catch (InvalidOperationException) { }
             stop.Set();
+            sleepGuard.Dispose();
             hostWake.Set();
             consoleChanged.Set();
-            tsnet.StopProcess();
-            easytier.StopProcess();
-            if (hostThread != null && hostThread != Thread.CurrentThread) hostThread.Join(18000);
+
+            var stopTasks = new List<Task>();
+            stopTasks.Add(Task.Factory.StartNew(delegate() { tsnet.StopProcess(); }));
+            stopTasks.Add(Task.Factory.StartNew(delegate() { easytier.StopProcess(); }));
+            Thread ht = hostThread;
+            if (ht != null && ht != Thread.CurrentThread)
+                stopTasks.Add(Task.Factory.StartNew(delegate() { ht.Join(18000); }));
+            try { Task.WaitAll(stopTasks.ToArray(), 20000); } catch (AggregateException) { }
+
+            if (startupThread != null && startupThread != Thread.CurrentThread) startupThread.Join(3000);
             if (pipeThread != null && pipeThread != Thread.CurrentThread) pipeThread.Join(5000);
             serviceLog.Append("service stopped");
         }
@@ -772,6 +793,7 @@ namespace SideLantern.HostService
                     var obj = SimpleJson.ParseObject(Encoding.UTF8.GetString(ProtectedDataPath.ReadFileNoFollowBounded(ServiceConfigPath, 256 * 1024)));
                     loaded.AllowRemoteControl = SimpleJson.GetBool(obj, "allowRemoteControl", false);
                     loaded.PreLoginEnabled = SimpleJson.GetBool(obj, "preLoginEnabled", true);
+                    loaded.PreventSleep = SimpleJson.GetBool(obj, "preventSleep", false);
                     int port = SimpleJson.GetInt(obj, "hostPort", HostProtocol.DefaultHostPort);
                     loaded.HostPort = HostProtocol.IsValidHostPort(port) ? port : HostProtocol.DefaultHostPort;
                     loaded.RemoteOnlyMode = SimpleJson.GetBool(obj, "remoteOnlyMode", false);
@@ -828,6 +850,10 @@ namespace SideLantern.HostService
         {
             ServicePolicy p = GetPolicySnapshot();
             bool attached = clientAttached;
+            bool shouldRunHost = !hostManuallyStopped && ServiceConfigPolicy.ShouldRunHost(p, attached);
+            sleepGuard.SetActive(
+                shouldRunHost && p.PreventSleep,
+                "SideLantern is keeping this computer awake for remote access");
             tsnet.UpdateDesired(
                 ServiceConfigPolicy.ShouldRunOverlay("tailscale", p, tsnet.GetConfig(), attached),
                 p.AllowRemoteControl,
@@ -847,7 +873,7 @@ namespace SideLantern.HostService
             while (!stop.WaitOne(0))
             {
                 ServicePolicy p = GetPolicySnapshot();
-                if (!ServiceConfigPolicy.ShouldRunHost(p, clientAttached))
+                if (hostManuallyStopped || !ServiceConfigPolicy.ShouldRunHost(p, clientAttached))
                 {
                     SetHostState("stopped", "", 0);
                     hostWake.WaitOne(2000);
@@ -967,7 +993,7 @@ namespace SideLantern.HostService
                         Native.GetExitCodeProcess(engine.Process, out exitCode);
                         break;
                     }
-                    if (!ServiceConfigPolicy.ShouldRunHost(GetPolicySnapshot(), clientAttached) || hostForceRestart)
+                    if (hostManuallyStopped || !ServiceConfigPolicy.ShouldRunHost(GetPolicySnapshot(), clientAttached) || hostForceRestart)
                     {
                         normalStop = true;
                         break;
@@ -987,12 +1013,6 @@ namespace SideLantern.HostService
                 if (Alive(engine.Process))
                 {
                     RequestGracefulStop(engine, engineToken, environment);
-                    job.Dispose();
-                    Native.WaitForSingleObject(engine.Process, 3500);
-                }
-                else
-                {
-                    job.Dispose();
                 }
                 activeEngineSessionId = 0;
                 serviceLog.Append("sunshine stopped (exit=" + exitCode.ToString(CultureInfo.InvariantCulture) + ", normal=" + (normalStop ? "true" : "false") + ")");
@@ -1090,6 +1110,7 @@ namespace SideLantern.HostService
                 }
 
                 lock (pipeWriteLock) { activePipe = pipe; }
+                readRemainder.Clear();
                 clientAttached = true;
                 serviceLog.Append("desktop client attached (session=" + actualSession.ToString(CultureInfo.InvariantCulture) + ")");
                 ApplyDesiredStates();
@@ -1159,9 +1180,14 @@ namespace SideLantern.HostService
                 int intVal;
                 bool needHostRestart = false;
                 if (SimpleJson.HasBool(p, "allowRemoteControl", out boolVal))
+                {
                     next.AllowRemoteControl = boolVal;
+                    if (boolVal) hostManuallyStopped = false;
+                }
                 if (SimpleJson.HasBool(p, "preLoginEnabled", out boolVal))
                     next.PreLoginEnabled = boolVal;
+                if (SimpleJson.HasBool(p, "preventSleep", out boolVal))
+                    next.PreventSleep = boolVal;
                 if (SimpleJson.HasInt(p, "hostPort", out intVal))
                 {
                     if (!HostProtocol.IsValidHostPort(intVal))
@@ -1175,13 +1201,28 @@ namespace SideLantern.HostService
                     next.RemoteOnlyMode = boolVal;
                 }
                 if (p.ContainsKey("remoteOnlyPreviousBindAddress"))
-                    next.RemoteOnlyPreviousBindAddress = SimpleJson.GetString(p, "remoteOnlyPreviousBindAddress", "").Trim();
+                {
+                    string prevBind = SimpleJson.GetString(p, "remoteOnlyPreviousBindAddress", "").Trim();
+                    next.RemoteOnlyPreviousBindAddress = (prevBind.Length == 0 || DataMigration.IsValidStrictIpAddress(prevBind)) ? prevBind : "";
+                }
                 SaveServicePolicy(next);
                 EnsureSunshineConfMatchesPolicy(next);
                 if (needHostRestart) hostForceRestart = true;
                 ApplyDesiredStates();
                 PushEvent("policy", next.ToDictionary());
                 return next.ToDictionary();
+            }
+
+            if (method == "host.get_cert")
+            {
+                string certPath = Path.Combine(HostConfigDirectory, "credentials", "cacert.pem");
+                long certLen;
+                if (!ProtectedDataPath.IsSafeLeafFile(certPath, out certLen) || certLen <= 0 || certLen > 1024 * 1024)
+                    throw new ArgumentException("Host certificate is not available.");
+                byte[] certBytes = ProtectedDataPath.ReadFileNoFollowBounded(certPath, 1024 * 1024);
+                var result = new Dictionary<string, object>(StringComparer.Ordinal);
+                result["certPem"] = Encoding.UTF8.GetString(certBytes);
+                return result;
             }
 
             if (method == "host.set_management_creds")
@@ -1204,31 +1245,24 @@ namespace SideLantern.HostService
 
             if (method == "host.start")
             {
-                ServicePolicy next = GetPolicySnapshot();
-                if (!next.AllowRemoteControl)
-                {
-                    next.AllowRemoteControl = true;
-                    SaveServicePolicy(next);
-                    PushEvent("policy", next.ToDictionary());
-                }
+                hostManuallyStopped = false;
                 ApplyDesiredStates();
                 return BuildHostSnapshot(activeEngineSessionId);
             }
 
             if (method == "host.stop")
             {
-                ServicePolicy next = GetPolicySnapshot();
-                next.AllowRemoteControl = false;
-                SaveServicePolicy(next);
-                PushEvent("policy", next.ToDictionary());
+                // Transient stop only: allowRemoteControl policy is persisted solely via host.set_policy.
+                hostManuallyStopped = true;
                 ApplyDesiredStates();
                 return BuildHostSnapshot(activeEngineSessionId);
             }
 
             if (method == "host.restart")
             {
+                hostManuallyStopped = false;
                 hostForceRestart = true;
-                hostWake.Set();
+                ApplyDesiredStates();
                 return BuildHostSnapshot(activeEngineSessionId);
             }
 
@@ -1311,13 +1345,24 @@ namespace SideLantern.HostService
                         throw new ArgumentException("Invalid listenPort.");
                     cfg.ListenPort = lp;
                 }
+                bool wasEnabled = easytier.GetConfig().Enabled;
                 bool en;
                 if (SimpleJson.HasBool(p, "enabled", out en))
                     cfg.Enabled = en;
                 easytier.SaveConfig(cfg);
-                easytier.RestartIfDesired();
+                if (cfg.Enabled && wasEnabled)
+                    easytier.RestartIfDesired();
                 ApplyDesiredStates();
                 return easytier.BuildSnapshot();
+            }
+
+            if (method == "easytier.get_invite")
+            {
+                OverlayConfig cfg = easytier.GetConfig();
+                string token = HostProtocol.EncodeEasyTierInvite(cfg.NetworkName, cfg.NetworkSecret, cfg.CustomPeers);
+                var result = new Dictionary<string, object>(StringComparer.Ordinal);
+                result["token"] = token;
+                return result;
             }
 
             if (method == "easytier.regenerate")
@@ -1352,10 +1397,12 @@ namespace SideLantern.HostService
                 int basePort = SimpleJson.GetInt(p, "basePort", HostProtocol.DefaultHostPort);
                 if (!HostProtocol.IsValidIpAddress(targetIp) || !HostProtocol.IsValidHostPort(basePort))
                     throw new ArgumentException("Invalid probe target.");
+                int timeoutMs = Math.Max(100, Math.Min(SimpleJson.GetInt(p, "timeoutMs", 2000), 10000));
                 var cmd = new Dictionary<string, object>(StringComparer.Ordinal);
                 cmd["type"] = "probe_host";
                 cmd["targetIp"] = targetIp.Trim();
                 cmd["basePort"] = basePort;
+                cmd["timeoutMs"] = timeoutMs;
                 cmd["requestId"] = SimpleJson.GetString(p, "requestId", "");
                 return sup.SendCommand(cmd);
             }
@@ -1398,10 +1445,15 @@ namespace SideLantern.HostService
                 int basePort = SimpleJson.GetInt(p, "basePort", HostProtocol.DefaultHostPort);
                 if (!HostProtocol.IsValidIpAddress(targetIp) || !HostProtocol.IsValidHostPort(basePort))
                     throw new ArgumentException("Invalid select_target params.");
+                string riKeyHex = SimpleJson.GetString(p, "riKeyHex", "");
+                if (riKeyHex.Length > 0 && !HostProtocol.IsValidHex(riKeyHex, 32))
+                    throw new ArgumentException("Invalid riKeyHex.");
                 var cmd = new Dictionary<string, object>(StringComparer.Ordinal);
                 cmd["type"] = "select_target";
                 cmd["targetIp"] = targetIp.Trim();
                 cmd["basePort"] = basePort;
+                if (riKeyHex.Length > 0)
+                    cmd["riKeyHex"] = riKeyHex;
                 cmd["requestId"] = SimpleJson.GetString(p, "requestId", "");
                 return sup.SendCommand(cmd);
             }
@@ -1467,21 +1519,41 @@ namespace SideLantern.HostService
             catch (AggregateException) { }
         }
 
+        private readonly List<byte> readRemainder = new List<byte>(4096);
+
         private string ReadJsonLine(NamedPipeServerStream pipe, SafeFileHandle desktop)
         {
-            var bytes = new List<byte>(256);
-            var oneByte = new byte[1];
-            while (bytes.Count < HostProtocol.MaxCommandLineBytes)
+            var lineBytes = new List<byte>(256);
+            var chunk = new byte[4096];
+            while (lineBytes.Count < HostProtocol.MaxCommandLineBytes)
             {
-                Task<int> read = pipe.ReadAsync(oneByte, 0, 1);
+                int newlineIdx = readRemainder.IndexOf(10);
+                if (newlineIdx >= 0)
+                {
+                    int take = newlineIdx;
+                    if (lineBytes.Count + take > HostProtocol.MaxCommandLineBytes)
+                        return null;
+                    if (take > 0)
+                        lineBytes.AddRange(readRemainder.GetRange(0, take));
+                    readRemainder.RemoveRange(0, newlineIdx + 1);
+                    return Encoding.UTF8.GetString(lineBytes.ToArray()).TrimEnd('\r');
+                }
+                if (readRemainder.Count > 0)
+                {
+                    if (lineBytes.Count + readRemainder.Count > HostProtocol.MaxCommandLineBytes)
+                        return null;
+                    lineBytes.AddRange(readRemainder);
+                    readRemainder.Clear();
+                }
+                Task<int> read = pipe.ReadAsync(chunk, 0, chunk.Length);
                 while (!read.IsCompleted)
                 {
                     if (stop.WaitOne(90) || !Alive(desktop)) return null;
                 }
-                if (read.GetAwaiter().GetResult() == 0) return null;
-                if (oneByte[0] == 10)
-                    return Encoding.UTF8.GetString(bytes.ToArray()).TrimEnd('\r');
-                bytes.Add(oneByte[0]);
+                int count = read.GetAwaiter().GetResult();
+                if (count == 0) return null;
+                for (int i = 0; i < count; i++)
+                    readRemainder.Add(chunk[i]);
             }
             return null;
         }

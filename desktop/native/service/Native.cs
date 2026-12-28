@@ -161,6 +161,83 @@ namespace SideLantern.HostService
         [DllImport("kernel32.dll", SetLastError = true)]
         internal static extern bool GetExitCodeProcess(SafeFileHandle process, out uint exitCode);
 
+        private const uint PowerRequestContextVersion = 0;
+        private const uint PowerRequestContextSimpleString = 0x1;
+        private const int PowerRequestSystemRequired = 1;
+        private static readonly IntPtr InvalidHandle = new IntPtr(-1);
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct ReasonContext
+        {
+            public uint Version;
+            public uint Flags;
+            public string SimpleReasonString;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr PowerCreateRequest(ref ReasonContext context);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool PowerSetRequest(IntPtr powerRequest, int requestType);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool PowerClearRequest(IntPtr powerRequest, int requestType);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool CloseHandle(IntPtr handle);
+
+        /// Holds a Win32 kernel PowerRequestSystemRequired assertion (display may still sleep).
+        internal sealed class SystemSleepGuard : IDisposable
+        {
+            private readonly object gate = new object();
+            private IntPtr handle = IntPtr.Zero;
+
+            internal void SetActive(bool active, string reason)
+            {
+                lock (gate)
+                {
+                    if (active)
+                    {
+                        if (handle != IntPtr.Zero) return;
+                        var ctx = new ReasonContext
+                        {
+                            Version = PowerRequestContextVersion,
+                            Flags = PowerRequestContextSimpleString,
+                            SimpleReasonString = reason
+                        };
+                        IntPtr created = PowerCreateRequest(ref ctx);
+                        if (created == IntPtr.Zero || created == InvalidHandle) return;
+                        if (PowerSetRequest(created, PowerRequestSystemRequired))
+                            handle = created;
+                        else
+                            CloseHandle(created);
+                    }
+                    else
+                    {
+                        ClearLocked();
+                    }
+                }
+            }
+
+            private void ClearLocked()
+            {
+                if (handle != IntPtr.Zero)
+                {
+                    PowerClearRequest(handle, PowerRequestSystemRequired);
+                    CloseHandle(handle);
+                    handle = IntPtr.Zero;
+                }
+            }
+
+            public void Dispose()
+            {
+                lock (gate) { ClearLocked(); }
+            }
+        }
+
         internal static NamedPipeServerStream CreateControlPipe(SecurityIdentifier owner,
             string name = HostProtocol.ControlPipeName)
         {

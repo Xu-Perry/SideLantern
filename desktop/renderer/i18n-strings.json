@@ -1955,6 +1955,18 @@
     "Exit and stop streaming",
     "退出并停止串流"
   ],
+  "preventSleepTitle": [
+    "Prevent automatic sleep (display may still sleep)",
+    "防止系统自动睡眠（仅息屏）"
+  ],
+  "preventSleepHelp": [
+    "Keep the system awake while hosting is enabled. The display can still turn off automatically.",
+    "允许远程控制时阻止系统进入自动睡眠，显示器仍可按系统设置自动熄灭。"
+  ],
+  "preventSleepFailed": [
+    "Could not update sleep prevention setting.",
+    "无法更新防止系统自动睡眠设置。"
+  ],
   "preLoginTitle": [
     "Keep online before Windows login",
     "开机未登录时保持在线"

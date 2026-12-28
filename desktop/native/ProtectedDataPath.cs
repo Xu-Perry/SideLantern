@@ -65,6 +65,10 @@ internal static class ProtectedDataPath
     private static extern IntPtr CreateFileW(string fileName, uint desiredAccess, uint shareMode,
         IntPtr securityAttributes, uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern uint GetFinalPathNameByHandleW(IntPtr fileHandle, StringBuilder filePath,
+        uint filePathLength, uint flags);
+
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetFileInformationByHandle(IntPtr fileHandle, out ByHandleFileInformation fileInformation);
@@ -181,11 +185,26 @@ internal static class ProtectedDataPath
         return security;
     }
 
-    private static bool TryApplySecurityNoFollow(string path, DirectorySecurity security)
+    private static FileSecurity BuildFileSecurity(SecurityIdentifier readOnlyUser)
+    {
+        var security = new FileSecurity();
+        security.SetAccessRuleProtection(true, false);
+        security.SetOwner(Administrators);
+        security.AddAccessRule(new FileSystemAccessRule(SystemAccount, FileSystemRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(Administrators, FileSystemRights.FullControl, AccessControlType.Allow));
+        if (readOnlyUser != null)
+        {
+            security.AddAccessRule(new FileSystemAccessRule(readOnlyUser,
+                FileSystemRights.ReadAndExecute | FileSystemRights.Synchronize, AccessControlType.Allow));
+        }
+        return security;
+    }
+
+    private static bool TryApplySecurityNoFollow(string path, ObjectSecurity security, bool expectDirectory)
     {
         IntPtr handle = CreateFileW(path, ReadControl | WriteDac | WriteOwner,
             FileShareRead | FileShareWrite | FileShareDelete, IntPtr.Zero, OpenExisting,
-            FileFlagBackupSemantics | FileFlagOpenReparsePoint, IntPtr.Zero);
+            (expectDirectory ? FileFlagBackupSemantics : 0u) | FileFlagOpenReparsePoint, IntPtr.Zero);
         if (handle == InvalidHandleValue)
         {
             int error = Marshal.GetLastWin32Error();
@@ -200,8 +219,11 @@ internal static class ProtectedDataPath
             ByHandleFileInformation info;
             if (!GetFileInformationByHandle(handle, out info))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
-            if ((info.FileAttributes & (FileAttributeDirectory | FileAttributeReparsePoint)) != FileAttributeDirectory)
-                throw new IOException("Data directory cannot be a junction, symlink, or file.");
+            if ((info.FileAttributes & FileAttributeReparsePoint) != 0)
+                throw new IOException("Data path cannot be a junction, symlink, or mount point.");
+            bool isDir = (info.FileAttributes & FileAttributeDirectory) != 0;
+            if (isDir != expectDirectory)
+                throw new IOException(expectDirectory ? "Expected directory in protected data path." : "Expected file in protected data path.");
 
             string sddl = security.GetSecurityDescriptorSddlForm(AccessControlSections.Owner | AccessControlSections.Access);
             uint sdSize;
@@ -234,24 +256,76 @@ internal static class ProtectedDataPath
         }
     }
 
+    private static void CheckAccessRules(AuthorizationRuleCollection rules, SecurityIdentifier owner, string label)
+    {
+        if (!Trusted(owner))
+            throw new IOException(label + " must be owned by an administrator or SYSTEM.");
+        uint forbidden = unchecked((uint)ForbiddenWriteRights) | GenericWriteOrAll;
+        foreach (FileSystemAccessRule rule in rules)
+        {
+            // Check ALL non-trusted Allow rules including InheritOnly so an attacker cannot
+            // pre-plant an inheritable write ACE on a directory.
+            if (rule.AccessControlType == AccessControlType.Allow &&
+                !Trusted((SecurityIdentifier)rule.IdentityReference) &&
+                (unchecked((uint)rule.FileSystemRights) & forbidden) != 0)
+                throw new IOException("A non-admin account has write or inheritable write access to " + label + ".");
+        }
+    }
+
     private static void CheckDirectoryAcl(string path)
     {
         FileAttributes attrs = File.GetAttributes(path);
         if ((attrs & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
             throw new IOException("Data directory cannot use junctions, links, or mount points.");
         var security = Directory.GetAccessControl(path, AccessControlSections.Access | AccessControlSections.Owner);
-        var owner = (SecurityIdentifier)security.GetOwner(typeof(SecurityIdentifier));
-        if (!Trusted(owner))
-            throw new IOException("Data directory must be owned by an administrator or SYSTEM.");
-        uint forbidden = unchecked((uint)ForbiddenWriteRights) | GenericWriteOrAll;
-        foreach (FileSystemAccessRule rule in security.GetAccessRules(true, true, typeof(SecurityIdentifier)))
+        CheckAccessRules(
+            security.GetAccessRules(true, true, typeof(SecurityIdentifier)),
+            (SecurityIdentifier)security.GetOwner(typeof(SecurityIdentifier)),
+            path);
+    }
+
+    private static void CheckFileAcl(string path)
+    {
+        FileAttributes attrs = File.GetAttributes(path);
+        if ((attrs & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            throw new IOException("Protected data file cannot be a directory or reparse point.");
+        var security = File.GetAccessControl(path, AccessControlSections.Access | AccessControlSections.Owner);
+        CheckAccessRules(
+            security.GetAccessRules(true, true, typeof(SecurityIdentifier)),
+            (SecurityIdentifier)security.GetOwner(typeof(SecurityIdentifier)),
+            path);
+    }
+
+    internal static void HardenTreeNoFollow(string rootDir, SecurityIdentifier readOnlyUser)
+    {
+        FileAttributes rootAttrs = File.GetAttributes(rootDir);
+        if ((rootAttrs & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+            throw new IOException("Refusing to traverse non-directory or reparse point: " + rootDir);
+        DirectorySecurity dirSec = BuildSecurity(readOnlyUser);
+        FileSecurity fileSec = BuildFileSecurity(readOnlyUser);
+        TryApplySecurityNoFollow(rootDir, dirSec, true);
+
+        string[] files = Directory.GetFiles(rootDir);
+        for (int i = 0; i < files.Length; i++)
         {
-            if (rule.AccessControlType == AccessControlType.Allow &&
-                (rule.PropagationFlags & PropagationFlags.InheritOnly) == 0 &&
-                !Trusted((SecurityIdentifier)rule.IdentityReference) &&
-                (unchecked((uint)rule.FileSystemRights) & forbidden) != 0)
-                throw new IOException("A non-admin account can modify the protected data directory.");
+            TryApplySecurityNoFollow(files[i], fileSec, false);
         }
+        string[] subdirs = Directory.GetDirectories(rootDir);
+        for (int i = 0; i < subdirs.Length; i++)
+        {
+            HardenTreeNoFollow(subdirs[i], readOnlyUser);
+        }
+    }
+
+    internal static void VerifyTree(string rootDir)
+    {
+        CheckDirectoryAcl(rootDir);
+        string[] files = Directory.GetFiles(rootDir);
+        for (int i = 0; i < files.Length; i++)
+            CheckFileAcl(files[i]);
+        string[] subdirs = Directory.GetDirectories(rootDir);
+        for (int i = 0; i < subdirs.Length; i++)
+            VerifyTree(subdirs[i]);
     }
 
     internal static string EnsureDirectory(string path, SecurityIdentifier readOnlyUser)
@@ -261,37 +335,55 @@ internal static class ProtectedDataPath
         if (!String.IsNullOrEmpty(parent))
             CheckNoReparsePointsToRoot(parent, false);
         DirectorySecurity security = BuildSecurity(readOnlyUser);
-        if (!TryApplySecurityNoFollow(full, security))
+        if (!TryApplySecurityNoFollow(full, security, true))
         {
             if (!String.IsNullOrEmpty(parent) && !Directory.Exists(parent))
                 Directory.CreateDirectory(parent);
             Directory.CreateDirectory(full, security);
         }
-        Verify(full);
+        HardenTreeNoFollow(full, readOnlyUser);
+        VerifyTree(full);
         return full;
     }
 
     internal static void EnsureLayout(string dataRoot, SecurityIdentifier owner)
     {
-        EnsureDirectory(dataRoot, null);
+        string full = ValidateLocalPath(dataRoot);
+        string parent = Path.GetDirectoryName(full);
+        if (!String.IsNullOrEmpty(parent))
+            CheckNoReparsePointsToRoot(parent, false);
+        if (!TryApplySecurityNoFollow(full, BuildSecurity(null), true))
+        {
+            if (!String.IsNullOrEmpty(parent) && !Directory.Exists(parent))
+                Directory.CreateDirectory(parent);
+            Directory.CreateDirectory(full, BuildSecurity(null));
+        }
         string[] privateDirs = new[] {
-            Path.Combine(dataRoot, "host"),
-            Path.Combine(dataRoot, "host", "config"),
-            Path.Combine(dataRoot, "host", "config", "credentials"),
-            Path.Combine(dataRoot, "host", "logs"),
-            Path.Combine(dataRoot, "tailscale"),
-            Path.Combine(dataRoot, "easytier")
+            Path.Combine(full, "host"),
+            Path.Combine(full, "host", "config"),
+            Path.Combine(full, "host", "config", "credentials"),
+            Path.Combine(full, "host", "logs"),
+            Path.Combine(full, "tailscale"),
+            Path.Combine(full, "easytier")
         };
         for (int i = 0; i < privateDirs.Length; i++)
             EnsureDirectory(privateDirs[i], null);
-        EnsureDirectory(Path.Combine(dataRoot, "logs"), owner);
+        EnsureDirectory(Path.Combine(full, "logs"), owner);
+        // Re-verify root and any direct files (such as service-config.json).
+        string[] rootFiles = Directory.GetFiles(full);
+        FileSecurity privateFileSec = BuildFileSecurity(null);
+        for (int i = 0; i < rootFiles.Length; i++)
+            TryApplySecurityNoFollow(rootFiles[i], privateFileSec, false);
+        CheckDirectoryAcl(full);
+        for (int i = 0; i < rootFiles.Length; i++)
+            CheckFileAcl(rootFiles[i]);
     }
 
     internal static void Verify(string path)
     {
         string full = ValidateLocalPath(path);
         CheckNoReparsePointsToRoot(full, true);
-        CheckDirectoryAcl(full);
+        VerifyTree(full);
     }
 
     internal static bool IsSafeLeafFile(string path, out long length)
@@ -316,6 +408,113 @@ internal static class ProtectedDataPath
         finally
         {
             CloseHandle(handle);
+        }
+    }
+
+    private static string StripExtendedPrefix(string path)
+    {
+        if (path != null && path.StartsWith(@"\\?\", StringComparison.Ordinal))
+            return path.Substring(4);
+        return path ?? "";
+    }
+
+    private static string GetFinalPath(IntPtr handle)
+    {
+        var sb = new StringBuilder(1024);
+        uint len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
+        if (len == 0)
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (len >= (uint)sb.Capacity)
+        {
+            sb = new StringBuilder((int)len + 4);
+            len = GetFinalPathNameByHandleW(handle, sb, (uint)sb.Capacity, 0);
+            if (len == 0 || len >= (uint)sb.Capacity)
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        return StripExtendedPrefix(sb.ToString());
+    }
+
+    internal static byte[] ReadFileNoFollowBoundedWithin(string path, string expectedRootDir, int maxBytes)
+    {
+        string rootFull = Path.GetFullPath(expectedRootDir).TrimEnd('\\');
+        string fileFull = Path.GetFullPath(path);
+        if (!fileFull.StartsWith(rootFull + "\\", StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Refusing to read file outside expected root directory.");
+
+        // Pin and check intermediate directories from expectedRootDir to parent to prevent reparse races.
+        var pinnedDirs = new System.Collections.Generic.List<IntPtr>();
+        try
+        {
+            for (string dir = Path.GetDirectoryName(fileFull);
+                 !String.IsNullOrEmpty(dir) && dir.Length >= rootFull.Length;
+                 dir = Path.GetDirectoryName(dir))
+            {
+                IntPtr dirHandle = CreateFileW(dir, 0x0080 /* FILE_READ_ATTRIBUTES */,
+                    FileShareRead | FileShareWrite, IntPtr.Zero, OpenExisting,
+                    FileFlagBackupSemantics | FileFlagOpenReparsePoint, IntPtr.Zero);
+                if (dirHandle == InvalidHandleValue)
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                pinnedDirs.Add(dirHandle);
+                ByHandleFileInformation dirInfo;
+                if (!GetFileInformationByHandle(dirHandle, out dirInfo) ||
+                    (dirInfo.FileAttributes & (FileAttributeDirectory | FileAttributeReparsePoint)) != FileAttributeDirectory)
+                    throw new IOException("Intermediate directory is a reparse point or non-directory.");
+                if (String.Equals(dir.TrimEnd('\\'), rootFull, StringComparison.OrdinalIgnoreCase))
+                    break;
+            }
+
+            IntPtr handle = CreateFileW(fileFull, 0x80000000 /* GENERIC_READ */,
+                FileShareRead, IntPtr.Zero, OpenExisting,
+                FileFlagOpenReparsePoint, IntPtr.Zero);
+            if (handle == InvalidHandleValue)
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            try
+            {
+                ByHandleFileInformation info;
+                if (!GetFileInformationByHandle(handle, out info))
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                if ((info.FileAttributes & (FileAttributeDirectory | FileAttributeReparsePoint)) != 0)
+                    throw new IOException("Refusing to read directory or reparse point.");
+                string finalPath = GetFinalPath(handle);
+                string finalRoot = rootFull;
+                if (pinnedDirs.Count > 0)
+                {
+                    try { finalRoot = GetFinalPath(pinnedDirs[pinnedDirs.Count - 1]).TrimEnd('\\'); }
+                    catch (Win32Exception) { }
+                }
+                if (!finalPath.StartsWith(finalRoot + "\\", StringComparison.OrdinalIgnoreCase))
+                    throw new IOException("Resolved file path escaped the expected root directory.");
+                long size = (((long)info.FileSizeHigh) << 32) | (long)info.FileSizeLow;
+                if (size < 0 || size > maxBytes)
+                    throw new IOException("Source file exceeds maximum allowed size.");
+                using (var stream = new FileStream(new Microsoft.Win32.SafeHandles.SafeFileHandle(handle, false), FileAccess.Read, 4096, false))
+                {
+                    var buffer = new byte[size];
+                    int offset = 0;
+                    while (offset < buffer.Length)
+                    {
+                        int read = stream.Read(buffer, offset, buffer.Length - offset);
+                        if (read == 0) break;
+                        offset += read;
+                    }
+                    if (offset != buffer.Length)
+                    {
+                        var trimmed = new byte[offset];
+                        Buffer.BlockCopy(buffer, 0, trimmed, 0, offset);
+                        return trimmed;
+                    }
+                    return buffer;
+                }
+            }
+            finally
+            {
+                CloseHandle(handle);
+            }
+        }
+        finally
+        {
+            for (int i = 0; i < pinnedDirs.Count; i++)
+                CloseHandle(pinnedDirs[i]);
         }
     }
 

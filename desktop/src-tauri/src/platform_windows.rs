@@ -120,12 +120,23 @@ pub fn sync_launch_at_login_registry(enabled: bool, exe_path: &Path) -> Result<(
         return Ok(());
     }
     if !enabled {
-        // Deleting a value that is already absent is idempotent.
-        return Ok(());
+        // Only treat "value not found" as idempotent success; propagate access denied / other errors.
+        let mut query = std::process::Command::new(format!(r"{sys_root}\System32\reg.exe"));
+        hide_std_window(&mut query);
+        query.args(["query", RUN_KEY_PATH, "/v", RUN_VALUE_NAME]);
+        if let Ok(q_out) = query.output() {
+            if !q_out.status.success() {
+                let q_err = String::from_utf8_lossy(&q_out.stderr).to_ascii_lowercase();
+                if q_err.contains("unable to find") || q_err.contains("error") && !q_err.contains("access is denied") {
+                    return Ok(());
+                }
+            }
+        }
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     Err(format!(
-        "Failed to register Windows startup entry ({}): {}",
+        "Failed to {} Windows startup entry ({}): {}",
+        if enabled { "register" } else { "remove" },
         output.status.code().unwrap_or(-1),
         stderr.trim()
     ))

@@ -370,11 +370,17 @@ pub fn request_app_quit(app: AppHandle, source: &'static str, force: bool) {
         let service_step = app
             .try_state::<SharedState>()
             .map(|st| Arc::clone(&st.service_client));
+        let sleep_step = app
+            .try_state::<SharedState>()
+            .map(|st| Arc::clone(&st.sleep_guard));
         let steps = vec![
             TeardownStep {
                 name: "clipboardSync",
                 run: Box::new(move || {
                     Box::pin(async move {
+                        if let Some(sg) = sleep_step {
+                            sg.stop();
+                        }
                         if let Some(cb) = clipboard_step {
                             cb.stop("app_quit").await;
                         }

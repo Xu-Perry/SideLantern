@@ -138,7 +138,7 @@ jobs:
             esac
 
             case "${file}" in
-              tools/*|desktop/installer/*|desktop/native/ProtectedInstallPath.cs|desktop/native/ProbeVirtualDisplay.cs|desktop/test/SetupFirewallTest.cs)
+              tools/*|desktop/installer/*|desktop/native/ProtectedInstallPath.cs|desktop/native/ProtectedDataPath.cs|desktop/native/SimpleJson.cs|desktop/native/DataMigration.cs|desktop/native/ProbeVirtualDisplay.cs|desktop/native/service/*|desktop/test/SetupFirewallTest.cs)
                 windows_cpp=true
                 ;;
             esac
@@ -586,6 +586,9 @@ jobs:
             desktop\installer\SetupSupport.cs `
             desktop\installer\InstallVirtualDisplay.cs `
             desktop\native\ProtectedInstallPath.cs `
+            desktop\native\ProtectedDataPath.cs `
+            desktop\native\SimpleJson.cs `
+            desktop\native\DataMigration.cs `
             desktop\native\ProbeVirtualDisplay.cs
           if ($LASTEXITCODE -ne 0) { throw "SetupSupport.exe compilation failed ($LASTEXITCODE)." }
 
@@ -596,6 +599,17 @@ jobs:
 
           & $testExe $setupExe
           if ($LASTEXITCODE -ne 0) { throw "SetupFirewallTest.exe failed ($LASTEXITCODE)." }
+
+          $svcExe = Join-Path $stageResources 'SideLanternService.exe'
+          $svcTestExe = Join-Path $env:RUNNER_TEMP 'setup-firewall-test\SideLanternService.Test.exe'
+          & desktop\native\service\build.ps1 -OutFile $svcExe
+          if ($LASTEXITCODE -ne 0) { throw "SideLanternService.exe compilation failed ($LASTEXITCODE)." }
+          & desktop\native\service\build.ps1 -IncludeSelfTests -OutFile $svcTestExe
+          if ($LASTEXITCODE -ne 0) { throw "SideLanternService.Test.exe compilation failed ($LASTEXITCODE)." }
+          foreach ($mode in @('arguments', 'policy', 'sanitize', 'datapath', 'pipe', 'job')) {
+            & $svcTestExe --self-test $mode
+            if ($LASTEXITCODE -ne 0) { throw "SideLanternService self-test failed ($mode)." }
+          }
 
       - name: Setup MSYS2 (UCRT64)
         uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e  # v2.33.0

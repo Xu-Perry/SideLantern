@@ -132,12 +132,21 @@ test('SideLanternService implements persistent dual-role Item 190 invariants and
   assert.doesNotMatch(serviceSource, /SessionChangeReason\.RemoteDisconnect/);
   assert.doesNotMatch(serviceSource, /WTSQueryUserToken/);
 
-  // ProtectedDataPath & safe migration + auto-start service.
+  // ProtectedDataPath & safe migration + auto-start service with network dependencies.
   assert.match(dataPathSource, /FileFlagOpenReparsePoint/);
   assert.match(dataPathSource, /SetSecurityInfo/);
+  assert.match(dataPathSource, /GetFinalPathNameByHandleW/);
+  assert.match(dataPathSource, /HardenTreeNoFollow/);
   assert.match(migrationSource, /ProfileList\\/);
   assert.match(migrationSource, /SanitizeSunshineConf/);
+  assert.match(migrationSource, /SanitizeAppsJson/);
   assert.match(setupSource, /"start=",\s*"auto"/);
+  assert.match(setupSource, /"depend=",\s*"RpcSs\/Tcpip\/NDIS\/AFD"/);
   assert.match(setupSource, /"failure",\s*ServiceName/);
   assert.match(setupSource, /DataMigration\.MigrateFromUserProfile/);
+  assert.match(serviceSource, /host\.get_cert/);
+  assert.match(serviceSource, /easytier\.get_invite/);
+  assert.match(serviceSource, /SystemSleepGuard/);
+  assert.match(nativeSource, /PowerCreateRequest/);
+  assert.match(nativeSource, /PowerRequestSystemRequired/);
 });

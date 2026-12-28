@@ -625,12 +625,14 @@ internal static class SetupSupport
             if (existingImage == null)
             {
                 Sc("create", ServiceName, "binPath=", ServiceCommand(owner), "start=", "auto",
+                    "depend=", "RpcSs/Tcpip/NDIS/AFD",
                     "obj=", "LocalSystem", "DisplayName=", "SideLantern Streaming Service");
                 createdService = true;
             }
             else
             {
                 Sc("config", ServiceName, "binPath=", ServiceCommand(owner), "start=", "auto",
+                    "depend=", "RpcSs/Tcpip/NDIS/AFD",
                     "obj=", "LocalSystem", "DisplayName=", "SideLantern Streaming Service");
             }
             // Bounded SCM recovery: restart after 5s, 10s, 30s; reset failure counter after 24h.
@@ -638,7 +640,7 @@ internal static class SetupSupport
             // LC is QUERY_STATUS and RP is START. Only SYSTEM and Administrators have full control.
             Sc("sdset", ServiceName, "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;LCRP;;;" + owner + ")");
             // Idempotent reparse-safe migration from per-user %LOCALAPPDATA%\SideLantern to C:\ProgramData\SideLantern.
-            DataMigration.MigrateFromUserProfile(owner, ProtectedDataPath.DefaultDataDirectory());
+            DataMigration.MigrateFromUserProfile(owner, ProtectedDataPath.DefaultDataDirectory(), Console.Error.WriteLine);
             if (tcpRuleState != RuleOwnership.OwnedExact)
             {
                 if (tcpRuleState == RuleOwnership.OwnedStale)
