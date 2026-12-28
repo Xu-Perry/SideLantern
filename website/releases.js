@@ -2,12 +2,12 @@
 // Hosted installer binaries are served from Cloudflare R2 (https://dl.sidelantern.com/)
 // with GitHub Releases preserved for release notes and historical versions.
 window.SIDELANTERN_RELEASE = {
-  version: "v0.0.6-rc.3",
-  releaseDate: "2026-12-27",
+  version: "v0.0.6-rc.4",
+  releaseDate: "2026-12-28",
   repoUrl: "https://github.com/Xu-Perry/SideLantern",
-  releasesUrl: "https://github.com/Xu-Perry/SideLantern/releases/tag/v0.0.6-rc.3",
+  releasesUrl: "https://github.com/Xu-Perry/SideLantern/releases/tag/v0.0.6-rc.4",
   allReleasesUrl: "https://github.com/Xu-Perry/SideLantern/releases",
-  checksumsUrl: "https://dl.sidelantern.com/v0.0.6-rc.3/SHA256SUMS.txt",
+  checksumsUrl: "https://dl.sidelantern.com/v0.0.6-rc.4/SHA256SUMS.txt",
   platforms: {
     macos: {
       id: "macos",
@@ -16,9 +16,9 @@ window.SIDELANTERN_RELEASE = {
       badgeEn: "Apple Silicon · Notarized",
       requirementZh: "macOS 15.0+ (arm64)",
       requirementEn: "macOS 15.0+ (arm64)",
-      filename: "SideLantern-0.0.6-rc.3-arm64.dmg",
-      size: "23 MB",
-      url: "https://dl.sidelantern.com/v0.0.6-rc.3/SideLantern-0.0.6-rc.3-arm64.dmg",
+      filename: "SideLantern-0.0.6-rc.4-arm64.dmg",
+      size: "22 MB",
+      url: "https://dl.sidelantern.com/v0.0.6-rc.4/SideLantern-0.0.6-rc.4-arm64.dmg",
       noteZh: "双角色桌面端，含原生虚拟屏",
       noteEn: "Host & client, native virtual display"
     },
@@ -29,9 +29,9 @@ window.SIDELANTERN_RELEASE = {
       badgeEn: "64-bit Installer · x64",
       requirementZh: "Windows 10 / 11 (x64)",
       requirementEn: "Windows 10 / 11 (x64)",
-      filename: "SideLantern-0.0.6-rc.3-win-x64-setup.exe",
+      filename: "SideLantern-0.0.6-rc.4-win-x64-setup.exe",
       size: "33 MB",
-      url: "https://dl.sidelantern.com/v0.0.6-rc.3/SideLantern-0.0.6-rc.3-win-x64-setup.exe",
+      url: "https://dl.sidelantern.com/v0.0.6-rc.4/SideLantern-0.0.6-rc.4-win-x64-setup.exe",
       noteZh: "双角色桌面端，含 MttVDD 虚拟屏",
       noteEn: "Host & client, MttVDD virtual display"
     },
