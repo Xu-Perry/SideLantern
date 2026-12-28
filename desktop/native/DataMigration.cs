@@ -396,8 +396,59 @@ internal static class DataMigration
         }
     }
 
+    internal const string LockedCredentialUsernamePrefix = "sl-locked-";
+
+    /// Generates an unguessable, schema-valid Sunshine management credential payload so
+    /// config::sunshine.username stays non-empty and unauthenticated /api/password stays closed.
+    internal static string BuildLockedManagementCredsJson()
+    {
+        var userBytes = new byte[16];
+        var saltBytes = new byte[16];
+        var secretBytes = new byte[32];
+        using (var rng = new System.Security.Cryptography.RNGCryptoServiceProvider())
+        {
+            rng.GetBytes(userBytes);
+            rng.GetBytes(saltBytes);
+            rng.GetBytes(secretBytes);
+        }
+        string username = LockedCredentialUsernamePrefix + BitConverter.ToString(userBytes).Replace("-", "").ToLowerInvariant();
+        string salt = BitConverter.ToString(saltBytes).Replace("-", "").ToLowerInvariant();
+        byte[] material = Encoding.UTF8.GetBytes(BitConverter.ToString(secretBytes).Replace("-", "").ToLowerInvariant() + salt);
+        string passwordHash;
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+        {
+            passwordHash = BitConverter.ToString(sha.ComputeHash(material)).Replace("-", "").ToUpperInvariant();
+        }
+        var creds = new Dictionary<string, object>(StringComparer.Ordinal);
+        creds["username"] = username;
+        creds["salt"] = salt;
+        creds["password"] = passwordHash;
+        return SimpleJson.Serialize(creds) + "\n";
+    }
+
+    /// Returns true when sl-management.json currently holds a locked placeholder credential.
+    internal static bool IsLockedManagementCredsFile(string credsPath)
+    {
+        try
+        {
+            long len;
+            if (!ProtectedDataPath.IsSafeLeafFile(credsPath, out len) || len <= 0 || len > 64 * 1024)
+                return false;
+            byte[] raw = ProtectedDataPath.ReadFileNoFollowBounded(credsPath, 64 * 1024);
+            Dictionary<string, object> parsed = SimpleJson.ParseObject(Encoding.UTF8.GetString(raw), 64 * 1024);
+            string username = SimpleJson.GetString(parsed, "username", "");
+            return username.StartsWith(LockedCredentialUsernamePrefix, StringComparison.Ordinal);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     /// Defense-in-depth sanitization of existing host\config\apps.json, sl-management.json,
     /// and (optionally) sunshine.conf after repairing an unexpected non-trusted write ACE on ProgramData.
+    /// Replaces sl-management.json with a CSPRNG locked credential rather than deleting it, so
+    /// Sunshine never enters unauthenticated first-run /api/password mode.
     internal static void SanitizeExistingHostConfig(string hostConfigDir, bool sanitizeSunshineConf,
         int hostPort, bool remoteOnlyMode, string restoreBindAddress, Action<string> log)
     {
@@ -408,9 +459,9 @@ internal static class DataMigration
             long credsLen;
             if (!ProtectedDataPath.IsSafeLeafFile(credsPath, out credsLen))
                 throw new IOException("Refusing to invalidate unsafe sl-management.json.");
-            File.Delete(credsPath);
-            emit("Deleted sl-management.json after ACL repair to prevent tampered management credentials; desktop app will re-sync on attach.");
         }
+        ProtectedDataPath.WriteFileAtomic(credsPath, Encoding.UTF8.GetBytes(BuildLockedManagementCredsJson()));
+        emit("Replaced sl-management.json with locked random credentials after ACL repair; desktop app will re-sync on attach.");
         string appsPath = Path.Combine(hostConfigDir, "apps.json");
         if (File.Exists(appsPath))
         {

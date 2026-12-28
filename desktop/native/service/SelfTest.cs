@@ -289,7 +289,18 @@ namespace SideLantern.HostService
                     Require(repaired && detail.Length > 0, "VerifyOrRepairTree repairs Explorer-like ACE on admin-owned tree");
                     ProtectedDataPath.Verify(repairRoot);
 
-                    Require(!File.Exists(credsPath), "SanitizeExistingHostConfig deletes sl-management.json after ACL repair");
+                    Require(File.Exists(credsPath), "SanitizeExistingHostConfig keeps sl-management.json present after ACL repair");
+                    Require(DataMigration.IsLockedManagementCredsFile(credsPath), "SanitizeExistingHostConfig writes locked credential prefix");
+                    string lockedRaw = File.ReadAllText(credsPath);
+                    Dictionary<string, object> lockedCreds = SimpleJson.ParseObject(lockedRaw);
+                    string lockedUser = SimpleJson.GetString(lockedCreds, "username", "");
+                    string lockedSalt = SimpleJson.GetString(lockedCreds, "salt", "");
+                    string lockedPass = SimpleJson.GetString(lockedCreds, "password", "");
+                    Require(lockedUser.StartsWith(DataMigration.LockedCredentialUsernamePrefix, StringComparison.Ordinal) && lockedUser.Length > DataMigration.LockedCredentialUsernamePrefix.Length,
+                        "locked credential has non-empty sl-locked- username");
+                    Require(lockedSalt.Length == 32 && lockedPass.Length == 64, "locked credential has CSPRNG salt and SHA-256 password hash");
+                    Require(!lockedRaw.Contains("attacker") && !lockedPass.Equals("0000000000000000000000000000000000000000000000000000000000000000", StringComparison.Ordinal),
+                        "locked credential replaces tampered attacker values");
                     string afterApps = File.ReadAllText(appsPath);
                     Require(!afterApps.Contains("evil.exe") && !afterApps.Contains("prep-cmd") && !afterApps.Contains("EVIL") && afterApps.Contains("\"env\":{}"),
                         "SanitizeExistingHostConfig strips commands while preserving env object");

@@ -674,9 +674,10 @@ namespace SideLantern.HostService
         private Thread hostThread;
         private Thread pipeThread;
 
-        private SideLanternService(SecurityIdentifier user)
+        private SideLanternService(SecurityIdentifier user, bool initialCredsInvalidated)
         {
             owner = user;
+            credsInvalidatedByAclRepair = initialCredsInvalidated;
             ServiceName = Name;
             CanStop = true;
             CanShutdown = true;
@@ -730,9 +731,9 @@ namespace SideLantern.HostService
                 if (!String.Equals(ServiceBinary, ownPath, StringComparison.OrdinalIgnoreCase) ||
                     !ProtectedFilesExist(ServiceBinary) || !ProtectedFilesExist(DesktopBinary) || !ProtectedFilesExist(EngineBinary))
                     return 5;
+                bool startupRepaired = false;
                 if (Directory.Exists(DataDirectory))
                 {
-                    bool startupRepaired;
                     string startupDetail;
                     ProtectedDataPath.VerifyOrRepairTree(DataDirectory, ownerSid, delegate()
                     {
@@ -746,7 +747,7 @@ namespace SideLantern.HostService
                 }
                 ProtectedDataPath.EnsureLayout(DataDirectory, ownerSid);
                 ProtectedDataPath.Verify(DataDirectory);
-                using (var service = new SideLanternService(ownerSid)) Run(service);
+                using (var service = new SideLanternService(ownerSid, startupRepaired)) Run(service);
                 return 0;
             }
             catch (ArgumentException) { return 87; }
@@ -1363,11 +1364,12 @@ namespace SideLantern.HostService
                 creds["password"] = hash.ToUpperInvariant();
                 string credsPath = Path.Combine(HostConfigDirectory, "sl-management.json");
                 bool credsExisted = File.Exists(credsPath);
+                bool wasLocked = credsExisted && DataMigration.IsLockedManagementCredsFile(credsPath);
                 ProtectedDataPath.EnsureDirectory(HostConfigDirectory, null);
                 ProtectedDataPath.WriteFileAtomic(
                     credsPath,
                     Encoding.UTF8.GetBytes(SimpleJson.Serialize(creds) + "\n"));
-                bool needsReload = credsInvalidatedByAclRepair || !credsExisted;
+                bool needsReload = credsInvalidatedByAclRepair || !credsExisted || wasLocked;
                 credsInvalidatedByAclRepair = false;
                 if (needsReload)
                 {
