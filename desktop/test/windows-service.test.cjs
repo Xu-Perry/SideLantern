@@ -183,4 +183,25 @@ test('SideLanternService implements persistent dual-role Item 190 invariants and
   assert.match(serviceSource, /lastLaunchError/);
   assert.match(serviceSource, /engineExitSeq/);
   assert.match(serviceSource, /Monitor\.Wait\(engineSeqLock/);
+
+  // Item 203: client attach/detach PID + exit-code forensics in strict C# 5.0.
+  assert.match(nativeSource, /internal const uint StillActive = 259;/);
+  assert.match(serviceSource, /private static string FormatClientAttached\(uint sessionId, uint pid\)/);
+  assert.match(serviceSource, /private static string FormatClientDetached\(uint pid, bool hasExitCode, uint exitCode\)/);
+  assert.match(serviceSource, /desktop client attached \(session=/);
+  assert.match(serviceSource, /, pid=/);
+  assert.match(serviceSource, /desktop client detached \(pid=/);
+  assert.match(serviceSource, /alive=true/);
+  assert.match(serviceSource, /alive=false, exit=0x/);
+  assert.match(serviceSource, /exit=unknown/);
+  assert.match(serviceSource, /Native\.WaitForSingleObject\(desktop, 150\)/);
+  assert.match(serviceSource, /Native\.GetExitCodeProcess\(desktop, out exitCode\)/);
+  assert.doesNotMatch(serviceSource, /\bnameof\s*\(/);
+  assert.doesNotMatch(serviceSource, /\$\"/);
+  assert.doesNotMatch(serviceSource, /\?\./);
+  assert.doesNotMatch(serviceSource, /\bout\s+var\b/);
+  assert.doesNotMatch(nativeSource, /\bnameof\s*\(/);
+  assert.doesNotMatch(nativeSource, /\$\"/);
+  assert.doesNotMatch(nativeSource, /\?\./);
+  assert.doesNotMatch(nativeSource, /\bout\s+var\b/);
 });

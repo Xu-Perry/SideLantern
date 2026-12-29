@@ -32,10 +32,67 @@ pub mod update_manager;
 pub mod virtual_display;
 pub mod virtual_mic;
 pub mod windows_service;
+pub mod windows_watcher;
 
 use commands::SharedState;
+use std::path::PathBuf;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
+
+/// Resolves the platform user data directory (`%LOCALAPPDATA%\SideLantern` on Windows).
+pub(crate) fn platform_user_data_dir() -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        platform_macos::default_user_data_dir()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        platform_windows::default_user_data_dir()
+    }
+}
+
+/// Synchronously appends a single line to `desktop.log` without touching `SharedState` locks.
+/// Safe to invoke from panic hooks and fallback exit paths where state may be missing or poisoned.
+pub(crate) fn log_panic_or_exit_line(line: &str) {
+    diagnostics_log::DiagnosticsLog::new(
+        platform_user_data_dir(),
+        diagnostics_log::DEFAULT_MAX_LOG_BYTES,
+    )
+    .append("desktop", line);
+}
+
+fn extract_panic_payload(info: &std::panic::PanicHookInfo<'_>) -> String {
+    if let Some(s) = info.payload().downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = info.payload().downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "<non-string panic payload>".to_owned()
+    }
+}
+
+fn install_panic_hook() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let current_thread = std::thread::current();
+        let thread_name = current_thread.name().unwrap_or("unnamed");
+        let location = info.location().map(|loc| (loc.file(), loc.line()));
+        let payload = extract_panic_payload(info);
+        let line = diagnostics_log::format_panic_log_line(thread_name, location, &payload);
+        log_panic_or_exit_line(&line);
+        prev(info);
+    }));
+}
+
+fn log_exit_event(app_handle: &tauri::AppHandle, line: &str) {
+    if let Some(state) = app_handle.try_state::<SharedState>() {
+        if let Ok(guard) = state.inner.lock() {
+            guard.diagnostics.append("desktop", line);
+            return;
+        }
+    }
+    log_panic_or_exit_line(line);
+}
 
 /// Builds and runs the Tauri v2 application shell.
 ///
@@ -43,18 +100,10 @@ use tauri::{Emitter, Manager};
 /// tray-owned window destroy/recreate lifecycle, isolated helper supervisors, cold-start updater
 /// checks, and macOS Dock `Reopen`.
 pub fn run() {
+    install_panic_hook();
     let args: Vec<String> = std::env::args().collect();
     if tray::requests_migration(&args) {
-        let data_dir = {
-            #[cfg(target_os = "macos")]
-            {
-                platform_macos::default_user_data_dir()
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                platform_windows::default_user_data_dir()
-            }
-        };
+        let data_dir = platform_user_data_dir();
         let storage = match profile::default_backup_storage() {
             Ok(s) => s,
             Err(err) => {
@@ -84,6 +133,8 @@ pub fn run() {
             }
         }))
         .manage(SharedState::default())
+        .manage(tray::TrayRecoveryHandle::default())
+        .manage(windows_watcher::WindowsWatcherHandle::default())
         .invoke_handler(tauri::generate_handler![
             commands::get_state,
             commands::start_host,
@@ -156,8 +207,85 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             tray::setup_app_menu(handle)?;
             tray::setup_tray(handle)?;
+            tray::schedule_tray_recovery(handle, "startup_verify", 0);
             if !start_in_tray {
                 tray::show_main_window(handle)?;
+            }
+
+            {
+                let watcher_app = handle.clone();
+                let debounce_state = std::sync::Mutex::new((None::<u64>, None::<u64>));
+                if let Some(watcher) = windows_watcher::WindowsBroadcastWatcher::start(move |event| {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
+                    let should_log = match &event {
+                        windows_watcher::BroadcastEvent::DisplayChange { .. } => debounce_state
+                            .lock()
+                            .map(|mut g| {
+                                if windows_watcher::should_log_debounced(
+                                    g.0,
+                                    now_ms,
+                                    windows_watcher::BROADCAST_DEBOUNCE_MS,
+                                ) {
+                                    g.0 = Some(now_ms);
+                                    true
+                                } else {
+                                    false
+                                }
+                            })
+                            .unwrap_or(true),
+                        windows_watcher::BroadcastEvent::TaskbarCreated => debounce_state
+                            .lock()
+                            .map(|mut g| {
+                                if windows_watcher::should_log_debounced(
+                                    g.1,
+                                    now_ms,
+                                    windows_watcher::BROADCAST_DEBOUNCE_MS,
+                                ) {
+                                    g.1 = Some(now_ms);
+                                    true
+                                } else {
+                                    false
+                                }
+                            })
+                            .unwrap_or(true),
+                        _ => true,
+                    };
+                    if should_log {
+                        let line = windows_watcher::format_broadcast_log(&event);
+                        log_exit_event(&watcher_app, &line);
+                    }
+                    match event {
+                        windows_watcher::BroadcastEvent::PowerResume { .. } => {
+                            tray::schedule_tray_recovery(
+                                &watcher_app,
+                                "power_resume",
+                                windows_watcher::BROADCAST_DEBOUNCE_MS,
+                            );
+                        }
+                        windows_watcher::BroadcastEvent::DisplayChange { .. } => {
+                            tray::schedule_tray_recovery(
+                                &watcher_app,
+                                "display_change",
+                                windows_watcher::BROADCAST_DEBOUNCE_MS,
+                            );
+                        }
+                        windows_watcher::BroadcastEvent::TaskbarCreated => {
+                            tray::schedule_tray_recovery(
+                                &watcher_app,
+                                "taskbar_created",
+                                windows_watcher::BROADCAST_DEBOUNCE_MS,
+                            );
+                        }
+                        _ => {}
+                    }
+                }) {
+                    if let Some(slot) = handle.try_state::<windows_watcher::WindowsWatcherHandle>() {
+                        slot.set(watcher);
+                    }
+                }
             }
 
             if let Some(state) = handle.try_state::<SharedState>() {
@@ -268,15 +396,27 @@ pub fn run() {
             }
         }
         tauri::RunEvent::ExitRequested { api, code, .. } => {
-            if code.is_none() && !managed_process::global_registry().is_shutting_down() {
+            let shutting_down = managed_process::global_registry().is_shutting_down();
+            let prevent = code.is_none() && !shutting_down;
+            log_exit_event(
+                app_handle,
+                &format!(
+                    "RunEvent::ExitRequested (code={code:?}, shutting_down={shutting_down}, prevented={prevent})"
+                ),
+            );
+            if prevent {
                 // Keep the tray-owned process alive when the last window is destroyed.
                 api.prevent_exit();
             }
         }
         tauri::RunEvent::Exit => {
+            log_exit_event(app_handle, "RunEvent::Exit");
             // Bounded, deadlock-free synchronous final cleanup for Cmd+Q, Dock Quit, and
             // any exit path where async teardown did not complete. Never touches Tokio locks.
             managed_process::global_registry().begin_shutdown();
+            if let Some(slot) = app_handle.try_state::<windows_watcher::WindowsWatcherHandle>() {
+                slot.stop();
+            }
             if let Some(state) = app_handle.try_state::<SharedState>() {
                 state.sleep_guard.stop();
             }

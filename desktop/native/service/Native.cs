@@ -15,6 +15,7 @@ namespace SideLantern.HostService
     internal static class Native
     {
         internal const uint Running = 258;
+        internal const uint StillActive = 259;
         internal const uint InvalidSessionId = 0xFFFFFFFF;
         internal const uint Synchronize = 0x00100000;
         internal const uint QueryProcess = 0x1000;

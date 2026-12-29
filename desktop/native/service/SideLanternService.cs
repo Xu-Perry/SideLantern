@@ -1206,6 +1206,30 @@ namespace SideLantern.HostService
             }
         }
 
+        private static string FormatClientAttached(uint sessionId, uint pid)
+        {
+            return "desktop client attached (session=" +
+                sessionId.ToString(CultureInfo.InvariantCulture) +
+                ", pid=" +
+                pid.ToString(CultureInfo.InvariantCulture) +
+                ")";
+        }
+
+        private static string FormatClientDetached(uint pid, bool hasExitCode, uint exitCode)
+        {
+            string pidText = pid.ToString(CultureInfo.InvariantCulture);
+            if (!hasExitCode)
+                return "desktop client detached (pid=" + pidText + ", exit=unknown)";
+            if (exitCode == Native.StillActive)
+                return "desktop client detached (pid=" + pidText + ", alive=true)";
+            return "desktop client detached (pid=" + pidText +
+                ", alive=false, exit=0x" +
+                exitCode.ToString("X8", CultureInfo.InvariantCulture) +
+                " (" +
+                unchecked((int)exitCode).ToString(CultureInfo.InvariantCulture) +
+                "))";
+        }
+
         private void HandleClientConnection(NamedPipeServerStream pipe)
         {
             uint processId, actualSession;
@@ -1238,7 +1262,7 @@ namespace SideLantern.HostService
                 lock (pipeWriteLock) { activePipe = pipe; }
                 readRemainder.Clear();
                 clientAttached = true;
-                serviceLog.Append("desktop client attached (session=" + actualSession.ToString(CultureInfo.InvariantCulture) + ")");
+                serviceLog.Append(FormatClientAttached(actualSession, processId));
                 ApplyDesiredStates();
                 PushEvent("snapshot", BuildFullSnapshot());
 
@@ -1261,7 +1285,15 @@ namespace SideLantern.HostService
                     tsnet.ClearOutboundTarget();
                     easytier.ClearOutboundTarget();
                     ApplyDesiredStates();
-                    serviceLog.Append("desktop client detached");
+                    bool hasExitCode = false;
+                    uint exitCode = 0;
+                    if (!desktop.IsInvalid && !desktop.IsClosed)
+                    {
+                        // Wait briefly so a client closing its pipe during teardown yields its exit code.
+                        Native.WaitForSingleObject(desktop, 150);
+                        hasExitCode = Native.GetExitCodeProcess(desktop, out exitCode);
+                    }
+                    serviceLog.Append(FormatClientDetached(processId, hasExitCode, exitCode));
                 }
             }
         }
