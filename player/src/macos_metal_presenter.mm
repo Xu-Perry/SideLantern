@@ -8,7 +8,10 @@
 
   #include "video_decoder.h"
 
+  #include <algorithm>
+  #include <cmath>
   #include <CoreFoundation/CoreFoundation.h>
+  #include <CoreGraphics/CoreGraphics.h>
   #include <CoreVideo/CoreVideo.h>
   #import <Metal/Metal.h>
   #import <QuartzCore/CAMetalLayer.h>
@@ -327,6 +330,191 @@ namespace sidelantern::player {
         release_macos_pixel_buffer(pb);
       }
     }
+  }
+
+  double query_window_display_refresh_hz(SDL_Window *window) {
+    if (window == nullptr) {
+      return 0.0;
+    }
+
+    const SDL_DisplayID display_id = SDL_GetDisplayForWindow(window);
+    if (display_id == 0) {
+      return 0.0;
+    }
+
+    if (const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(display_id); mode != nullptr) {
+      if (mode->refresh_rate > 0.0f) {
+        return static_cast<double>(mode->refresh_rate);
+      }
+      if (mode->refresh_rate_numerator > 0 && mode->refresh_rate_denominator > 0) {
+        return static_cast<double>(mode->refresh_rate_numerator) / static_cast<double>(mode->refresh_rate_denominator);
+      }
+    }
+
+    // Fallback: query CoreGraphics directly if SDL reported 0 Hz for the active mode.
+    SDL_Rect bounds {};
+    if (SDL_GetDisplayBounds(display_id, &bounds)) {
+      uint32_t display_count = 0;
+      CGDirectDisplayID active_displays[16] {};
+      if (CGGetActiveDisplayList(16, active_displays, &display_count) == kCGErrorSuccess) {
+        for (uint32_t i = 0; i < display_count; ++i) {
+          const CGRect cg_bounds = CGDisplayBounds(active_displays[i]);
+          if (static_cast<int>(std::lround(cg_bounds.origin.x)) == bounds.x &&
+              static_cast<int>(std::lround(cg_bounds.origin.y)) == bounds.y) {
+            if (CGDisplayModeRef cg_mode = CGDisplayCopyDisplayMode(active_displays[i]); cg_mode != nullptr) {
+              const double hz = CGDisplayModeGetRefreshRate(cg_mode);
+              CGDisplayModeRelease(cg_mode);
+              if (hz > 0.0) {
+                return hz;
+              }
+            }
+            break;
+          }
+        }
+      }
+    }
+
+    return 0.0;
+  }
+
+  void MacosPresentGate::configure(bool vsync, double display_hz, double stream_fps) {
+    vsync_ = vsync;
+    display_hz_ = (display_hz > 0.0 && std::isfinite(display_hz)) ? display_hz : 0.0;
+    stream_fps_ = (stream_fps > 0.0 && std::isfinite(stream_fps)) ? stream_fps : 0.0;
+    reset();
+  }
+
+  void MacosPresentGate::set_display_hz(double display_hz) {
+    const double sanitized = (display_hz > 0.0 && std::isfinite(display_hz)) ? display_hz : 0.0;
+    if (std::abs(sanitized - display_hz_) > 0.1) {
+      display_hz_ = sanitized;
+      reset();
+    }
+  }
+
+  void MacosPresentGate::set_stream_fps(double stream_fps) {
+    const double sanitized = (stream_fps > 0.0 && std::isfinite(stream_fps)) ? stream_fps : 0.0;
+    stream_fps_ = sanitized;
+    if (!is_proactive_gating_active()) {
+      has_next_present_ = false;
+      next_present_at_ = TimePoint {};
+    }
+  }
+
+  void MacosPresentGate::reset() {
+    has_next_present_ = false;
+    next_present_at_ = TimePoint {};
+    stall_cooldown_active_ = false;
+    stall_cooldown_until_ = TimePoint {};
+    consecutive_stalls_ = 0;
+  }
+
+  int64_t MacosPresentGate::display_period_us() const {
+    if (display_hz_ <= 0.0) {
+      return 0;
+    }
+    return static_cast<int64_t>(std::lround(1000000.0 / display_hz_));
+  }
+
+  int64_t MacosPresentGate::min_interval_us() const {
+    const int64_t period_us = display_period_us();
+    if (period_us <= 0) {
+      return 0;
+    }
+    // Slight jitter margin (0.92 * period) prevents halving frame rate on near-matched cadence
+    // while still skipping intermediate frames when stream_fps > display_hz (e.g. 120 -> 60 Hz).
+    return static_cast<int64_t>(std::lround(static_cast<double>(period_us) * 0.92));
+  }
+
+  bool MacosPresentGate::is_proactive_gating_active() const {
+    return !vsync_ && display_hz_ > 0.0 && stream_fps_ > (display_hz_ + 1.0);
+  }
+
+  bool MacosPresentGate::is_stall_cooldown_active() const {
+    return stall_cooldown_active_;
+  }
+
+  double MacosPresentGate::display_hz() const {
+    return display_hz_;
+  }
+
+  double MacosPresentGate::stream_fps() const {
+    return stream_fps_;
+  }
+
+  bool MacosPresentGate::allow_present(TimePoint now) const {
+    if (vsync_) {
+      return true;
+    }
+    if (stall_cooldown_active_ && now < stall_cooldown_until_) {
+      return false;
+    }
+    if (is_proactive_gating_active() && has_next_present_ && now < next_present_at_) {
+      return false;
+    }
+    return true;
+  }
+
+  void MacosPresentGate::record_present(TimePoint present_start, int64_t present_duration_us) {
+    if (vsync_) {
+      reset();
+      return;
+    }
+
+    const int64_t clamped_dur_us = std::max<int64_t>(0, present_duration_us);
+    const int64_t period_us = display_period_us();
+    const int64_t interval_us = min_interval_us();
+    const TimePoint present_end = present_start + std::chrono::microseconds(clamped_dur_us);
+
+    if (is_proactive_gating_active() && interval_us > 0) {
+      const TimePoint target = present_start + std::chrono::microseconds(interval_us);
+      next_present_at_ = (target > present_end) ? target : present_end;
+      has_next_present_ = true;
+    } else {
+      has_next_present_ = false;
+      next_present_at_ = TimePoint {};
+    }
+
+    if (period_us <= 0) {
+      stall_cooldown_active_ = false;
+      consecutive_stalls_ = 0;
+      return;
+    }
+
+    // Trigger a temporary single-period cooldown only after two consecutive unmistakably
+    // blocked SDL_RenderPresent() calls (e.g. slight host/display clock drift at 60 fps).
+    const int64_t stall_threshold_us = std::max<int64_t>(8000, period_us / 2);
+    if (clamped_dur_us >= stall_threshold_us) {
+      if (consecutive_stalls_ < 1000) {
+        ++consecutive_stalls_;
+      }
+      if (consecutive_stalls_ >= 2) {
+        stall_cooldown_active_ = true;
+        stall_cooldown_until_ = present_end + std::chrono::microseconds(interval_us);
+      }
+    } else if (clamped_dur_us < (stall_threshold_us / 2)) {
+      consecutive_stalls_ = 0;
+      stall_cooldown_active_ = false;
+      stall_cooldown_until_ = TimePoint {};
+    }
+  }
+
+  int MacosPresentGate::remaining_wait_ms(TimePoint now) const {
+    if (vsync_) {
+      return 0;
+    }
+    TimePoint earliest = now;
+    if (stall_cooldown_active_ && stall_cooldown_until_ > earliest) {
+      earliest = stall_cooldown_until_;
+    }
+    if (is_proactive_gating_active() && has_next_present_ && next_present_at_ > earliest) {
+      earliest = next_present_at_;
+    }
+    if (earliest <= now) {
+      return 0;
+    }
+    const auto rem_us = std::chrono::duration_cast<std::chrono::microseconds>(earliest - now).count();
+    return static_cast<int>((rem_us + 999) / 1000);
   }
 
 }  // namespace sidelantern::player

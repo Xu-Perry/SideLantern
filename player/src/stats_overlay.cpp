@@ -126,6 +126,234 @@ namespace sidelantern::player {
     }
 
     /**
+     * @brief RGBA color tuple used for CPU rasterization of the cached stats HUD texture.
+     */
+    struct RgbaColor {
+      uint8_t r;  ///< Red channel `[0, 255]`.
+      uint8_t g;  ///< Green channel `[0, 255]`.
+      uint8_t b;  ///< Blue channel `[0, 255]`.
+      uint8_t a;  ///< Alpha channel `[0, 255]`.
+    };
+
+    /**
+     * @brief Layout geometry computed for the 6-line performance overlay panel.
+     */
+    struct OverlayLayout {
+      int scale = 1;  ///< Integer bitmap-font pixel scale factor.
+      int pad_x = 0;  ///< Horizontal panel padding in pixels.
+      int pad_y = 0;  ///< Vertical panel padding in pixels.
+      int margin = 0;  ///< Top-left screen margin in pixels.
+      int panel_w = 0;  ///< Clamped panel width in pixels.
+      int panel_h = 0;  ///< Clamped panel height in pixels.
+    };
+
+    /**
+     * @brief Composite a straight-alpha source pixel over a straight-alpha destination pixel.
+     *
+     * @param dst Pointer to 4 destination RGBA bytes (`R, G, B, A`).
+     * @param src Source straight-alpha color.
+     */
+    void blend_pixel_over(uint8_t *dst, RgbaColor src) {
+      const float sa = static_cast<float>(src.a) / 255.0f;
+      const float da = static_cast<float>(dst[3]) / 255.0f;
+      const float out_a = sa + da * (1.0f - sa);
+      if (out_a <= 0.0f) {
+        dst[0] = 0;
+        dst[1] = 0;
+        dst[2] = 0;
+        dst[3] = 0;
+        return;
+      }
+      const float sr = static_cast<float>(src.r) / 255.0f;
+      const float sg = static_cast<float>(src.g) / 255.0f;
+      const float sb = static_cast<float>(src.b) / 255.0f;
+      const float dr = static_cast<float>(dst[0]) / 255.0f;
+      const float dg = static_cast<float>(dst[1]) / 255.0f;
+      const float db = static_cast<float>(dst[2]) / 255.0f;
+      const float inv_sa = 1.0f - sa;
+      dst[0] = static_cast<uint8_t>(std::lround(std::clamp((sr * sa + dr * da * inv_sa) / out_a, 0.0f, 1.0f) * 255.0f));
+      dst[1] = static_cast<uint8_t>(std::lround(std::clamp((sg * sa + dg * da * inv_sa) / out_a, 0.0f, 1.0f) * 255.0f));
+      dst[2] = static_cast<uint8_t>(std::lround(std::clamp((sb * sa + db * da * inv_sa) / out_a, 0.0f, 1.0f) * 255.0f));
+      dst[3] = static_cast<uint8_t>(std::lround(std::clamp(out_a, 0.0f, 1.0f) * 255.0f));
+    }
+
+    /**
+     * @brief Compute integer scale and clamped panel geometry for the formatted HUD lines.
+     *
+     * @param output_w Renderer output width in pixels.
+     * @param output_h Renderer output height in pixels.
+     * @param lines Formatted overlay lines.
+     * @return Computed `OverlayLayout` (`panel_w`/`panel_h` are `0` if output is too small).
+     */
+    OverlayLayout compute_overlay_layout(int output_w, int output_h, const std::vector<std::string> &lines) {
+      OverlayLayout layout;
+      if (output_w <= 0 || output_h <= 0 || lines.empty()) {
+        return layout;
+      }
+
+      size_t max_chars = 0;
+      for (const auto &line : lines) {
+        max_chars = std::max(max_chars, line.size());
+      }
+
+      const int max_scale = (output_h >= 1440) ? 3 : 2;
+      int scale = 1;
+      for (int candidate = max_scale; candidate >= 1; --candidate) {
+        const int req_w = (static_cast<int>(max_chars) * GLYPH_ADV + 20 + 24) * candidate;
+        const int req_h = (((static_cast<int>(lines.size()) - 1) * LINE_ADV + GLYPH_H) + 16 + 24) * candidate;
+        if (req_w <= output_w && req_h <= output_h) {
+          scale = candidate;
+          break;
+        }
+      }
+
+      layout.scale = scale;
+      layout.pad_x = 10 * scale;
+      layout.pad_y = 8 * scale;
+      layout.margin = 12 * scale;
+      const int content_w = static_cast<int>(max_chars) * GLYPH_ADV * scale;
+      const int content_h = (static_cast<int>(lines.size()) - 1) * LINE_ADV * scale + GLYPH_H * scale;
+      layout.panel_w = std::min(content_w + layout.pad_x * 2, std::max(0, output_w - layout.margin * 2));
+      layout.panel_h = std::min(content_h + layout.pad_y * 2, std::max(0, output_h - layout.margin * 2));
+      return layout;
+    }
+
+    /**
+     * @brief Rasterize one ASCII string into a packed RGBA32 pixel buffer using scaled 5x7 glyphs.
+     *
+     * @param pixels Destination RGBA32 buffer of size `buf_w * buf_h * 4`.
+     * @param buf_w Buffer width in pixels.
+     * @param buf_h Buffer height in pixels.
+     * @param x Top-left text origin X coordinate.
+     * @param y Top-left text origin Y coordinate.
+     * @param scale Integer glyph pixel scale factor.
+     * @param text ASCII string to draw.
+     * @param color Straight-alpha glyph color.
+     */
+    void rasterize_text(
+      std::vector<uint8_t> &pixels,
+      int buf_w,
+      int buf_h,
+      int x,
+      int y,
+      int scale,
+      const std::string &text,
+      RgbaColor color
+    ) {
+      int cursor_x = x;
+      for (const char ch : text) {
+        if (ch != ' ') {
+          const auto rows = glyph_rows(ch);
+          for (int row = 0; row < GLYPH_H; ++row) {
+            const uint8_t bits = rows[row];
+            for (int col = 0; col < GLYPH_W; ++col) {
+              if ((bits & (1u << (GLYPH_W - 1 - col))) != 0) {
+                const int px_x0 = std::max(0, cursor_x + col * scale);
+                const int px_y0 = std::max(0, y + row * scale);
+                const int px_x1 = std::min(buf_w, cursor_x + (col + 1) * scale);
+                const int px_y1 = std::min(buf_h, y + (row + 1) * scale);
+                for (int py = px_y0; py < px_y1; ++py) {
+                  uint8_t *row_ptr = pixels.data() + static_cast<size_t>(py * buf_w) * 4u;
+                  for (int px = px_x0; px < px_x1; ++px) {
+                    blend_pixel_over(row_ptr + static_cast<size_t>(px) * 4u, color);
+                  }
+                }
+              }
+            }
+          }
+        }
+        cursor_x += GLYPH_ADV * scale;
+      }
+    }
+
+    /**
+     * @brief Rasterize the full 6-line overlay panel, border, and text into an RGBA32 buffer.
+     *
+     * @param layout Computed panel geometry and scale.
+     * @param lines Formatted overlay lines.
+     * @param loss_alert `true` to highlight NET and RTP lines in amber.
+     * @param out_pixels Receives packed RGBA32 pixels of size `panel_w * panel_h * 4`.
+     */
+    void rasterize_stats_overlay_panel(
+      const OverlayLayout &layout,
+      const std::vector<std::string> &lines,
+      bool loss_alert,
+      std::vector<uint8_t> &out_pixels
+    ) {
+      const int w = layout.panel_w;
+      const int h = layout.panel_h;
+      out_pixels.resize(static_cast<size_t>(w) * static_cast<size_t>(h) * 4u);
+
+      // Panel background: rgba(14, 18, 22, 196).
+      for (size_t i = 0; i < out_pixels.size(); i += 4u) {
+        out_pixels[i + 0] = 14;
+        out_pixels[i + 1] = 18;
+        out_pixels[i + 2] = 22;
+        out_pixels[i + 3] = 196;
+      }
+
+      // 1px border: rgba(255, 255, 255, 52), composited once per border pixel.
+      constexpr RgbaColor kBorderColor {255, 255, 255, 52};
+      for (int y = 0; y < h; ++y) {
+        uint8_t *row_ptr = out_pixels.data() + static_cast<size_t>(y * w) * 4u;
+        if (y == 0 || y == h - 1) {
+          for (int x = 0; x < w; ++x) {
+            blend_pixel_over(row_ptr + static_cast<size_t>(x) * 4u, kBorderColor);
+          }
+        } else {
+          blend_pixel_over(row_ptr, kBorderColor);
+          if (w > 1) {
+            blend_pixel_over(row_ptr + static_cast<size_t>(w - 1) * 4u, kBorderColor);
+          }
+        }
+      }
+
+      constexpr RgbaColor kTextPrimary {236, 245, 240, 245};
+      constexpr RgbaColor kTextHint {176, 194, 206, 215};
+      constexpr RgbaColor kTextAlert {255, 196, 92, 248};
+
+      int y = layout.pad_y;
+      for (size_t i = 0; i < lines.size(); ++i) {
+        RgbaColor fg = kTextPrimary;
+        if (i + 1 == lines.size()) {
+          fg = kTextHint;
+        } else if (loss_alert && (i == 2 || i == 3)) {
+          fg = kTextAlert;
+        }
+        rasterize_text(out_pixels, w, h, layout.pad_x, y, layout.scale, lines[i], fg);
+        y += LINE_ADV * layout.scale;
+      }
+    }
+
+    /**
+     * @brief Create an RGBA32 sRGB static texture so HUD colors stay at SDR white in linear HDR.
+     *
+     * @param renderer Active SDL3 renderer.
+     * @param width Texture width in pixels.
+     * @param height Texture height in pixels.
+     * @return Newly created `SDL_Texture *`, or `nullptr` on failure.
+     */
+    SDL_Texture *create_overlay_texture(SDL_Renderer *renderer, int width, int height) {
+      const SDL_PropertiesID props = SDL_CreateProperties();
+      if (props == 0) {
+        return nullptr;
+      }
+      SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, static_cast<Sint64>(SDL_PIXELFORMAT_RGBA32));
+      SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STATIC);
+      SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, width);
+      SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, height);
+      // Explicit sRGB keeps the overlay anchored to SDR diffuse white under srgb-linear-hdr EDR/scRGB.
+      SDL_SetNumberProperty(props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, static_cast<Sint64>(SDL_COLORSPACE_SRGB));
+      SDL_Texture *texture = SDL_CreateTextureWithProperties(renderer, props);
+      SDL_DestroyProperties(props);
+      if (texture != nullptr) {
+        SDL_SetTextureBlendMode(texture, SDL_BLENDMODE_BLEND);
+        SDL_SetTextureScaleMode(texture, SDL_SCALEMODE_NEAREST);
+      }
+      return texture;
+    }
+
+    /**
      * @brief Draw one ASCII string using scaled pixel rectangles on `renderer`.
      */
     void draw_text(SDL_Renderer *renderer, int x, int y, int scale, const std::string &text) {
@@ -256,7 +484,44 @@ namespace sidelantern::player {
     };
   }
 
-  void render_stats_overlay(SDL_Renderer *renderer, int output_w, int output_h, const OverlayMetrics &metrics) {
+  StatsOverlayCache::~StatsOverlayCache() {
+    reset();
+  }
+
+  void StatsOverlayCache::reset() {
+    if (texture_ != nullptr) {
+      SDL_DestroyTexture(texture_);
+      texture_ = nullptr;
+    }
+    renderer_ = nullptr;
+    panel_w_ = 0;
+    panel_h_ = 0;
+    scale_ = 0;
+    loss_alert_ = false;
+    cached_lines_.clear();
+  }
+
+  uint64_t StatsOverlayCache::rebuild_count() const {
+    return rebuild_count_;
+  }
+
+  bool StatsOverlayCache::has_texture() const {
+    return texture_ != nullptr;
+  }
+
+  int StatsOverlayCache::texture_width() const {
+    return panel_w_;
+  }
+
+  int StatsOverlayCache::texture_height() const {
+    return panel_h_;
+  }
+
+  SDL_Texture *StatsOverlayCache::texture() const {
+    return texture_;
+  }
+
+  void StatsOverlayCache::render(SDL_Renderer *renderer, int output_w, int output_h, const OverlayMetrics &metrics) {
     if (renderer == nullptr || output_w <= 0 || output_h <= 0) {
       return;
     }
@@ -266,78 +531,58 @@ namespace sidelantern::player {
       return;
     }
 
-    size_t max_chars = 0;
-    for (const auto &line : lines) {
-      max_chars = std::max(max_chars, line.size());
-    }
-
-    const int max_scale = (output_h >= 1440) ? 3 : 2;
-    int scale = 1;
-    for (int candidate = max_scale; candidate >= 1; --candidate) {
-      const int req_w = (static_cast<int>(max_chars) * GLYPH_ADV + 20 + 24) * candidate;
-      const int req_h = (((static_cast<int>(lines.size()) - 1) * LINE_ADV + GLYPH_H) + 16 + 24) * candidate;
-      if (req_w <= output_w && req_h <= output_h) {
-        scale = candidate;
-        break;
-      }
-    }
-
-    const int pad_x = 10 * scale;
-    const int pad_y = 8 * scale;
-    const int margin = 12 * scale;
-    const int content_w = static_cast<int>(max_chars) * GLYPH_ADV * scale;
-    const int content_h = (static_cast<int>(lines.size()) - 1) * LINE_ADV * scale + GLYPH_H * scale;
-    const int panel_w = std::min(content_w + pad_x * 2, std::max(0, output_w - margin * 2));
-    const int panel_h = std::min(content_h + pad_y * 2, std::max(0, output_h - margin * 2));
-    if (panel_w <= 0 || panel_h <= 0) {
+    const OverlayLayout layout = compute_overlay_layout(output_w, output_h, lines);
+    if (layout.panel_w <= 0 || layout.panel_h <= 0) {
       return;
     }
-    const SDL_FRect panel {
-      static_cast<float>(margin),
-      static_cast<float>(margin),
-      static_cast<float>(panel_w),
-      static_cast<float>(panel_h),
-    };
-    const SDL_Rect panel_clip {
-      margin,
-      margin,
-      panel_w,
-      panel_h,
-    };
-
-    SDL_BlendMode prev_blend = SDL_BLENDMODE_NONE;
-    SDL_GetRenderDrawBlendMode(renderer, &prev_blend);
-    SDL_SetRenderDrawBlendMode(renderer, SDL_BLENDMODE_BLEND);
-
-    SDL_SetRenderDrawColor(renderer, 14, 18, 22, 196);
-    SDL_RenderFillRect(renderer, &panel);
-
-    SDL_SetRenderDrawColor(renderer, 255, 255, 255, 52);
-    SDL_RenderRect(renderer, &panel);
-
-    const bool had_clip = SDL_RenderClipEnabled(renderer);
-    SDL_Rect prev_clip {};
-    if (had_clip) {
-      SDL_GetRenderClipRect(renderer, &prev_clip);
-    }
-    SDL_SetRenderClipRect(renderer, &panel_clip);
 
     const bool loss_alert = metrics.frame_loss_pct >= 1.0 || metrics.stall_detected;
-    int y = margin + pad_y;
-    for (size_t i = 0; i < lines.size(); ++i) {
-      if (i + 1 == lines.size()) {
-        SDL_SetRenderDrawColor(renderer, 176, 194, 206, 215);
-      } else if (loss_alert && (i == 2 || i == 3)) {
-        SDL_SetRenderDrawColor(renderer, 255, 196, 92, 248);
-      } else {
-        SDL_SetRenderDrawColor(renderer, 236, 245, 240, 245);
+    const bool needs_new_texture = (texture_ == nullptr || renderer_ != renderer || panel_w_ != layout.panel_w || panel_h_ != layout.panel_h);
+    const bool needs_upload = needs_new_texture || scale_ != layout.scale || loss_alert_ != loss_alert || cached_lines_ != lines;
+
+    if (needs_new_texture) {
+      if (texture_ != nullptr) {
+        SDL_DestroyTexture(texture_);
+        texture_ = nullptr;
       }
-      draw_text(renderer, margin + pad_x, y, scale, lines[i]);
-      y += LINE_ADV * scale;
+      renderer_ = renderer;
+      texture_ = create_overlay_texture(renderer, layout.panel_w, layout.panel_h);
+      if (texture_ == nullptr) {
+        panel_w_ = 0;
+        panel_h_ = 0;
+        scale_ = 0;
+        loss_alert_ = false;
+        cached_lines_.clear();
+        return;
+      }
+      panel_w_ = layout.panel_w;
+      panel_h_ = layout.panel_h;
     }
 
-    SDL_SetRenderClipRect(renderer, had_clip ? &prev_clip : nullptr);
-    SDL_SetRenderDrawBlendMode(renderer, prev_blend);
+    if (needs_upload) {
+      std::vector<uint8_t> pixels;
+      rasterize_stats_overlay_panel(layout, lines, loss_alert, pixels);
+      if (!SDL_UpdateTexture(texture_, nullptr, pixels.data(), layout.panel_w * 4)) {
+        return;
+      }
+      scale_ = layout.scale;
+      loss_alert_ = loss_alert;
+      cached_lines_ = lines;
+      ++rebuild_count_;
+    }
+
+    const SDL_FRect dst {
+      static_cast<float>(layout.margin),
+      static_cast<float>(layout.margin),
+      static_cast<float>(layout.panel_w),
+      static_cast<float>(layout.panel_h),
+    };
+    SDL_RenderTexture(renderer, texture_, nullptr, &dst);
+  }
+
+  void render_stats_overlay(SDL_Renderer *renderer, int output_w, int output_h, const OverlayMetrics &metrics) {
+    StatsOverlayCache temp_cache;
+    temp_cache.render(renderer, output_w, output_h, metrics);
   }
 
   SDL_FRect render_mic_hud_pill(SDL_Renderer *renderer, int output_w, int output_h, const MicStatusSnapshot &status) {

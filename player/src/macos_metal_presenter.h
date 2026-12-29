@@ -6,6 +6,7 @@
 
 #if defined(__APPLE__)
 
+  #include <chrono>
   #include <cstddef>
   #include <cstdint>
   #include <deque>
@@ -200,6 +201,137 @@ namespace sidelantern::player {
   private:
     size_t max_depth_ = 2;  ///< Target retention depth matching `CAMetalLayer.maximumDrawableCount`.
     std::deque<void *> ring_;  ///< FIFO queue of retained `CVPixelBufferRef` handles (or `nullptr` sentinels).
+  };
+
+  /**
+   * @brief Query the active display refresh rate (Hz) for an SDL3 window on macOS.
+   *
+   * Prefers SDL3's current display mode for `SDL_GetDisplayForWindow(window)` and falls
+   * back to CoreGraphics' active `CGDisplayMode` refresh rate when needed (e.g. displays
+   * where SDL reports `0.0`). Returns `0.0` when the refresh rate cannot be determined.
+   *
+   * @param window Active SDL3 window (may be `nullptr`).
+   * @return Display refresh rate in Hz, or `0.0` if unknown.
+   */
+  double query_window_display_refresh_hz(SDL_Window *window);
+
+  /**
+   * @brief Non-blocking present pacing gate for macOS `vsync == false` sessions.
+   *
+   * Avoids calling `SDL_RenderPresent()` faster than the active display's scanout period
+   * when incoming stream FPS exceeds `display_hz`, preventing 10-23 ms main-thread stalls
+   * inside `[CAMetalLayer nextDrawable]` on lower-refresh external displays (e.g. 60 Hz).
+   * Adds zero throttling when `vsync` is enabled, when `display_hz` is unknown, or when
+   * `stream_fps <= display_hz` (unless consecutive `SDL_RenderPresent()` stalls trigger a
+   * temporary single-period cooldown).
+   */
+  class MacosPresentGate {
+  public:
+    using Clock = std::chrono::steady_clock;
+    using TimePoint = Clock::time_point;
+
+    /**
+     * @brief Configure VSync mode, active display refresh rate, and stream FPS.
+     *
+     * @param vsync Whether presentation VSync is enabled (disables gating when `true`).
+     * @param display_hz Active display refresh rate in Hz (`<= 0` if unknown).
+     * @param stream_fps Configured or measured incoming video stream FPS (`<= 0` if unknown).
+     */
+    void configure(bool vsync, double display_hz, double stream_fps);
+
+    /**
+     * @brief Update only the active display refresh rate (e.g. on `SDL_EVENT_WINDOW_DISPLAY_CHANGED`).
+     *
+     * Clears any stale pacing deadline or stall cooldown from the previous display so dragging
+     * from a 60 Hz external monitor to a 120 Hz built-in display unthrottles immediately.
+     *
+     * @param display_hz New active display refresh rate in Hz (`<= 0` if unknown).
+     */
+    void set_display_hz(double display_hz);
+
+    /**
+     * @brief Update the active incoming stream FPS.
+     *
+     * @param stream_fps Incoming stream FPS (`<= 0` if unknown).
+     */
+    void set_stream_fps(double stream_fps);
+
+    /**
+     * @brief Clear pacing timestamps and adaptive stall state.
+     */
+    void reset();
+
+    /**
+     * @brief Report whether a new decoded frame may be presented at `now` without blocking.
+     *
+     * @param now Monotonic timestamp for the check.
+     * @return `true` if `SDL_RenderPresent()` may run now; `false` to defer and keep draining events.
+     */
+    bool allow_present(TimePoint now) const;
+
+    /**
+     * @brief Record the start timestamp and duration of a completed `SDL_RenderPresent()` call.
+     *
+     * @param present_start Timestamp captured immediately before `SDL_RenderPresent()`.
+     * @param present_duration_us Measured wall time of `SDL_RenderPresent()` in microseconds.
+     */
+    void record_present(TimePoint present_start, int64_t present_duration_us);
+
+    /**
+     * @brief Return milliseconds remaining until the next present window opens.
+     *
+     * @param now Monotonic timestamp for the check.
+     * @return Remaining wait rounded up to whole milliseconds (`0` if open now).
+     */
+    int remaining_wait_ms(TimePoint now) const;
+
+    /**
+     * @brief Return whether proactive refresh-rate gating is active.
+     *
+     * @return `true` when `!vsync && display_hz > 0 && stream_fps > display_hz + 1.0`.
+     */
+    bool is_proactive_gating_active() const;
+
+    /**
+     * @brief Return whether temporary adaptive stall cooldown is active.
+     *
+     * @return `true` when consecutive slow presents triggered a single-period cooldown.
+     */
+    bool is_stall_cooldown_active() const;
+
+    /**
+     * @brief Return the currently configured display refresh rate in Hz.
+     *
+     * @return Display refresh rate in Hz (`0.0` if unknown).
+     */
+    double display_hz() const;
+
+    /**
+     * @brief Return the currently configured stream FPS.
+     *
+     * @return Stream FPS (`0.0` if unknown).
+     */
+    double stream_fps() const;
+
+  private:
+    /**
+     * @brief Compute the display scanout period in microseconds (`0` if `display_hz_ <= 0`).
+     */
+    int64_t display_period_us() const;
+
+    /**
+     * @brief Compute the minimum non-blocking present interval in microseconds (`0.92 * period`).
+     */
+    int64_t min_interval_us() const;
+
+    bool vsync_ = false;  ///< True when SDL renderer VSync is enabled.
+    double display_hz_ = 0.0;  ///< Active display refresh rate in Hz (`0.0` if unknown).
+    double stream_fps_ = 0.0;  ///< Active stream FPS (`0.0` if unknown).
+    bool has_next_present_ = false;  ///< True when `next_present_at_` holds an active deadline.
+    TimePoint next_present_at_ {};  ///< Earliest timestamp for the next proactive-gated present.
+    bool stall_cooldown_active_ = false;  ///< True when consecutive `SDL_RenderPresent()` stalls triggered backoff.
+    TimePoint stall_cooldown_until_ {};  ///< Earliest timestamp after adaptive stall cooldown expires.
+    uint32_t consecutive_stalls_ = 0;  ///< Count of consecutive slow `SDL_RenderPresent()` calls.
   };
 
 }  // namespace sidelantern::player

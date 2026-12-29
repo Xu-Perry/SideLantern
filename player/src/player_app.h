@@ -9,6 +9,7 @@
 #include "ipc.h"
 #include "macos_key_capture_logic.h"
 #include "mic_forwarder.h"
+#include "stats_overlay.h"
 #include "video_decoder.h"
 
 #if defined(__APPLE__)
@@ -347,12 +348,16 @@ namespace sidelantern::player {
 
     bool capture_system_keys_ = false;  ///< Current `captureSystemKeys` setting.
     bool show_stats_overlay_ = false;  ///< Current `showStatsOverlay` HUD visibility flag.
+    StatsOverlayCache stats_overlay_cache_;  ///< Cached RGBA32 sRGB texture for the 6-line performance HUD.
     bool absolute_mouse_mode_ = false;  ///< `true` when configured for absolute mouse mode.
     bool mouse_captured_ = false;  ///< Current relative mouse capture toggle.
     bool window_focused_ = false;  ///< `true` while the SDL player window holds input focus.
 #if defined(__APPLE__)
     std::unique_ptr<MacosKeyCapture> macos_key_capture_;  ///< Native macOS `CGEventTap` shortcut/CapsLock capture.
     bool macos_key_capture_attempted_ = false;  ///< Ensures Accessibility warning is only triggered once per session.
+    MacosPresentGate present_gate_;  ///< Non-blocking drawable/present gate for lower-refresh displays when VSync is off.
+    std::atomic<int> active_stream_fps_ {0};  ///< Negotiated stream FPS from `cb_video_setup` for present gating.
+    bool deferred_frame_ = false;  ///< `true` when the last frame check was deferred by `present_gate_`.
 #endif
     float rel_mouse_x_acc_ = 0.0f;  ///< Sub-pixel fractional X delta accumulator for relative mouse motion.
     float rel_mouse_y_acc_ = 0.0f;  ///< Sub-pixel fractional Y delta accumulator for relative mouse motion.

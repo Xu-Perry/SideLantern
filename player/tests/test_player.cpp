@@ -995,6 +995,255 @@ namespace {
   }
 
   /**
+   * @brief Verify StatsOverlayCache dirty/clean tracking, SDR/HDR Metal rendering, and teardown safety.
+   */
+  void test_stats_overlay_cache() {
+    StatsOverlayCache empty_cache;
+    CHECK(!empty_cache.has_texture());
+    CHECK(empty_cache.rebuild_count() == 0);
+    CHECK(empty_cache.texture() == nullptr);
+    CHECK(empty_cache.texture_width() == 0);
+    CHECK(empty_cache.texture_height() == 0);
+    empty_cache.reset();
+
+    OverlayMetrics metrics;
+    metrics.width = 2560;
+    metrics.height = 1440;
+    metrics.rx_fps = 120.0;
+    metrics.dec_fps = 120.0;
+    metrics.pending_frames = 0;
+    metrics.rtt_ms = 2;
+    metrics.rtt_variance_ms = 1;
+    metrics.bitrate_mbps = 40.0;
+    metrics.frame_loss_pct = 0.0;
+    metrics.total_dropped_frames = 0;
+    metrics.rtp_video_pps = 5200.0;
+    metrics.rtp_fec_pps = 800.0;
+    metrics.host_latency_ms = 2.5;
+    metrics.decode_latency_ms = 0.9;
+    metrics.render_latency_ms = 0.3;
+    metrics.codec_label = "HEVC";
+    metrics.hardware_decode = true;
+
+    // Null renderer and zero output dimensions must fail cleanly without allocating.
+    empty_cache.render(nullptr, 1920, 1080, metrics);
+    CHECK(!empty_cache.has_texture());
+    CHECK(empty_cache.rebuild_count() == 0);
+
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+      std::cout << "[skip] SDL_INIT_VIDEO unavailable for StatsOverlayCache render test\n";
+      return;
+    }
+
+    const auto exercise_renderer = [&](SDL_Colorspace output_cs, const char *label) {
+      OverlayMetrics m = metrics;
+      SDL_Window *win = SDL_CreateWindow("hud-cache-test", 1280, 720, SDL_WINDOW_HIDDEN);
+      if (win == nullptr) {
+        return;
+      }
+      SDL_PropertiesID rprops = SDL_CreateProperties();
+      SDL_SetPointerProperty(rprops, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, win);
+      SDL_SetNumberProperty(rprops, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, 0);
+      SDL_SetNumberProperty(rprops, SDL_PROP_RENDERER_CREATE_OUTPUT_COLORSPACE_NUMBER, static_cast<Sint64>(output_cs));
+      SDL_Renderer *ren = SDL_CreateRendererWithProperties(rprops);
+      SDL_DestroyProperties(rprops);
+      if (ren == nullptr) {
+        SDL_DestroyWindow(win);
+        return;
+      }
+
+      StatsOverlayCache cache;
+      CHECK(SDL_RenderClear(ren));
+      cache.render(ren, 1920, 1080, m);
+      CHECK(cache.has_texture());
+      CHECK(cache.rebuild_count() == 1);
+      CHECK(cache.texture_width() > 0 && cache.texture_height() > 0);
+      SDL_Texture *first_tex = cache.texture();
+      CHECK(first_tex != nullptr);
+
+      // Verify explicit sRGB colorspace + blend mode so linear HDR never blows out the HUD.
+      const SDL_PropertiesID tex_props = SDL_GetTextureProperties(first_tex);
+      const Sint64 tex_cs = SDL_GetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, 0);
+      CHECK(tex_cs == 0 || static_cast<SDL_Colorspace>(tex_cs) == SDL_COLORSPACE_SRGB);
+      SDL_BlendMode bm = SDL_BLENDMODE_NONE;
+      CHECK(SDL_GetTextureBlendMode(first_tex, &bm));
+      CHECK(bm == SDL_BLENDMODE_BLEND);
+
+      // Repeated identical frames must reuse the exact same texture with zero rebuilds.
+      for (int i = 0; i < 60; ++i) {
+        cache.render(ren, 1920, 1080, m);
+      }
+      CHECK(cache.rebuild_count() == 1);
+      CHECK(cache.texture() == first_tex);
+
+      // Changing stats text uploads once and reuses the existing texture handle.
+      m.rtt_ms = 5;
+      cache.render(ren, 1920, 1080, m);
+      CHECK(cache.rebuild_count() == 2);
+      CHECK(cache.texture() == first_tex);
+
+      // Crossing the loss-alert threshold triggers a rebuild.
+      m.frame_loss_pct = 2.5;
+      cache.render(ren, 1920, 1080, m);
+      CHECK(cache.rebuild_count() == 3);
+
+      // Changing resolution/scale rebuilds cleanly with larger panel dimensions.
+      const int w_1080 = cache.texture_width();
+      cache.render(ren, 2560, 1440, m);
+      CHECK(cache.rebuild_count() == 4);
+      CHECK(cache.texture_width() > w_1080);
+
+      // Switching renderer rebuilds cleanly on the new renderer.
+      SDL_Window *win2 = SDL_CreateWindow("hud-cache-test-2", 640, 360, SDL_WINDOW_HIDDEN);
+      if (win2 != nullptr) {
+        SDL_Renderer *ren2 = SDL_CreateRenderer(win2, nullptr);
+        if (ren2 != nullptr) {
+          cache.render(ren2, 1920, 1080, m);
+          CHECK(cache.rebuild_count() == 5);
+          cache.reset();
+          SDL_DestroyRenderer(ren2);
+        }
+        SDL_DestroyWindow(win2);
+      }
+
+      // Measure cached steady-state HUD draw cost (excluding present).
+      cache.render(ren, 1920, 1080, m);
+      const uint64_t before_bench = cache.rebuild_count();
+      constexpr int kBenchIters = 200;
+      const auto t0 = std::chrono::steady_clock::now();
+      for (int i = 0; i < kBenchIters; ++i) {
+        cache.render(ren, 1920, 1080, m);
+      }
+      const auto t1 = std::chrono::steady_clock::now();
+      CHECK(cache.rebuild_count() == before_bench);
+      const double avg_ms = std::chrono::duration<double, std::milli>(t1 - t0).count() / static_cast<double>(kBenchIters);
+      std::cout << "[bench] StatsOverlayCache (" << label << ", " << SDL_GetRendererName(ren)
+                << "): " << avg_ms << " ms/frame (rebuilds=" << cache.rebuild_count() << ")\n";
+
+      // Reset releases texture cleanly and is idempotent before renderer destruction.
+      cache.reset();
+      CHECK(!cache.has_texture());
+      CHECK(cache.texture() == nullptr);
+      cache.reset();
+
+      SDL_DestroyRenderer(ren);
+      SDL_DestroyWindow(win);
+    };
+
+    exercise_renderer(SDL_COLORSPACE_SRGB, "sdr");
+    exercise_renderer(SDL_COLORSPACE_SRGB_LINEAR, "srgb-linear-hdr");
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+  }
+
+  /**
+   * @brief Verify macOS non-blocking drawable/present gate pacing, display switching, and stall backoff.
+   */
+  void test_macos_present_gate() {
+#if defined(__APPLE__)
+    using Clock = MacosPresentGate::Clock;
+    const auto t0 = Clock::now();
+    const auto ms = [&](double offset_ms) {
+      return t0 + std::chrono::microseconds(static_cast<int64_t>(offset_ms * 1000.0));
+    };
+
+    MacosPresentGate gate;
+
+    // 1. VSync enabled disables gating completely.
+    gate.configure(true, 60.0, 120.0);
+    CHECK(!gate.is_proactive_gating_active());
+    CHECK(gate.allow_present(t0));
+    gate.record_present(t0, 16000);
+    CHECK(gate.allow_present(ms(1.0)));
+    CHECK(gate.remaining_wait_ms(ms(1.0)) == 0);
+
+    // 2. Unknown display refresh rate never throttles.
+    gate.configure(false, 0.0, 120.0);
+    CHECK(!gate.is_proactive_gating_active());
+    CHECK(gate.allow_present(t0));
+    gate.record_present(t0, 300);
+    CHECK(gate.allow_present(ms(2.0)));
+
+    // 3. 120 Hz display streaming 120 fps has zero proactive throttling.
+    gate.configure(false, 120.0, 120.0);
+    CHECK(!gate.is_proactive_gating_active());
+    for (int i = 0; i < 120; ++i) {
+      const auto now = ms(static_cast<double>(i) * (1000.0 / 120.0));
+      CHECK(gate.allow_present(now));
+      gate.record_present(now, 400);
+    }
+
+    // 4. 60 Hz display streaming 60 fps has zero proactive throttling.
+    gate.configure(false, 60.0, 60.0);
+    CHECK(!gate.is_proactive_gating_active());
+    for (int i = 0; i < 60; ++i) {
+      const auto now = ms(static_cast<double>(i) * (1000.0 / 60.0));
+      CHECK(gate.allow_present(now));
+      gate.record_present(now, 400);
+    }
+
+    // 5. 60 Hz display streaming 120 fps gates smoothly to ~60 presents/sec without blocking.
+    gate.configure(false, 60.0, 120.0);
+    CHECK(gate.is_proactive_gating_active());
+    int presented = 0;
+    int skipped = 0;
+    for (int i = 0; i < 120; ++i) {
+      const auto now = ms(static_cast<double>(i) * (1000.0 / 120.0));
+      if (gate.allow_present(now)) {
+        ++presented;
+        gate.record_present(now, 350);
+      } else {
+        ++skipped;
+        CHECK(gate.remaining_wait_ms(now) > 0);
+      }
+    }
+    CHECK(presented >= 58 && presented <= 62);
+    CHECK(skipped >= 58 && skipped <= 62);
+
+    // 6. Dynamic display switch 60 Hz -> 120 Hz unthrottles immediately.
+    gate.configure(false, 60.0, 120.0);
+    CHECK(gate.allow_present(t0));
+    gate.record_present(t0, 350);
+    CHECK(!gate.allow_present(ms(4.0)));
+    gate.set_display_hz(120.0);
+    CHECK(!gate.is_proactive_gating_active());
+    CHECK(gate.allow_present(ms(4.0)));
+    CHECK(gate.remaining_wait_ms(ms(4.0)) == 0);
+
+    // 7. Dynamic display switch 120 Hz -> 60 Hz re-enables proactive gating immediately.
+    gate.set_display_hz(60.0);
+    CHECK(gate.is_proactive_gating_active());
+    CHECK(gate.allow_present(ms(10.0)));
+    gate.record_present(ms(10.0), 350);
+    CHECK(!gate.allow_present(ms(18.0)));
+
+    // 8. Adaptive stall cooldown activates only after two consecutive slow presents and clears on recovery.
+    gate.configure(false, 60.0, 60.0);
+    CHECK(!gate.is_stall_cooldown_active());
+    gate.record_present(t0, 12000);
+    CHECK(!gate.is_stall_cooldown_active());
+    gate.record_present(ms(16.0), 14000);
+    CHECK(gate.is_stall_cooldown_active());
+    CHECK(!gate.allow_present(ms(35.0)));
+    CHECK(gate.allow_present(ms(50.0)));
+    gate.record_present(ms(50.0), 500);
+    CHECK(!gate.is_stall_cooldown_active());
+
+    // 9. Display refresh query null safety + live display check.
+    CHECK(query_window_display_refresh_hz(nullptr) == 0.0);
+    if (SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+      SDL_Window *win = SDL_CreateWindow("display-hz-test", 128, 72, SDL_WINDOW_HIDDEN);
+      if (win != nullptr) {
+        const double hz = query_window_display_refresh_hz(win);
+        std::cout << "[info] query_window_display_refresh_hz=" << hz << " Hz\n";
+        CHECK(hz >= 0.0);
+        SDL_DestroyWindow(win);
+      }
+      SDL_QuitSubSystem(SDL_INIT_VIDEO);
+    }
+#endif
+  }
+
+  /**
    * @brief Verify macOS CGKeyCode/CGEventFlags translation, system-shortcut interception rules,
    *        key-up consistency tracking, capture activation truth table, and CapsLock tap handling.
    */
@@ -2436,9 +2685,11 @@ int main() {
   test_video_decoder_setup();
   test_video_decoder_recovery();
   test_stats_overlay();
+  test_stats_overlay_cache();
   test_macos_key_capture_logic();
   test_mic_forwarding_and_ducking();
   test_metal_zero_copy_and_colorspace();
+  test_macos_present_gate();
 
   if (g_failures == 0) {
     std::cout << "All sidelantern-player unit tests passed.\n";
