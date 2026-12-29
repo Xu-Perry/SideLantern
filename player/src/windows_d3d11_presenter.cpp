@@ -90,6 +90,11 @@ namespace sidelantern::player {
       return false;
     }
     mt->SetMultithreadProtected(TRUE);
+    if (!mt->GetMultithreadProtected()) {
+      mt->Release();
+      error_out = "ID3D11Multithread::SetMultithreadProtected(TRUE) did not take effect (device created single-threaded?)";
+      return false;
+    }
 
     ID3D11DeviceContext *ctx = nullptr;
     raw_device->GetImmediateContext(&ctx);
@@ -125,7 +130,7 @@ namespace sidelantern::player {
       av_buffer_unref(&hw_ctx);
       ctx->Release();
       mt->Release();
-      error_out = "av_hwdevice_ctx_init(D3D11VA) failed: " + ffmpeg_err_str(init_err);
+      error_out = "av_hwdevice_ctx_init(D3D11VA) failed (code=" + std::to_string(init_err) + "): " + ffmpeg_err_str(init_err);
       return false;
     }
 
@@ -334,17 +339,8 @@ namespace sidelantern::player {
       gpu_ver = slot.gpu_version;
     }
 
-    TextureSlot &slot = slots_[static_cast<size_t>(slot_index)];
-    if (slot.sdl_texture != nullptr) {
-      SDL_DestroyTexture(slot.sdl_texture);
-      slot.sdl_texture = nullptr;
-      slot.tex_version = 0;
-      slot.tex_w = 0;
-      slot.tex_h = 0;
-      slot.tex_format = FramePixelFormat::None;
-      slot.tex_colorspace = SDL_COLORSPACE_UNKNOWN;
-    }
-
+    // Create the replacement SDL_Texture BEFORE destroying the existing slot texture so a
+    // failed rebind (e.g. during an HDR toggle) never leaves the presenter holding a dangling pointer.
     const SDL_PixelFormat sdl_fmt = (format == FramePixelFormat::P010) ? SDL_PIXELFORMAT_P010 : SDL_PIXELFORMAT_NV12;
     const SDL_PropertiesID props = SDL_CreateProperties();
     SDL_Texture *new_sdl_tex = nullptr;
@@ -366,6 +362,10 @@ namespace sidelantern::player {
       return result;
     }
 
+    TextureSlot &slot = slots_[static_cast<size_t>(slot_index)];
+    if (slot.sdl_texture != nullptr) {
+      SDL_DestroyTexture(slot.sdl_texture);
+    }
     SDL_SetTextureScaleMode(new_sdl_tex, SDL_SCALEMODE_LINEAR);
     slot.sdl_texture = new_sdl_tex;
     slot.tex_version = gpu_ver;

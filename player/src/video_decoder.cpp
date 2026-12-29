@@ -753,11 +753,9 @@ namespace sidelantern::player {
       return false;
     }
 
-    std::shared_ptr<WindowsD3D11Presenter> presenter = active_d3d11_presenter_;
-    if (presenter == nullptr) {
-      std::lock_guard<std::mutex> lock(d3d11_presenter_mutex_);
-      presenter = d3d11_presenter_;
-    }
+    // Never fall back to d3d11_presenter_ if open_decoder() created a separate D3D11 device;
+    // CopySubresourceRegion across distinct ID3D11Device instances is invalid.
+    const std::shared_ptr<WindowsD3D11Presenter> presenter = active_d3d11_presenter_;
     if (presenter == nullptr || !presenter->is_ready()) {
       return false;
     }

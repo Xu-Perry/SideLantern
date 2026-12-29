@@ -6,11 +6,10 @@
 
 #include "stats_overlay.h"
 #include "stream_config.h"
+#include "windows_d3d11_presenter.h"
 
 #if defined(__APPLE__)
   #include "macos_metal_presenter.h"
-#elif defined(_WIN32)
-  #include "windows_d3d11_presenter.h"
 #endif
 
 #include <algorithm>
@@ -405,6 +404,12 @@ namespace sidelantern::player {
     // Disable SDL text-input/IME composition so Windows Chinese IME never intercepts
     // Ctrl+Shift or Ctrl+Alt+Shift+Q/Z/F/S hotkeys or swallows game keystrokes.
     SDL_StopTextInput(window_);
+
+#if defined(_WIN32)
+    // Must be set before SDL_CreateRendererWithProperties() so SDL3 omits
+    // D3D11_CREATE_DEVICE_SINGLETHREADED and allows shared D3D11VA decode-thread access.
+    SDL_SetHint(SDL_HINT_RENDER_DIRECT3D_THREADSAFE, "1");
+#endif
 
     const auto create_renderer = [&](std::optional<SDL_Colorspace> output_colorspace) -> SDL_Renderer * {
       const SDL_PropertiesID props = SDL_CreateProperties();
@@ -1558,6 +1563,13 @@ namespace sidelantern::player {
             texture_colorspace_ = desired_colorspace;
             texture_hdr_ = current_hdr;
             texture_is_zero_copy_ = true;
+          } else if (!rebound.stale && !rebound.error.empty()) {
+            std::fprintf(
+              stderr,
+              "[player] d3d11 HDR colorspace rebind failed (%s); keeping prior texture\n",
+              rebound.error.c_str()
+            );
+            std::fflush(stderr);
           }
         }
       } else
@@ -1663,14 +1675,22 @@ namespace sidelantern::player {
       };
       SDL_FRect src_f {};
       const SDL_FRect *src_ptr = nullptr;
-      if (texture_is_zero_copy_ && (texture_width_ < texture_coded_width_ || texture_height_ < texture_coded_height_)) {
-        src_f = SDL_FRect {
-          0.0f,
-          0.0f,
-          static_cast<float>(texture_width_),
-          static_cast<float>(texture_height_),
-        };
-        src_ptr = &src_f;
+      if (texture_is_zero_copy_) {
+        const WindowsD3D11CropRect crop = compute_d3d11_crop_rect(
+          texture_width_,
+          texture_height_,
+          texture_coded_width_,
+          texture_coded_height_
+        );
+        if (crop.needs_crop) {
+          src_f = SDL_FRect {
+            static_cast<float>(crop.x),
+            static_cast<float>(crop.y),
+            static_cast<float>(crop.w),
+            static_cast<float>(crop.h),
+          };
+          src_ptr = &src_f;
+        }
       }
       SDL_RenderTexture(renderer_, texture_, src_ptr, &dst_f);
     }
