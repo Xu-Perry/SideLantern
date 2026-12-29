@@ -1,3 +1,8 @@
+## SideLantern Worker Skills
+
+- Implementation & local verification: [.agents/skills/worker-dev-conventions/SKILL.md](.agents/skills/worker-dev-conventions/SKILL.md)
+- Read-only PR blind review: [.agents/skills/pr-blind-review/SKILL.md](.agents/skills/pr-blind-review/SKILL.md)
+
 ## Build and tests
 
 On Windows we use msys2 and ucrt64 to compile.
