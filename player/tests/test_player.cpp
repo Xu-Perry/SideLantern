@@ -2347,6 +2347,12 @@ namespace {
       CHECK(!decoder.zero_copy_enabled());
       decoder.set_zero_copy_enabled(true);
       CHECK(decoder.zero_copy_enabled());
+#elif defined(_WIN32)
+      CHECK(!decoder.zero_copy_enabled());
+      decoder.set_zero_copy_enabled(true);
+      CHECK(decoder.zero_copy_enabled());
+      decoder.set_zero_copy_enabled(false);
+      CHECK(!decoder.zero_copy_enabled());
 #else
       CHECK(!decoder.zero_copy_enabled());
       decoder.set_zero_copy_enabled(true);
