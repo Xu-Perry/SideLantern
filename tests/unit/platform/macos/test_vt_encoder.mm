@@ -497,13 +497,15 @@ TEST(VTEncoder, LowLatencyDropTrackerIgnoresStartupBurstDropsDuringWarmup) {
   platf::vt::low_latency_drop_tracker_t tracker;
   const auto t0 = platf::vt::low_latency_drop_tracker_t::time_point_t {};
 
-  // Reproduce live 4K120 immediate_idr startup burst: 3 drops within 15 ms must NOT trigger fallback.
+  // Reproduce live 4K120 immediate_idr startup burst: 3-4 drops within warm-up must NOT trigger fallback.
   EXPECT_FALSE(tracker.record(true, t0));
   EXPECT_FALSE(tracker.record(true, t0 + 7ms));
   EXPECT_FALSE(tracker.record(true, t0 + 15ms));
-  EXPECT_TRUE(tracker.in_warmup(t0 + 15ms));
+  EXPECT_FALSE(tracker.record(true, t0 + 22ms));
+  EXPECT_TRUE(tracker.in_warmup(t0 + 22ms));
   EXPECT_EQ(tracker.recent_drops(), 0u);
   EXPECT_EQ(tracker.consecutive_drops, 0u);
+  EXPECT_EQ(tracker.warmup_zero_encode_drops, 4u);
   EXPECT_FALSE(tracker.should_fallback());
 
   // Startup burst drops must not pollute the post-warm-up sliding window either.
@@ -518,6 +520,37 @@ TEST(VTEncoder, LowLatencyDropTrackerIgnoresStartupBurstDropsDuringWarmup) {
   EXPECT_TRUE(tracker.record(true, after_grace + 16ms));
   EXPECT_EQ(tracker.recent_drops(), 3u);
   EXPECT_TRUE(tracker.should_fallback());
+}
+
+TEST(VTEncoder, LowLatencyDropTrackerFallsBackOnZeroEncodeStartupDrops) {
+  using namespace std::chrono_literals;
+  platf::vt::low_latency_drop_tracker_t tracker;
+  const auto t0 = platf::vt::low_latency_drop_tracker_t::time_point_t {};
+
+  // Sustained zero-encoded-frame drops must fall back within validate_config()'s probe budget (5 drops).
+  for (std::size_t i = 0; i + 1 < platf::vt::low_latency_drop_tracker_t::STARTUP_ZERO_ENCODE_FALLBACK_DROPS; ++i) {
+    EXPECT_FALSE(tracker.record(true, t0 + std::chrono::milliseconds(i * 5)));
+    EXPECT_FALSE(tracker.should_fallback());
+  }
+  EXPECT_TRUE(tracker.in_warmup(t0 + 25ms));
+  EXPECT_TRUE(tracker.record(true, t0 + 25ms));
+  EXPECT_TRUE(tracker.should_fallback());
+  EXPECT_EQ(tracker.warmup_zero_encode_drops, platf::vt::low_latency_drop_tracker_t::STARTUP_ZERO_ENCODE_FALLBACK_DROPS);
+
+  // Once at least one frame encodes during warm-up, transient bursts stay protected throughout warm-up.
+  tracker.reset(t0);
+  EXPECT_EQ(tracker.warmup_zero_encode_drops, 0u);
+  EXPECT_FALSE(tracker.record(true, t0));
+  EXPECT_FALSE(tracker.record(true, t0 + 5ms));
+  EXPECT_FALSE(tracker.record(true, t0 + 10ms));
+  EXPECT_FALSE(tracker.record(true, t0 + 15ms));
+  EXPECT_FALSE(tracker.record(false, t0 + 20ms));
+  EXPECT_EQ(tracker.warmup_encoded_frames, 1u);
+  EXPECT_EQ(tracker.warmup_zero_encode_drops, 0u);
+  for (int i = 0; i < 8; ++i) {
+    EXPECT_FALSE(tracker.record(true, t0 + std::chrono::milliseconds(25 + i * 5)));
+    EXPECT_FALSE(tracker.should_fallback());
+  }
 }
 
 TEST(VTEncoder, LowLatencyDropTrackerEndsWarmupAfterSettledFrames) {
@@ -636,6 +669,55 @@ TEST(VTEncoder, AvPixelBufLocksLazilyAndMovesSafely) {
     EXPECT_FALSE(encoded.data.empty());
     EXPECT_FALSE(img_vt->pixel_buffer->is_locked());
   }
+}
+
+TEST(VTEncoder, SoftwareEncoderLazilyLocksUnlockedAvImg) {
+  constexpr int w = 320;
+  constexpr int h = 240;
+
+  CFMutableDictionaryRef io_surface_props = CFDictionaryCreateMutable(kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  cf_ptr<CFDictionaryRef> io_surface_props_guard {io_surface_props};
+  CFMutableDictionaryRef pixel_attrs = CFDictionaryCreateMutable(kCFAllocatorDefault, 1, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+  cf_ptr<CFDictionaryRef> pixel_attrs_guard {pixel_attrs};
+  CFDictionarySetValue(pixel_attrs, kCVPixelBufferIOSurfacePropertiesKey, io_surface_props);
+
+  CVPixelBufferRef raw_pixel_buffer = nullptr;
+  ASSERT_EQ(CVPixelBufferCreate(kCFAllocatorDefault, w, h, kCVPixelFormatType_32BGRA, pixel_attrs, &raw_pixel_buffer), kCVReturnSuccess);
+  cf_ptr<CVPixelBufferRef> pixel_buffer {raw_pixel_buffer};
+
+  CMVideoFormatDescriptionRef raw_format = nullptr;
+  ASSERT_EQ(CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault, raw_pixel_buffer, &raw_format), noErr);
+  cf_ptr<CMFormatDescriptionRef> format {raw_format};
+
+  CMSampleTimingInfo timing = {kCMTimeInvalid, kCMTimeInvalid, kCMTimeInvalid};
+  CMSampleBufferRef raw_sample = nullptr;
+  ASSERT_EQ(CMSampleBufferCreateForImageBuffer(kCFAllocatorDefault, raw_pixel_buffer, true, nullptr, nullptr, raw_format, &timing, &raw_sample), noErr);
+  cf_ptr<CMSampleBufferRef> sample {raw_sample};
+
+  platf::av_img_t img {};
+  img.sample_buffer = std::make_shared<platf::av_sample_buf_t>(raw_sample);
+  img.pixel_buffer = std::make_shared<platf::av_pixel_buf_t>(img.sample_buffer->buf);
+  img.data = nullptr;
+  img.width = w;
+  img.height = h;
+  img.row_pitch = static_cast<int>(CVPixelBufferGetBytesPerRow(img.pixel_buffer->buf));
+  img.pixel_pitch = img.row_pitch / w;
+  ASSERT_FALSE(img.pixel_buffer->is_locked());
+
+  AVFrame *frame = av_frame_alloc();
+  ASSERT_NE(frame, nullptr);
+  frame->width = w;
+  frame->height = h;
+  frame->format = AV_PIX_FMT_YUV420P;
+
+  video::avcodec_software_encode_device_t device;
+  ASSERT_EQ(device.init(w, h, frame, AV_PIX_FMT_YUV420P, false), 0);
+  // set_frame() takes ownership of the frame; the device frees it on destruction.
+  ASSERT_EQ(device.set_frame(frame, nullptr), 0);
+
+  EXPECT_EQ(device.convert(img), 0);
+  EXPECT_NE(img.data, nullptr);
+  EXPECT_TRUE(img.pixel_buffer->is_locked());
 }
 
 TEST(VTEncoder, HevcLowBitrateHighResolutionEncodesWithoutFatalErrors) {

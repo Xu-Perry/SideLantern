@@ -87,10 +87,12 @@ namespace platf::vt {
    *
    * Ignores transient startup rate-controller drops during an initial warm-up window (until
    * either `STARTUP_GRACE_PERIOD` has elapsed since the first outcome or `reset(now)`, or
-   * `STARTUP_WARMUP_FRAMES` non-dropped frames have been encoded). After warm-up, triggers a
-   * fallback to standard rate control when drops repeat frequently (at least
-   * `FALLBACK_DROP_THRESHOLD` drops within the most recent `WINDOW_SIZE` encode attempts,
-   * which also covers `FALLBACK_DROP_THRESHOLD` consecutive drops).
+   * `STARTUP_WARMUP_FRAMES` non-dropped frames have been encoded), except that
+   * `STARTUP_ZERO_ENCODE_FALLBACK_DROPS` consecutive drops before any frame has encoded
+   * trigger an immediate fallback so callers such as `validate_config()` cannot starve.
+   * After warm-up, triggers a fallback to standard rate control when drops repeat frequently
+   * (at least `FALLBACK_DROP_THRESHOLD` drops within the most recent `WINDOW_SIZE` encode
+   * attempts, which also covers `FALLBACK_DROP_THRESHOLD` consecutive drops).
    */
   struct low_latency_drop_tracker_t {
     using clock_t = std::chrono::steady_clock;  ///< Monotonic clock used for startup warm-up tracking.
@@ -100,6 +102,7 @@ namespace platf::vt {
     static constexpr std::size_t FALLBACK_DROP_THRESHOLD = 3;  ///< Drops in the window required to trigger standard-rate-control fallback.
     static constexpr std::chrono::milliseconds STARTUP_GRACE_PERIOD {1500};  ///< Maximum warm-up duration before sustained drops can trigger fallback.
     static constexpr std::size_t STARTUP_WARMUP_FRAMES = 30;  ///< Number of encoded frames that end startup warm-up early.
+    static constexpr std::size_t STARTUP_ZERO_ENCODE_FALLBACK_DROPS = 5;  ///< Consecutive drops with zero encoded frames that bypass warm-up so `validate_config()` can fall back to standard RC.
 
     /**
      * @brief Report whether startup warm-up is still active at `now`.
@@ -119,7 +122,8 @@ namespace platf::vt {
      *
      * @param dropped True when VideoToolbox set `kVTEncodeInfo_FrameDropped`.
      * @param now Monotonic timestamp for this outcome (injectable for deterministic tests).
-     * @return True when warm-up has ended and the drop threshold has been reached.
+     * @return True when warm-up has ended and the drop threshold has been reached, or when
+     *         consecutive zero-encoded-frame startup drops hit `STARTUP_ZERO_ENCODE_FALLBACK_DROPS`.
      */
     bool record(bool dropped, time_point_t now = clock_t::now()) {
       if (!has_start_time) {
@@ -130,6 +134,11 @@ namespace platf::vt {
       if (in_warmup(now)) {
         if (!dropped) {
           ++warmup_encoded_frames;
+          warmup_zero_encode_drops = 0;
+          return false;
+        }
+        if (warmup_encoded_frames == 0 && ++warmup_zero_encode_drops >= STARTUP_ZERO_ENCODE_FALLBACK_DROPS) {
+          return true;
         }
         return false;
       }
@@ -154,12 +163,14 @@ namespace platf::vt {
     }
 
     /**
-     * @brief Report whether the tracker has reached the fallback threshold.
+     * @brief Report whether the tracker has reached either fallback threshold.
      *
-     * @return True when recent drops are at or above `FALLBACK_DROP_THRESHOLD`.
+     * @return True when recent post-warm-up drops reach `FALLBACK_DROP_THRESHOLD` or
+     *         zero-encoded-frame startup drops reach `STARTUP_ZERO_ENCODE_FALLBACK_DROPS`.
      */
     [[nodiscard]] bool should_fallback() const {
-      return recent_drops() >= FALLBACK_DROP_THRESHOLD;
+      return recent_drops() >= FALLBACK_DROP_THRESHOLD ||
+             (warmup_encoded_frames == 0 && warmup_zero_encode_drops >= STARTUP_ZERO_ENCODE_FALLBACK_DROPS);
     }
 
     /**
@@ -171,6 +182,7 @@ namespace platf::vt {
       window_mask = 0;
       consecutive_drops = 0;
       warmup_encoded_frames = 0;
+      warmup_zero_encode_drops = 0;
       start_time = {};
       has_start_time = false;
     }
@@ -184,6 +196,7 @@ namespace platf::vt {
       window_mask = 0;
       consecutive_drops = 0;
       warmup_encoded_frames = 0;
+      warmup_zero_encode_drops = 0;
       start_time = now;
       has_start_time = true;
     }
@@ -191,6 +204,7 @@ namespace platf::vt {
     uint32_t window_mask = 0;  ///< Bitmask of the last `WINDOW_SIZE` post-warm-up frame outcomes (1 = dropped).
     std::size_t consecutive_drops = 0;  ///< Current streak of consecutive post-warm-up dropped frames.
     std::size_t warmup_encoded_frames = 0;  ///< Non-dropped frames encoded during startup warm-up.
+    std::size_t warmup_zero_encode_drops = 0;  ///< Consecutive drops observed before any frame encoded in the current session.
     time_point_t start_time {};  ///< Timestamp when the current session's warm-up window started.
     bool has_start_time = false;  ///< Whether `start_time` has been initialized for the current session.
   };

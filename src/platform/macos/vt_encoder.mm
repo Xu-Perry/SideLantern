@@ -206,12 +206,18 @@ namespace {
         log_frame_drop();
         const bool trigger_fallback = low_latency_active && drop_tracker.record(true);
         const auto recent_drop_count = drop_tracker.recent_drops();
+        const auto zero_encode_drops = drop_tracker.warmup_zero_encode_drops;
         lock.unlock();
 
         if (trigger_fallback) {
-          BOOST_LOG(warning) << "VideoToolbox dropped "sv << recent_drop_count << " frames in the last "sv
-                             << platf::vt::low_latency_drop_tracker_t::WINDOW_SIZE
-                             << " attempts under low-latency rate control; falling back to standard rate control"sv;
+          if (recent_drop_count >= platf::vt::low_latency_drop_tracker_t::FALLBACK_DROP_THRESHOLD) {
+            BOOST_LOG(warning) << "VideoToolbox dropped "sv << recent_drop_count << " frames in the last "sv
+                               << platf::vt::low_latency_drop_tracker_t::WINDOW_SIZE
+                               << " attempts under low-latency rate control; falling back to standard rate control"sv;
+          } else {
+            BOOST_LOG(warning) << "VideoToolbox dropped "sv << zero_encode_drops
+                               << " consecutive startup frames with zero encoded output under low-latency rate control; falling back to standard rate control"sv;
+          }
           min_qp_applied = false;
           std_rc_applied = false;
           destroy_compression_session();
@@ -220,7 +226,6 @@ namespace {
             return {};
           }
           std::lock_guard fallback_lock {mutex};
-          drop_tracker.reset();
           need_idr = true;
           last_format = nullptr;
         }

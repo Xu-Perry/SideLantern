@@ -4168,7 +4168,9 @@ namespace video {
     auto probe_mail = std::make_shared<safe::mail_raw_t>();
     auto packets = probe_mail->queue<packet_t>(mail::video_packets);
     int dropped_probe_frames = 0;
-    constexpr int max_probe_drops = 5;
+    // Allow low-latency VT's zero-encoded-frame startup safety ceiling (5 drops) to trigger
+    // fallback to standard RC while leaving headroom for the recreated session to emit its IDR.
+    constexpr int max_probe_drops = 6;
     while (!packets->peek()) {
       const auto encode_result = encode(1, *session, packets, nullptr, {});
       if (encode_result < 0) {
