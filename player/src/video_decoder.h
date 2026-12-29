@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <functional>
 #include <Limelight.h>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -20,6 +21,10 @@ extern "C" {
 }
 
 namespace sidelantern::player {
+
+#if defined(_WIN32)
+  class WindowsD3D11Presenter;
+#endif
 
   /**
    * @brief Pixel layout of a decoded software frame ready for SDL texture upload.
@@ -124,6 +129,48 @@ namespace sidelantern::player {
      */
     void release_pixel_buffer();
 
+    /**
+     * @brief Report whether this frame references a Windows D3D11VA zero-copy ring slot.
+     *
+     * @return `true` when `d3d11_slot_index() >= 0` and `d3d11_slot_generation() > 0`.
+     */
+    bool has_d3d11_slot() const {
+      return d3d11_slot_index_ >= 0 && d3d11_slot_generation_ > 0;
+    }
+
+    /**
+     * @brief Return the Windows D3D11VA zero-copy ring slot index (`-1` if none).
+     */
+    int d3d11_slot_index() const {
+      return d3d11_slot_index_;
+    }
+
+    /**
+     * @brief Return the generation token bound to `d3d11_slot_index()` (`0` if none).
+     */
+    uint64_t d3d11_slot_generation() const {
+      return d3d11_slot_generation_;
+    }
+
+    /**
+     * @brief Bind this frame to a Windows D3D11VA zero-copy ring slot and generation token.
+     *
+     * @param slot_index Ring slot index in `[0, kSlotCount)`.
+     * @param generation Monotonic generation token for this write.
+     */
+    void set_d3d11_slot(int slot_index, uint64_t generation) {
+      d3d11_slot_index_ = slot_index;
+      d3d11_slot_generation_ = generation;
+    }
+
+    /**
+     * @brief Clear any Windows D3D11VA zero-copy ring slot metadata on this frame.
+     */
+    void clear_d3d11_slot() {
+      d3d11_slot_index_ = -1;
+      d3d11_slot_generation_ = 0;
+    }
+
     FramePixelFormat format = FramePixelFormat::None;  ///< Pixel format of planes or pixel buffer.
     FrameColorMatrix color_matrix = FrameColorMatrix::Unspecified;  ///< Decoded frame color matrix metadata.
     bool full_range = false;  ///< `true` when luma/chroma samples use full `[0, 255]`/`[0, 1023]` range.
@@ -141,6 +188,8 @@ namespace sidelantern::player {
 
   private:
     void *pixel_buffer_ = nullptr;  ///< Retained `CVPixelBufferRef` when zero-copy is active on macOS.
+    int d3d11_slot_index_ = -1;  ///< Ring slot index when Windows D3D11VA zero-copy is active.
+    uint64_t d3d11_slot_generation_ = 0;  ///< Monotonic generation token for `d3d11_slot_index_`.
   };
 
   /**
@@ -309,14 +358,23 @@ namespace sidelantern::player {
     void set_frame_ready_callback(std::function<void()> callback);
 
     /**
-     * @brief Enable or disable zero-copy hardware surface handoff (macOS VideoToolbox `CVPixelBuffer`).
+     * @brief Enable or disable zero-copy hardware surface handoff (macOS Metal / Windows D3D11VA).
      *
-     * When disabled (or on non-Apple platforms), hardware frames fall back to CPU transfer via
+     * When disabled (or on unsupported platforms), hardware frames fall back to CPU transfer via
      * `av_hwframe_transfer_data()` and packed plane copies.
      *
-     * @param enabled `true` to publish retained `CVPixelBufferRef` handles without CPU copying.
+     * @param enabled `true` to publish zero-copy hardware surfaces without CPU copying.
      */
     void set_zero_copy_enabled(bool enabled);
+
+#if defined(_WIN32)
+    /**
+     * @brief Attach or detach the shared SDL3 D3D11 zero-copy presenter used by D3D11VA decoding.
+     *
+     * @param presenter Shared presenter initialized against SDL3's `direct3d11` renderer, or `nullptr`.
+     */
+    void set_d3d11_presenter(std::shared_ptr<WindowsD3D11Presenter> presenter);
+#endif
 
     /**
      * @brief Report whether zero-copy hardware surface handoff is currently enabled.
@@ -440,6 +498,14 @@ namespace sidelantern::player {
      * @return `true` if the buffer was IOSurface-backed, supported, and published cleanly.
      */
     bool publish_macos_pixel_buffer_frame(const AVFrame *vt_frame);
+#elif defined(_WIN32)
+    /**
+     * @brief Copy a D3D11VA surface on GPU into the shared ring and publish slot metadata.
+     *
+     * @param d3d11_frame Decoded `AV_PIX_FMT_D3D11` FFmpeg frame.
+     * @return `true` if the GPU copy succeeded and the slot was published.
+     */
+    bool publish_windows_d3d11_frame(const AVFrame *d3d11_frame);
 #endif
 
     /**
@@ -478,9 +544,14 @@ namespace sidelantern::player {
 #else
       false
 #endif
-    };  ///< `true` when macOS VideoToolbox `CVPixelBuffer` zero-copy handoff is enabled.
+    };  ///< `true` when hardware zero-copy handoff (macOS Metal / Windows D3D11) is enabled.
 #if defined(__APPLE__)
     bool logged_zero_copy_fallback_ = false;  ///< Rate-limits one-time notice when a VT buffer forces CPU fallback.
+#elif defined(_WIN32)
+    std::mutex d3d11_presenter_mutex_;  ///< Guards `d3d11_presenter_` swaps between main and decode threads.
+    std::shared_ptr<WindowsD3D11Presenter> d3d11_presenter_;  ///< Shared SDL3 D3D11 zero-copy presenter.
+    std::shared_ptr<WindowsD3D11Presenter> active_d3d11_presenter_;  ///< Presenter kept alive while `hw_device_ctx_` borrows its lock_ctx.
+    bool logged_zero_copy_fallback_ = false;  ///< Rate-limits one-time notice when D3D11VA forces CPU fallback.
 #endif
     bool has_decoded_hw_frame_ = false;  ///< Tracks whether HW decode has produced at least one frame.
     DecoderRecoveryTracker recovery_;  ///< Tracks zero-output stalls and mid-stream decode error escalation.

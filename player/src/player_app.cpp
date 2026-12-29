@@ -9,6 +9,8 @@
 
 #if defined(__APPLE__)
   #include "macos_metal_presenter.h"
+#elif defined(_WIN32)
+  #include "windows_d3d11_presenter.h"
 #endif
 
 #include <algorithm>
@@ -504,6 +506,38 @@ namespace sidelantern::player {
       std::fflush(stderr);
     }
     video_decoder_.set_zero_copy_enabled(metal_zero_copy_enabled_);
+#elif defined(_WIN32)
+    d3d11_zero_copy_enabled_ = false;
+    logged_zero_copy_active_ = false;
+    logged_zero_copy_format_ = FramePixelFormat::None;
+    logged_zero_copy_colorspace_ = SDL_COLORSPACE_UNKNOWN;
+    logged_zero_copy_hdr_ = false;
+    d3d11_presenter_.reset();
+    if (renderer_name != nullptr && std::strcmp(renderer_name, "direct3d11") == 0) {
+      auto presenter = std::make_shared<WindowsD3D11Presenter>();
+      std::string d3d11_err;
+      if (presenter->initialize(renderer_, d3d11_err)) {
+        d3d11_presenter_ = std::move(presenter);
+        d3d11_zero_copy_enabled_ = true;
+        std::fprintf(stderr, "[player] d3d11 shared device initialized for zero-copy decoding\n");
+      } else {
+        std::fprintf(
+          stderr,
+          "[player] d3d11 zero-copy unavailable (%s); falling back to CPU transfer\n",
+          d3d11_err.c_str()
+        );
+      }
+      std::fflush(stderr);
+    } else {
+      std::fprintf(
+        stderr,
+        "[player] SDL3 renderer '%s' is not direct3d11; using CPU transfer path\n",
+        renderer_name != nullptr ? renderer_name : "unknown"
+      );
+      std::fflush(stderr);
+    }
+    video_decoder_.set_d3d11_presenter(d3d11_presenter_);
+    video_decoder_.set_zero_copy_enabled(d3d11_zero_copy_enabled_);
 #else
     video_decoder_.set_zero_copy_enabled(false);
 #endif
@@ -608,7 +642,13 @@ namespace sidelantern::player {
       SDL_SetWindowKeyboardGrab(window_, false);
     }
     if (texture_ != nullptr) {
+#if defined(_WIN32)
+      if (!texture_is_zero_copy_) {
+        SDL_DestroyTexture(texture_);
+      }
+#else
       SDL_DestroyTexture(texture_);
+#endif
       texture_ = nullptr;
       texture_width_ = 0;
       texture_height_ = 0;
@@ -619,9 +659,17 @@ namespace sidelantern::player {
       texture_hdr_ = false;
       texture_is_zero_copy_ = false;
     }
+#if defined(_WIN32)
+    video_decoder_.set_d3d11_presenter(nullptr);
+    video_decoder_.cleanup();
+    if (d3d11_presenter_) {
+      // Destroy cached D3D11 SDL_Textures strictly before SDL_DestroyRenderer().
+      d3d11_presenter_->destroy_sdl_textures();
+    }
+#endif
     stats_overlay_cache_.reset();
     if (renderer_ != nullptr) {
-      // Destroy renderer before releasing retained CVPixelBuffers so pending Metal command buffers drain first.
+      // Destroy renderer before releasing retained GPU surfaces so pending command buffers drain first.
       SDL_DestroyRenderer(renderer_);
       renderer_ = nullptr;
     }
@@ -631,6 +679,13 @@ namespace sidelantern::player {
     deferred_frame_ = false;
     in_flight_pixel_buffers_.clear();
     metal_zero_copy_enabled_ = false;
+#elif defined(_WIN32)
+    if (d3d11_presenter_) {
+      d3d11_presenter_->shutdown();
+      d3d11_presenter_.reset();
+    }
+    d3d11_zero_copy_enabled_ = false;
+    logged_zero_copy_active_ = false;
 #endif
     render_frame_ = DecodedFrame {};
     pending_frame_ = DecodedFrame {};
@@ -1374,6 +1429,83 @@ namespace sidelantern::player {
         std::swap(render_frame_, pending_frame_);
         pending_frame_.release_pixel_buffer();
       }
+#elif defined(_WIN32)
+      if (pending_frame_.has_d3d11_slot()) {
+        if (d3d11_zero_copy_enabled_ && d3d11_presenter_ && pending_frame_.width > 0 && pending_frame_.height > 0 && pending_frame_.format != FramePixelFormat::None) {
+          const SDL_Colorspace desired_colorspace = select_video_colorspace(pending_frame_, current_hdr);
+          const int coded_w = pending_frame_.coded_width > 0 ? pending_frame_.coded_width : pending_frame_.width;
+          const int coded_h = pending_frame_.coded_height > 0 ? pending_frame_.coded_height : pending_frame_.height;
+          const WindowsD3D11AcquireResult acquired = d3d11_presenter_->acquire_sdl_texture(
+            renderer_,
+            pending_frame_.d3d11_slot_index(),
+            pending_frame_.d3d11_slot_generation(),
+            coded_w,
+            coded_h,
+            pending_frame_.format,
+            desired_colorspace
+          );
+          if (acquired.texture != nullptr) {
+            if (texture_ != nullptr && !texture_is_zero_copy_) {
+              SDL_DestroyTexture(texture_);
+            }
+            updated_frame_slot = true;
+            texture_ = acquired.texture;
+            render_frame_ = std::move(pending_frame_);
+            texture_width_ = render_frame_.width;
+            texture_height_ = render_frame_.height;
+            texture_coded_width_ = coded_w;
+            texture_coded_height_ = coded_h;
+            texture_format_ = render_frame_.format;
+            texture_colorspace_ = desired_colorspace;
+            texture_hdr_ = current_hdr;
+            texture_is_zero_copy_ = true;
+            if (!logged_zero_copy_active_ || logged_zero_copy_format_ != render_frame_.format || logged_zero_copy_colorspace_ != desired_colorspace || logged_zero_copy_hdr_ != current_hdr) {
+              logged_zero_copy_active_ = true;
+              logged_zero_copy_format_ = render_frame_.format;
+              logged_zero_copy_colorspace_ = desired_colorspace;
+              logged_zero_copy_hdr_ = current_hdr;
+              const char *matrix_label = SDL_ISCOLORSPACE_MATRIX_BT2020_NCL(desired_colorspace)
+                                           ? "bt2020"
+                                           : (SDL_ISCOLORSPACE_MATRIX_BT601(desired_colorspace) ? "bt601" : "bt709");
+              std::fprintf(
+                stderr,
+                "[player] d3d11 zero-copy active (D3D11VA -> D3D11, format=%s, range=%s, matrix=%s, hdr=%s)\n",
+                frame_pixel_format_label(render_frame_.format),
+                SDL_ISCOLORSPACE_FULL_RANGE(desired_colorspace) ? "full" : "limited",
+                matrix_label,
+                current_hdr ? "true" : "false"
+              );
+              std::fflush(stderr);
+            }
+          } else if (acquired.stale) {
+            // Slot was overwritten by a newer decoded frame before consumption; keep prior frame.
+            pending_frame_.clear_d3d11_slot();
+            pending_frame_.format = FramePixelFormat::None;
+          } else {
+            std::fprintf(
+              stderr,
+              "[player] d3d11 zero-copy texture wrap failed (%dx%d fmt=%s hdr=%s: %s); disabling zero-copy and falling back to CPU transfer\n",
+              coded_w,
+              coded_h,
+              frame_pixel_format_label(pending_frame_.format),
+              current_hdr ? "true" : "false",
+              acquired.error.c_str()
+            );
+            std::fflush(stderr);
+            d3d11_zero_copy_enabled_ = false;
+            video_decoder_.set_zero_copy_enabled(false);
+            pending_frame_.clear_d3d11_slot();
+            pending_frame_.format = FramePixelFormat::None;
+          }
+        } else {
+          pending_frame_.clear_d3d11_slot();
+          pending_frame_.format = FramePixelFormat::None;
+        }
+      } else {
+        updated_frame_slot = true;
+        std::swap(render_frame_, pending_frame_);
+        pending_frame_.clear_d3d11_slot();
+      }
 #else
       updated_frame_slot = true;
       std::swap(render_frame_, pending_frame_);
@@ -1407,11 +1539,39 @@ namespace sidelantern::player {
           }
         }
       } else
+#elif defined(_WIN32)
+      if (render_frame_.has_d3d11_slot()) {
+        if (hdr_changed && d3d11_zero_copy_enabled_ && d3d11_presenter_ && texture_colorspace_ != desired_colorspace) {
+          const int coded_w = render_frame_.coded_width > 0 ? render_frame_.coded_width : render_frame_.width;
+          const int coded_h = render_frame_.coded_height > 0 ? render_frame_.coded_height : render_frame_.height;
+          const WindowsD3D11AcquireResult rebound = d3d11_presenter_->rebind_presented_texture(
+            renderer_,
+            render_frame_.d3d11_slot_index(),
+            render_frame_.d3d11_slot_generation(),
+            coded_w,
+            coded_h,
+            render_frame_.format,
+            desired_colorspace
+          );
+          if (rebound.texture != nullptr) {
+            texture_ = rebound.texture;
+            texture_colorspace_ = desired_colorspace;
+            texture_hdr_ = current_hdr;
+            texture_is_zero_copy_ = true;
+          }
+        }
+      } else
 #endif
       {
         if (texture_ == nullptr || texture_is_zero_copy_ || texture_width_ != render_frame_.width || texture_height_ != render_frame_.height || texture_format_ != render_frame_.format || texture_colorspace_ != desired_colorspace || texture_hdr_ != current_hdr) {
           if (texture_ != nullptr) {
+#if defined(_WIN32)
+            if (!texture_is_zero_copy_) {
+              SDL_DestroyTexture(texture_);
+            }
+#else
             SDL_DestroyTexture(texture_);
+#endif
             texture_ = nullptr;
           }
           SDL_PixelFormat sdl_fmt = SDL_PIXELFORMAT_IYUV;

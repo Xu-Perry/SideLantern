@@ -11,6 +11,7 @@
 #include "stats_overlay.h"
 #include "stream_config.h"
 #include "video_decoder.h"
+#include "windows_d3d11_presenter.h"
 
 #if defined(__APPLE__)
   #include "macos_key_capture.h"
@@ -2667,6 +2668,124 @@ namespace {
 #endif
   }
 
+  /**
+   * @brief Verify Windows D3D11VA zero-copy pure helpers (DXGI format, alignment, crop rect, and 3-slot ring invariants).
+   */
+  void test_windows_d3d11_zero_copy_helpers() {
+    // 1. DXGI format classification: only NV12 (103) and P010 (104) are zero-copy eligible.
+    CHECK(classify_d3d11_dxgi_format(kDxgiFormatNV12) == WindowsD3D11DxgiFormatKind::NV12);
+    CHECK(classify_d3d11_dxgi_format(kDxgiFormatP010) == WindowsD3D11DxgiFormatKind::P010);
+    CHECK(classify_d3d11_dxgi_format(0) == WindowsD3D11DxgiFormatKind::Unsupported);
+    CHECK(classify_d3d11_dxgi_format(28) == WindowsD3D11DxgiFormatKind::Unsupported);  // DXGI_FORMAT_R8G8B8A8_UNORM
+    CHECK(classify_d3d11_dxgi_format(87) == WindowsD3D11DxgiFormatKind::Unsupported);  // DXGI_FORMAT_B8G8R8A8_UNORM
+    CHECK(classify_d3d11_dxgi_format(105) == WindowsD3D11DxgiFormatKind::Unsupported);  // DXGI_FORMAT_P016
+
+    // 2. Even dimension alignment matching SDL3 NV12/P010 D3D11 texture rules.
+    CHECK(align_d3d11_even_dimension(0) == 0);
+    CHECK(align_d3d11_even_dimension(-4) == 0);
+    CHECK(align_d3d11_even_dimension(1920) == 1920);
+    CHECK(align_d3d11_even_dimension(1919) == 1920);
+    CHECK(align_d3d11_even_dimension(3840) == 3840);
+    CHECK(align_d3d11_even_dimension(2161) == 2162);
+
+    // 3. Coded vs display crop rect selection (1088 -> 1080, 2176 -> 2160, exact match, invalid).
+    const WindowsD3D11CropRect exact = compute_d3d11_crop_rect(3840, 2160, 3840, 2160);
+    CHECK(!exact.needs_crop && exact.x == 0 && exact.y == 0 && exact.w == 3840 && exact.h == 2160);
+
+    const WindowsD3D11CropRect cropped_1080 = compute_d3d11_crop_rect(1920, 1080, 1920, 1088);
+    CHECK(cropped_1080.needs_crop && cropped_1080.x == 0 && cropped_1080.y == 0 && cropped_1080.w == 1920 && cropped_1080.h == 1080);
+
+    const WindowsD3D11CropRect cropped_4k = compute_d3d11_crop_rect(3840, 2160, 3840, 2176);
+    CHECK(cropped_4k.needs_crop && cropped_4k.w == 3840 && cropped_4k.h == 2160);
+
+    const WindowsD3D11CropRect clamped = compute_d3d11_crop_rect(4000, 2200, 3840, 2160);
+    CHECK(!clamped.needs_crop && clamped.w == 3840 && clamped.h == 2160);
+
+    const WindowsD3D11CropRect invalid = compute_d3d11_crop_rect(0, 1080, 1920, 1088);
+    CHECK(!invalid.needs_crop && invalid.w == 0 && invalid.h == 0);
+
+    // 4. 3-slot ring invariants: never overwrite presented_slot or previous_slot, handle bursts & resets.
+    WindowsD3D11SlotRing ring;
+    CHECK(ring.presented_slot() == WindowsD3D11SlotRing::kInvalidSlot);
+    CHECK(ring.previous_slot() == WindowsD3D11SlotRing::kInvalidSlot);
+    CHECK(ring.pending_slot() == WindowsD3D11SlotRing::kInvalidSlot);
+
+    uint64_t g1 = 0;
+    const int s1 = ring.acquire_write_slot(g1);
+    CHECK(s1 == 0 && g1 > 0);
+    // Before publish, pending remains unset (simulates failed CopySubresourceRegion).
+    CHECK(ring.pending_slot() == WindowsD3D11SlotRing::kInvalidSlot);
+    CHECK(ring.publish_write_slot(s1, g1));
+    CHECK(ring.pending_slot() == s1);
+    CHECK(ring.consume_slot(s1, g1));
+    CHECK(ring.presented_slot() == s1);
+    CHECK(ring.previous_slot() == WindowsD3D11SlotRing::kInvalidSlot);
+    CHECK(ring.pending_slot() == WindowsD3D11SlotRing::kInvalidSlot);
+
+    // Second frame must not touch presented slot s1.
+    uint64_t g2 = 0;
+    const int s2 = ring.acquire_write_slot(g2);
+    CHECK(s2 != s1 && g2 > g1);
+    CHECK(ring.publish_write_slot(s2, g2));
+    CHECK(ring.consume_slot(s2, g2));
+    CHECK(ring.presented_slot() == s2);
+    CHECK(ring.previous_slot() == s1);
+
+    // With s2 presented and s1 previous, decode thread must choose the 3rd idle slot.
+    uint64_t g3 = 0;
+    const int s3 = ring.acquire_write_slot(g3);
+    CHECK(s3 != s1 && s3 != s2 && g3 > g2);
+    CHECK(ring.publish_write_slot(s3, g3));
+    CHECK(ring.pending_slot() == s3);
+
+    // Burst frame arriving before main thread consumes s3 must replace pending slot s3
+    // rather than overwriting presented (s2) or previous (s1), invalidating g3.
+    uint64_t g4 = 0;
+    const int s4 = ring.acquire_write_slot(g4);
+    CHECK(s4 == s3 && s4 != s1 && s4 != s2 && g4 > g3);
+    CHECK(!ring.publish_write_slot(s3, g3));  // stale publish rejected
+    CHECK(!ring.consume_slot(s3, g3));  // stale consume rejected
+    CHECK(ring.publish_write_slot(s4, g4));
+    CHECK(ring.consume_slot(s4, g4));
+    CHECK(ring.presented_slot() == s4);
+    CHECK(ring.previous_slot() == s2);
+
+    // Now s1 is retired and safely reusable.
+    uint64_t g5 = 0;
+    const int s5 = ring.acquire_write_slot(g5);
+    CHECK(s5 == s1 && s5 != s2 && s5 != s4 && g5 > g4);
+
+    // Failed copy (never published) must leave presented/previous/pending unchanged.
+    CHECK(ring.presented_slot() == s4);
+    CHECK(ring.previous_slot() == s2);
+    CHECK(ring.pending_slot() == WindowsD3D11SlotRing::kInvalidSlot);
+
+    // Reset clears slots while keeping generations strictly monotonic.
+    ring.reset();
+    CHECK(ring.presented_slot() == WindowsD3D11SlotRing::kInvalidSlot);
+    CHECK(ring.previous_slot() == WindowsD3D11SlotRing::kInvalidSlot);
+    CHECK(ring.pending_slot() == WindowsD3D11SlotRing::kInvalidSlot);
+    CHECK(!ring.consume_slot(s4, g4));
+    uint64_t g6 = 0;
+    const int s6 = ring.acquire_write_slot(g6);
+    CHECK(s6 >= 0 && g6 > g5);
+
+    // 5. DecodedFrame D3D11 slot move/clear semantics.
+    DecodedFrame f1;
+    CHECK(!f1.has_d3d11_slot());
+    f1.set_d3d11_slot(2, 42);
+    CHECK(f1.has_d3d11_slot() && f1.d3d11_slot_index() == 2 && f1.d3d11_slot_generation() == 42);
+    DecodedFrame f2 = std::move(f1);
+    CHECK(!f1.has_d3d11_slot());
+    CHECK(f2.has_d3d11_slot() && f2.d3d11_slot_index() == 2 && f2.d3d11_slot_generation() == 42);
+    DecodedFrame f3;
+    f3 = std::move(f2);
+    CHECK(!f2.has_d3d11_slot());
+    CHECK(f3.has_d3d11_slot() && f3.d3d11_slot_index() == 2 && f3.d3d11_slot_generation() == 42);
+    f3.clear_d3d11_slot();
+    CHECK(!f3.has_d3d11_slot());
+  }
+
 }  // namespace
 
 /**
@@ -2690,6 +2809,7 @@ int main() {
   test_mic_forwarding_and_ducking();
   test_metal_zero_copy_and_colorspace();
   test_macos_present_gate();
+  test_windows_d3d11_zero_copy_helpers();
 
   if (g_failures == 0) {
     std::cout << "All sidelantern-player unit tests passed.\n";
