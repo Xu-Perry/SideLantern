@@ -216,12 +216,33 @@ enum ManagedEngineBackend {
     ControlPipe(Arc<ControlClient>),
 }
 
+/// Decides whether canceling a Windows `ControlPipe` session should send `host.stop`.
+///
+/// On app/tray shutdown (`shutting_down == true`), persistent `SideLanternService` must stay
+/// online, so callers must NOT send `host.stop`. On explicit user UI Stop (`shutting_down == false`),
+/// callers MUST send `host.stop` so the service does not keep launching Sunshine in the background.
+fn should_stop_control_pipe_host(cancelled: bool, shutting_down: bool) -> bool {
+    cancelled && !shutting_down
+}
+
 impl ManagedEngineBackend {
     async fn stop(&self) -> Result<(), String> {
+        self.stop_with_registry(crate::managed_process::global_registry())
+            .await
+    }
+
+    async fn stop_with_registry(
+        &self,
+        registry: &crate::managed_process::ManagedProcessRegistry,
+    ) -> Result<(), String> {
         match self {
             Self::Direct(handle) => handle.stop().await,
             Self::Service(session) => session.stop().await,
             Self::ControlPipe(client) => {
+                // Preserve persistent Windows SideLanternService across desktop tray quit.
+                if !should_stop_control_pipe_host(true, registry.is_shutting_down()) {
+                    return Ok(());
+                }
                 client
                     .call("host.stop", json!({}))
                     .await
@@ -743,9 +764,13 @@ impl DefaultHostOpener {
                         }
                     }
                     while tokio::time::Instant::now() < deadline {
-                        if *cancel_rx.borrow() != cancel_gen
-                            || crate::managed_process::global_registry().is_shutting_down()
-                        {
+                        let cancelled = *cancel_rx.borrow() != cancel_gen;
+                        let shutting_down =
+                            crate::managed_process::global_registry().is_shutting_down();
+                        if cancelled || shutting_down {
+                            if should_stop_control_pipe_host(cancelled, shutting_down) {
+                                let _ = client.call("host.stop", json!({})).await;
+                            }
                             return Err(HostError::message("串流主机启动已取消。"));
                         }
                         if !effective_profile.certificate.is_file() {
@@ -766,6 +791,15 @@ impl DefaultHostOpener {
                         {
                             Ok((api, (initial_settings, initial_output_id))) => {
                                 let _ = temp_cert_path;
+                                let cancelled = *cancel_rx.borrow() != cancel_gen;
+                                let shutting_down =
+                                    crate::managed_process::global_registry().is_shutting_down();
+                                if cancelled || shutting_down {
+                                    if should_stop_control_pipe_host(cancelled, shutting_down) {
+                                        let _ = client.call("host.stop", json!({})).await;
+                                    }
+                                    return Err(HostError::message("串流主机启动已取消。"));
+                                }
                                 return Ok(Arc::new(ManagedHostSession {
                                     api,
                                     initial_settings,
@@ -837,12 +871,17 @@ impl DefaultHostOpener {
             {
                 #[cfg(target_os = "macos")]
                 {
+                    let reclaim_root = profile.root.clone();
+                    let reclaim_exe = profile.executable.clone();
                     let diag_reclaim = Arc::clone(&diagnostics);
-                    crate::managed_process::reclaim_stale_managed_engine(
-                        &profile.root,
-                        Some(&profile.executable),
-                        &move |line| diag_reclaim.append("desktop", line),
-                    );
+                    let _ = tokio::task::spawn_blocking(move || {
+                        crate::managed_process::reclaim_stale_managed_engine(
+                            &reclaim_root,
+                            Some(&reclaim_exe),
+                            &move |line| diag_reclaim.append("desktop", line),
+                        );
+                    })
+                    .await;
                 }
 
                 if *cancel_rx.borrow() != cancel_gen
@@ -2303,12 +2342,16 @@ impl SharedState {
                         }
                         src.join("sunshine")
                     });
+                let reclaim_dir = host_dir.clone();
                 let diag_reclaim = Arc::clone(&diagnostics);
-                crate::managed_process::reclaim_stale_managed_engine(
-                    &host_dir,
-                    expected_exe.as_deref(),
-                    &move |line| diag_reclaim.append("desktop", line),
-                );
+                let _ = tokio::task::spawn_blocking(move || {
+                    crate::managed_process::reclaim_stale_managed_engine(
+                        &reclaim_dir,
+                        expected_exe.as_deref(),
+                        &move |line| diag_reclaim.append("desktop", line),
+                    );
+                })
+                .await;
             }
             let _ = host_dir;
             let _ = self
@@ -7202,5 +7245,52 @@ mod tests {
         assert!(calls.lock().unwrap().iter().any(|(m, _)| m == "overlay.login"));
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn control_pipe_stop_respects_shutdown_vs_explicit_stop() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        assert!(should_stop_control_pipe_host(true, false));
+        assert!(!should_stop_control_pipe_host(true, true));
+        assert!(!should_stop_control_pipe_host(false, true));
+        assert!(!should_stop_control_pipe_host(false, false));
+
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let received_methods = Arc::new(Mutex::new(Vec::<String>::new()));
+        let methods_server = Arc::clone(&received_methods);
+        let server_task = tokio::spawn(async move {
+            let (read_half, mut write_half) = tokio::io::split(server_io);
+            let mut lines = BufReader::new(read_half).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let id = req.get("id").cloned().unwrap_or(Value::Null);
+                let method = req
+                    .get("method")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                methods_server.lock().unwrap().push(method);
+                let reply = format!("{}\n", json!({ "type": "res", "id": id, "ok": true, "result": {} }));
+                let _ = write_half.write_all(reply.as_bytes()).await;
+            }
+        });
+
+        let client = Arc::new(ControlClient::connect_stream(client_io, |_, _| {}));
+        let backend = ManagedEngineBackend::ControlPipe(Arc::clone(&client));
+
+        // App/tray shutdown MUST NOT send host.stop to persistent SideLanternService.
+        let shutdown_reg = crate::managed_process::ManagedProcessRegistry::new();
+        shutdown_reg.begin_shutdown();
+        backend.stop_with_registry(&shutdown_reg).await.unwrap();
+        assert!(received_methods.lock().unwrap().is_empty());
+
+        // Explicit user UI Stop (not shutting down) MUST send host.stop.
+        let active_reg = crate::managed_process::ManagedProcessRegistry::new();
+        backend.stop_with_registry(&active_reg).await.unwrap();
+        assert_eq!(*received_methods.lock().unwrap(), vec!["host.stop".to_owned()]);
+
+        client.close().await;
+        let _ = server_task.await;
     }
 }

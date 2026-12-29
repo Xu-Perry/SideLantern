@@ -373,16 +373,20 @@ impl PlayerController {
             .spawn()
             .map_err(|e| format!("无法启动播放器：{e}"))?;
         let child_pid = child.id();
-        if let Some(pid) = child_pid {
-            registry.register(
-                pid,
-                crate::managed_process::ManagedChildKind::Player,
-                Some(player_bin),
-                None,
-            );
+        let child_instance_id = child_pid.map(|pid| {
+            registry
+                .register(
+                    pid,
+                    crate::managed_process::ManagedChildKind::Player,
+                    Some(player_bin),
+                    None,
+                )
+                .instance_id
+        });
+        if let (Some(pid), Some(instance_id)) = (child_pid, child_instance_id) {
             if registry.is_shutting_down() {
                 let _ = child.start_kill();
-                registry.unregister(pid);
+                registry.unregister(pid, instance_id);
                 return Err("应用正在退出，已取消启动播放器。".to_owned());
             }
         }
@@ -520,8 +524,8 @@ impl PlayerController {
                     }
                 }
             };
-            if let Some(pid) = child_pid {
-                crate::managed_process::global_registry().unregister(pid);
+            if let (Some(pid), Some(instance_id)) = (child_pid, child_instance_id) {
+                crate::managed_process::global_registry().unregister(pid, instance_id);
             }
             let _ = tokio::time::timeout(Duration::from_millis(250), async {
                 let _ = tokio::join!(stdout_task, stderr_task);

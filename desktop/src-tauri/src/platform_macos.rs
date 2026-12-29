@@ -58,7 +58,7 @@ pub fn get_mac_app_bundle_path() -> String {
 #[derive(Default)]
 pub struct CaffeinateGuard {
     #[cfg(target_os = "macos")]
-    child: std::sync::Mutex<Option<std::process::Child>>,
+    child: std::sync::Mutex<Option<(std::process::Child, u64)>>,
 }
 
 impl CaffeinateGuard {
@@ -74,10 +74,11 @@ impl CaffeinateGuard {
             let Ok(mut guard) = self.child.lock() else {
                 return false;
             };
-            if let Some(child) = guard.as_mut() {
+            if let Some((child, instance_id)) = guard.as_mut() {
                 if let Ok(None) = child.try_wait() {
                     return true;
                 }
+                crate::managed_process::global_registry().unregister(child.id(), *instance_id);
                 *guard = None;
             }
             false
@@ -96,9 +97,9 @@ impl CaffeinateGuard {
                 .child
                 .lock()
                 .map_err(|_| "Sleep guard lock poisoned.".to_owned())?;
-            if let Some(child) = guard.as_mut() {
+            if let Some((child, instance_id)) = guard.as_mut() {
                 if let Ok(Some(_)) = child.try_wait() {
-                    crate::managed_process::global_registry().unregister(child.id());
+                    crate::managed_process::global_registry().unregister(child.id(), *instance_id);
                     *guard = None;
                 }
             }
@@ -119,26 +120,28 @@ impl CaffeinateGuard {
                     .spawn()
                     .map_err(|e| format!("Failed to start caffeinate: {e}"))?;
                 let child_pid = child.id();
-                registry.register(
-                    child_pid,
-                    crate::managed_process::ManagedChildKind::Caffeinate,
-                    Some(PathBuf::from("/usr/bin/caffeinate")),
-                    None,
-                );
+                let instance_id = registry
+                    .register(
+                        child_pid,
+                        crate::managed_process::ManagedChildKind::Caffeinate,
+                        Some(PathBuf::from("/usr/bin/caffeinate")),
+                        None,
+                    )
+                    .instance_id;
                 if registry.is_shutting_down() {
                     let _ = child.kill();
                     let _ = child.wait();
-                    registry.unregister(child_pid);
+                    registry.unregister(child_pid, instance_id);
                     return Ok(());
                 }
-                *guard = Some(child);
+                *guard = Some((child, instance_id));
                 Ok(())
             } else {
-                if let Some(mut child) = guard.take() {
+                if let Some((mut child, instance_id)) = guard.take() {
                     let child_pid = child.id();
                     let _ = child.kill();
                     let _ = child.wait();
-                    crate::managed_process::global_registry().unregister(child_pid);
+                    crate::managed_process::global_registry().unregister(child_pid, instance_id);
                 }
                 Ok(())
             }

@@ -8,7 +8,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 #[cfg(unix)]
@@ -66,6 +66,7 @@ pub struct ProcessStartToken {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedChildEntry {
     pub pid: u32,
+    pub instance_id: u64,
     pub kind: ManagedChildKind,
     pub executable: Option<PathBuf>,
     pub start_time: Option<ProcessStartToken>,
@@ -112,10 +113,20 @@ pub enum ReclaimOutcome {
 ///
 /// Uses only `std::sync::Mutex` for O(1) map updates and never holds the lock across syscalls,
 /// sleeps, or async awaits so it is safe to call from `RunEvent::Exit` and `Drop`.
-#[derive(Default)]
 pub struct ManagedProcessRegistry {
     shutting_down: AtomicBool,
+    next_instance_id: AtomicU64,
     entries: Mutex<BTreeMap<u32, ManagedChildEntry>>,
+}
+
+impl Default for ManagedProcessRegistry {
+    fn default() -> Self {
+        Self {
+            shutting_down: AtomicBool::new(false),
+            next_instance_id: AtomicU64::new(1),
+            entries: Mutex::new(BTreeMap::new()),
+        }
+    }
 }
 
 impl ManagedProcessRegistry {
@@ -136,6 +147,10 @@ impl ManagedProcessRegistry {
 
     /// Registers a freshly spawned child PID immediately after `Command::spawn()`.
     ///
+    /// Returns a [`ManagedChildEntry`] carrying a monotonic `instance_id` that callers must pass
+    /// back to [`Self::unregister`] so a recycled PID owned by a newer child cannot be evicted by
+    /// an exiting older child's task.
+    ///
     /// On macOS, captures the process start timestamp right away to defend against PID reuse.
     pub fn register(
         &self,
@@ -146,6 +161,7 @@ impl ManagedProcessRegistry {
     ) -> ManagedChildEntry {
         let entry = ManagedChildEntry {
             pid,
+            instance_id: self.next_instance_id.fetch_add(1, Ordering::Relaxed),
             kind,
             executable: executable.map(|p| normalize_path(&p)),
             start_time: query_process_start_time(pid),
@@ -159,9 +175,15 @@ impl ManagedProcessRegistry {
         entry
     }
 
-    /// Removes a child PID from the registry once it has exited.
-    pub fn unregister(&self, pid: u32) -> Option<ManagedChildEntry> {
-        self.entries.lock().ok().and_then(|mut map| map.remove(&pid))
+    /// Removes `pid` from the registry only if its current entry matches `instance_id`.
+    pub fn unregister(&self, pid: u32, instance_id: u64) -> Option<ManagedChildEntry> {
+        self.entries.lock().ok().and_then(|mut map| {
+            if map.get(&pid).is_some_and(|e| e.instance_id == instance_id) {
+                map.remove(&pid)
+            } else {
+                None
+            }
+        })
     }
 
     /// Returns a cloned snapshot of all currently tracked child entries.
@@ -532,10 +554,12 @@ pub fn is_entry_still_matching(entry: &ManagedChildEntry) -> bool {
             }
         }
         if let Some(expected_exe) = entry.executable.as_deref() {
-            if let Some(actual_exe) = sys::query_process_executable_path(entry.pid) {
-                if normalize_path(&actual_exe) != normalize_path(expected_exe) {
-                    return false;
-                }
+            let Some(actual_exe) = sys::query_process_executable_path(entry.pid) else {
+                // Fail closed: never signal a PID with zero identity proof.
+                return false;
+            };
+            if normalize_path(&actual_exe) != normalize_path(expected_exe) {
+                return false;
             }
         }
         true
@@ -716,6 +740,7 @@ pub fn reclaim_stale_managed_engine_with_timeouts(
 
     let entry = ManagedChildEntry {
         pid,
+        instance_id: 0,
         kind: ManagedChildKind::Sunshine,
         executable: Some(normalize_path(&actual_exe)),
         start_time: Some(expected_start),
@@ -781,6 +806,7 @@ pub fn reclaim_stale_managed_engine(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn temp_dir(prefix: &str) -> PathBuf {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -789,6 +815,53 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("{prefix}-{nanos}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn unregister_ignores_stale_instance_id_after_pid_reuse() {
+        let registry = ManagedProcessRegistry::new();
+        let fake_pid = u32::MAX - 1;
+        let first = registry.register(
+            fake_pid,
+            ManagedChildKind::Sunshine,
+            Some(PathBuf::from("/bin/sleep")),
+            None,
+        );
+        let second = registry.register(
+            fake_pid,
+            ManagedChildKind::Sunshine,
+            Some(PathBuf::from("/bin/sleep")),
+            None,
+        );
+        assert_ne!(first.instance_id, second.instance_id);
+
+        assert!(
+            registry.unregister(fake_pid, first.instance_id).is_none(),
+            "stale instance_id must not evict newer registration for the same PID"
+        );
+        assert_eq!(registry.snapshot().len(), 1);
+        assert_eq!(registry.snapshot()[0].instance_id, second.instance_id);
+
+        let removed = registry
+            .unregister(fake_pid, second.instance_id)
+            .expect("matching instance_id must remove entry");
+        assert_eq!(removed.instance_id, second.instance_id);
+        assert!(registry.snapshot().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn is_entry_still_matching_fails_closed_without_identity_proof() {
+        // Non-existent PID with executable set and no start_time fails closed.
+        let entry = ManagedChildEntry {
+            pid: u32::MAX - 2,
+            instance_id: 99,
+            kind: ManagedChildKind::Sunshine,
+            executable: Some(PathBuf::from("/bin/sleep")),
+            start_time: None,
+            metadata_path: None,
+        };
+        assert!(!is_entry_still_matching(&entry));
     }
 
     #[test]

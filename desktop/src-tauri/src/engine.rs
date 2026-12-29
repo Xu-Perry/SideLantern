@@ -281,6 +281,7 @@ fn launch_engine_inner(
             metadata_path.clone(),
         )
     });
+    let registered_instance_id = registered_entry.as_ref().map(|e| e.instance_id);
     let start_time = registered_entry.as_ref().and_then(|e| e.start_time);
 
     #[cfg(target_os = "macos")]
@@ -293,8 +294,8 @@ fn launch_engine_inner(
     // Close the shutdown race: if quit began between pre-check and spawn/register, kill immediately.
     if registry.is_shutting_down() {
         let _ = child.start_kill();
-        if let Some(pid) = child_pid {
-            registry.unregister(pid);
+        if let (Some(pid), Some(instance_id)) = (child_pid, registered_instance_id) {
+            registry.unregister(pid, instance_id);
             if let Some(meta_path) = metadata_path.as_deref() {
                 remove_managed_engine_record_if_matches(meta_path, pid, start_time);
             }
@@ -388,8 +389,8 @@ fn launch_engine_inner(
             }
         };
 
-        if let Some(pid) = child_pid {
-            registry.unregister(pid);
+        if let (Some(pid), Some(instance_id)) = (child_pid, registered_instance_id) {
+            registry.unregister(pid, instance_id);
             if let Some(meta_path) = metadata_path.as_deref() {
                 remove_managed_engine_record_if_matches(meta_path, pid, start_time);
             }
