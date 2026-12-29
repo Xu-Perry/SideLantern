@@ -963,6 +963,10 @@ impl EasyTierRuntimeRefs {
             cfg.custom_peers.len()
         ));
 
+        let registry = crate::managed_process::global_registry();
+        if registry.is_shutting_down() {
+            return Err("应用正在退出，已取消启动 EasyTier 组件。".to_owned());
+        }
         let mut cmd = Command::new(&bin);
         crate::platform_windows::hide_tokio_window(&mut cmd);
         cmd.stdin(Stdio::piped())
@@ -971,6 +975,20 @@ impl EasyTierRuntimeRefs {
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("无法启动 EasyTier 组件：{e}"))?;
+        let child_pid = child.id();
+        if let Some(pid) = child_pid {
+            registry.register(
+                pid,
+                crate::managed_process::ManagedChildKind::Easytier,
+                Some(bin.clone()),
+                None,
+            );
+            if registry.is_shutting_down() {
+                let _ = child.start_kill();
+                registry.unregister(pid);
+                return Err("应用正在退出，已取消启动 EasyTier 组件。".to_owned());
+            }
+        }
 
         let mut stdin = child.stdin.take();
         let stdout = child.stdout.take();
@@ -1061,6 +1079,9 @@ impl EasyTierRuntimeRefs {
                     }
                 }
             };
+            if let Some(pid) = child_pid {
+                crate::managed_process::global_registry().unregister(pid);
+            }
             let _ = tokio::time::timeout(Duration::from_millis(250), async {
                 let _ = tokio::join!(stdout_task, stderr_task);
             })

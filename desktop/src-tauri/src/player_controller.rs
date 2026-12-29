@@ -364,9 +364,28 @@ impl PlayerController {
             options.get("httpPort").and_then(Value::as_u64).unwrap_or(47989)
         ));
 
-        let mut child = build_player_command(&self.current_binary_path())
+        let registry = crate::managed_process::global_registry();
+        if registry.is_shutting_down() {
+            return Err("应用正在退出，已取消启动播放器。".to_owned());
+        }
+        let player_bin = self.current_binary_path();
+        let mut child = build_player_command(&player_bin)
             .spawn()
             .map_err(|e| format!("无法启动播放器：{e}"))?;
+        let child_pid = child.id();
+        if let Some(pid) = child_pid {
+            registry.register(
+                pid,
+                crate::managed_process::ManagedChildKind::Player,
+                Some(player_bin),
+                None,
+            );
+            if registry.is_shutting_down() {
+                let _ = child.start_kill();
+                registry.unregister(pid);
+                return Err("应用正在退出，已取消启动播放器。".to_owned());
+            }
+        }
 
         let mut stdin = child.stdin.take();
         let stdout = child.stdout.take();
@@ -501,6 +520,9 @@ impl PlayerController {
                     }
                 }
             };
+            if let Some(pid) = child_pid {
+                crate::managed_process::global_registry().unregister(pid);
+            }
             let _ = tokio::time::timeout(Duration::from_millis(250), async {
                 let _ = tokio::join!(stdout_task, stderr_task);
             })

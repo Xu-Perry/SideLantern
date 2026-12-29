@@ -98,6 +98,7 @@ impl CaffeinateGuard {
                 .map_err(|_| "Sleep guard lock poisoned.".to_owned())?;
             if let Some(child) = guard.as_mut() {
                 if let Ok(Some(_)) = child.try_wait() {
+                    crate::managed_process::global_registry().unregister(child.id());
                     *guard = None;
                 }
             }
@@ -105,20 +106,39 @@ impl CaffeinateGuard {
                 if guard.is_some() {
                     return Ok(());
                 }
+                let registry = crate::managed_process::global_registry();
+                if registry.is_shutting_down() {
+                    return Ok(());
+                }
                 let pid = std::process::id().to_string();
-                let child = std::process::Command::new("/usr/bin/caffeinate")
+                let mut child = std::process::Command::new("/usr/bin/caffeinate")
                     .args(["-i", "-w", &pid])
                     .stdin(std::process::Stdio::null())
                     .stdout(std::process::Stdio::null())
                     .stderr(std::process::Stdio::null())
                     .spawn()
                     .map_err(|e| format!("Failed to start caffeinate: {e}"))?;
+                let child_pid = child.id();
+                registry.register(
+                    child_pid,
+                    crate::managed_process::ManagedChildKind::Caffeinate,
+                    Some(PathBuf::from("/usr/bin/caffeinate")),
+                    None,
+                );
+                if registry.is_shutting_down() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    registry.unregister(child_pid);
+                    return Ok(());
+                }
                 *guard = Some(child);
                 Ok(())
             } else {
                 if let Some(mut child) = guard.take() {
+                    let child_pid = child.id();
                     let _ = child.kill();
                     let _ = child.wait();
+                    crate::managed_process::global_registry().unregister(child_pid);
                 }
                 Ok(())
             }

@@ -8,7 +8,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex};
 
 /// Default automatic recovery backoff schedule (milliseconds).
 pub const DEFAULT_RECOVERY_DELAYS_MS: &[u64] = &[3000, 10000, 30000, 30000, 30000];
@@ -148,6 +148,15 @@ pub trait HostSession: Send + Sync {
 /// Factory opening a fresh [`HostSession`].
 pub trait HostOpener: Send + Sync {
     fn open(&self) -> BoxFuture<'_, Result<Arc<dyn HostSession>, HostError>>;
+
+    /// Opens a fresh [`HostSession`], aborting promptly if `cancel_rx` advances past `cancel_gen`.
+    fn open_cancellable(
+        &self,
+        _cancel_rx: watch::Receiver<u64>,
+        _cancel_gen: u64,
+    ) -> BoxFuture<'_, Result<Arc<dyn HostSession>, HostError>> {
+        self.open()
+    }
 }
 
 /// Host controller state snapshot.
@@ -222,6 +231,7 @@ pub struct HostController {
     opener: Arc<dyn HostOpener>,
     inner: Mutex<Inner>,
     op_lock: Mutex<()>,
+    cancel_tx: watch::Sender<u64>,
     active_full_refresh: Arc<std::sync::Mutex<Option<(u64, u64)>>>,
     active_pairings_refresh: Arc<std::sync::Mutex<Option<(u64, u64)>>>,
     on_change: Arc<dyn Fn(&HostState) + Send + Sync>,
@@ -235,6 +245,7 @@ impl HostController {
         on_change: Arc<dyn Fn(&HostState) + Send + Sync>,
         on_log: Arc<dyn Fn(&str) + Send + Sync>,
     ) -> Self {
+        let (cancel_tx, _cancel_rx) = watch::channel(0u64);
         Self {
             opener,
             inner: Mutex::new(Inner {
@@ -247,11 +258,18 @@ impl HostController {
                 backoff_schedule: DEFAULT_RECOVERY_DELAYS_MS.to_vec(),
             }),
             op_lock: Mutex::new(()),
+            cancel_tx,
             active_full_refresh: Arc::new(std::sync::Mutex::new(None)),
             active_pairings_refresh: Arc::new(std::sync::Mutex::new(None)),
             on_change,
             on_log,
         }
+    }
+
+    /// Cancels any in-flight `opener.open_cancellable()` without waiting for `op_lock`.
+    pub fn cancel_startup(&self) {
+        let next = self.cancel_tx.borrow().wrapping_add(1);
+        let _ = self.cancel_tx.send(next);
     }
 
     /// Returns a cloned snapshot of the current host state.
@@ -357,8 +375,24 @@ impl HostController {
             self.emit_state(&snap).await;
         }
 
-        match self.opener.open().await {
+        let cancel_rx = self.cancel_tx.subscribe();
+        let cancel_gen = *cancel_rx.borrow();
+        match self.opener.open_cancellable(cancel_rx, cancel_gen).await {
             Ok(session) => {
+                if *self.cancel_tx.borrow() != cancel_gen {
+                    let _ = session.stop().await;
+                    let snap = {
+                        let mut inner = self.inner.lock().await;
+                        inner.desired_running = false;
+                        inner.state.phase = "stopped".to_owned();
+                        inner.state.error = None;
+                        inner.state.port_conflict = None;
+                        inner.state.recovery = None;
+                        inner.state.clone()
+                    };
+                    self.emit_state(&snap).await;
+                    return Err("串流主机启动已取消。".to_owned());
+                }
                 let snap = {
                     let mut inner = self.inner.lock().await;
                     inner.desired_running = true;
@@ -462,8 +496,9 @@ impl HostController {
         self.start_internal().await
     }
 
-    /// Stops the Sunshine host engine cleanly.
+    /// Stops the Sunshine host engine cleanly, canceling any in-flight startup immediately.
     pub async fn stop(&self) -> Result<HostState, String> {
+        self.cancel_startup();
         let _guard = self.op_lock.lock().await;
         self.stop_internal().await
     }
@@ -1419,5 +1454,86 @@ mod tests {
         assert_eq!(err_state.error.as_deref(), Some("restart failed"));
         assert!(err_state.sessions.is_none());
         assert!(err_state.pairings.is_empty());
+    }
+
+    #[tokio::test]
+    async fn stop_cancels_in_flight_startup_and_stops_late_session() {
+        struct LateSession {
+            stops: Arc<AtomicBool>,
+        }
+        impl HostSession for LateSession {
+            fn initial_settings(&self) -> Value { default_host_settings() }
+            fn initial_output_id(&self) -> String { String::new() }
+            fn get_devices(&self) -> BoxFuture<'_, Result<Vec<Value>, String>> { Box::pin(async { Ok(vec![]) }) }
+            fn get_pairings(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>> { Box::pin(async { Ok(Some(vec![])) }) }
+            fn get_sessions(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>> { Box::pin(async { Ok(Some(vec![])) }) }
+            fn get_permissions(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>> { Box::pin(async { Ok(None) }) }
+            fn get_displays(&self) -> BoxFuture<'_, Result<Option<Vec<Value>>, String>> { Box::pin(async { Ok(None) }) }
+            fn get_virtual_display(&self) -> BoxFuture<'_, Result<Option<Value>, String>> { Box::pin(async { Ok(None) }) }
+            fn set_virtual_display(&self, _p: Value) -> BoxFuture<'_, Result<Value, String>> { Box::pin(async { Ok(json!({})) }) }
+            fn get_virtual_mic(&self) -> BoxFuture<'_, Result<Option<Value>, String>> { Box::pin(async { Ok(None) }) }
+            fn install_virtual_mic(&self) -> BoxFuture<'_, Result<Option<Value>, String>> { Box::pin(async { Ok(None) }) }
+            fn set_remote_access(&self, _p: Value) -> BoxFuture<'_, Result<Option<Value>, String>> { Box::pin(async { Ok(None) }) }
+            fn get_applications(&self) -> BoxFuture<'_, Result<Vec<Value>, String>> { Box::pin(async { Ok(vec![]) }) }
+            fn save_application(&self, _i: Value) -> BoxFuture<'_, Result<(), String>> { Box::pin(async { Ok(()) }) }
+            fn delete_application(&self, _i: Value) -> BoxFuture<'_, Result<(), String>> { Box::pin(async { Ok(()) }) }
+            fn save_settings(&self, s: Value, _o: Option<String>) -> BoxFuture<'_, Result<Value, String>> { Box::pin(async move { Ok(s) }) }
+            fn approve_pairing(&self, _p: Value) -> BoxFuture<'_, Result<(), String>> { Box::pin(async { Ok(()) }) }
+            fn cancel_pairing(&self, _i: String) -> BoxFuture<'_, Result<(), String>> { Box::pin(async { Ok(()) }) }
+            fn unpair(&self, _i: String) -> BoxFuture<'_, Result<(), String>> { Box::pin(async { Ok(()) }) }
+            fn request_permission(&self, _i: String) -> BoxFuture<'_, Result<(), String>> { Box::pin(async { Ok(()) }) }
+            fn stop(&self) -> BoxFuture<'_, Result<(), String>> {
+                self.stops.store(true, Ordering::SeqCst);
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        struct BlockingOpener {
+            started: Arc<tokio::sync::Notify>,
+            stops: Arc<AtomicBool>,
+        }
+        impl HostOpener for BlockingOpener {
+            fn open(&self) -> BoxFuture<'_, Result<Arc<dyn HostSession>, HostError>> {
+                let stops = Arc::clone(&self.stops);
+                Box::pin(async move { Ok(Arc::new(LateSession { stops }) as Arc<dyn HostSession>) })
+            }
+            fn open_cancellable(
+                &self,
+                mut cancel_rx: watch::Receiver<u64>,
+                cancel_gen: u64,
+            ) -> BoxFuture<'_, Result<Arc<dyn HostSession>, HostError>> {
+                let started = Arc::clone(&self.started);
+                let stops = Arc::clone(&self.stops);
+                Box::pin(async move {
+                    started.notify_one();
+                    while *cancel_rx.borrow() == cancel_gen {
+                        if cancel_rx.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                    // Simulate racing with a session that finished initializing right at cancel time.
+                    Ok(Arc::new(LateSession { stops }) as Arc<dyn HostSession>)
+                })
+            }
+        }
+
+        let started = Arc::new(tokio::sync::Notify::new());
+        let stops = Arc::new(AtomicBool::new(false));
+        let controller = Arc::new(HostController::new(
+            Arc::new(BlockingOpener {
+                started: Arc::clone(&started),
+                stops: Arc::clone(&stops),
+            }),
+            Arc::new(|_| {}),
+            Arc::new(|_| {}),
+        ));
+        let c_start = Arc::clone(&controller);
+        let start_task = tokio::spawn(async move { c_start.start().await });
+        started.notified().await;
+
+        let stopped = controller.stop().await.unwrap();
+        assert_eq!(stopped.phase, "stopped");
+        assert!(start_task.await.unwrap().is_err());
+        assert!(stops.load(Ordering::SeqCst), "late session must be stopped immediately");
     }
 }

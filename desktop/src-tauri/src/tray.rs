@@ -26,6 +26,8 @@ const MENU_OPEN_ID: &str = "tray-open";
 const MENU_EXIT_ID: &str = "tray-exit";
 const MENU_PAIRING_PREFIX: &str = "tray-pairing:";
 const MAX_TRAY_PAIRINGS: usize = 5;
+#[cfg(target_os = "macos")]
+pub const APP_MENU_QUIT_ID: &str = "app-menu-quit";
 
 #[cfg(target_os = "macos")]
 const TRAY_ICON_BYTES: &[u8] = include_bytes!("../../assets/trayTemplate.png");
@@ -247,14 +249,109 @@ pub fn destroy_main_window_to_tray(app: &AppHandle) {
     on_main_window_destroyed(app);
 }
 
+/// Installs a macOS application menu whose Quit (`Cmd+Q`) item routes through
+/// [`request_app_quit`] instead of calling `NSApplication::terminate:` directly.
+#[cfg(target_os = "macos")]
+pub fn setup_app_menu(app: &AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{AboutMetadata, Submenu};
+
+    let pkg_info = app.package_info();
+    let config = app.config();
+    let about_metadata = AboutMetadata {
+        name: Some(pkg_info.name.clone()),
+        version: Some(pkg_info.version.to_string()),
+        copyright: config.bundle.copyright.clone(),
+        authors: config.bundle.publisher.clone().map(|p| vec![p]),
+        ..Default::default()
+    };
+
+    let quit_label = format!("Quit {}", pkg_info.name);
+    let quit_item = MenuItem::with_id(app, APP_MENU_QUIT_ID, quit_label, true, Some("CmdOrCtrl+Q"))?;
+    let app_submenu = Submenu::with_items(
+        app,
+        pkg_info.name.clone(),
+        true,
+        &[
+            &PredefinedMenuItem::about(app, None, Some(about_metadata))?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::services(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &quit_item,
+        ],
+    )?;
+    let file_submenu = Submenu::with_items(
+        app,
+        "File",
+        true,
+        &[&PredefinedMenuItem::close_window(app, None)?],
+    )?;
+    let edit_submenu = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )?;
+    let view_submenu = Submenu::with_items(
+        app,
+        "View",
+        true,
+        &[&PredefinedMenuItem::fullscreen(app, None)?],
+    )?;
+    let window_submenu = Submenu::with_items(
+        app,
+        "Window",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, None)?,
+            &PredefinedMenuItem::maximize(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::close_window(app, None)?,
+        ],
+    )?;
+    let help_submenu = Submenu::with_items(app, "Help", true, &[])?;
+
+    let menu = Menu::with_items(
+        app,
+        &[
+            &app_submenu,
+            &file_submenu,
+            &edit_submenu,
+            &view_submenu,
+            &window_submenu,
+            &help_submenu,
+        ],
+    )?;
+    app.set_menu(menu)?;
+    app.on_menu_event(|app, event| {
+        if event.id().as_ref() == APP_MENU_QUIT_ID {
+            request_app_quit(app.clone(), "app-menu", false);
+        }
+    });
+    Ok(())
+}
+
 /// Evaluates `quit_guard` (inbound host sessions + outbound player) and runs ordered teardown
 /// (`player` -> `host` -> `diagnosticsLog`) before exiting the process.
 pub fn request_app_quit(app: AppHandle, source: &'static str, force: bool) {
     let Some(state) = app.try_state::<SharedState>() else {
+        crate::managed_process::global_registry().begin_shutdown();
         app.exit(0);
         return;
     };
-    if !force && state.quit_in_progress.swap(true, Ordering::SeqCst) {
+    if force {
+        state.quit_in_progress.store(true, Ordering::SeqCst);
+    } else if state.quit_in_progress.swap(true, Ordering::SeqCst) {
         return;
     }
     let host = Arc::clone(&state.host);
@@ -353,6 +450,10 @@ pub fn request_app_quit(app: AppHandle, source: &'static str, force: bool) {
             }
             return;
         }
+
+        // Mark shutdown and cancel any in-flight host startup before acquiring op_lock inside teardown.
+        crate::managed_process::global_registry().begin_shutdown();
+        host.cancel_startup();
 
         let log_diag = Arc::clone(&diagnostics);
         let log_fn = move |line: &str| log_diag.append("desktop", line);

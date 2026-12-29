@@ -669,9 +669,11 @@ async fn probe_sunshine_ready_cached(
     Ok((api, (settings, output_id)))
 }
 
-impl HostOpener for DefaultHostOpener {
-    fn open(
+impl DefaultHostOpener {
+    fn open_inner(
         &self,
+        cancel_rx: tokio::sync::watch::Receiver<u64>,
+        cancel_gen: u64,
     ) -> crate::host_controller::BoxFuture<'_, Result<Arc<dyn HostSession>, HostError>> {
         let platform = node_platform_name();
         let prepared = self.prepare_launch_profile(platform);
@@ -683,6 +685,12 @@ impl HostOpener for DefaultHostOpener {
                 "desktop",
                 &format!("starting Sunshine engine (platform={platform}, port={port})"),
             );
+
+            if *cancel_rx.borrow() != cancel_gen
+                || crate::managed_process::global_registry().is_shutting_down()
+            {
+                return Err(HostError::message("串流主机启动已取消。"));
+            }
 
             #[cfg(target_os = "windows")]
             {
@@ -735,6 +743,11 @@ impl HostOpener for DefaultHostOpener {
                         }
                     }
                     while tokio::time::Instant::now() < deadline {
+                        if *cancel_rx.borrow() != cancel_gen
+                            || crate::managed_process::global_registry().is_shutting_down()
+                        {
+                            return Err(HostError::message("串流主机启动已取消。"));
+                        }
                         if !effective_profile.certificate.is_file() {
                             if let Ok(cert_pem) = client.get_cert().await {
                                 let fallback_cert = profile.root.join("service-cacert.pem");
@@ -790,6 +803,12 @@ impl HostOpener for DefaultHostOpener {
                 let mut last_err = String::new();
                 let mut cached_client = None;
                 while tokio::time::Instant::now() < deadline {
+                    if *cancel_rx.borrow() != cancel_gen
+                        || crate::managed_process::global_registry().is_shutting_down()
+                    {
+                        let _ = service.stop().await;
+                        return Err(HostError::message("串流主机启动已取消。"));
+                    }
                     match probe_sunshine_ready_cached(&profile, mgmt_port, &mut cached_client).await
                     {
                         Ok((api, (initial_settings, initial_output_id))) => {
@@ -816,6 +835,22 @@ impl HostOpener for DefaultHostOpener {
 
             #[cfg(not(target_os = "windows"))]
             {
+                #[cfg(target_os = "macos")]
+                {
+                    let diag_reclaim = Arc::clone(&diagnostics);
+                    crate::managed_process::reclaim_stale_managed_engine(
+                        &profile.root,
+                        Some(&profile.executable),
+                        &move |line| diag_reclaim.append("desktop", line),
+                    );
+                }
+
+                if *cancel_rx.borrow() != cancel_gen
+                    || crate::managed_process::global_registry().is_shutting_down()
+                {
+                    return Err(HostError::message("串流主机启动已取消。"));
+                }
+
                 if let Err(err) = ensure_ports_available(port) {
                     return Err(HostError {
                         message: err.message,
@@ -831,11 +866,21 @@ impl HostOpener for DefaultHostOpener {
                     });
                 }
 
+                if *cancel_rx.borrow() != cancel_gen
+                    || crate::managed_process::global_registry().is_shutting_down()
+                {
+                    return Err(HostError::message("串流主机启动已取消。"));
+                }
+
                 let engine = crate::engine::launch_engine(&profile, port, platform, None)
                     .map_err(HostError::message)?;
-                match crate::engine::wait_for_engine(&engine, ENGINE_STARTUP_TIMEOUT, || {
-                    probe_sunshine_ready(&profile, mgmt_port)
-                })
+                match crate::engine::wait_for_engine_cancellable(
+                    &engine,
+                    ENGINE_STARTUP_TIMEOUT,
+                    cancel_rx,
+                    cancel_gen,
+                    || probe_sunshine_ready(&profile, mgmt_port),
+                )
                 .await
                 {
                     Ok((api, (initial_settings, initial_output_id))) => Ok(Arc::new(
@@ -853,6 +898,23 @@ impl HostOpener for DefaultHostOpener {
                 }
             }
         })
+    }
+}
+
+impl HostOpener for DefaultHostOpener {
+    fn open(
+        &self,
+    ) -> crate::host_controller::BoxFuture<'_, Result<Arc<dyn HostSession>, HostError>> {
+        let (_tx, rx) = tokio::sync::watch::channel(0u64);
+        self.open_inner(rx, 0)
+    }
+
+    fn open_cancellable(
+        &self,
+        cancel_rx: tokio::sync::watch::Receiver<u64>,
+        cancel_gen: u64,
+    ) -> crate::host_controller::BoxFuture<'_, Result<Arc<dyn HostSession>, HostError>> {
+        self.open_inner(cancel_rx, cancel_gen)
     }
 }
 
@@ -2217,11 +2279,38 @@ impl SharedState {
         };
         #[cfg(not(target_os = "windows"))]
         {
-            let prevent_sleep = self
+            let (prevent_sleep, host_dir) = self
                 .inner
                 .lock()
-                .map(|g| resolve_prevent_sleep(Some(&g.preferences)))
-                .unwrap_or(false);
+                .map(|g| (resolve_prevent_sleep(Some(&g.preferences)), g.data_dir.join("host")))
+                .unwrap_or_else(|_| (false, PathBuf::new()));
+            #[cfg(target_os = "macos")]
+            if !host_dir.as_os_str().is_empty() {
+                let expected_exe = self
+                    .resource_dir
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.clone())
+                    .and_then(|res| resolve_sunshine_source_dir(Some(&res), node_platform_name()))
+                    .map(|src| {
+                        let c1 = src.join("MacOS").join("Sunshine");
+                        if c1.is_file() {
+                            return c1;
+                        }
+                        let c2 = src.join("Contents").join("MacOS").join("Sunshine");
+                        if c2.is_file() {
+                            return c2;
+                        }
+                        src.join("sunshine")
+                    });
+                let diag_reclaim = Arc::clone(&diagnostics);
+                crate::managed_process::reclaim_stale_managed_engine(
+                    &host_dir,
+                    expected_exe.as_deref(),
+                    &move |line| diag_reclaim.append("desktop", line),
+                );
+            }
+            let _ = host_dir;
             let _ = self
                 .sleep_guard
                 .set_active(allow_remote_control && prevent_sleep);
