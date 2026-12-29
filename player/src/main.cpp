@@ -4,6 +4,7 @@
  */
 #include "ipc.h"
 #include "player_app.h"
+#include "stream_config.h"
 
 #include <iostream>
 #include <string>
@@ -14,8 +15,9 @@
  * @param program Executable name (`argv[0]`).
  */
 static void print_usage(const char *program) {
-  std::cerr << "Usage: " << program << " --ipc-stdio\n"
-            << "Reads NDJSON control commands from stdin and writes NDJSON events to stdout.\n";
+  std::cerr << "Usage: " << program << " --ipc-stdio [--vsync]\n"
+            << "Reads NDJSON control commands from stdin and writes NDJSON events to stdout.\n"
+            << "  --vsync  Enable presentation VSync (disabled by default for lower input latency).\n";
 }
 
 /**
@@ -26,26 +28,23 @@ static void print_usage(const char *program) {
  * @return Exit status (`0` on clean exit, non-zero on error).
  */
 int main(int argc, char **argv) {
-  bool ipc_stdio = false;
-  for (int i = 1; i < argc; ++i) {
-    const std::string arg = argv[i];
-    if (arg == "--ipc-stdio") {
-      ipc_stdio = true;
-    } else if (arg == "-h" || arg == "--help") {
-      print_usage(argv[0]);
-      return 0;
-    } else {
-      sidelantern::player::IpcEmitter emitter(std::cout);
-      emitter.emit_error("INVALID_ARGS", "Unsupported CLI argument: " + arg);
-      return 2;
-    }
+  sidelantern::player::PlayerCliOptions options;
+  if (!sidelantern::player::parse_player_cli_options(argc, argv, options)) {
+    sidelantern::player::IpcEmitter emitter(std::cout);
+    emitter.emit_error("INVALID_ARGS", options.error_message);
+    return 2;
   }
 
-  if (!ipc_stdio) {
+  if (options.show_help) {
+    print_usage(argv[0]);
+    return 0;
+  }
+
+  if (!options.ipc_stdio) {
     print_usage(argv[0]);
     return 2;
   }
 
-  sidelantern::player::PlayerApp app(std::cin, std::cout);
+  sidelantern::player::PlayerApp app(std::cin, std::cout, options.vsync);
   return app.run();
 }

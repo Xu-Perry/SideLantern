@@ -27,6 +27,7 @@ namespace stream {
   std::optional<std::pair<std::uint16_t, std::string_view>> parse_control_packet(const ENetPacket &packet);
   bool test_receive_ping_endpoints(bool session_id_pings);
   bool test_recv_ping_aborts_on_session_stop();
+  bool test_control_server_drains_queued_events(std::size_t send_count, std::size_t &first_drain_count, std::size_t &total_count);
 
   namespace fec {
     /**
@@ -142,4 +143,14 @@ TEST(ControlPacketTests, AcceptsTypeAndPayload) {
   ASSERT_TRUE(message);
   EXPECT_EQ(message->first, 0x0206);
   EXPECT_EQ(message->second, "abc");
+}
+
+TEST(ControlServerDrainTests, DrainsQueuedEventsWithinBoundedBatchCap) {
+  constexpr std::size_t send_count = 80;
+  std::size_t first_drain_count = 0;
+  std::size_t total_count = 0;
+  ASSERT_TRUE(stream::test_control_server_drains_queued_events(send_count, first_drain_count, total_count));
+  EXPECT_GT(first_drain_count, 1U);
+  EXPECT_LE(first_drain_count, 64U);
+  EXPECT_EQ(total_count, send_count);
 }

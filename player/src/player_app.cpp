@@ -84,9 +84,10 @@ namespace sidelantern::player {
     return dst;
   }
 
-  PlayerApp::PlayerApp(std::istream &input, std::ostream &output):
+  PlayerApp::PlayerApp(std::istream &input, std::ostream &output, bool vsync):
       input_(input),
-      shared_(std::make_shared<SharedIpcState>()) {
+      shared_(std::make_shared<SharedIpcState>()),
+      vsync_(vsync) {
     shared_->emitter = std::make_shared<IpcEmitter>(output);
   }
 
@@ -372,7 +373,7 @@ namespace sidelantern::player {
         return nullptr;
       }
       SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window_);
-      SDL_SetNumberProperty(props, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, 1);
+      SDL_SetNumberProperty(props, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, vsync_ ? 1 : 0);
       if (output_colorspace.has_value()) {
         SDL_SetNumberProperty(
           props,
@@ -423,9 +424,10 @@ namespace sidelantern::player {
     const char *renderer_name = SDL_GetRendererName(renderer_);
     std::fprintf(
       stderr,
-      "[player] SDL3 renderer=%s colorspace=%s\n",
+      "[player] SDL3 renderer=%s colorspace=%s vsync=%s\n",
       renderer_name != nullptr ? renderer_name : "unknown",
-      renderer_colorspace_label
+      renderer_colorspace_label,
+      vsync_ ? "on" : "off"
     );
     std::fflush(stderr);
 
@@ -563,7 +565,7 @@ namespace sidelantern::player {
       dr_callbacks.stop = &PlayerApp::cb_video_stop;
       dr_callbacks.cleanup = &PlayerApp::cb_video_cleanup;
       dr_callbacks.submitDecodeUnit = &PlayerApp::cb_video_submit;
-      dr_callbacks.capabilities = 0;
+      dr_callbacks.capabilities = CAPABILITY_DIRECT_SUBMIT;
 
       AUDIO_RENDERER_CALLBACKS ar_callbacks {};
       LiInitializeAudioCallbacks(&ar_callbacks);
@@ -1233,17 +1235,6 @@ namespace sidelantern::player {
       };
       SDL_RenderTexture(renderer_, texture_, nullptr, &dst_f);
     }
-    // Measure client upload + draw submission time before HUD drawing and VSync present wait.
-    if (got_frame) {
-      const auto render_us = std::chrono::duration_cast<std::chrono::microseconds>(
-                               std::chrono::steady_clock::now() - render_start
-      )
-                               .count();
-      if (render_us >= 0) {
-        render_time_us_sum_ += static_cast<uint64_t>(render_us);
-        render_time_samples_ += 1;
-      }
-    }
     if (show_stats_overlay_) {
       OverlayMetrics metrics;
       metrics.width = last_stats_.width > 0 ? last_stats_.width : (texture_width_ > 0 ? texture_width_ : active_start_.width);
@@ -1270,6 +1261,17 @@ namespace sidelantern::player {
     }
     mic_hud_rect_ = render_mic_hud_pill(renderer_, out_w, out_h, mic_forwarder_.status());
     SDL_RenderPresent(renderer_);
+    // Measure end-to-end client texture upload, draw, HUD, and present/VSync time.
+    if (got_frame) {
+      const auto render_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                               std::chrono::steady_clock::now() - render_start
+      )
+                               .count();
+      if (render_us >= 0) {
+        render_time_us_sum_ += static_cast<uint64_t>(render_us);
+        render_time_samples_ += 1;
+      }
+    }
   }
 
   void PlayerApp::maybe_emit_stats() {

@@ -32,7 +32,7 @@ namespace sidelantern::player {
     bool stall_detected = false;  ///< `true` when RTP video packets arrived with zero assembled frames.
     double host_latency_ms = -1.0;  ///< Average host capture/encode latency in ms (`< 0` if unavailable).
     double decode_latency_ms = 0.0;  ///< Average client decode + transfer latency in ms.
-    double render_latency_ms = 0.0;  ///< Average client texture upload + draw latency in ms (excluding VSync).
+    double render_latency_ms = 0.0;  ///< Average client texture upload, draw, HUD, and present/VSync latency in ms.
     std::string codec_label = "H.264";  ///< Active codec display label (`H.264`, `HEVC`, `AV1`).
     bool hardware_decode = false;  ///< `true` when hardware decoding is active.
     bool hdr_active = false;  ///< `true` when host HDR10 output mode is active.

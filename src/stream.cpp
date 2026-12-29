@@ -774,43 +774,54 @@ namespace stream {
   }
 
   void control_server_t::iterate(std::chrono::milliseconds timeout) {
+    // Cap queued ENet event draining per iteration so outer-loop shutdown, timeout,
+    // feedback, HDR, and RTT housekeeping checks cannot be starved under bursts.
+    constexpr std::size_t max_events_per_iteration = 64;
     ENetEvent event;
     auto res = enet_host_service(_host.get(), &event, (enet_uint32) timeout.count());
+    std::size_t processed = 0;
 
-    if (res > 0) {
+    while (res > 0) {
+      ++processed;
       auto session = get_session(event.peer, event.data);
       if (!session) {
         BOOST_LOG(warning) << "Rejected connection from ["sv << platf::from_sockaddr((sockaddr *) &event.peer->address.address) << "]: it's not properly set up"sv;
+        if (event.type == ENET_EVENT_TYPE_RECEIVE && event.packet != nullptr) {
+          enet_packet_destroy(event.packet);
+        }
         enet_peer_disconnect_now(event.peer, 0);
+      } else {
+        session->pingTimeout = std::chrono::steady_clock::now() + config::stream.ping_timeout;
 
-        return;
-      }
-
-      session->pingTimeout = std::chrono::steady_clock::now() + config::stream.ping_timeout;
-
-      switch (event.type) {
-        case ENET_EVENT_TYPE_RECEIVE:
-          {
-            net::packet_t packet {event.packet};
-            auto message = parse_control_packet(*packet);
-            if (message) {
-              call(message->first, session, message->second, false);
+        switch (event.type) {
+          case ENET_EVENT_TYPE_RECEIVE:
+            {
+              net::packet_t packet {event.packet};
+              auto message = parse_control_packet(*packet);
+              if (message) {
+                call(message->first, session, message->second, false);
+              }
             }
-          }
-          break;
-        case ENET_EVENT_TYPE_CONNECT:
-          BOOST_LOG(info) << "CLIENT CONNECTED"sv;
-          break;
-        case ENET_EVENT_TYPE_DISCONNECT:
-          BOOST_LOG(info) << "CLIENT DISCONNECTED"sv;
-          // No more clients to send video data to ^_^
-          if (session->state == session::state_e::RUNNING) {
-            session::stop(*session);
-          }
-          break;
-        case ENET_EVENT_TYPE_NONE:
-          break;
+            break;
+          case ENET_EVENT_TYPE_CONNECT:
+            BOOST_LOG(info) << "CLIENT CONNECTED"sv;
+            break;
+          case ENET_EVENT_TYPE_DISCONNECT:
+            BOOST_LOG(info) << "CLIENT DISCONNECTED"sv;
+            // No more clients to send video data to ^_^
+            if (session->state == session::state_e::RUNNING) {
+              session::stop(*session);
+            }
+            break;
+          case ENET_EVENT_TYPE_NONE:
+            break;
+        }
       }
+
+      if (processed >= max_events_per_iteration) {
+        break;
+      }
+      res = enet_host_check_events(_host.get(), &event);
     }
   }
 
@@ -1638,6 +1649,106 @@ namespace stream {
     recvThread(ctx);
     observer.join();
     return matched;
+  }
+
+  /**
+   * @brief Exercise bounded queued-event draining in `control_server_t::iterate()`.
+   * @param send_count Number of reliable control packets to burst from a loopback ENet client.
+   * @param first_drain_count Receives the number of packets processed by the first `iterate()` call after the burst.
+   * @param total_count Receives the total number of packets processed after draining the remainder.
+   * @return True when the loopback session connects and all packets are delivered without exceeding the per-iteration cap.
+   */
+  bool test_control_server_drains_queued_events(std::size_t send_count, std::size_t &first_drain_count, std::size_t &total_count) {
+    first_drain_count = 0;
+    total_count = 0;
+
+    control_server_t server;
+    ENetAddress bind_addr {};
+    enet_address_set_host(&bind_addr, "127.0.0.1");
+    enet_address_set_port(&bind_addr, 0);
+    // Ensure ENet is initialized once before creating loopback hosts.
+    if (auto init_host = net::host_create(net::IPV4, server._addr, 0); !init_host) {
+      return false;
+    }
+    server._host = net::host_t {enet_host_create(AF_INET, &bind_addr, 8, 0, 0, 0)};
+    if (!server._host) {
+      return false;
+    }
+
+    ENetAddress actual_addr {};
+    if (enet_socket_get_address(server._host->socket, &actual_addr) != 0) {
+      return false;
+    }
+
+    constexpr std::uint16_t test_msg_type = 0x0777;
+    constexpr std::uint32_t test_connect_data = 0x51DE1A7E;
+    auto session = std::make_shared<session_t>();
+    session->config.controlProtocolType = 0;
+    session->config.mlFeatureFlags = ML_FF_SESSION_ID_V1;
+    session->control.connect_data = test_connect_data;
+    session->control.expected_peer_address = "127.0.0.1";
+    session->state.store(session::state_e::RUNNING, std::memory_order_relaxed);
+    server._sessions->push_back(session.get());
+
+    std::size_t received = 0;
+    server.map(test_msg_type, [&received](session_t *, const std::string_view &) {
+      ++received;
+    });
+    auto clear_sessions = util::fail_guard([&server]() {
+      server._sessions->clear();
+    });
+
+    net::host_t client {enet_host_create(AF_INET, nullptr, 1, 0, 0, 0)};
+    if (!client) {
+      return false;
+    }
+    ENetPeer *peer = enet_host_connect(client.get(), &actual_addr, 1, test_connect_data);
+    if (!peer) {
+      return false;
+    }
+
+    // Complete the ENet handshake on loopback (wait for both sides to observe CONNECT).
+    bool connected = false;
+    const auto handshake_deadline = std::chrono::steady_clock::now() + 2s;
+    ENetEvent client_ev {};
+    while ((!connected || !session->control.peer) && std::chrono::steady_clock::now() < handshake_deadline) {
+      if (enet_host_service(client.get(), &client_ev, 5) > 0 && client_ev.type == ENET_EVENT_TYPE_CONNECT) {
+        connected = true;
+        enet_host_flush(client.get());
+      }
+      server.iterate(5ms);
+    }
+    if (!connected || !session->control.peer) {
+      BOOST_LOG(warning) << "ENet drain test handshake failed: connected="sv << connected << " peer="sv << (session->control.peer != nullptr);
+      return false;
+    }
+
+    // Burst `send_count` reliable control packets in one flush.
+    const std::array<std::uint8_t, 2> msg {
+      static_cast<std::uint8_t>(test_msg_type & 0xFF),
+      static_cast<std::uint8_t>((test_msg_type >> 8) & 0xFF),
+    };
+    for (std::size_t i = 0; i < send_count; ++i) {
+      auto *pkt = enet_packet_create(msg.data(), msg.size(), ENET_PACKET_FLAG_RELIABLE);
+      if (enet_peer_send(peer, 0, pkt) != 0) {
+        enet_packet_destroy(pkt);
+        return false;
+      }
+    }
+    enet_host_flush(client.get());
+    std::this_thread::sleep_for(30ms);
+
+    // One iterate() call must drain multiple queued events while respecting the 64-event cap.
+    server.iterate(50ms);
+    first_drain_count = received;
+
+    const auto drain_deadline = std::chrono::steady_clock::now() + 2s;
+    while (received < send_count && std::chrono::steady_clock::now() < drain_deadline) {
+      enet_host_service(client.get(), &client_ev, 5);
+      server.iterate(20ms);
+    }
+    total_count = received;
+    return total_count == send_count;
   }
 #endif
 
