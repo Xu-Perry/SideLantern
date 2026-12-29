@@ -77,6 +77,10 @@ API_AVAILABLE(macos(14.0))
  */
 @property (nonatomic, assign) dispatch_semaphore_t frameSignal;
 /**
+ * @brief Dedicated user-interactive serial dispatch queue for SCStream sample callbacks.
+ */
+@property (nonatomic, assign) dispatch_queue_t sampleHandlerQueue;
+/**
  * @brief Whether the capture is shutting down.
  */
 @property (nonatomic, assign) BOOL stopping;

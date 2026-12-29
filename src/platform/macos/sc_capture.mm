@@ -120,6 +120,9 @@ API_AVAILABLE(macos(14.0))
 
     self.shareableContent = content;
     [content release];
+
+    dispatch_queue_attr_t queue_attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0);
+    self.sampleHandlerQueue = dispatch_queue_create("com.sidelantern.sccapture.sample-handler", queue_attr);
   }
 
   return self;
@@ -128,6 +131,10 @@ API_AVAILABLE(macos(14.0))
 - (void)dealloc {
   [self stopCapture];
   self.shareableContent = nil;
+  if (self.sampleHandlerQueue) {
+    dispatch_release(self.sampleHandlerQueue);
+    self.sampleHandlerQueue = NULL;
+  }
 
   [super dealloc];
 }
@@ -292,7 +299,7 @@ API_AVAILABLE(macos(14.0))
 - (SCStream *)startConfiguredStream {
   SCStream *stream = [[SCStream alloc] initWithFilter:self.contentFilter configuration:self.streamConfiguration delegate:self];
   NSError *output_error = nil;
-  if (!stream || ![stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:nil error:&output_error]) {
+  if (!stream || ![stream addStreamOutput:self type:SCStreamOutputTypeScreen sampleHandlerQueue:self.sampleHandlerQueue error:&output_error]) {
     BOOST_LOG(error) << "SCCapture failed to create stream output: "sv << error_description(output_error);
     [stream release];
     return nil;

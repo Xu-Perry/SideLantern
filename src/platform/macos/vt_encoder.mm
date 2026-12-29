@@ -53,9 +53,10 @@ namespace {
      * @param codec CoreMedia codec type to encode.
      * @param config Client stream configuration negotiated for this session.
      * @param colorspace Colorimetry information used for encoding.
+     * @param allow_low_latency Whether to attempt low-latency rate control before standard rate control.
      * @return True when the session is ready to encode.
      */
-    bool init(CMVideoCodecType codec, const video::config_t &config, const video::sunshine_colorspace_t &colorspace) {
+    bool init(CMVideoCodecType codec, const video::config_t &config, const video::sunshine_colorspace_t &colorspace, bool allow_low_latency = true) {
       this->codec = codec;
       session_config = config;
       session_colorspace = colorspace;
@@ -73,7 +74,7 @@ namespace {
 #else
       constexpr bool arm64 = false;
 #endif
-      return configure_session(platf::vt::try_low_latency(codec, arm64));
+      return configure_session(allow_low_latency && platf::vt::try_low_latency(codec, arm64));
     }
 
     /**
@@ -205,12 +206,18 @@ namespace {
         log_frame_drop();
         const bool trigger_fallback = low_latency_active && drop_tracker.record(true);
         const auto recent_drop_count = drop_tracker.recent_drops();
+        const auto zero_encode_drops = drop_tracker.warmup_zero_encode_drops;
         lock.unlock();
 
         if (trigger_fallback) {
-          BOOST_LOG(warning) << "VideoToolbox dropped "sv << recent_drop_count << " frames in the last "sv
-                             << platf::vt::low_latency_drop_tracker_t::WINDOW_SIZE
-                             << " attempts under low-latency rate control; falling back to standard rate control"sv;
+          if (recent_drop_count >= platf::vt::low_latency_drop_tracker_t::FALLBACK_DROP_THRESHOLD) {
+            BOOST_LOG(warning) << "VideoToolbox dropped "sv << recent_drop_count << " frames in the last "sv
+                               << platf::vt::low_latency_drop_tracker_t::WINDOW_SIZE
+                               << " attempts under low-latency rate control; falling back to standard rate control"sv;
+          } else {
+            BOOST_LOG(warning) << "VideoToolbox dropped "sv << zero_encode_drops
+                               << " consecutive startup frames with zero encoded output under low-latency rate control; falling back to standard rate control"sv;
+          }
           min_qp_applied = false;
           std_rc_applied = false;
           destroy_compression_session();
@@ -219,7 +226,6 @@ namespace {
             return {};
           }
           std::lock_guard fallback_lock {mutex};
-          drop_tracker.reset();
           need_idr = true;
           last_format = nullptr;
         }
@@ -283,14 +289,25 @@ namespace {
         return false;
       }
       low_latency_active = low_latency;
+      drop_tracker.reset();
       next_pts = 0;
       if (request_low_latency && !low_latency) {
         BOOST_LOG(info) << "VideoToolbox low-latency rate control is unavailable; using standard rate control"sv;
       }
-      BOOST_LOG(info) << "VideoToolbox session uses "sv << (low_latency ? "low-latency"sv : "standard"sv) << " rate control"sv;
 
       set_property(kVTCompressionPropertyKey_RealTime, config::video.vt.vt_realtime ? kCFBooleanTrue : kCFBooleanFalse, "RealTime"sv);
       set_property(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse, "AllowFrameReordering"sv);
+      bool speed_priority = false;
+      if (@available(macOS 13.0, *)) {
+        const auto speed_status = VTSessionSetProperty(session, kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality, kCFBooleanTrue);
+        if (speed_status == noErr) {
+          speed_priority = true;
+        } else {
+          BOOST_LOG(debug) << "VideoToolbox rejected PrioritizeEncodingSpeedOverQuality: "sv << speed_status;
+        }
+      }
+      BOOST_LOG(info) << "VideoToolbox session configured: "sv << (low_latency ? "low-latency"sv : "standard"sv)
+                      << " RC, speed-priority="sv << (speed_priority ? "on"sv : "off"sv);
       if (codec == kCMVideoCodecType_H264) {
         // Low-latency H.264 sessions mark pictures as long-term references by default; some
         // client hardware decoders mishandle that and freeze, so keep to short-term references.
@@ -628,10 +645,12 @@ namespace {
      * @param pix_fmt Sunshine pixel format to capture and encode.
      * @param capture_config_fn Callback that configures the capture output dimensions and frame rate.
      * @param pixel_format_fn Callback that selects the capture pixel format.
+     * @param allow_low_latency Whether to attempt low-latency rate control before standard rate control.
      * @return 0 on success.
      */
-    int init(platf::pix_fmt_e pix_fmt, platf::vt::capture_config_fn_t capture_config_fn, const platf::vt::pixel_format_fn_t &pixel_format_fn) {
+    int init(platf::pix_fmt_e pix_fmt, platf::vt::capture_config_fn_t capture_config_fn, const platf::vt::pixel_format_fn_t &pixel_format_fn, bool allow_low_latency = true) {
       this->capture_config_fn = std::move(capture_config_fn);
+      this->allow_low_latency = allow_low_latency;
       // Must happen before capture starts; the capture backend snapshots it when the stream is created
       if (pixel_format_fn) {
         pixel_format_fn(pix_fmt == platf::pix_fmt_e::p010 ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange);
@@ -651,7 +670,7 @@ namespace {
 
       auto new_session = std::make_unique<vt_compression_session_t>();
       const CMVideoCodecType codec = client_config.videoFormat == 1 ? kCMVideoCodecType_HEVC : kCMVideoCodecType_H264;
-      if (!new_session->init(codec, client_config, colorspace)) {
+      if (!new_session->init(codec, client_config, colorspace, allow_low_latency)) {
         return false;
       }
 
@@ -686,6 +705,7 @@ namespace {
 
   private:
     platf::vt::capture_config_fn_t capture_config_fn;
+    bool allow_low_latency = true;  ///< Whether `init_encoder` should try low-latency rate control first.
     std::unique_ptr<vt_compression_session_t> session;
     std::shared_ptr<platf::av_sample_buf_t> sample_buffer;
     std::shared_ptr<platf::av_pixel_buf_t> pixel_buffer;
@@ -833,14 +853,14 @@ namespace platf::vt {
     return std::numeric_limits<int>::max();
   }
 
-  std::unique_ptr<vt_encode_device_t> make_encode_device(pix_fmt_e pix_fmt, capture_config_fn_t capture_config_fn, const pixel_format_fn_t &pixel_format_fn) {
+  std::unique_ptr<vt_encode_device_t> make_encode_device(pix_fmt_e pix_fmt, capture_config_fn_t capture_config_fn, const pixel_format_fn_t &pixel_format_fn, bool allow_low_latency) {
     if (pix_fmt != pix_fmt_e::nv12 && pix_fmt != pix_fmt_e::p010) {
       BOOST_LOG(error) << "Unsupported pixel format for the VideoToolbox encoder"sv;
       return nullptr;
     }
 
     auto device = std::make_unique<::vt_encode_device>();
-    if (device->init(pix_fmt, std::move(capture_config_fn), pixel_format_fn)) {
+    if (device->init(pix_fmt, std::move(capture_config_fn), pixel_format_fn, allow_low_latency)) {
       return nullptr;
     }
     return device;
