@@ -44,6 +44,38 @@ namespace platf::vt {
    */
   bool try_low_latency(CMVideoCodecType codec, bool arm64);
 
+  inline constexpr uint64_t HEVC_LOW_LATENCY_MAX_PIXEL_RATE = 3840ULL * 2160ULL * 60ULL;  ///< Maximum HEVC pixel rate (4K60) that starts with VideoToolbox low-latency rate control.
+
+  /**
+   * @brief Decide whether a VideoToolbox stream should attempt low-latency rate control initially.
+   *
+   * On Apple silicon, `EnableLowLatencyRateControl` routes HEVC to `hevc.rtvc`, which rejects
+   * `PrioritizeEncodingSpeedOverQuality` and caps throughput below 4K120. Skipping it above
+   * 4K60 lets high-pixel-rate HEVC sessions start directly on standard rate control (`ave.hevc`)
+   * with speed priority enabled instead of dropping frames during startup fallback.
+   *
+   * Non-positive dimensions or frame rates leave the existing low-latency default unchanged.
+   * Division-based comparison avoids `uint64_t` overflow for arbitrarily large positive inputs.
+   *
+   * @param width Encoded width in pixels.
+   * @param height Encoded height in pixels.
+   * @param fps Negotiated stream frame rate.
+   * @param is_hevc True when the session encodes HEVC.
+   * @return True when low-latency rate control should be tried initially.
+   */
+  constexpr bool should_try_low_latency_rc(int width, int height, int fps, bool is_hevc) noexcept {
+    if (!is_hevc || width <= 0 || height <= 0 || fps <= 0) {
+      return true;
+    }
+    const auto w = static_cast<uint64_t>(width);
+    const auto h = static_cast<uint64_t>(height);
+    const auto f = static_cast<uint64_t>(fps);
+    if (w > HEVC_LOW_LATENCY_MAX_PIXEL_RATE / h) {
+      return false;
+    }
+    return (w * h) <= (HEVC_LOW_LATENCY_MAX_PIXEL_RATE / f);
+  }
+
   /**
    * @brief Map the `vt_coder` setting to an H.264 entropy mode.
    *
@@ -296,4 +328,12 @@ namespace platf::vt {
    * @return Constructed encode device object, or null on failure.
    */
   std::unique_ptr<vt_encode_device_t> make_encode_device(pix_fmt_e pix_fmt, capture_config_fn_t capture_config_fn, const pixel_format_fn_t &pixel_format_fn, bool allow_low_latency = true);
+
+  /**
+   * @brief Report whether a native VideoToolbox encode device currently uses low-latency rate control.
+   *
+   * @param device Encode device created by `make_encode_device()`.
+   * @return True when the device has an active session using `EnableLowLatencyRateControl`.
+   */
+  bool using_low_latency_rc(const vt_encode_device_t &device);
 }  // namespace platf::vt

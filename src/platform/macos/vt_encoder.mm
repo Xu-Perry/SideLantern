@@ -74,7 +74,24 @@ namespace {
 #else
       constexpr bool arm64 = false;
 #endif
-      return configure_session(allow_low_latency && platf::vt::try_low_latency(codec, arm64));
+      const bool is_hevc = codec == kCMVideoCodecType_HEVC;
+      const bool base_try_low_latency = allow_low_latency && platf::vt::try_low_latency(codec, arm64);
+      const bool use_low_latency = base_try_low_latency && platf::vt::should_try_low_latency_rc(width, height, framerate, is_hevc);
+      if (base_try_low_latency && !use_low_latency) {
+        BOOST_LOG(info) << "Skipping VideoToolbox low-latency RC for high pixel-rate HEVC ("sv
+                        << width << 'x' << height << '@' << framerate
+                        << "fps); starting with standard RC + speed priority"sv;
+      }
+      return configure_session(use_low_latency);
+    }
+
+    /**
+     * @brief Report whether the active compression session uses low-latency rate control.
+     *
+     * @return True when `EnableLowLatencyRateControl` is active for this session.
+     */
+    [[nodiscard]] bool using_low_latency_rc() const {
+      return low_latency_active;
     }
 
     /**
@@ -703,6 +720,15 @@ namespace {
       return session->encode(pixel_buffer->buf, frame_index, force_idr, recovery_idr);
     }
 
+    /**
+     * @brief Report whether the active compression session uses low-latency rate control.
+     *
+     * @return True when a session exists and uses `EnableLowLatencyRateControl`.
+     */
+    [[nodiscard]] bool using_low_latency_rc() const {
+      return session && session->using_low_latency_rc();
+    }
+
   private:
     platf::vt::capture_config_fn_t capture_config_fn;
     bool allow_low_latency = true;  ///< Whether `init_encoder` should try low-latency rate control first.
@@ -864,5 +890,10 @@ namespace platf::vt {
       return nullptr;
     }
     return device;
+  }
+
+  bool using_low_latency_rc(const vt_encode_device_t &device) {
+    const auto *vt_device = dynamic_cast<const ::vt_encode_device *>(&device);
+    return vt_device && vt_device->using_low_latency_rc();
   }
 }  // namespace platf::vt
