@@ -22,6 +22,8 @@ extern "C" {
 
   #include <CoreMedia/CMFormatDescription.h>
   #include <VideoToolbox/VideoToolbox.h>
+#elif defined(_WIN32)
+  #include "windows_d3d11_presenter.h"
 #endif
 
 namespace sidelantern::player {
@@ -252,7 +254,9 @@ namespace sidelantern::player {
       u_or_uv_plane(std::move(other.u_or_uv_plane)),
       v_plane(std::move(other.v_plane)),
       frame_index(other.frame_index),
-      pixel_buffer_(std::exchange(other.pixel_buffer_, nullptr)) {
+      pixel_buffer_(std::exchange(other.pixel_buffer_, nullptr)),
+      d3d11_slot_index_(std::exchange(other.d3d11_slot_index_, -1)),
+      d3d11_slot_generation_(std::exchange(other.d3d11_slot_generation_, 0)) {
     other.format = FramePixelFormat::None;
     other.width = 0;
     other.height = 0;
@@ -280,6 +284,8 @@ namespace sidelantern::player {
     v_plane = std::move(other.v_plane);
     frame_index = other.frame_index;
     pixel_buffer_ = std::exchange(other.pixel_buffer_, nullptr);
+    d3d11_slot_index_ = std::exchange(other.d3d11_slot_index_, -1);
+    d3d11_slot_generation_ = std::exchange(other.d3d11_slot_generation_, 0);
     other.format = FramePixelFormat::None;
     other.width = 0;
     other.height = 0;
@@ -319,13 +325,20 @@ namespace sidelantern::player {
   }
 
   void VideoDecoder::set_zero_copy_enabled(bool enabled) {
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)
     zero_copy_enabled_.store(enabled, std::memory_order_release);
 #else
     (void) enabled;
     zero_copy_enabled_.store(false, std::memory_order_release);
 #endif
   }
+
+#if defined(_WIN32)
+  void VideoDecoder::set_d3d11_presenter(std::shared_ptr<WindowsD3D11Presenter> presenter) {
+    std::lock_guard<std::mutex> lock(d3d11_presenter_mutex_);
+    d3d11_presenter_ = std::move(presenter);
+  }
+#endif
 
   bool VideoDecoder::zero_copy_enabled() const {
     return zero_copy_enabled_.load(std::memory_order_acquire);
@@ -377,7 +390,27 @@ namespace sidelantern::player {
     has_decoded_hw_frame_ = false;
 
     if (hw_type != AV_HWDEVICE_TYPE_NONE && hw_config != nullptr) {
-      const int hw_err = av_hwdevice_ctx_create(&hw_device_ctx_, hw_type, nullptr, nullptr, 0);
+      int hw_err = -1;
+#if defined(_WIN32)
+      if (hw_type == AV_HWDEVICE_TYPE_D3D11VA) {
+        std::shared_ptr<WindowsD3D11Presenter> presenter;
+        {
+          std::lock_guard<std::mutex> lock(d3d11_presenter_mutex_);
+          presenter = d3d11_presenter_;
+        }
+        if (presenter != nullptr) {
+          AVBufferRef *shared_ctx = presenter->borrow_hw_device_ctx();
+          if (shared_ctx != nullptr) {
+            hw_device_ctx_ = shared_ctx;
+            active_d3d11_presenter_ = std::move(presenter);
+            hw_err = 0;
+          }
+        }
+      }
+#endif
+      if (hw_device_ctx_ == nullptr) {
+        hw_err = av_hwdevice_ctx_create(&hw_device_ctx_, hw_type, nullptr, nullptr, 0);
+      }
       if (hw_err == 0) {
         hw_pix_fmt_ = hw_config->pix_fmt;
         codec_ctx_->hw_device_ctx = av_buffer_ref(hw_device_ctx_);
@@ -470,7 +503,7 @@ namespace sidelantern::player {
     recovery_.reset();
     last_recovery_log_time_ = {};
     suppressed_recovery_logs_ = 0;
-#if defined(__APPLE__)
+#if defined(__APPLE__) || defined(_WIN32)
     logged_zero_copy_fallback_ = false;
 #endif
     is_10bit_.store(negotiated_10bit, std::memory_order_release);
@@ -583,6 +616,7 @@ namespace sidelantern::player {
     {
       std::lock_guard<std::mutex> lock(frame_mutex_);
       latest_frame_.release_pixel_buffer();
+      latest_frame_.clear_d3d11_slot();
       latest_frame_.color_matrix = color_matrix;
       latest_frame_.full_range = full_range;
       latest_frame_.is_pq_hdr = is_pq_hdr;
@@ -686,6 +720,7 @@ namespace sidelantern::player {
     {
       std::lock_guard<std::mutex> lock(frame_mutex_);
       latest_frame_.set_pixel_buffer(raw_pb);
+      latest_frame_.clear_d3d11_slot();
       latest_frame_.format = info.format;
       latest_frame_.color_matrix = color_matrix;
       latest_frame_.full_range = full_range;
@@ -705,6 +740,94 @@ namespace sidelantern::player {
     }
 
     is_10bit_.store(info.is_10bit, std::memory_order_release);
+    active_width_.store(display_w);
+    active_height_.store(display_h);
+    if (callback) {
+      callback();
+    }
+    return true;
+  }
+#elif defined(_WIN32)
+  bool VideoDecoder::publish_windows_d3d11_frame(const AVFrame *d3d11_frame) {
+    if (d3d11_frame == nullptr || d3d11_frame->format != AV_PIX_FMT_D3D11 || d3d11_frame->data[0] == nullptr) {
+      return false;
+    }
+
+    // Never fall back to d3d11_presenter_ if open_decoder() created a separate D3D11 device;
+    // CopySubresourceRegion across distinct ID3D11Device instances is invalid.
+    const std::shared_ptr<WindowsD3D11Presenter> presenter = active_d3d11_presenter_;
+    if (presenter == nullptr || !presenter->is_ready()) {
+      return false;
+    }
+
+    int slot_index = WindowsD3D11SlotRing::kInvalidSlot;
+    uint64_t generation = 0;
+    FramePixelFormat fmt = FramePixelFormat::None;
+    int coded_w = 0;
+    int coded_h = 0;
+    std::string copy_err;
+    if (!presenter->copy_hw_frame(d3d11_frame, slot_index, generation, fmt, coded_w, coded_h, copy_err)) {
+      if (!logged_zero_copy_fallback_) {
+        logged_zero_copy_fallback_ = true;
+        std::fprintf(
+          stderr,
+          "[decoder] D3D11VA zero-copy disabled (%s); using CPU transfer\n",
+          copy_err.c_str()
+        );
+        std::fflush(stderr);
+      }
+      zero_copy_enabled_.store(false, std::memory_order_release);
+      return false;
+    }
+
+    const int display_w = (d3d11_frame->width > 0 && d3d11_frame->width <= coded_w) ? d3d11_frame->width : coded_w;
+    const int display_h = (d3d11_frame->height > 0 && d3d11_frame->height <= coded_h) ? d3d11_frame->height : coded_h;
+
+    FrameColorMatrix color_matrix = FrameColorMatrix::Unspecified;
+    switch (d3d11_frame->colorspace) {
+      case AVCOL_SPC_BT2020_NCL:
+      case AVCOL_SPC_BT2020_CL:
+        color_matrix = FrameColorMatrix::BT2020;
+        break;
+      case AVCOL_SPC_BT709:
+        color_matrix = FrameColorMatrix::BT709;
+        break;
+      case AVCOL_SPC_SMPTE170M:
+      case AVCOL_SPC_BT470BG:
+        color_matrix = FrameColorMatrix::BT601;
+        break;
+      default:
+        break;
+    }
+
+    const bool full_range = (d3d11_frame->color_range == AVCOL_RANGE_JPEG);
+    const bool is_pq_hdr = (d3d11_frame->color_trc == AVCOL_TRC_SMPTE2084);
+    const bool frame_is_10bit = (fmt == FramePixelFormat::P010);
+
+    std::function<void()> callback;
+    {
+      std::lock_guard<std::mutex> lock(frame_mutex_);
+      latest_frame_.release_pixel_buffer();
+      latest_frame_.set_d3d11_slot(slot_index, generation);
+      latest_frame_.format = fmt;
+      latest_frame_.color_matrix = color_matrix;
+      latest_frame_.full_range = full_range;
+      latest_frame_.is_pq_hdr = is_pq_hdr;
+      latest_frame_.width = display_w;
+      latest_frame_.height = display_h;
+      latest_frame_.coded_width = coded_w;
+      latest_frame_.coded_height = coded_h;
+      latest_frame_.y_pitch = 0;
+      latest_frame_.uv_pitch = 0;
+      latest_frame_.y_plane.clear();
+      latest_frame_.u_or_uv_plane.clear();
+      latest_frame_.v_plane.clear();
+      latest_frame_.frame_index = next_frame_index_++;
+      has_new_frame_ = true;
+      callback = on_frame_ready_;
+    }
+
+    is_10bit_.store(frame_is_10bit, std::memory_order_release);
     active_width_.store(display_w);
     active_height_.store(display_h);
     if (callback) {
@@ -921,6 +1044,13 @@ namespace sidelantern::player {
             published_frame = true;
           }
         }
+#elif defined(_WIN32)
+        if (frame_->format == AV_PIX_FMT_D3D11 && zero_copy_enabled_.load(std::memory_order_acquire)) {
+          if (publish_windows_d3d11_frame(frame_)) {
+            has_decoded_hw_frame_ = true;
+            published_frame = true;
+          }
+        }
 #endif
         if (!published_frame) {
           av_frame_unref(sw_frame_);
@@ -1014,6 +1144,9 @@ namespace sidelantern::player {
     if (hw_device_ctx_ != nullptr) {
       av_buffer_unref(&hw_device_ctx_);
     }
+#if defined(_WIN32)
+    active_d3d11_presenter_.reset();
+#endif
     hw_active_.store(false, std::memory_order_release);
     hw_pix_fmt_ = AV_PIX_FMT_NONE;
     has_decoded_hw_frame_ = false;
@@ -1050,6 +1183,7 @@ namespace sidelantern::player {
     // Immediately release the previously displayed CVPixelBufferRef instead of pinning it
     // in the handoff slot until the next decoded frame arrives.
     latest_frame_.release_pixel_buffer();
+    latest_frame_.clear_d3d11_slot();
     latest_frame_.format = FramePixelFormat::None;
     latest_frame_.width = 0;
     latest_frame_.height = 0;

@@ -190,6 +190,10 @@ if(APPLE)
         src/macos_key_capture.mm
         src/macos_metal_presenter.mm
     )
+elseif(WIN32)
+    target_sources(sidelantern_player_core PRIVATE
+        src/windows_d3d11_presenter.cpp
+    )
 endif()
 
 target_include_directories(sidelantern_player_core
@@ -253,6 +257,8 @@ elseif(WIN32)
         ws2_32
         winmm
         bcrypt
+        d3d11
+        dxgi
         mfplat
         ole32
         strmiids
