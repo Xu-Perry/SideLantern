@@ -15,6 +15,26 @@ namespace sidelantern::player {
   constexpr int kRemotePacketSize = 1024;  ///< Safe RTP packet payload size for Tailscale/WAN streams (fits 1280B WireGuard MTU).
 
   /**
+   * @brief Parsed command-line options for `sidelantern-player`.
+   */
+  struct PlayerCliOptions {
+    bool ipc_stdio = false;  ///< Run in `--ipc-stdio` NDJSON control mode.
+    bool show_help = false;  ///< Print usage help and exit successfully.
+    bool vsync = false;  ///< Enable renderer presentation VSync (`--vsync`, default disabled for lower latency).
+    std::string error_message;  ///< Error description when parsing fails.
+  };
+
+  /**
+   * @brief Parse command-line arguments for `sidelantern-player`.
+   *
+   * @param argc Argument count.
+   * @param argv Argument vector.
+   * @param options Output parsed options struct.
+   * @return `true` when arguments are valid, `false` on unsupported flags.
+   */
+  bool parse_player_cli_options(int argc, const char *const *argv, PlayerCliOptions &options);
+
+  /**
    * @brief Determine whether a `StartCommand` targets a remote / Tailscale transport path.
    *
    * Explicit `"tailscale"` / `"remote"` routes return `true`, and explicit `"lan"` / `"local"` routes

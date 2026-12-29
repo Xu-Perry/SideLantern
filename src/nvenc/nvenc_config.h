@@ -144,27 +144,22 @@ namespace nvenc {
       case nvenc_quality_profile::auto_:
       default:
         {
+          // Keep `auto` genuinely low-latency for gaming/desktop streams; users who
+          // want heavier presets can explicitly select `balanced` or `high_quality`.
           const bool is_low_bitrate = effective_bitrate_kbps > 0 && effective_bitrate_kbps <= 35000;
           if (caps.encoder_engines >= 2 && caps.supports_av1) {
-            if (is_low_bitrate) {
-              preset_quality = 5;
-              preset_two_pass = nvenc_two_pass::full_resolution;
-              preset_aq = true;
-              preset_vbv = 30;
-            } else {
-              preset_quality = 3;
-              preset_two_pass = nvenc_two_pass::quarter_resolution;
-              preset_aq = true;
-              preset_vbv = 15;
-            }
+            preset_quality = 2;
+            preset_two_pass = nvenc_two_pass::quarter_resolution;
+            preset_aq = false;
+            preset_vbv = is_low_bitrate ? 10 : 0;
           } else if (caps.supports_av1 || caps.supports_multi_ref) {
             if (is_low_bitrate) {
-              preset_quality = 3;
-              preset_two_pass = nvenc_two_pass::quarter_resolution;
-              preset_aq = true;
-              preset_vbv = 20;
-            } else {
               preset_quality = 2;
+              preset_two_pass = nvenc_two_pass::quarter_resolution;
+              preset_aq = false;
+              preset_vbv = 10;
+            } else {
+              preset_quality = 1;
               preset_two_pass = nvenc_two_pass::quarter_resolution;
               preset_aq = false;
               preset_vbv = 0;

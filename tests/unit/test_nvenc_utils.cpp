@@ -513,18 +513,18 @@ TEST(NvencBitrateReconfigureTest, AutoPresetResolvesHardwareTierAndPreservesReso
   const auto colorspace = video::colorspace_from_client_config(client_config, false);
 
   ASSERT_TRUE(encoder.create_encoder(nv_config, client_config, colorspace, platf::pix_fmt_e::nv12));
-  EXPECT_EQ(std::memcmp(&reconfig_driver.init_preset, &NV_ENC_PRESET_P5_GUID, sizeof(GUID)), 0);
-  EXPECT_EQ(reconfig_driver.init_multipass, NV_ENC_TWO_PASS_FULL_RESOLUTION);
-  EXPECT_EQ(reconfig_driver.init_enable_aq, 1U);
+  EXPECT_EQ(std::memcmp(&reconfig_driver.init_preset, &NV_ENC_PRESET_P2_GUID, sizeof(GUID)), 0);
+  EXPECT_EQ(reconfig_driver.init_multipass, NV_ENC_TWO_PASS_QUARTER_RESOLUTION);
+  EXPECT_EQ(reconfig_driver.init_enable_aq, 0U);
   EXPECT_EQ(reconfig_driver.init_avg_bitrate, 20000000U);
-  // 20_000_000 / 60 = 333_333; +30% VBV => 433_332
-  EXPECT_EQ(reconfig_driver.init_vbv_size, 433332U);
+  // 20_000_000 / 60 = 333_333; +10% VBV => 366_666
+  EXPECT_EQ(reconfig_driver.init_vbv_size, 366666U);
 
-  // Smooth ABR reconfigure keeps the resolved +30% VBV boost without forcing an IDR frame.
+  // Smooth ABR reconfigure keeps the resolved +10% VBV boost without forcing an IDR frame.
   EXPECT_TRUE(encoder.reconfigure_bitrate(15000, false));
   EXPECT_EQ(reconfig_driver.reconfig_avg_bitrate, 15000000U);
-  // 15_000_000 / 60 = 250_000; +30% VBV => 325_000
-  EXPECT_EQ(reconfig_driver.reconfig_vbv_size, 325000U);
+  // 15_000_000 / 60 = 250_000; +10% VBV => 275_000
+  EXPECT_EQ(reconfig_driver.reconfig_vbv_size, 275000U);
   EXPECT_EQ(reconfig_driver.last_force_idr, 0U);
   EXPECT_EQ(reconfig_driver.last_reset_encoder, 0U);
 }

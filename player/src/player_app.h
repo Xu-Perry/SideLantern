@@ -52,8 +52,9 @@ namespace sidelantern::player {
      *
      * @param input Stdin stream for NDJSON commands (defaults to `std::cin`).
      * @param output Stdout stream for NDJSON events (defaults to `std::cout`).
+     * @param vsync Enable renderer presentation VSync (defaults to `false` for lower latency).
      */
-    explicit PlayerApp(std::istream &input = std::cin, std::ostream &output = std::cout);
+    explicit PlayerApp(std::istream &input = std::cin, std::ostream &output = std::cout, bool vsync = false);
 
     /**
      * @brief Destroy the player application and release any remaining resources.
@@ -312,6 +313,7 @@ namespace sidelantern::player {
     FramePixelFormat texture_format_ = FramePixelFormat::None;  ///< Current texture pixel format.
     bool texture_hdr_ = false;  ///< Whether `texture_` was created with HDR10 (BT.2020 PQ) colorspace.
     DecodedFrame render_frame_;  ///< Main-thread reusable frame buffer.
+    bool vsync_ = false;  ///< Whether renderer presentation VSync is enabled (`--vsync`).
     bool sdl_initialized_ = false;  ///< `true` when `SDL_Init` succeeded.
     uint32_t sdl_wake_event_ = 0;  ///< Main-thread cached SDL wake event ID.
     uint32_t sdl_captured_key_event_ = 0;  ///< Main-thread cached SDL event ID for tap-captured macOS keys.
@@ -348,7 +350,7 @@ namespace sidelantern::player {
     uint32_t last_rtp_video_packets_ = 0;  ///< Previous cumulative RTP video packet counter.
     uint32_t last_rtp_fec_packets_ = 0;  ///< Previous cumulative RTP FEC packet counter.
     bool stall_detected_ = false;  ///< `true` when RTP video packets arrived with zero assembled frames.
-    uint64_t render_time_us_sum_ = 0;  ///< Sum of frame upload/draw submission times in microseconds (excl. VSync).
+    uint64_t render_time_us_sum_ = 0;  ///< Sum of frame upload, draw, HUD, and present/VSync times in microseconds.
     uint64_t render_time_samples_ = 0;  ///< Number of frame render timing samples in the current stats interval.
     std::atomic<int> active_video_format_ {0};  ///< Negotiated `VIDEO_FORMAT_*` from `cb_video_setup`.
     mutable std::mutex gamepads_mutex_;  ///< Guards `gamepads_` against rumble callbacks.

@@ -113,38 +113,38 @@ TEST(NvencQualityPresetTest, ResolvesAutoProfileAcrossHardwareTiersAndBitrates) 
   nvenc::nvenc_config cfg {};
   cfg.encoding_quality_preset = auto_;
 
-  // High-tier dual-NVENC modern GPU (e.g. RTX 4070 Ti+ / 50xx)
+  // High-tier dual-NVENC modern GPU (e.g. RTX 4070 Ti+ / 50xx) stays low-latency under auto
   const nvenc::nvenc_hardware_caps_t high_tier {.encoder_engines = 2, .supports_av1 = true, .supports_multi_ref = true};
   const auto high_low_br = nvenc::resolve_effective_nvenc_config(cfg, high_tier, 35000);
-  EXPECT_EQ(high_low_br.quality_preset, 5);
-  EXPECT_EQ(high_low_br.two_pass, full_resolution);
-  EXPECT_TRUE(high_low_br.adaptive_quantization);
-  EXPECT_EQ(high_low_br.vbv_percentage_increase, 30);
+  EXPECT_EQ(high_low_br.quality_preset, 2);
+  EXPECT_EQ(high_low_br.two_pass, quarter_resolution);
+  EXPECT_FALSE(high_low_br.adaptive_quantization);
+  EXPECT_EQ(high_low_br.vbv_percentage_increase, 10);
 
   const auto high_high_br = nvenc::resolve_effective_nvenc_config(cfg, high_tier, 35001);
-  EXPECT_EQ(high_high_br.quality_preset, 3);
+  EXPECT_EQ(high_high_br.quality_preset, 2);
   EXPECT_EQ(high_high_br.two_pass, quarter_resolution);
-  EXPECT_TRUE(high_high_br.adaptive_quantization);
-  EXPECT_EQ(high_high_br.vbv_percentage_increase, 15);
+  EXPECT_FALSE(high_high_br.adaptive_quantization);
+  EXPECT_EQ(high_high_br.vbv_percentage_increase, 0);
 
   // Mid-tier single-NVENC modern GPU (AV1 or multi-ref capable)
   const nvenc::nvenc_hardware_caps_t mid_tier_av1 {.encoder_engines = 1, .supports_av1 = true, .supports_multi_ref = false};
   const auto mid_low_br = nvenc::resolve_effective_nvenc_config(cfg, mid_tier_av1, 20000);
-  EXPECT_EQ(mid_low_br.quality_preset, 3);
+  EXPECT_EQ(mid_low_br.quality_preset, 2);
   EXPECT_EQ(mid_low_br.two_pass, quarter_resolution);
-  EXPECT_TRUE(mid_low_br.adaptive_quantization);
-  EXPECT_EQ(mid_low_br.vbv_percentage_increase, 20);
+  EXPECT_FALSE(mid_low_br.adaptive_quantization);
+  EXPECT_EQ(mid_low_br.vbv_percentage_increase, 10);
 
   const nvenc::nvenc_hardware_caps_t mid_tier_ref {.encoder_engines = 1, .supports_av1 = false, .supports_multi_ref = true};
   const auto mid_high_br = nvenc::resolve_effective_nvenc_config(cfg, mid_tier_ref, 80000);
-  EXPECT_EQ(mid_high_br.quality_preset, 2);
+  EXPECT_EQ(mid_high_br.quality_preset, 1);
   EXPECT_EQ(mid_high_br.two_pass, quarter_resolution);
   EXPECT_FALSE(mid_high_br.adaptive_quantization);
   EXPECT_EQ(mid_high_br.vbv_percentage_increase, 0);
 
   // Unknown/zero bitrate treats is_low_bitrate as false
   const auto mid_zero_br = nvenc::resolve_effective_nvenc_config(cfg, mid_tier_ref, 0);
-  EXPECT_EQ(mid_zero_br.quality_preset, 2);
+  EXPECT_EQ(mid_zero_br.quality_preset, 1);
   EXPECT_FALSE(mid_zero_br.adaptive_quantization);
 
   // Legacy / unknown GPU falls back to P1 / quarter_res / AQ=false / VBV+0

@@ -293,6 +293,32 @@ namespace {
   }
 
   /**
+   * @brief Verify CLI argument parsing defaults VSync off and supports optional `--vsync`.
+   */
+  void test_cli_options() {
+    PlayerCliOptions opts;
+    const char *argv_default[] = {"sidelantern-player", "--ipc-stdio"};
+    CHECK(parse_player_cli_options(2, argv_default, opts));
+    CHECK(opts.ipc_stdio);
+    CHECK(!opts.vsync);
+    CHECK(!opts.show_help);
+
+    const char *argv_vsync[] = {"sidelantern-player", "--ipc-stdio", "--vsync"};
+    CHECK(parse_player_cli_options(3, argv_vsync, opts));
+    CHECK(opts.ipc_stdio);
+    CHECK(opts.vsync);
+    CHECK(!opts.show_help);
+
+    const char *argv_help[] = {"sidelantern-player", "--help"};
+    CHECK(parse_player_cli_options(2, argv_help, opts));
+    CHECK(opts.show_help);
+
+    const char *argv_unknown[] = {"sidelantern-player", "--ipc-stdio", "--bogus"};
+    CHECK(!parse_player_cli_options(3, argv_unknown, opts));
+    CHECK(!opts.error_message.empty());
+  }
+
+  /**
    * @brief Verify codec selection and moonlight-common-c stream/server config builders.
    */
   void test_stream_configuration() {
@@ -1993,6 +2019,7 @@ int main() {
   test_decode_hex_key_16();
   test_parse_ipc_commands();
   test_event_serialization();
+  test_cli_options();
   test_stream_configuration();
   test_input_mapping_and_layout();
   test_player_app_headless_ipc();

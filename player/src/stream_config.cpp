@@ -136,6 +136,24 @@ namespace sidelantern::player {
 
   }  // namespace
 
+  bool parse_player_cli_options(int argc, const char *const *argv, PlayerCliOptions &options) {
+    options = PlayerCliOptions {};
+    for (int i = 1; i < argc; ++i) {
+      const std::string arg = argv[i] != nullptr ? argv[i] : "";
+      if (arg == "--ipc-stdio") {
+        options.ipc_stdio = true;
+      } else if (arg == "--vsync") {
+        options.vsync = true;
+      } else if (arg == "-h" || arg == "--help") {
+        options.show_help = true;
+      } else {
+        options.error_message = "Unsupported CLI argument: " + arg;
+        return false;
+      }
+    }
+    return true;
+  }
+
   bool is_remote_stream_route(const StartCommand &cmd) {
     std::string route = cmd.route;
     std::transform(

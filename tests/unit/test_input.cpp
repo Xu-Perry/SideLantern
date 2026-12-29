@@ -470,6 +470,197 @@ TEST_F(InputGamepadSessionTest, BatchesContinuousPacketsWithoutCrossingStateChan
   expect_packet_dispatches(motion, changed_motion, SS_CONTROLLER_MOTION_MAGIC, 2);
 }
 
+TEST_F(InputGamepadSessionTest, CoalescesRelativeMouseMotionAndStopsAtInt16Overflow) {
+  ASSERT_FALSE(task_pool.running());
+  config::input.mouse = true;
+  input::testing::set_input_task_sink([](std::shared_ptr<input::input_t>) {
+  });
+
+  auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "rel-mouse-batching");
+  ASSERT_NE(stream_input, nullptr);
+
+  const auto enqueue_rel = [&](std::int16_t dx, std::int16_t dy) {
+    NV_REL_MOUSE_MOVE_PACKET packet {};
+    packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
+    packet.header.magic = util::endian::little<std::uint32_t>(MOUSE_MOVE_REL_MAGIC_GEN5);
+    packet.deltaX = util::endian::big(dx);
+    packet.deltaY = util::endian::big(dy);
+    std::vector<std::uint8_t> bytes(sizeof(packet));
+    std::memcpy(bytes.data(), &packet, sizeof(packet));
+    input::passthrough(stream_input, std::move(bytes));
+  };
+
+  // Multiple non-overflowing packets coalesce into a single summed relative move.
+  std::size_t dispatch_count = 0;
+  input::testing::set_input_packet_hook([&](std::uint32_t magic) {
+    EXPECT_EQ(magic, MOUSE_MOVE_REL_MAGIC_GEN5);
+    ++dispatch_count;
+  });
+  enqueue_rel(10, -5);
+  enqueue_rel(-3, 12);
+  enqueue_rel(25, 4);
+  input::testing::process_queued_messages(stream_input);
+  EXPECT_EQ(dispatch_count, 1U);
+  auto ev = context().mouse->last_submitted_event();
+  EXPECT_EQ(ev.kind, lvh::MouseEventKind::relative_motion);
+  EXPECT_EQ(ev.x, 32);
+  EXPECT_EQ(ev.y, 11);
+
+  // Positive int16 overflow splits into two dispatches without wrapping or dropping motion.
+  dispatch_count = 0;
+  int first_dx = 0;
+  int first_dy = 0;
+  input::testing::set_input_packet_hook([&](std::uint32_t magic) {
+    EXPECT_EQ(magic, MOUSE_MOVE_REL_MAGIC_GEN5);
+    if (dispatch_count == 1) {
+      const auto prev = context().mouse->last_submitted_event();
+      first_dx = prev.x;
+      first_dy = prev.y;
+    }
+    ++dispatch_count;
+  });
+  enqueue_rel(32760, 0);
+  enqueue_rel(7, 0);
+  enqueue_rel(1, 0);
+  input::testing::process_queued_messages(stream_input);
+  EXPECT_EQ(dispatch_count, 2U);
+  EXPECT_EQ(first_dx, 32767);
+  EXPECT_EQ(first_dy, 0);
+  ev = context().mouse->last_submitted_event();
+  EXPECT_EQ(ev.x, 1);
+  EXPECT_EQ(ev.y, 0);
+
+  // Negative int16 overflow splits cleanly at -32768.
+  dispatch_count = 0;
+  first_dx = 0;
+  first_dy = 0;
+  enqueue_rel(0, -32760);
+  enqueue_rel(0, -8);
+  enqueue_rel(0, -1);
+  input::testing::process_queued_messages(stream_input);
+  EXPECT_EQ(dispatch_count, 2U);
+  EXPECT_EQ(first_dx, 0);
+  EXPECT_EQ(first_dy, -32768);
+  ev = context().mouse->last_submitted_event();
+  EXPECT_EQ(ev.x, 0);
+  EXPECT_EQ(ev.y, -1);
+
+  // Overflow on deltaY alone leaves deltaX unmutated in the first batch.
+  dispatch_count = 0;
+  first_dx = 0;
+  first_dy = 0;
+  enqueue_rel(10, 32760);
+  enqueue_rel(5, 10);
+  input::testing::process_queued_messages(stream_input);
+  EXPECT_EQ(dispatch_count, 2U);
+  EXPECT_EQ(first_dx, 10);
+  EXPECT_EQ(first_dy, 32760);
+  ev = context().mouse->last_submitted_event();
+  EXPECT_EQ(ev.x, 5);
+  EXPECT_EQ(ev.y, 10);
+}
+
+TEST_F(InputGamepadSessionTest, CoalescesVerticalAndHorizontalScrollAndStopsAtInt16Overflow) {
+  ASSERT_FALSE(task_pool.running());
+  config::input.mouse = true;
+  config::input.high_resolution_scrolling = true;
+  input::testing::set_input_task_sink([](std::shared_ptr<input::input_t>) {
+  });
+
+  auto stream_input = input::alloc(std::make_shared<safe::mail_raw_t>(), "scroll-batching");
+  ASSERT_NE(stream_input, nullptr);
+
+  const auto enqueue_vscroll = [&](std::int16_t amount) {
+    NV_SCROLL_PACKET packet {};
+    packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
+    packet.header.magic = util::endian::little<std::uint32_t>(SCROLL_MAGIC_GEN5);
+    packet.scrollAmt1 = util::endian::big(amount);
+    packet.scrollAmt2 = util::endian::big(amount);
+    std::vector<std::uint8_t> bytes(sizeof(packet));
+    std::memcpy(bytes.data(), &packet, sizeof(packet));
+    input::passthrough(stream_input, std::move(bytes));
+  };
+
+  const auto enqueue_hscroll = [&](std::int16_t amount) {
+    SS_HSCROLL_PACKET packet {};
+    packet.header.size = util::endian::big<std::uint32_t>(sizeof(packet) - sizeof(packet.header.size));
+    packet.header.magic = util::endian::little<std::uint32_t>(SS_HSCROLL_MAGIC);
+    packet.scrollAmount = util::endian::big(amount);
+    std::vector<std::uint8_t> bytes(sizeof(packet));
+    std::memcpy(bytes.data(), &packet, sizeof(packet));
+    input::passthrough(stream_input, std::move(bytes));
+  };
+
+  std::size_t dispatch_count = 0;
+  std::int32_t first_scroll = 0;
+  input::testing::set_input_packet_hook([&](std::uint32_t) {
+    if (dispatch_count == 1) {
+      first_scroll = context().mouse->last_submitted_event().high_resolution_scroll;
+    }
+    ++dispatch_count;
+  });
+
+  // Vertical scroll coalescing
+  enqueue_vscroll(120);
+  enqueue_vscroll(60);
+  enqueue_vscroll(-30);
+  input::testing::process_queued_messages(stream_input);
+  EXPECT_EQ(dispatch_count, 1U);
+  auto ev = context().mouse->last_submitted_event();
+  EXPECT_EQ(ev.kind, lvh::MouseEventKind::vertical_scroll);
+  EXPECT_EQ(ev.high_resolution_scroll, 150);
+
+  // Vertical scroll positive overflow
+  dispatch_count = 0;
+  first_scroll = 0;
+  enqueue_vscroll(32760);
+  enqueue_vscroll(7);
+  enqueue_vscroll(1);
+  input::testing::process_queued_messages(stream_input);
+  EXPECT_EQ(dispatch_count, 2U);
+  EXPECT_EQ(first_scroll, 32767);
+  ev = context().mouse->last_submitted_event();
+  EXPECT_EQ(ev.kind, lvh::MouseEventKind::vertical_scroll);
+  EXPECT_EQ(ev.high_resolution_scroll, 1);
+
+  // Vertical scroll negative overflow
+  dispatch_count = 0;
+  first_scroll = 0;
+  enqueue_vscroll(-32760);
+  enqueue_vscroll(-8);
+  enqueue_vscroll(-1);
+  input::testing::process_queued_messages(stream_input);
+  EXPECT_EQ(dispatch_count, 2U);
+  EXPECT_EQ(first_scroll, -32768);
+  ev = context().mouse->last_submitted_event();
+  EXPECT_EQ(ev.kind, lvh::MouseEventKind::vertical_scroll);
+  EXPECT_EQ(ev.high_resolution_scroll, -1);
+
+  // Horizontal scroll coalescing
+  dispatch_count = 0;
+  enqueue_hscroll(120);
+  enqueue_hscroll(-40);
+  enqueue_hscroll(20);
+  input::testing::process_queued_messages(stream_input);
+  EXPECT_EQ(dispatch_count, 1U);
+  ev = context().mouse->last_submitted_event();
+  EXPECT_EQ(ev.kind, lvh::MouseEventKind::horizontal_scroll);
+  EXPECT_EQ(ev.high_resolution_scroll, 100);
+
+  // Horizontal scroll positive overflow
+  dispatch_count = 0;
+  first_scroll = 0;
+  enqueue_hscroll(32760);
+  enqueue_hscroll(7);
+  enqueue_hscroll(1);
+  input::testing::process_queued_messages(stream_input);
+  EXPECT_EQ(dispatch_count, 2U);
+  EXPECT_EQ(first_scroll, 32767);
+  ev = context().mouse->last_submitted_event();
+  EXPECT_EQ(ev.kind, lvh::MouseEventKind::horizontal_scroll);
+  EXPECT_EQ(ev.high_resolution_scroll, 1);
+}
+
 TEST_F(InputGamepadSessionTest, ReusesGamepadsAcrossPauseAndDestroysThemOnTermination) {
   const std::string session_id = "paired-client-certificate";
   auto first_mail = std::make_shared<safe::mail_raw_t>();
