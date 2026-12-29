@@ -407,7 +407,11 @@ namespace sidelantern::player {
     /**
      * @brief Release all GPU textures, FFmpeg D3D11VA context, and shared D3D11 COM interfaces.
      *
-     * Call `destroy_sdl_textures()` and `SDL_DestroyRenderer()` before calling `shutdown()`.
+     * Call `destroy_sdl_textures()` first, then `shutdown()`, and only THEN call
+     * `SDL_DestroyRenderer()`: SDL3's `D3D11_ReleaseAll()` calls `SDL_UnloadObject()` on
+     * `d3d11.dll`/`dxgi.dll`, so releasing FFmpeg's `hw_device_ctx_` and COM interfaces after
+     * `SDL_DestroyRenderer()` would invoke `Release()` vtables in unmapped memory.
+     * Idempotent and safe to call repeatedly.
      */
     void shutdown();
 
