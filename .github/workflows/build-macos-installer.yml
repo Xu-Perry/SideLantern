@@ -429,9 +429,10 @@ jobs:
           set -euo pipefail
           sunshine_bin="cmake-build-sidelantern/Sunshine.app/Contents/MacOS/Sunshine"
           sunshine_apps="cmake-build-sidelantern/Sunshine.app/Contents/Resources/assets/apps.json"
+          mic_driver="cmake-build-sidelantern/Sunshine.app/Contents/Resources/drivers/SideLanternMic.driver/Contents/MacOS/SideLanternMic"
           player_bin="cmake-build-player/sidelantern-player"
-          if [[ ! -s "${sunshine_bin}" || ! -s "${sunshine_apps}" ]]; then
-            echo "Error: Expected Sunshine.app payload missing or empty (${sunshine_bin}, ${sunshine_apps})" >&2
+          if [[ ! -s "${sunshine_bin}" || ! -s "${sunshine_apps}" || ! -s "${mic_driver}" ]]; then
+            echo "Error: Expected Sunshine.app payload missing or empty (${sunshine_bin}, ${sunshine_apps}, ${mic_driver})" >&2
             exit 1
           fi
           chmod +x "${sunshine_bin}"

@@ -247,7 +247,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: build/sunshine-stage
-          key: sunshine-stage-v1-${{ runner.os }}-${{ runner.arch }}-ucrt64-${{ steps.cache_keys.outputs.sunshine_submodules_sha }}-${{ hashFiles('src/**', 'src_assets/common/**', 'src_assets/windows/**', 'tools/**', 'sunshine.*', 'CMakeLists.txt', 'cmake/**', 'package-lock.cmake', 'desktop/package.json', 'scripts/build-trimmed-ffmpeg.sh') }}${{ steps.cache_keys.outputs.cache_bust }}
+          key: sunshine-stage-v1-${{ runner.os }}-${{ runner.arch }}-ucrt64-${{ steps.cache_keys.outputs.sunshine_submodules_sha }}-${{ hashFiles('src/**', 'src_assets/common/**', 'src_assets/windows/**', 'tools/**', 'drivers/windows-vdd/include/**', 'sunshine.*', 'CMakeLists.txt', 'cmake/**', 'package-lock.cmake', 'desktop/package.json', 'scripts/build-trimmed-ffmpeg.sh') }}${{ steps.cache_keys.outputs.cache_bust }}
 
       - name: Cache Staged Native Player Directory
         id: player_bin_cache
@@ -599,14 +599,18 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $sunshineExe = 'build\sunshine-stage\sunshine.exe'
+          $sunshineZlib = 'build\sunshine-stage\zlib1.dll'
           $sunshineApps = 'build\sunshine-stage\assets\apps.json'
           $playerExe = 'cmake-build-player\stage\sidelantern-player.exe'
+          $playerSdl3 = 'cmake-build-player\stage\SDL3.dll'
           if (-not (Test-Path -LiteralPath $sunshineExe -PathType Leaf) -or (Get-Item -LiteralPath $sunshineExe).Length -eq 0 -or
+              -not (Test-Path -LiteralPath $sunshineZlib -PathType Leaf) -or (Get-Item -LiteralPath $sunshineZlib).Length -eq 0 -or
               -not (Test-Path -LiteralPath $sunshineApps -PathType Leaf)) {
-            throw "Expected staged Sunshine engine payload missing or empty ($sunshineExe, $sunshineApps)"
+            throw "Expected staged Sunshine engine payload missing or empty ($sunshineExe, $sunshineZlib, $sunshineApps)"
           }
-          if (-not (Test-Path -LiteralPath $playerExe -PathType Leaf) -or (Get-Item -LiteralPath $playerExe).Length -eq 0) {
-            throw "Expected staged native player binary missing or empty: $playerExe"
+          if (-not (Test-Path -LiteralPath $playerExe -PathType Leaf) -or (Get-Item -LiteralPath $playerExe).Length -eq 0 -or
+              -not (Test-Path -LiteralPath $playerSdl3 -PathType Leaf) -or (Get-Item -LiteralPath $playerSdl3).Length -eq 0) {
+            throw "Expected staged native player payload missing or empty ($playerExe, $playerSdl3)"
           }
           Write-Host "Verified $sunshineExe (cache-hit=$env:SUNSHINE_CACHE_HIT, size=$((Get-Item -LiteralPath $sunshineExe).Length) bytes)"
           Write-Host "Verified $playerExe (cache-hit=$env:PLAYER_CACHE_HIT, size=$((Get-Item -LiteralPath $playerExe).Length) bytes)"
