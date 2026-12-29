@@ -364,9 +364,32 @@ impl PlayerController {
             options.get("httpPort").and_then(Value::as_u64).unwrap_or(47989)
         ));
 
-        let mut child = build_player_command(&self.current_binary_path())
+        let registry = crate::managed_process::global_registry();
+        if registry.is_shutting_down() {
+            return Err("应用正在退出，已取消启动播放器。".to_owned());
+        }
+        let player_bin = self.current_binary_path();
+        let mut child = build_player_command(&player_bin)
             .spawn()
             .map_err(|e| format!("无法启动播放器：{e}"))?;
+        let child_pid = child.id();
+        let child_instance_id = child_pid.map(|pid| {
+            registry
+                .register(
+                    pid,
+                    crate::managed_process::ManagedChildKind::Player,
+                    Some(player_bin),
+                    None,
+                )
+                .instance_id
+        });
+        if let (Some(pid), Some(instance_id)) = (child_pid, child_instance_id) {
+            if registry.is_shutting_down() {
+                let _ = child.start_kill();
+                registry.unregister(pid, instance_id);
+                return Err("应用正在退出，已取消启动播放器。".to_owned());
+            }
+        }
 
         let mut stdin = child.stdin.take();
         let stdout = child.stdout.take();
@@ -501,6 +524,9 @@ impl PlayerController {
                     }
                 }
             };
+            if let (Some(pid), Some(instance_id)) = (child_pid, child_instance_id) {
+                crate::managed_process::global_registry().unregister(pid, instance_id);
+            }
             let _ = tokio::time::timeout(Duration::from_millis(250), async {
                 let _ = tokio::join!(stdout_task, stderr_task);
             })

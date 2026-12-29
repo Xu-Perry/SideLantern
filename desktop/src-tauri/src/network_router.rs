@@ -400,13 +400,12 @@ impl NetworkRouter {
         }
     }
 
-    /// Gracefully stops both overlay helper processes.
+    /// Gracefully stops both overlay helper processes concurrently within the quit budget.
     pub async fn teardown(&self) {
         if let Ok(mut g) = self.active_target.lock() {
             *g = None;
         }
-        self.tailscale.teardown().await;
-        self.easytier.teardown().await;
+        tokio::join!(self.tailscale.teardown(), self.easytier.teardown());
     }
 }
 

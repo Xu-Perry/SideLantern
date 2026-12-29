@@ -13,6 +13,7 @@ pub mod host_controller;
 pub mod host_port;
 pub mod i18n;
 pub mod lan_discovery;
+pub mod managed_process;
 pub mod network_router;
 pub mod pairing_prompt;
 pub mod platform_macos;
@@ -152,6 +153,8 @@ pub fn run() {
         .setup(move |app| {
             let handle = app.handle();
             tray::apply_activation_policy(handle, !start_in_tray);
+            #[cfg(target_os = "macos")]
+            tray::setup_app_menu(handle)?;
             tray::setup_tray(handle)?;
             if !start_in_tray {
                 tray::show_main_window(handle)?;
@@ -257,18 +260,31 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("failed to build SideLantern Tauri application");
 
-    app.run(|app_handle, event| {
+    app.run(|app_handle, event| match event {
         #[cfg(target_os = "macos")]
-        if let tauri::RunEvent::Reopen { .. } = event {
-            let _ = tray::show_main_window(app_handle);
-            return;
+        tauri::RunEvent::Reopen { .. } => {
+            if !managed_process::global_registry().is_shutting_down() {
+                let _ = tray::show_main_window(app_handle);
+            }
         }
-        let _ = app_handle;
-        if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
-            if code.is_none() {
+        tauri::RunEvent::ExitRequested { api, code, .. } => {
+            if code.is_none() && !managed_process::global_registry().is_shutting_down() {
                 // Keep the tray-owned process alive when the last window is destroyed.
                 api.prevent_exit();
             }
         }
+        tauri::RunEvent::Exit => {
+            // Bounded, deadlock-free synchronous final cleanup for Cmd+Q, Dock Quit, and
+            // any exit path where async teardown did not complete. Never touches Tokio locks.
+            managed_process::global_registry().begin_shutdown();
+            if let Some(state) = app_handle.try_state::<SharedState>() {
+                state.sleep_guard.stop();
+            }
+            let _ = managed_process::global_registry().shutdown_all_sync(
+                managed_process::DEFAULT_EXIT_TERM_WAIT,
+                managed_process::DEFAULT_EXIT_KILL_WAIT,
+            );
+        }
+        _ => {}
     });
 }
