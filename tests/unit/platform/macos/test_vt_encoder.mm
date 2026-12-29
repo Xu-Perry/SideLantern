@@ -353,6 +353,78 @@ TEST(VTEncoder, TriesLowLatencyFirstExceptForHevcOnIntel) {
   EXPECT_FALSE(platf::vt::try_low_latency(kCMVideoCodecType_HEVC, false));
 }
 
+TEST(VTEncoder, ShouldTryLowLatencyRcSkipsHighPixelRateHevcOnly) {
+  // HEVC at or below 4K60 (497,664,000 pixels/s) keeps low-latency rate control.
+  EXPECT_TRUE(platf::vt::should_try_low_latency_rc(1920, 1080, 60, true));
+  EXPECT_TRUE(platf::vt::should_try_low_latency_rc(1920, 1080, 120, true));
+  EXPECT_TRUE(platf::vt::should_try_low_latency_rc(2560, 1440, 60, true));
+  EXPECT_TRUE(platf::vt::should_try_low_latency_rc(2560, 1440, 120, true));
+  EXPECT_TRUE(platf::vt::should_try_low_latency_rc(3840, 2160, 60, true));
+
+  // HEVC strictly above 4K60 starts directly on standard rate control + speed priority.
+  EXPECT_FALSE(platf::vt::should_try_low_latency_rc(3840, 2160, 61, true));
+  EXPECT_FALSE(platf::vt::should_try_low_latency_rc(3840, 2160, 90, true));
+  EXPECT_FALSE(platf::vt::should_try_low_latency_rc(3840, 2160, 120, true));
+  EXPECT_FALSE(platf::vt::should_try_low_latency_rc(5120, 2880, 60, true));
+
+  // H.264 is unaffected regardless of resolution or frame rate.
+  EXPECT_TRUE(platf::vt::should_try_low_latency_rc(3840, 2160, 90, false));
+  EXPECT_TRUE(platf::vt::should_try_low_latency_rc(3840, 2160, 120, false));
+  EXPECT_TRUE(platf::vt::should_try_low_latency_rc(5120, 2880, 60, false));
+
+  // Non-positive dimensions or frame rate preserve the default without crashing.
+  EXPECT_TRUE(platf::vt::should_try_low_latency_rc(0, 2160, 120, true));
+  EXPECT_TRUE(platf::vt::should_try_low_latency_rc(3840, 0, 120, true));
+  EXPECT_TRUE(platf::vt::should_try_low_latency_rc(3840, 2160, 0, true));
+  EXPECT_TRUE(platf::vt::should_try_low_latency_rc(-3840, 2160, 120, true));
+  EXPECT_TRUE(platf::vt::should_try_low_latency_rc(3840, -2160, 120, true));
+  EXPECT_TRUE(platf::vt::should_try_low_latency_rc(3840, 2160, -120, true));
+  EXPECT_TRUE(platf::vt::should_try_low_latency_rc(std::numeric_limits<int>::min(), 2160, 120, true));
+
+  // Large positive inputs must not overflow uint64_t and wrap below the threshold.
+  EXPECT_FALSE(platf::vt::should_try_low_latency_rc(std::numeric_limits<int>::max(), std::numeric_limits<int>::max(), 60, true));
+  EXPECT_FALSE(platf::vt::should_try_low_latency_rc(std::numeric_limits<int>::max(), std::numeric_limits<int>::max(), std::numeric_limits<int>::max(), true));
+  EXPECT_TRUE(platf::vt::should_try_low_latency_rc(std::numeric_limits<int>::max(), std::numeric_limits<int>::max(), 60, false));
+}
+
+TEST(VTEncoder, Hevc4K120StartsDirectlyOnStandardRateControl) {
+  auto device = platf::vt::make_encode_device(platf::pix_fmt_e::nv12, nullptr, nullptr);
+  ASSERT_NE(device, nullptr);
+  EXPECT_FALSE(platf::vt::using_low_latency_rc(*device));
+
+  video::config_t config {};
+  config.width = 3840;
+  config.height = 2160;
+  config.framerate = 120;
+  config.bitrate = 40000;
+  config.videoFormat = 1;  // HEVC
+  const video::sunshine_colorspace_t colorspace {video::colorspace_e::rec709, false, 8};
+
+  if (!device->init_encoder(config, colorspace)) {
+    GTEST_SKIP() << "Hardware VideoToolbox HEVC encoder unavailable in this environment";
+  }
+
+  // Must start on standard RC immediately on creation without waiting for drop fallback.
+  EXPECT_FALSE(platf::vt::using_low_latency_rc(*device));
+
+  // 1080p60 HEVC stays on low-latency RC when hardware supports it.
+  auto ll_device = platf::vt::make_encode_device(platf::pix_fmt_e::nv12, nullptr, nullptr);
+  ASSERT_NE(ll_device, nullptr);
+  video::config_t ll_config = config;
+  ll_config.width = 1920;
+  ll_config.height = 1080;
+  ll_config.framerate = 60;
+  ll_config.bitrate = 20000;
+  if (!ll_device->init_encoder(ll_config, colorspace)) {
+    GTEST_SKIP() << "Hardware VideoToolbox HEVC 1080p60 encoder unavailable in this environment";
+  }
+  #if defined(__arm64__) || defined(__aarch64__)
+  EXPECT_TRUE(platf::vt::using_low_latency_rc(*ll_device));
+  #else
+  EXPECT_FALSE(platf::vt::using_low_latency_rc(*ll_device));
+  #endif
+}
+
 TEST(VTEncoder, CoderSettingMapsToH264EntropyMode) {
   EXPECT_EQ(platf::vt::h264_entropy_mode(1), kVTH264EntropyMode_CABAC);
   EXPECT_EQ(platf::vt::h264_entropy_mode(2), kVTH264EntropyMode_CAVLC);
