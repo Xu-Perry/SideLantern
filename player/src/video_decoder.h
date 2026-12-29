@@ -479,7 +479,9 @@ namespace sidelantern::player {
       false
 #endif
     };  ///< `true` when macOS VideoToolbox `CVPixelBuffer` zero-copy handoff is enabled.
+#if defined(__APPLE__)
     bool logged_zero_copy_fallback_ = false;  ///< Rate-limits one-time notice when a VT buffer forces CPU fallback.
+#endif
     bool has_decoded_hw_frame_ = false;  ///< Tracks whether HW decode has produced at least one frame.
     DecoderRecoveryTracker recovery_;  ///< Tracks zero-output stalls and mid-stream decode error escalation.
     std::chrono::steady_clock::time_point last_recovery_log_time_ {};  ///< Last timestamp a rate-limited recovery warning was logged.

@@ -37,6 +37,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #ifndef _WIN32
@@ -2066,7 +2067,25 @@ namespace {
 
       frame.is_pq_hdr = false;
       frame.color_matrix = FrameColorMatrix::BT2020;
-      CHECK(select_video_colorspace(frame, false) == SDL_COLORSPACE_BT2020_LIMITED);
+      const SDL_Colorspace bt2020_sdr_lim = select_video_colorspace(frame, false);
+      CHECK(SDL_COLORSPACEPRIMARIES(bt2020_sdr_lim) == SDL_COLOR_PRIMARIES_BT2020);
+      CHECK(SDL_COLORSPACEMATRIX(bt2020_sdr_lim) == SDL_MATRIX_COEFFICIENTS_BT2020_NCL);
+      CHECK(SDL_COLORSPACETRANSFER(bt2020_sdr_lim) == SDL_TRANSFER_CHARACTERISTICS_BT2020_10BIT);
+      CHECK(SDL_ISCOLORSPACE_LIMITED_RANGE(bt2020_sdr_lim));
+      CHECK(bt2020_sdr_lim != SDL_COLORSPACE_BT2020_LIMITED);
+
+      frame.full_range = true;
+      const SDL_Colorspace bt2020_sdr_full = select_video_colorspace(frame, false);
+      CHECK(SDL_COLORSPACEPRIMARIES(bt2020_sdr_full) == SDL_COLOR_PRIMARIES_BT2020);
+      CHECK(SDL_COLORSPACETRANSFER(bt2020_sdr_full) == SDL_TRANSFER_CHARACTERISTICS_BT2020_10BIT);
+      CHECK(SDL_ISCOLORSPACE_FULL_RANGE(bt2020_sdr_full));
+      CHECK(bt2020_sdr_full != SDL_COLORSPACE_BT2020_FULL);
+
+      // PQ/HDR10 BT.2020 must still use ST.2084 PQ transfer (trc=16).
+      frame.full_range = false;
+      CHECK(SDL_COLORSPACETRANSFER(select_video_colorspace(frame, true)) == SDL_TRANSFER_CHARACTERISTICS_PQ);
+      frame.is_pq_hdr = true;
+      CHECK(SDL_COLORSPACETRANSFER(select_video_colorspace(frame, false)) == SDL_TRANSFER_CHARACTERISTICS_PQ);
     }
 
     // 2. Fallback toggle defaults and software DecodedFrame semantics.
@@ -2166,6 +2185,92 @@ namespace {
       CHECK(CFGetRetainCount(pb2) == 1);
       CFRelease(pb1);
       CFRelease(pb2);
+    }
+
+    // 3b. MacosInFlightPixelBufferRing retention depth, eviction timing, SW aging, and teardown cleanup.
+    {
+      CVPixelBufferRef pbs[4] {};
+      for (auto &pb : pbs) {
+        pb = make_cv_pb(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, 64, 64, true);
+        CHECK(pb != nullptr);
+        CHECK(CFGetRetainCount(pb) == 1);
+      }
+
+      // Depth 2 (--vsync off): keep previous 2 frames alive across presents; evict only on trim() after present.
+      {
+        MacosInFlightPixelBufferRing ring(2);
+        CHECK(ring.max_depth() == 2);
+        CHECK(ring.size() == 0 && ring.retained_count() == 0);
+
+        ring.push_previous(nullptr);  // empty ring ignores null sentinel
+        CHECK(ring.size() == 0);
+
+        ring.push_previous(pbs[0]);
+        CHECK(CFGetRetainCount(pbs[0]) == 2);
+        ring.trim();
+        CHECK(ring.size() == 1 && ring.retained_count() == 1);
+
+        ring.push_previous(pbs[1]);
+        CHECK(CFGetRetainCount(pbs[0]) == 2 && CFGetRetainCount(pbs[1]) == 2);
+        ring.trim();
+        CHECK(ring.size() == 2 && ring.retained_count() == 2);
+
+        // Before trim() (while frame 3's SDL_RenderPresent is acquiring drawable 3), pbs[0] stays retained.
+        ring.push_previous(pbs[2]);
+        CHECK(ring.size() == 3 && ring.retained_count() == 3);
+        CHECK(CFGetRetainCount(pbs[0]) == 2);
+        CHECK(CFGetRetainCount(pbs[1]) == 2);
+        CHECK(CFGetRetainCount(pbs[2]) == 2);
+
+        // After trim(), only the oldest (pbs[0]) is released.
+        ring.trim();
+        CHECK(ring.size() == 2 && ring.retained_count() == 2);
+        CHECK(CFGetRetainCount(pbs[0]) == 1);
+        CHECK(CFGetRetainCount(pbs[1]) == 2);
+        CHECK(CFGetRetainCount(pbs[2]) == 2);
+
+        // Software frames push aging sentinels so retained HW surfaces drain cleanly.
+        ring.push_previous(nullptr);
+        ring.trim();
+        CHECK(ring.size() == 2 && ring.retained_count() == 1);
+        CHECK(CFGetRetainCount(pbs[1]) == 1);
+        CHECK(CFGetRetainCount(pbs[2]) == 2);
+
+        ring.push_previous(nullptr);
+        ring.trim();
+        CHECK(ring.size() == 2 && ring.retained_count() == 0);
+        CHECK(CFGetRetainCount(pbs[2]) == 1);
+      }
+
+      // Depth 3 (--vsync on) + clamp on 0 + clear() teardown releases every handle.
+      {
+        MacosInFlightPixelBufferRing ring(3);
+        ring.push_previous(pbs[0]);
+        ring.push_previous(pbs[1]);
+        ring.push_previous(pbs[2]);
+        ring.trim();
+        CHECK(ring.retained_count() == 3);
+        ring.push_previous(pbs[3]);
+        ring.trim();
+        CHECK(CFGetRetainCount(pbs[0]) == 1);
+        CHECK(CFGetRetainCount(pbs[1]) == 2);
+        CHECK(CFGetRetainCount(pbs[2]) == 2);
+        CHECK(CFGetRetainCount(pbs[3]) == 2);
+
+        ring.set_max_depth(0);  // clamps to 1
+        CHECK(ring.max_depth() == 1);
+        CHECK(ring.retained_count() == 1);
+        CHECK(CFGetRetainCount(pbs[1]) == 1 && CFGetRetainCount(pbs[2]) == 1 && CFGetRetainCount(pbs[3]) == 2);
+
+        ring.clear();
+        CHECK(ring.size() == 0 && ring.retained_count() == 0);
+        CHECK(CFGetRetainCount(pbs[3]) == 1);
+      }
+
+      for (CVPixelBufferRef pb : pbs) {
+        CHECK(CFGetRetainCount(pb) == 1);
+        CFRelease(pb);
+      }
     }
 
     // 4. macOS Metal zero-copy inspection + CVMetalTextureCache binding (NV12 SDR & P010 HDR10).

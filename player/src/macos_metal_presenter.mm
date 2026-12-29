@@ -270,6 +270,65 @@ namespace sidelantern::player {
     return result;
   }
 
+  MacosInFlightPixelBufferRing::MacosInFlightPixelBufferRing(size_t max_depth):
+      max_depth_(max_depth == 0 ? 1 : max_depth) {
+  }
+
+  MacosInFlightPixelBufferRing::~MacosInFlightPixelBufferRing() {
+    clear();
+  }
+
+  void MacosInFlightPixelBufferRing::set_max_depth(size_t max_depth) {
+    max_depth_ = max_depth == 0 ? 1 : max_depth;
+    trim();
+  }
+
+  size_t MacosInFlightPixelBufferRing::max_depth() const {
+    return max_depth_;
+  }
+
+  size_t MacosInFlightPixelBufferRing::size() const {
+    return ring_.size();
+  }
+
+  size_t MacosInFlightPixelBufferRing::retained_count() const {
+    size_t count = 0;
+    for (void *pb : ring_) {
+      if (pb != nullptr) {
+        ++count;
+      }
+    }
+    return count;
+  }
+
+  void MacosInFlightPixelBufferRing::push_previous(void *cv_pixel_buffer) {
+    if (cv_pixel_buffer != nullptr) {
+      ring_.push_back(retain_macos_pixel_buffer(cv_pixel_buffer));
+    } else if (!ring_.empty()) {
+      ring_.push_back(nullptr);
+    }
+  }
+
+  void MacosInFlightPixelBufferRing::trim() {
+    while (ring_.size() > max_depth_) {
+      void *oldest = ring_.front();
+      ring_.pop_front();
+      if (oldest != nullptr) {
+        release_macos_pixel_buffer(oldest);
+      }
+    }
+  }
+
+  void MacosInFlightPixelBufferRing::clear() {
+    while (!ring_.empty()) {
+      void *pb = ring_.front();
+      ring_.pop_front();
+      if (pb != nullptr) {
+        release_macos_pixel_buffer(pb);
+      }
+    }
+  }
+
 }  // namespace sidelantern::player
 
 #endif  // defined(__APPLE__)

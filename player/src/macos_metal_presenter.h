@@ -6,7 +6,9 @@
 
 #if defined(__APPLE__)
 
+  #include <cstddef>
   #include <cstdint>
+  #include <deque>
   #include <SDL3/SDL.h>
   #include <string>
 
@@ -118,6 +120,87 @@ namespace sidelantern::player {
    * @return Probe result with plane pixel formats and dimensions, or error description.
    */
   MacosMetalPlaneProbe probe_cv_pixel_buffer_metal_planes(void *cv_pixel_buffer);
+
+  /**
+   * @brief Bounded FIFO retention ring keeping previously presented `CVPixelBufferRef`s alive while in flight.
+   *
+   * SDL3 3.4.x's Metal renderer wraps a `CVPixelBufferRef`'s `IOSurface` planes without calling
+   * `CFRetain` on the `CVPixelBufferRef` itself. Retaining previously presented handles across
+   * `CAMetalLayer.maximumDrawableCount` subsequent `SDL_RenderPresent()` calls prevents
+   * `CVPixelBufferPool` from recycling and overwriting surfaces still being sampled by the GPU.
+   */
+  class MacosInFlightPixelBufferRing {
+  public:
+    /**
+     * @brief Construct a bounded in-flight retention ring.
+     *
+     * @param max_depth Maximum number of previously presented frame slots retained after `trim()`.
+     */
+    explicit MacosInFlightPixelBufferRing(size_t max_depth = 2);
+
+    /**
+     * @brief Destroy the ring and release all retained `CVPixelBufferRef` handles.
+     */
+    ~MacosInFlightPixelBufferRing();
+
+    MacosInFlightPixelBufferRing(const MacosInFlightPixelBufferRing &) = delete;
+    MacosInFlightPixelBufferRing &operator=(const MacosInFlightPixelBufferRing &) = delete;
+
+    /**
+     * @brief Update the maximum retained slot depth (clamped to at least `1`).
+     *
+     * @param max_depth Target depth matching `CAMetalLayer.maximumDrawableCount`.
+     */
+    void set_max_depth(size_t max_depth);
+
+    /**
+     * @brief Return the configured maximum retained slot depth.
+     *
+     * @return Current maximum depth (`>= 1`).
+     */
+    size_t max_depth() const;
+
+    /**
+     * @brief Return the total number of queued frame slots (including aging `nullptr` sentinels).
+     *
+     * @return Queued slot count.
+     */
+    size_t size() const;
+
+    /**
+     * @brief Return the number of non-null `CVPixelBufferRef` handles currently retained.
+     *
+     * @return Retained buffer count.
+     */
+    size_t retained_count() const;
+
+    /**
+     * @brief Retain a previously presented `CVPixelBufferRef` (or push an aging sentinel if null).
+     *
+     * Call before `SDL_RenderPresent()` for the new frame; call `trim()` only after
+     * `SDL_RenderPresent()` returns so evicted surfaces have cleared the drawable ring.
+     *
+     * @param cv_pixel_buffer Previously displayed `CVPixelBufferRef`, or `nullptr` for a software frame.
+     */
+    void push_previous(void *cv_pixel_buffer);
+
+    /**
+     * @brief Release oldest entries until `size() <= max_depth()`.
+     */
+    void trim();
+
+    /**
+     * @brief Release all retained `CVPixelBufferRef` handles immediately.
+     *
+     * Must only be called after pending Metal command buffers have drained (e.g. after
+     * `SDL_DestroyRenderer`).
+     */
+    void clear();
+
+  private:
+    size_t max_depth_ = 2;  ///< Target retention depth matching `CAMetalLayer.maximumDrawableCount`.
+    std::deque<void *> ring_;  ///< FIFO queue of retained `CVPixelBufferRef` handles (or `nullptr` sentinels).
+  };
 
 }  // namespace sidelantern::player
 

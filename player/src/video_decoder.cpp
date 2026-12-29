@@ -470,7 +470,9 @@ namespace sidelantern::player {
     recovery_.reset();
     last_recovery_log_time_ = {};
     suppressed_recovery_logs_ = 0;
+#if defined(__APPLE__)
     logged_zero_copy_fallback_ = false;
+#endif
     is_10bit_.store(negotiated_10bit, std::memory_order_release);
 
     if (!open_decoder(codec_id, true)) {
@@ -558,13 +560,32 @@ namespace sidelantern::player {
     const int chroma_height = (height + 1) / 2;
     const bool frame_is_10bit = (ready->format == AV_PIX_FMT_P010LE);
 
+    FrameColorMatrix color_matrix = FrameColorMatrix::Unspecified;
+    switch (ready->colorspace) {
+      case AVCOL_SPC_BT2020_NCL:
+      case AVCOL_SPC_BT2020_CL:
+        color_matrix = FrameColorMatrix::BT2020;
+        break;
+      case AVCOL_SPC_BT709:
+        color_matrix = FrameColorMatrix::BT709;
+        break;
+      case AVCOL_SPC_SMPTE170M:
+      case AVCOL_SPC_BT470BG:
+        color_matrix = FrameColorMatrix::BT601;
+        break;
+      default:
+        break;
+    }
+    const bool full_range = (ready->color_range == AVCOL_RANGE_JPEG);
+    const bool is_pq_hdr = (ready->color_trc == AVCOL_TRC_SMPTE2084);
+
     std::function<void()> callback;
     {
       std::lock_guard<std::mutex> lock(frame_mutex_);
       latest_frame_.release_pixel_buffer();
-      latest_frame_.color_matrix = FrameColorMatrix::Unspecified;
-      latest_frame_.full_range = false;
-      latest_frame_.is_pq_hdr = false;
+      latest_frame_.color_matrix = color_matrix;
+      latest_frame_.full_range = full_range;
+      latest_frame_.is_pq_hdr = is_pq_hdr;
       latest_frame_.width = width;
       latest_frame_.height = height;
       latest_frame_.coded_width = width;

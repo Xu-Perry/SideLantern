@@ -13,6 +13,7 @@
 
 #if defined(__APPLE__)
   #include "macos_key_capture.h"
+  #include "macos_metal_presenter.h"
 #endif
 
 #include <array>
@@ -329,12 +330,16 @@ namespace sidelantern::player {
     SDL_Colorspace texture_colorspace_ = SDL_COLORSPACE_UNKNOWN;  ///< Colorspace configured on `texture_`.
     bool texture_hdr_ = false;  ///< Whether `texture_` was created for active HDR10 output.
     bool texture_is_zero_copy_ = false;  ///< `true` when `texture_` wraps a macOS `CVPixelBufferRef`.
+#if defined(__APPLE__)
     bool metal_zero_copy_enabled_ = false;  ///< `true` when SDL3 Metal zero-copy presentation is active.
     bool logged_zero_copy_active_ = false;  ///< Tracks whether the active zero-copy config was logged.
     FramePixelFormat logged_zero_copy_format_ = FramePixelFormat::None;  ///< Last logged zero-copy pixel format.
     SDL_Colorspace logged_zero_copy_colorspace_ = SDL_COLORSPACE_UNKNOWN;  ///< Last logged zero-copy colorspace.
     bool logged_zero_copy_hdr_ = false;  ///< Last logged zero-copy HDR state.
-    DecodedFrame render_frame_;  ///< Main-thread reusable frame buffer.
+    MacosInFlightPixelBufferRing in_flight_pixel_buffers_;  ///< Retains previously presented CVPixelBuffers until GPU completes.
+#endif
+    DecodedFrame render_frame_;  ///< Main-thread currently displayed frame buffer.
+    DecodedFrame pending_frame_;  ///< Main-thread reusable staging buffer for newly decoded frames.
     bool vsync_ = false;  ///< Whether renderer presentation VSync is enabled (`--vsync`).
     bool sdl_initialized_ = false;  ///< `true` when `SDL_Init` succeeded.
     uint32_t sdl_wake_event_ = 0;  ///< Main-thread cached SDL wake event ID.
