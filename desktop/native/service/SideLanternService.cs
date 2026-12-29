@@ -1215,13 +1215,13 @@ namespace SideLantern.HostService
                 ")";
         }
 
-        private static string FormatClientDetached(uint pid, bool hasExitCode, uint exitCode)
+        private static string FormatClientDetached(uint pid, bool waitedTimeout, bool hasExitCode, uint exitCode)
         {
             string pidText = pid.ToString(CultureInfo.InvariantCulture);
+            if (waitedTimeout)
+                return "desktop client detached (pid=" + pidText + ", alive=true)";
             if (!hasExitCode)
                 return "desktop client detached (pid=" + pidText + ", exit=unknown)";
-            if (exitCode == Native.StillActive)
-                return "desktop client detached (pid=" + pidText + ", alive=true)";
             return "desktop client detached (pid=" + pidText +
                 ", alive=false, exit=0x" +
                 exitCode.ToString("X8", CultureInfo.InvariantCulture) +
@@ -1285,15 +1285,21 @@ namespace SideLantern.HostService
                     tsnet.ClearOutboundTarget();
                     easytier.ClearOutboundTarget();
                     ApplyDesiredStates();
+                    bool waitedTimeout = false;
                     bool hasExitCode = false;
                     uint exitCode = 0;
                     if (!desktop.IsInvalid && !desktop.IsClosed)
                     {
                         // Wait briefly so a client closing its pipe during teardown yields its exit code.
-                        Native.WaitForSingleObject(desktop, 150);
-                        hasExitCode = Native.GetExitCodeProcess(desktop, out exitCode);
+                        // Use WAIT_TIMEOUT (Native.Running) rather than exit code 259 to avoid misreporting
+                        // a genuine exit code of 259 as still alive.
+                        uint waitResult = Native.WaitForSingleObject(desktop, 150);
+                        if (waitResult == Native.Running)
+                            waitedTimeout = true;
+                        else
+                            hasExitCode = Native.GetExitCodeProcess(desktop, out exitCode);
                     }
-                    serviceLog.Append(FormatClientDetached(processId, hasExitCode, exitCode));
+                    serviceLog.Append(FormatClientDetached(processId, waitedTimeout, hasExitCode, exitCode));
                 }
             }
         }

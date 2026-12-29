@@ -234,21 +234,40 @@ fn is_app_quitting(app: &AppHandle) -> bool {
             .is_some_and(|st| st.quit_in_progress.load(Ordering::SeqCst))
 }
 
-/// Checks whether the Windows system tray icon handle exists and responds to shell calls.
+/// Evaluates Windows tray health from handle presence, `NIM_MODIFY` tooltip probe, and optional
+/// `Shell_NotifyIconGetRect` result. `rect_result == Ok(None)` is treated as healthy because
+/// Windows 10/11 returns `S_FALSE` for valid icons parked inside the notification overflow flyout.
+pub fn evaluate_tray_health(
+    has_handle: bool,
+    set_tooltip_result: Result<(), String>,
+    rect_result: Result<Option<()>, String>,
+) -> Result<(), String> {
+    if !has_handle {
+        return Err("tray icon handle missing".to_owned());
+    }
+    if let Err(err) = set_tooltip_result {
+        return Err(format!("set_tooltip failed: {err}"));
+    }
+    if let Err(err) = rect_result {
+        return Err(format!("tray rect error: {err}"));
+    }
+    Ok(())
+}
+
+/// Checks whether the Windows system tray icon handle exists and responds to `NIM_MODIFY`.
 #[cfg(target_os = "windows")]
 pub fn check_tray_health(app: &AppHandle) -> Result<(), String> {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
-        return Err("tray icon handle missing".to_owned());
+        return evaluate_tray_health(false, Ok(()), Ok(None));
     };
     let (language, hosting, pairings) = current_tray_context(app);
     let tooltip = format_tray_tooltip(&language, pairings.len(), hosting);
-    tray.set_tooltip(Some(&tooltip))
-        .map_err(|e| format!("set_tooltip failed: {e}"))?;
-    match tray.rect() {
-        Ok(Some(_)) => Ok(()),
-        Ok(None) => Err("Shell_NotifyIconGetRect returned None".to_owned()),
-        Err(e) => Err(format!("tray rect error: {e}")),
-    }
+    let tooltip_res = tray.set_tooltip(Some(&tooltip)).map_err(|e| e.to_string());
+    let rect_res = tray
+        .rect()
+        .map(|opt| opt.map(|_| ()))
+        .map_err(|e| e.to_string());
+    evaluate_tray_health(true, tooltip_res, rect_res)
 }
 
 /// Removes and recreates the tray icon on the current (main) thread.
@@ -331,7 +350,8 @@ pub fn schedule_tray_recovery(app: &AppHandle, reason: &'static str, initial_del
             let total_attempts = TRAY_RETRY_DELAYS_MS.len();
             for (idx, delay_ms) in TRAY_RETRY_DELAYS_MS.iter().copied().enumerate() {
                 if is_app_quitting(&app_clone) {
-                    break;
+                    finish(&app_clone, seq);
+                    return;
                 }
                 let attempt = idx + 1;
                 let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
@@ -873,5 +893,29 @@ mod tests {
         assert_eq!(TrayRecoveryState::next_retry_delay_ms(2), Some(4_000));
         assert_eq!(TrayRecoveryState::next_retry_delay_ms(3), Some(8_000));
         assert_eq!(TrayRecoveryState::next_retry_delay_ms(4), None);
+    }
+
+    #[test]
+    fn evaluates_overflow_tray_icon_as_healthy_and_missing_icon_as_unhealthy() {
+        // Visible icon with rect.
+        assert_eq!(evaluate_tray_health(true, Ok(()), Ok(Some(()))), Ok(()));
+        // Valid icon parked in Windows 10/11 overflow flyout (Shell_NotifyIconGetRect -> S_FALSE / None).
+        assert_eq!(evaluate_tray_health(true, Ok(()), Ok(None)), Ok(()));
+        // Missing Tauri tray handle.
+        assert!(evaluate_tray_health(false, Ok(()), Ok(None))
+            .unwrap_err()
+            .contains("missing"));
+        // Explorer lost the icon (Shell_NotifyIconW(NIM_MODIFY) failed).
+        assert!(
+            evaluate_tray_health(true, Err("shell error".to_owned()), Ok(None))
+                .unwrap_err()
+                .contains("set_tooltip failed")
+        );
+        // IPC/main-thread error querying rect.
+        assert!(
+            evaluate_tray_health(true, Ok(()), Err("dispatch failed".to_owned()))
+                .unwrap_err()
+                .contains("tray rect error")
+        );
     }
 }

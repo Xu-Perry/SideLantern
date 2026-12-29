@@ -86,7 +86,7 @@ fn install_panic_hook() {
 
 fn log_exit_event(app_handle: &tauri::AppHandle, line: &str) {
     if let Some(state) = app_handle.try_state::<SharedState>() {
-        if let Ok(guard) = state.inner.lock() {
+        if let Ok(guard) = state.inner.try_lock() {
             guard.diagnostics.append("desktop", line);
             return;
         }
@@ -255,7 +255,14 @@ pub fn run() {
                     };
                     if should_log {
                         let line = windows_watcher::format_broadcast_log(&event);
-                        log_exit_event(&watcher_app, &line);
+                        match event {
+                            windows_watcher::BroadcastEvent::QueryEndSession { .. }
+                            | windows_watcher::BroadcastEvent::EndSession { .. } => {
+                                // Never block OS shutdown or Restart Manager on SharedState locks.
+                                log_panic_or_exit_line(&line);
+                            }
+                            _ => log_exit_event(&watcher_app, &line),
+                        }
                     }
                     match event {
                         windows_watcher::BroadcastEvent::PowerResume { .. } => {

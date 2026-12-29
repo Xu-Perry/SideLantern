@@ -155,6 +155,7 @@ mod imp {
 
     struct WatcherUserData {
         hwnd_slot: Arc<AtomicIsize>,
+        dropped: Arc<AtomicBool>,
         taskbar_created_msg: u32,
         on_event: Arc<dyn Fn(BroadcastEvent) + Send + Sync>,
     }
@@ -252,8 +253,11 @@ mod imp {
             }
             WM_DESTROY => {
                 data.hwnd_slot.store(0, Ordering::SeqCst);
+                let should_drop = !data.dropped.swap(true, Ordering::SeqCst);
                 unsafe { set_userdata(hwnd, 0) };
-                unsafe { drop(Box::from_raw(ptr)) };
+                if should_drop {
+                    unsafe { drop(Box::from_raw(ptr)) };
+                }
                 unsafe { PostQuitMessage(0) };
                 return 0;
             }
@@ -278,8 +282,10 @@ mod imp {
         {
             let hwnd_slot = Arc::new(AtomicIsize::new(0));
             let done = Arc::new(AtomicBool::new(false));
+            let cancelled = Arc::new(AtomicBool::new(false));
             let thread_hwnd = Arc::clone(&hwnd_slot);
             let thread_done = Arc::clone(&done);
+            let thread_cancelled = Arc::clone(&cancelled);
             let on_event: Arc<dyn Fn(BroadcastEvent) + Send + Sync> = Arc::new(on_event);
             let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<bool>(1);
 
@@ -297,8 +303,10 @@ mod imp {
                     unsafe { RegisterClassW(&wnd_class) };
 
                     let taskbar_created_msg = unsafe { RegisterWindowMessageA(s!("TaskbarCreated")) };
+                    let dropped = Arc::new(AtomicBool::new(false));
                     let userdata = Box::into_raw(Box::new(WatcherUserData {
                         hwnd_slot: Arc::clone(&thread_hwnd),
+                        dropped: Arc::clone(&dropped),
                         taskbar_created_msg,
                         on_event,
                     }));
@@ -323,8 +331,19 @@ mod imp {
                         )
                     };
                     if hwnd.is_null() {
-                        unsafe { drop(Box::from_raw(userdata)) };
+                        // Guard against double-free if WM_NCCREATE attached userdata and
+                        // WM_DESTROY already released it before CreateWindowExW returned NULL.
+                        if !dropped.swap(true, Ordering::SeqCst) {
+                            unsafe { drop(Box::from_raw(userdata)) };
+                        }
                         let _ = ready_tx.send(false);
+                        thread_done.store(true, Ordering::SeqCst);
+                        return;
+                    }
+
+                    if thread_cancelled.load(Ordering::SeqCst) {
+                        thread_hwnd.store(0, Ordering::SeqCst);
+                        unsafe { DestroyWindow(hwnd) };
                         thread_done.store(true, Ordering::SeqCst);
                         return;
                     }
@@ -356,6 +375,7 @@ mod imp {
                 .ok()?;
 
             if !ready_rx.recv_timeout(Duration::from_secs(2)).unwrap_or(false) {
+                cancelled.store(true, Ordering::SeqCst);
                 return None;
             }
             Some(Self {
