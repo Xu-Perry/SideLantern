@@ -25,6 +25,11 @@ on:
         required: false
         default: false
         type: boolean
+      force_rebuild:
+        description: 'Bypass cached native binaries and force a clean rebuild'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   build_vdd:
@@ -167,9 +172,142 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          submodules: recursive
+          submodules: false
+
+      - name: Resolve Submodule Pointer Hashes
+        id: cache_keys
+        shell: pwsh
+        env:
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $buildDepsSha = (git ls-tree HEAD third-party/build-deps | ForEach-Object { ($_ -split '\s+')[2] })
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($buildDepsSha)) {
+            throw 'Failed to resolve third-party/build-deps gitlink hash.'
+          }
+          $moonlightSha = (git ls-tree HEAD third-party/moonlight-common-c | ForEach-Object { ($_ -split '\s+')[2] })
+          if ($LASTEXITCODE -ne 0 -or [string]::IsNullOrWhiteSpace($moonlightSha)) {
+            throw 'Failed to resolve third-party/moonlight-common-c gitlink hash.'
+          }
+          $sunshineSubmodules = @(
+            'third-party/build-deps',
+            'third-party/libdisplaydevice',
+            'third-party/libvirtualhid',
+            'third-party/lizardbyte-common',
+            'third-party/moonlight-common-c',
+            'third-party/Simple-Web-Server',
+            'third-party/nvapi',
+            'third-party/ViGEmClient'
+          )
+          $lsTreeLines = @(git ls-tree HEAD -- @sunshineSubmodules)
+          if ($LASTEXITCODE -ne 0 -or $lsTreeLines.Count -ne $sunshineSubmodules.Count) {
+            throw "Failed to resolve all required Windows submodule gitlinks (got $($lsTreeLines.Count)/$($sunshineSubmodules.Count))."
+          }
+          $joined = $lsTreeLines -join "`n"
+          $sha256 = [System.Security.Cryptography.SHA256]::Create()
+          try {
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($joined)
+            $sunshineSubmodulesSha = -join ($sha256.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') })
+          } finally {
+            $sha256.Dispose()
+          }
+          $cacheBust = if ($env:FORCE_REBUILD -eq 'true') { "-$env:GITHUB_RUN_ID" } else { '' }
+          @(
+            "build_deps_sha=$buildDepsSha"
+            "moonlight_common_c_sha=$moonlightSha"
+            "sunshine_submodules_sha=$sunshineSubmodulesSha"
+            "cache_bust=$cacheBust"
+          ) | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "build_deps_sha=$buildDepsSha moonlight_common_c_sha=$moonlightSha sunshine_submodules_sha=$sunshineSubmodulesSha cache_bust=$(if ($cacheBust) { $cacheBust } else { '<none>' })"
+
+      - name: Cache Embedded Tailscale Binary
+        id: tsnet_bin_cache
+        uses: actions/cache@v4
+        with:
+          path: desktop/native/tsnet/bin/side-lantern-tsnet.exe
+          key: tsnet-bin-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/native/tsnet/go.mod', 'desktop/native/tsnet/go.sum', 'desktop/native/tsnet/**/*.go') }}${{ steps.cache_keys.outputs.cache_bust }}
+
+      - name: Cache Embedded EasyTier Binary
+        id: easytier_bin_cache
+        uses: actions/cache@v4
+        with:
+          path: desktop/native/easytier/bin/side-lantern-easytier.exe
+          key: easytier-bin-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/native/easytier/Cargo.toml', 'desktop/native/easytier/Cargo.lock', 'desktop/native/easytier/src/**', 'desktop/native/easytier/tests/**', 'desktop/native/easytier/build.rs') }}${{ steps.cache_keys.outputs.cache_bust }}
+
+      - name: Cache Tauri v2 Desktop Binary
+        id: tauri_bin_cache
+        uses: actions/cache@v4
+        with:
+          path: desktop/src-tauri/target/x86_64-pc-windows-msvc/release/side-lantern.exe
+          key: tauri-bin-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/src-tauri/Cargo.toml', 'desktop/src-tauri/Cargo.lock', 'desktop/src-tauri/build.rs', 'desktop/src-tauri/tauri.conf.json', 'desktop/src-tauri/capabilities/**', 'desktop/src-tauri/src/**', 'desktop/renderer/**', 'desktop/assets/**', 'desktop/package.json') }}${{ steps.cache_keys.outputs.cache_bust }}
+
+      # Note: Embedded COMMIT/BRANCH metadata refreshes whenever any keyed input changes or force_rebuild=true.
+      - name: Cache Staged Sunshine Engine Directory
+        id: sunshine_bin_cache
+        uses: actions/cache@v4
+        with:
+          path: build/sunshine-stage
+          key: sunshine-stage-v1-${{ runner.os }}-${{ runner.arch }}-ucrt64-${{ steps.cache_keys.outputs.sunshine_submodules_sha }}-${{ hashFiles('src/**', 'src_assets/common/**', 'src_assets/windows/**', 'tools/**', 'sunshine.*', 'CMakeLists.txt', 'cmake/**', 'package-lock.cmake', 'desktop/package.json', 'scripts/build-trimmed-ffmpeg.sh') }}${{ steps.cache_keys.outputs.cache_bust }}
+
+      - name: Cache Staged Native Player Directory
+        id: player_bin_cache
+        uses: actions/cache@v4
+        with:
+          path: cmake-build-player/stage
+          key: player-stage-v1-${{ runner.os }}-${{ runner.arch }}-ucrt64-${{ steps.cache_keys.outputs.moonlight_common_c_sha }}-${{ steps.cache_keys.outputs.build_deps_sha }}-${{ hashFiles('player/**', 'scripts/build-trimmed-ffmpeg.sh') }}${{ steps.cache_keys.outputs.cache_bust }}
+
+      - name: Cache Trimmed FFmpeg
+        id: trimmed_ffmpeg_cache
+        if: steps.sunshine_bin_cache.outputs.cache-hit != 'true' || steps.player_bin_cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/trimmed-ffmpeg
+          key: trimmed-ffmpeg-v1-${{ runner.os }}-${{ runner.arch }}-ucrt64-${{ steps.cache_keys.outputs.build_deps_sha }}-${{ hashFiles('scripts/build-trimmed-ffmpeg.sh') }}
+
+      - name: Initialize Required Submodules (Windows)
+        if: steps.sunshine_bin_cache.outputs.cache-hit != 'true' || steps.player_bin_cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        env:
+          SUNSHINE_CACHE_HIT: ${{ steps.sunshine_bin_cache.outputs.cache-hit }}
+          PLAYER_CACHE_HIT: ${{ steps.player_bin_cache.outputs.cache-hit }}
+          TRIMMED_FFMPEG_CACHE_HIT: ${{ steps.trimmed_ffmpeg_cache.outputs.cache-hit }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Initialize-Submodules([bool] $Recursive, [string[]] $Paths) {
+            $baseArgs = @('submodule', 'update', '--init')
+            if ($Recursive) {
+              $baseArgs += '--recursive'
+            }
+            & git @baseArgs --depth 1 -- @Paths
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "Shallow submodule fetch failed; retrying without --depth 1 for: $($Paths -join ', ')"
+              & git @baseArgs -- @Paths
+              if ($LASTEXITCODE -ne 0) {
+                throw "git submodule update failed for: $($Paths -join ', ')"
+              }
+            }
+          }
+
+          if ($env:SUNSHINE_CACHE_HIT -ne 'true') {
+            Initialize-Submodules $true @(
+              'third-party/libdisplaydevice',
+              'third-party/libvirtualhid',
+              'third-party/lizardbyte-common',
+              'third-party/moonlight-common-c',
+              'third-party/Simple-Web-Server',
+              'third-party/nvapi',
+              'third-party/ViGEmClient'
+            )
+            Initialize-Submodules ($env:TRIMMED_FFMPEG_CACHE_HIT -ne 'true') @('third-party/build-deps')
+          } elseif ($env:PLAYER_CACHE_HIT -ne 'true') {
+            Initialize-Submodules $true @('third-party/moonlight-common-c')
+            if ($env:TRIMMED_FFMPEG_CACHE_HIT -ne 'true') {
+              Initialize-Submodules $true @('third-party/build-deps')
+            }
+          }
 
       - name: Setup MSYS2 (UCRT64)
+        if: steps.sunshine_bin_cache.outputs.cache-hit != 'true' || steps.player_bin_cache.outputs.cache-hit != 'true'
         uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e  # v2.33.0
         with:
           msystem: ucrt64
@@ -195,6 +333,7 @@ jobs:
             mingw-w64-ucrt-x86_64-toolchain
 
       - name: Cache ccache
+        if: steps.sunshine_bin_cache.outputs.cache-hit != 'true' || steps.player_bin_cache.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ccache
@@ -219,13 +358,6 @@ jobs:
         shell: pwsh
         working-directory: desktop
         run: npm test
-
-      - name: Cache Embedded Tailscale Binary
-        id: tsnet_bin_cache
-        uses: actions/cache@v4
-        with:
-          path: desktop/native/tsnet/bin/side-lantern-tsnet.exe
-          key: tsnet-bin-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/native/tsnet/go.mod', 'desktop/native/tsnet/go.sum', 'desktop/native/tsnet/**/*.go') }}
 
       - name: Setup Go
         if: steps.tsnet_bin_cache.outputs.cache-hit != 'true'
@@ -259,14 +391,18 @@ jobs:
           }
           Write-Host "Verified $bin (cache-hit=$env:TSNET_CACHE_HIT, size=$((Get-Item -LiteralPath $bin).Length) bytes)"
 
-      - name: Cache Embedded EasyTier Binary
-        id: easytier_bin_cache
-        uses: actions/cache@v4
-        with:
-          path: desktop/native/easytier/bin/side-lantern-easytier.exe
-          key: easytier-bin-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/native/easytier/Cargo.toml', 'desktop/native/easytier/Cargo.lock', 'desktop/native/easytier/src/**', 'desktop/native/easytier/build.rs') }}
+      - name: Setup Rust
+        if: steps.easytier_bin_cache.outputs.cache-hit != 'true' || steps.tauri_bin_cache.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          rustup toolchain install stable-x86_64-pc-windows-msvc
+          rustup default stable-x86_64-pc-windows-msvc
+          rustc --version
+          cargo --version
 
-      - name: Install protoc and Setup Rust for EasyTier
+      - name: Install protoc for EasyTier
         if: steps.easytier_bin_cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
@@ -276,10 +412,6 @@ jobs:
           "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
           $env:PATH = "C:\ProgramData\chocolatey\bin;$env:PATH"
           protoc --version
-          rustup toolchain install stable-x86_64-pc-windows-msvc
-          rustup default stable-x86_64-pc-windows-msvc
-          rustc --version
-          cargo --version
 
       - name: Cache EasyTier Cargo Dependencies
         if: steps.easytier_bin_cache.outputs.cache-hit != 'true'
@@ -312,25 +444,11 @@ jobs:
           }
           Write-Host "Verified $bin (cache-hit=$env:EASYTIER_CACHE_HIT, size=$((Get-Item -LiteralPath $bin).Length) bytes)"
 
-      - name: Resolve Trimmed FFmpeg Cache Key
-        id: ffmpeg_key
-        shell: msys2 {0}
-        run: |
-          set -euo pipefail
-          echo "build_deps_sha=$(git ls-tree HEAD third-party/build-deps | awk '{print $3}')" >> "${GITHUB_OUTPUT}"
-
-      - name: Cache Trimmed FFmpeg
-        id: trimmed_ffmpeg_cache
-        uses: actions/cache@v4
-        with:
-          path: ${{ runner.temp }}/trimmed-ffmpeg
-          key: trimmed-ffmpeg-v1-${{ runner.os }}-${{ runner.arch }}-ucrt64-${{ steps.ffmpeg_key.outputs.build_deps_sha }}-${{ hashFiles('scripts/build-trimmed-ffmpeg.sh') }}
-
       - name: Build Trimmed Static FFmpeg Prefixes (x64, UCRT64)
-        if: steps.trimmed_ffmpeg_cache.outputs.cache-hit != 'true'
+        if: (steps.sunshine_bin_cache.outputs.cache-hit != 'true' || steps.player_bin_cache.outputs.cache-hit != 'true') && steps.trimmed_ffmpeg_cache.outputs.cache-hit != 'true'
         shell: msys2 {0}
         env:
-          FFMPEG_STAMP: trimmed-ffmpeg-v1-${{ runner.os }}-${{ runner.arch }}-ucrt64-${{ steps.ffmpeg_key.outputs.build_deps_sha }}-${{ hashFiles('scripts/build-trimmed-ffmpeg.sh') }}
+          FFMPEG_STAMP: trimmed-ffmpeg-v1-${{ runner.os }}-${{ runner.arch }}-ucrt64-${{ steps.cache_keys.outputs.build_deps_sha }}-${{ hashFiles('scripts/build-trimmed-ffmpeg.sh') }}
         run: |
           set -euo pipefail
           pacman -S --needed --noconfirm \
@@ -350,6 +468,7 @@ jobs:
             --stamp "${FFMPEG_STAMP}"
 
       - name: Build and Stage Sunshine Engine (x64)
+        if: steps.sunshine_bin_cache.outputs.cache-hit != 'true'
         shell: msys2 {0}
         env:
           CCACHE_WIN_DIR: ${{ runner.temp }}/ccache
@@ -387,6 +506,7 @@ jobs:
           cmake --install build --prefix build/sunshine-stage
 
       - name: Check Sunshine Engine Linkage
+        if: steps.sunshine_bin_cache.outputs.cache-hit != 'true'
         shell: msys2 {0}
         run: |
           set -euo pipefail
@@ -408,6 +528,7 @@ jobs:
           fi
 
       - name: Build, Test, and Stage Native Player (x64)
+        if: steps.player_bin_cache.outputs.cache-hit != 'true'
         shell: msys2 {0}
         env:
           CCACHE_WIN_DIR: ${{ runner.temp }}/ccache
@@ -470,29 +591,53 @@ jobs:
             exit 1
           fi
 
-      - name: Setup Rust for Tauri v2 Desktop
+      - name: Verify Staged Sunshine Engine and Native Player
         shell: pwsh
+        env:
+          SUNSHINE_CACHE_HIT: ${{ steps.sunshine_bin_cache.outputs.cache-hit }}
+          PLAYER_CACHE_HIT: ${{ steps.player_bin_cache.outputs.cache-hit }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $PSNativeCommandUseErrorActionPreference = $true
-          rustup toolchain install stable-x86_64-pc-windows-msvc
-          rustup default stable-x86_64-pc-windows-msvc
-          rustc --version
-          cargo --version
+          $sunshineExe = 'build\sunshine-stage\sunshine.exe'
+          $sunshineApps = 'build\sunshine-stage\assets\apps.json'
+          $playerExe = 'cmake-build-player\stage\sidelantern-player.exe'
+          if (-not (Test-Path -LiteralPath $sunshineExe -PathType Leaf) -or (Get-Item -LiteralPath $sunshineExe).Length -eq 0 -or
+              -not (Test-Path -LiteralPath $sunshineApps -PathType Leaf)) {
+            throw "Expected staged Sunshine engine payload missing or empty ($sunshineExe, $sunshineApps)"
+          }
+          if (-not (Test-Path -LiteralPath $playerExe -PathType Leaf) -or (Get-Item -LiteralPath $playerExe).Length -eq 0) {
+            throw "Expected staged native player binary missing or empty: $playerExe"
+          }
+          Write-Host "Verified $sunshineExe (cache-hit=$env:SUNSHINE_CACHE_HIT, size=$((Get-Item -LiteralPath $sunshineExe).Length) bytes)"
+          Write-Host "Verified $playerExe (cache-hit=$env:PLAYER_CACHE_HIT, size=$((Get-Item -LiteralPath $playerExe).Length) bytes)"
 
       - name: Cache Tauri v2 Cargo Dependencies
+        if: steps.tauri_bin_cache.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri
           cache-on-failure: false
 
       - name: Build Tauri v2 Desktop Binary (x64)
+        if: steps.tauri_bin_cache.outputs.cache-hit != 'true'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --locked --release --manifest-path desktop/src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
           Get-Item -LiteralPath 'desktop\src-tauri\target\x86_64-pc-windows-msvc\release\side-lantern.exe'
+
+      - name: Verify Tauri v2 Desktop Binary
+        shell: pwsh
+        env:
+          TAURI_CACHE_HIT: ${{ steps.tauri_bin_cache.outputs.cache-hit }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $bin = 'desktop\src-tauri\target\x86_64-pc-windows-msvc\release\side-lantern.exe'
+          if (-not (Test-Path -LiteralPath $bin -PathType Leaf) -or (Get-Item -LiteralPath $bin).Length -eq 0) {
+            throw "Expected Tauri v2 binary missing or empty: $bin"
+          }
+          Write-Host "Verified $bin (cache-hit=$env:TAURI_CACHE_HIT, size=$((Get-Item -LiteralPath $bin).Length) bytes)"
 
       - name: Cache Windows Installer Payloads
         id: win_payloads_cache
@@ -591,6 +736,16 @@ jobs:
             'C:\msys64\ucrt64\bin\makensis.exe'
           )
           $makensis = $makensisCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+          if (-not $makensis) {
+            Write-Host 'makensis.exe not found; installing NSIS via Chocolatey...'
+            $PSNativeCommandUseErrorActionPreference = $true
+            choco install -y nsis --no-progress
+            $makensis = $makensisCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+            if (-not $makensis) {
+              $cmd = Get-Command makensis.exe -ErrorAction SilentlyContinue
+              if ($cmd) { $makensis = $cmd.Source }
+            }
+          }
           if (-not $makensis) {
             throw 'makensis.exe not found.'
           }

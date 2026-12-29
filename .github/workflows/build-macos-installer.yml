@@ -10,6 +10,11 @@ on:
         required: false
         type: boolean
         default: false
+      force_rebuild:
+        description: 'Bypass cached native binaries and force a clean rebuild'
+        required: false
+        type: boolean
+        default: false
 
 env:
   MACOSX_DEPLOYMENT_TARGET: '15.0'  # Match upstream Sunshine / LizardByte build-deps prebuilt FFmpeg minimum OS.
@@ -28,7 +33,43 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          submodules: recursive
+          submodules: false
+
+      - name: Resolve Submodule Pointer Hashes
+        id: cache_keys
+        env:
+          FORCE_REBUILD: ${{ inputs.force_rebuild }}
+        run: |
+          set -euo pipefail
+          sunshine_submodules=(
+            third-party/build-deps
+            third-party/libdisplaydevice
+            third-party/libvirtualhid
+            third-party/lizardbyte-common
+            third-party/moonlight-common-c
+            third-party/Simple-Web-Server
+            third-party/TPCircularBuffer
+          )
+          build_deps_sha="$(git ls-tree HEAD third-party/build-deps | awk '{print $3}')"
+          moonlight_common_c_sha="$(git ls-tree HEAD third-party/moonlight-common-c | awk '{print $3}')"
+          ls_tree_out="$(git ls-tree HEAD -- "${sunshine_submodules[@]}")"
+          line_count="$(printf '%s\n' "${ls_tree_out}" | grep -c . || true)"
+          if [[ -z "${build_deps_sha}" || -z "${moonlight_common_c_sha}" || "${line_count}" -ne "${#sunshine_submodules[@]}" ]]; then
+            echo "Error: Failed to resolve all required macOS submodule gitlinks (got ${line_count}/${#sunshine_submodules[@]})." >&2
+            exit 1
+          fi
+          sunshine_submodules_sha="$(printf '%s' "${ls_tree_out}" | shasum -a 256 | awk '{print $1}')"
+          cache_bust=""
+          if [[ "${FORCE_REBUILD}" == "true" ]]; then
+            cache_bust="-${GITHUB_RUN_ID}"
+          fi
+          {
+            echo "build_deps_sha=${build_deps_sha}"
+            echo "moonlight_common_c_sha=${moonlight_common_c_sha}"
+            echo "sunshine_submodules_sha=${sunshine_submodules_sha}"
+            echo "cache_bust=${cache_bust}"
+          } >> "${GITHUB_OUTPUT}"
+          echo "build_deps_sha=${build_deps_sha} moonlight_common_c_sha=${moonlight_common_c_sha} sunshine_submodules_sha=${sunshine_submodules_sha} cache_bust=${cache_bust:-<none>}"
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
@@ -42,14 +83,37 @@ jobs:
         uses: actions/cache@v4
         with:
           path: desktop/native/easytier/bin/side-lantern-easytier
-          key: easytier-bin-v1-macos-15-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('desktop/native/easytier/Cargo.toml', 'desktop/native/easytier/Cargo.lock', 'desktop/native/easytier/src/**', 'desktop/native/easytier/build.rs') }}
+          key: easytier-bin-v1-macos-15-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('desktop/native/easytier/Cargo.toml', 'desktop/native/easytier/Cargo.lock', 'desktop/native/easytier/src/**', 'desktop/native/easytier/tests/**', 'desktop/native/easytier/build.rs') }}${{ steps.cache_keys.outputs.cache_bust }}
 
       - name: Cache Embedded Tailscale Binary
         id: tsnet_bin_cache
         uses: actions/cache@v4
         with:
           path: desktop/native/tsnet/bin/side-lantern-tsnet
-          key: tsnet-bin-v1-macos-15-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('desktop/native/tsnet/go.mod', 'desktop/native/tsnet/go.sum', 'desktop/native/tsnet/**/*.go') }}
+          key: tsnet-bin-v1-macos-15-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('desktop/native/tsnet/go.mod', 'desktop/native/tsnet/go.sum', 'desktop/native/tsnet/**/*.go') }}${{ steps.cache_keys.outputs.cache_bust }}
+
+      - name: Cache Tauri v2 Desktop Binary
+        id: tauri_bin_cache
+        uses: actions/cache@v4
+        with:
+          path: desktop/src-tauri/target/aarch64-apple-darwin/release/side-lantern
+          key: tauri-bin-v1-macos-15-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('desktop/src-tauri/Cargo.toml', 'desktop/src-tauri/Cargo.lock', 'desktop/src-tauri/build.rs', 'desktop/src-tauri/tauri.conf.json', 'desktop/src-tauri/capabilities/**', 'desktop/src-tauri/src/**', 'desktop/renderer/**', 'desktop/assets/**', 'desktop/package.json') }}${{ steps.cache_keys.outputs.cache_bust }}
+
+      # Note: Sunshine.app includes Contents/Resources/drivers/SideLanternMic.driver (cmake/targets/macos.cmake).
+      # Embedded COMMIT/BRANCH metadata refreshes whenever any keyed input changes or force_rebuild=true.
+      - name: Cache Staged Sunshine Engine App
+        id: sunshine_bin_cache
+        uses: actions/cache@v4
+        with:
+          path: cmake-build-sidelantern/Sunshine.app
+          key: sunshine-app-v1-macos-15-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ steps.cache_keys.outputs.sunshine_submodules_sha }}-${{ hashFiles('src/**', 'src_assets/common/**', 'src_assets/macos/**', 'CMakeLists.txt', 'cmake/**', 'package-lock.cmake', 'desktop/package.json', 'scripts/build-trimmed-ffmpeg.sh') }}${{ steps.cache_keys.outputs.cache_bust }}
+
+      - name: Cache Staged Native Player Binary
+        id: player_bin_cache
+        uses: actions/cache@v4
+        with:
+          path: cmake-build-player/sidelantern-player
+          key: player-bin-v1-macos-15-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ steps.cache_keys.outputs.moonlight_common_c_sha }}-${{ steps.cache_keys.outputs.build_deps_sha }}-${{ hashFiles('player/**', 'scripts/build-trimmed-ffmpeg.sh') }}${{ steps.cache_keys.outputs.cache_bust }}
 
       - name: Setup Go
         if: steps.tsnet_bin_cache.outputs.cache-hit != 'true'
@@ -58,18 +122,54 @@ jobs:
           go-version-file: desktop/native/tsnet/go.mod
           cache-dependency-path: desktop/native/tsnet/go.sum
 
-      - name: Resolve Trimmed FFmpeg Cache Key
-        id: ffmpeg_key
-        run: |
-          set -euo pipefail
-          echo "build_deps_sha=$(git ls-tree HEAD third-party/build-deps | awk '{print $3}')" >> "${GITHUB_OUTPUT}"
-
       - name: Cache Trimmed FFmpeg
         id: trimmed_ffmpeg_cache
+        if: steps.sunshine_bin_cache.outputs.cache-hit != 'true' || steps.player_bin_cache.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/trimmed-ffmpeg
-          key: trimmed-ffmpeg-v1-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ steps.ffmpeg_key.outputs.build_deps_sha }}-${{ hashFiles('scripts/build-trimmed-ffmpeg.sh') }}
+          key: trimmed-ffmpeg-v1-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ steps.cache_keys.outputs.build_deps_sha }}-${{ hashFiles('scripts/build-trimmed-ffmpeg.sh') }}
+
+      - name: Initialize Required Submodules (macOS)
+        if: steps.sunshine_bin_cache.outputs.cache-hit != 'true' || steps.player_bin_cache.outputs.cache-hit != 'true'
+        env:
+          SUNSHINE_CACHE_HIT: ${{ steps.sunshine_bin_cache.outputs.cache-hit }}
+          PLAYER_CACHE_HIT: ${{ steps.player_bin_cache.outputs.cache-hit }}
+          TRIMMED_FFMPEG_CACHE_HIT: ${{ steps.trimmed_ffmpeg_cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          init_submodules() {
+            local recursive_flag="$1"
+            shift
+            local args=(submodule update --init)
+            if [[ "${recursive_flag}" == "true" ]]; then
+              args+=(--recursive)
+            fi
+            if ! git "${args[@]}" --depth 1 -- "$@"; then
+              echo "Shallow submodule fetch failed; retrying without --depth 1 for: $*"
+              git "${args[@]}" -- "$@"
+            fi
+          }
+
+          if [[ "${SUNSHINE_CACHE_HIT}" != "true" ]]; then
+            init_submodules true \
+              third-party/libdisplaydevice \
+              third-party/libvirtualhid \
+              third-party/lizardbyte-common \
+              third-party/moonlight-common-c \
+              third-party/Simple-Web-Server \
+              third-party/TPCircularBuffer
+            if [[ "${TRIMMED_FFMPEG_CACHE_HIT}" != "true" ]]; then
+              init_submodules true third-party/build-deps
+            else
+              init_submodules false third-party/build-deps
+            fi
+          elif [[ "${PLAYER_CACHE_HIT}" != "true" ]]; then
+            init_submodules true third-party/moonlight-common-c
+            if [[ "${TRIMMED_FFMPEG_CACHE_HIT}" != "true" ]]; then
+              init_submodules true third-party/build-deps
+            fi
+          fi
 
       - name: Cache Homebrew Downloads
         uses: actions/cache@v4
@@ -87,6 +187,8 @@ jobs:
           HOMEBREW_NO_INSTALL_UPGRADE: '1'
           HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
           EASYTIER_CACHE_HIT: ${{ steps.easytier_bin_cache.outputs.cache-hit }}
+          SUNSHINE_CACHE_HIT: ${{ steps.sunshine_bin_cache.outputs.cache-hit }}
+          PLAYER_CACHE_HIT: ${{ steps.player_bin_cache.outputs.cache-hit }}
           TRIMMED_FFMPEG_CACHE_HIT: ${{ steps.trimmed_ffmpeg_cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
@@ -104,7 +206,7 @@ jobs:
           if [[ "${EASYTIER_CACHE_HIT}" != "true" ]]; then
             brew install protobuf
           fi
-          if [[ "${TRIMMED_FFMPEG_CACHE_HIT}" != "true" ]]; then
+          if [[ ( "${SUNSHINE_CACHE_HIT}" != "true" || "${PLAYER_CACHE_HIT}" != "true" ) && "${TRIMMED_FFMPEG_CACHE_HIT}" != "true" ]]; then
             brew install meson
           fi
 
@@ -117,15 +219,22 @@ jobs:
           npm ci
           npm test
 
-      - name: Setup Rust for Tauri v2 Desktop
+      - name: Setup Rust
+        if: steps.tauri_bin_cache.outputs.cache-hit != 'true' || steps.easytier_bin_cache.outputs.cache-hit != 'true'
+        env:
+          EASYTIER_CACHE_HIT: ${{ steps.easytier_bin_cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
           rustup toolchain install stable --target aarch64-apple-darwin
           rustup default stable
+          if [[ "${EASYTIER_CACHE_HIT}" != "true" ]]; then
+            protoc --version
+          fi
           rustc --version
           cargo --version
 
       - name: Cache Tauri v2 Cargo Dependencies
+        if: steps.tauri_bin_cache.outputs.cache-hit != 'true'
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri
@@ -133,11 +242,25 @@ jobs:
           cache-on-failure: false
 
       - name: Build Tauri v2 Desktop Binary (arm64, macOS 15.0+)
+        if: steps.tauri_bin_cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET}"
           cargo build --locked --release --manifest-path desktop/src-tauri/Cargo.toml --target aarch64-apple-darwin
           ls -lh desktop/src-tauri/target/aarch64-apple-darwin/release/side-lantern
+
+      - name: Verify Tauri v2 Desktop Binary
+        env:
+          TAURI_CACHE_HIT: ${{ steps.tauri_bin_cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          bin="desktop/src-tauri/target/aarch64-apple-darwin/release/side-lantern"
+          if [[ ! -s "${bin}" ]]; then
+            echo "Error: Expected Tauri v2 binary missing or empty: ${bin}" >&2
+            exit 1
+          fi
+          chmod +x "${bin}"
+          echo "Verified ${bin} (cache-hit=${TAURI_CACHE_HIT:-false}, size=$(stat -f%z "${bin}") bytes)"
 
       - name: Test and Build Embedded Tailscale (side-lantern-tsnet)
         if: steps.tsnet_bin_cache.outputs.cache-hit != 'true'
@@ -168,16 +291,6 @@ jobs:
             exit 1
           fi
           echo "Verified ${bin} (cache-hit=${TSNET_CACHE_HIT:-false}, size=$(stat -f%z "${bin}") bytes)"
-
-      - name: Setup Rust for EasyTier
-        if: steps.easytier_bin_cache.outputs.cache-hit != 'true'
-        run: |
-          set -euo pipefail
-          rustup toolchain install stable
-          rustup default stable
-          protoc --version
-          rustc --version
-          cargo --version
 
       - name: Cache EasyTier Cargo Dependencies
         if: steps.easytier_bin_cache.outputs.cache-hit != 'true'
@@ -217,6 +330,7 @@ jobs:
           echo "Verified ${bin} (cache-hit=${EASYTIER_CACHE_HIT:-false}, size=$(stat -f%z "${bin}") bytes)"
 
       - name: Cache ccache
+        if: steps.sunshine_bin_cache.outputs.cache-hit != 'true' || steps.player_bin_cache.outputs.cache-hit != 'true'
         uses: actions/cache@v4
         with:
           path: ~/.ccache
@@ -225,9 +339,9 @@ jobs:
             ccache-v1-build-macos-installer-macos-15-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-
 
       - name: Build Trimmed Static FFmpeg Prefixes (arm64, macOS 15.0+)
-        if: steps.trimmed_ffmpeg_cache.outputs.cache-hit != 'true'
+        if: (steps.sunshine_bin_cache.outputs.cache-hit != 'true' || steps.player_bin_cache.outputs.cache-hit != 'true') && steps.trimmed_ffmpeg_cache.outputs.cache-hit != 'true'
         env:
-          FFMPEG_STAMP: trimmed-ffmpeg-v1-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ steps.ffmpeg_key.outputs.build_deps_sha }}-${{ hashFiles('scripts/build-trimmed-ffmpeg.sh') }}
+          FFMPEG_STAMP: trimmed-ffmpeg-v1-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ steps.cache_keys.outputs.build_deps_sha }}-${{ hashFiles('scripts/build-trimmed-ffmpeg.sh') }}
         run: |
           set -euo pipefail
           ./scripts/build-trimmed-ffmpeg.sh \
@@ -237,6 +351,7 @@ jobs:
             --stamp "${FFMPEG_STAMP}"
 
       - name: Build Sunshine Engine (arm64, macOS 15.0+)
+        if: steps.sunshine_bin_cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           export CCACHE_DIR="${HOME}/.ccache"
@@ -281,6 +396,7 @@ jobs:
           ccache --show-stats
 
       - name: Build and Test Native Player (arm64, macOS 15.0+)
+        if: steps.player_bin_cache.outputs.cache-hit != 'true'
         run: |
           set -euo pipefail
           export CCACHE_DIR="${HOME}/.ccache"
@@ -304,6 +420,28 @@ jobs:
           cmake --build cmake-build-player -j "$(sysctl -n hw.ncpu)"
           ccache --show-stats
           ctest --test-dir cmake-build-player --output-on-failure
+
+      - name: Verify Staged Sunshine Engine and Native Player
+        env:
+          SUNSHINE_CACHE_HIT: ${{ steps.sunshine_bin_cache.outputs.cache-hit }}
+          PLAYER_CACHE_HIT: ${{ steps.player_bin_cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          sunshine_bin="cmake-build-sidelantern/Sunshine.app/Contents/MacOS/Sunshine"
+          sunshine_apps="cmake-build-sidelantern/Sunshine.app/Contents/Resources/assets/apps.json"
+          player_bin="cmake-build-player/sidelantern-player"
+          if [[ ! -s "${sunshine_bin}" || ! -s "${sunshine_apps}" ]]; then
+            echo "Error: Expected Sunshine.app payload missing or empty (${sunshine_bin}, ${sunshine_apps})" >&2
+            exit 1
+          fi
+          chmod +x "${sunshine_bin}"
+          if [[ ! -s "${player_bin}" ]]; then
+            echo "Error: Expected sidelantern-player binary missing or empty: ${player_bin}" >&2
+            exit 1
+          fi
+          chmod +x "${player_bin}"
+          echo "Verified ${sunshine_bin} (cache-hit=${SUNSHINE_CACHE_HIT:-false}, size=$(stat -f%z "${sunshine_bin}") bytes)"
+          echo "Verified ${player_bin} (cache-hit=${PLAYER_CACHE_HIT:-false}, size=$(stat -f%z "${player_bin}") bytes)"
 
       - name: Import Optional Developer ID Signing Certificate
         id: signing_setup

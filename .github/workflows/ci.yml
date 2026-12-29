@@ -407,7 +407,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          submodules: recursive
+          submodules: false
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
@@ -426,6 +426,37 @@ jobs:
         with:
           path: ${{ runner.temp }}/trimmed-ffmpeg
           key: trimmed-ffmpeg-v1-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ steps.ffmpeg_key.outputs.build_deps_sha }}-${{ hashFiles('scripts/build-trimmed-ffmpeg.sh') }}
+
+      - name: Initialize Required Submodules (macOS)
+        env:
+          TRIMMED_FFMPEG_CACHE_HIT: ${{ steps.trimmed_ffmpeg_cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          init_submodules() {
+            local recursive_flag="$1"
+            shift
+            local args=(submodule update --init)
+            if [[ "${recursive_flag}" == "true" ]]; then
+              args+=(--recursive)
+            fi
+            if ! git "${args[@]}" --depth 1 -- "$@"; then
+              echo "Shallow submodule fetch failed; retrying without --depth 1 for: $*"
+              git "${args[@]}" -- "$@"
+            fi
+          }
+
+          init_submodules true \
+            third-party/libdisplaydevice \
+            third-party/libvirtualhid \
+            third-party/lizardbyte-common \
+            third-party/moonlight-common-c \
+            third-party/Simple-Web-Server \
+            third-party/TPCircularBuffer
+          if [[ "${TRIMMED_FFMPEG_CACHE_HIT}" != "true" ]]; then
+            init_submodules true third-party/build-deps
+          else
+            init_submodules false third-party/build-deps
+          fi
 
       - name: Cache Homebrew Downloads
         uses: actions/cache@v4
@@ -569,7 +600,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          submodules: recursive
+          submodules: false
 
       - name: Compile and Test Windows SetupSupport Firewall Rules
         shell: pwsh
@@ -667,6 +698,38 @@ jobs:
         with:
           path: ${{ runner.temp }}/trimmed-ffmpeg
           key: trimmed-ffmpeg-v1-${{ runner.os }}-${{ runner.arch }}-ucrt64-${{ steps.ffmpeg_key.outputs.build_deps_sha }}-${{ hashFiles('scripts/build-trimmed-ffmpeg.sh') }}
+
+      - name: Initialize Required Submodules (Windows)
+        shell: pwsh
+        env:
+          TRIMMED_FFMPEG_CACHE_HIT: ${{ steps.trimmed_ffmpeg_cache.outputs.cache-hit }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Initialize-Submodules([bool] $Recursive, [string[]] $Paths) {
+            $baseArgs = @('submodule', 'update', '--init')
+            if ($Recursive) {
+              $baseArgs += '--recursive'
+            }
+            & git @baseArgs --depth 1 -- @Paths
+            if ($LASTEXITCODE -ne 0) {
+              Write-Host "Shallow submodule fetch failed; retrying without --depth 1 for: $($Paths -join ', ')"
+              & git @baseArgs -- @Paths
+              if ($LASTEXITCODE -ne 0) {
+                throw "git submodule update failed for: $($Paths -join ', ')"
+              }
+            }
+          }
+
+          Initialize-Submodules $true @(
+            'third-party/libdisplaydevice',
+            'third-party/libvirtualhid',
+            'third-party/lizardbyte-common',
+            'third-party/moonlight-common-c',
+            'third-party/Simple-Web-Server',
+            'third-party/nvapi',
+            'third-party/ViGEmClient'
+          )
+          Initialize-Submodules ($env:TRIMMED_FFMPEG_CACHE_HIT -ne 'true') @('third-party/build-deps')
 
       - name: Build Trimmed Static FFmpeg Prefixes (x64, UCRT64)
         if: steps.trimmed_ffmpeg_cache.outputs.cache-hit != 'true'
