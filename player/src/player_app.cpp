@@ -668,13 +668,26 @@ namespace sidelantern::player {
     video_decoder_.set_d3d11_presenter(nullptr);
     video_decoder_.cleanup();
     if (d3d11_presenter_) {
-      // Destroy cached D3D11 SDL_Textures strictly before SDL_DestroyRenderer().
+      // Destroy cached D3D11 SDL_Textures strictly before shutdown() and SDL_DestroyRenderer().
       d3d11_presenter_->destroy_sdl_textures();
     }
 #endif
     stats_overlay_cache_.reset();
+#if defined(_WIN32)
+    // Release FFmpeg D3D11VA hw_device_ctx and all COM refs strictly BEFORE SDL_DestroyRenderer():
+    // SDL3's D3D11_ReleaseAll() calls SDL_UnloadObject() on d3d11.dll/dxgi.dll, and this binary
+    // has no static d3d11.dll imports (and bypassed FFmpeg's LoadLibrary in d3d11va_device_create()).
+    if (d3d11_presenter_) {
+      d3d11_presenter_->shutdown();
+      d3d11_presenter_.reset();
+    }
+    d3d11_zero_copy_enabled_ = false;
+    logged_zero_copy_active_ = false;
+#endif
     if (renderer_ != nullptr) {
-      // Destroy renderer before releasing retained GPU surfaces so pending command buffers drain first.
+#if defined(__APPLE__)
+      // Destroy renderer before releasing retained CVPixelBuffers so pending Metal command buffers drain first.
+#endif
       SDL_DestroyRenderer(renderer_);
       renderer_ = nullptr;
     }
@@ -684,13 +697,6 @@ namespace sidelantern::player {
     deferred_frame_ = false;
     in_flight_pixel_buffers_.clear();
     metal_zero_copy_enabled_ = false;
-#elif defined(_WIN32)
-    if (d3d11_presenter_) {
-      d3d11_presenter_->shutdown();
-      d3d11_presenter_.reset();
-    }
-    d3d11_zero_copy_enabled_ = false;
-    logged_zero_copy_active_ = false;
 #endif
     render_frame_ = DecodedFrame {};
     pending_frame_ = DecodedFrame {};

@@ -459,14 +459,15 @@ namespace sidelantern::player {
       device_ = nullptr;
     }
 
-    // Release FFmpeg's context before releasing multithread_ because lock_ctx points to multithread_.
-    if (hw_ctx != nullptr) {
-      av_buffer_unref(&hw_ctx);
-    }
+    // Release child GPU textures and FFmpeg's context strictly in reverse creation order
+    // (before multithread_/device_context_/device_) because lock_ctx borrows multithread_.
     for (ID3D11Texture2D *tex : textures) {
       if (tex != nullptr) {
         tex->Release();
       }
+    }
+    if (hw_ctx != nullptr) {
+      av_buffer_unref(&hw_ctx);
     }
     if (ctx != nullptr) {
       ctx->Release();

@@ -2792,6 +2792,88 @@ namespace {
     CHECK(!f3.has_d3d11_slot());
   }
 
+  /**
+   * @brief Verify Windows D3D11VA teardown ordering (destroy_sdl_textures -> shutdown -> SDL_DestroyRenderer) and idempotency.
+   */
+  void test_windows_d3d11_teardown_order() {
+#if defined(_WIN32)
+    // Exercise the real SDL3 direct3d11 -> WindowsD3D11Presenter -> VideoDecoder teardown sequence
+    // twice in a row so CI catches 0xC0000005 from SDL_UnloadObject(d3d11.dll) ordering regressions.
+    // Skips cleanly when headless runners lack a video or direct3d11 renderer.
+    if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+      std::cout << "[skip] SDL_INIT_VIDEO unavailable for Windows D3D11 teardown test\n";
+      return;
+    }
+
+    SDL_SetHint(SDL_HINT_RENDER_DIRECT3D_THREADSAFE, "1");
+    for (int iter = 0; iter < 2; ++iter) {
+      SDL_Window *win = SDL_CreateWindow("d3d11-teardown-test", 128, 72, SDL_WINDOW_HIDDEN);
+      if (win == nullptr) {
+        std::cout << "[skip] SDL_CreateWindow unavailable for Windows D3D11 teardown test\n";
+        break;
+      }
+
+      SDL_PropertiesID rprops = SDL_CreateProperties();
+      SDL_SetPointerProperty(rprops, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, win);
+      SDL_SetNumberProperty(rprops, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, 0);
+      SDL_Renderer *ren = SDL_CreateRendererWithProperties(rprops);
+      SDL_DestroyProperties(rprops);
+      if (ren == nullptr || SDL_GetRendererName(ren) == nullptr || std::strcmp(SDL_GetRendererName(ren), "direct3d11") != 0) {
+        if (ren != nullptr) {
+          SDL_DestroyRenderer(ren);
+        }
+        SDL_DestroyWindow(win);
+        std::cout << "[skip] direct3d11 renderer unavailable for Windows D3D11 teardown test\n";
+        break;
+      }
+
+      auto presenter = std::make_shared<WindowsD3D11Presenter>();
+      std::string init_err;
+      if (!presenter->initialize(ren, init_err)) {
+        std::cout << "[skip] WindowsD3D11Presenter::initialize skipped: " << init_err << "\n";
+        presenter->destroy_sdl_textures();
+        presenter->shutdown();
+        presenter.reset();
+        SDL_DestroyRenderer(ren);
+        SDL_DestroyWindow(win);
+        break;
+      }
+
+      CHECK(presenter->is_ready());
+      AVBufferRef *borrowed = presenter->borrow_hw_device_ctx();
+      CHECK(borrowed != nullptr);
+      av_buffer_unref(&borrowed);
+
+      VideoDecoder decoder;
+      decoder.set_d3d11_presenter(presenter);
+      decoder.set_zero_copy_enabled(true);
+
+      // Strict Windows teardown order matching PlayerApp::shutdown_sdl_session():
+      // 1) detach & cleanup decoder, 2) destroy wrapped SDL textures, 3) shutdown presenter
+      // while renderer still keeps d3d11.dll/dxgi.dll loaded, 4) destroy renderer & window.
+      decoder.set_d3d11_presenter(nullptr);
+      decoder.cleanup();
+      presenter->destroy_sdl_textures();
+      presenter->shutdown();
+      CHECK(!presenter->is_ready());
+      // Idempotency checks after shutdown.
+      presenter->destroy_sdl_textures();
+      presenter->shutdown();
+      presenter.reset();
+      SDL_DestroyRenderer(ren);
+      SDL_DestroyWindow(win);
+    }
+
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+#else
+    // Non-Windows platforms still verify decoder zero-copy toggle & cleanup idempotency.
+    VideoDecoder decoder;
+    decoder.set_zero_copy_enabled(true);
+    decoder.cleanup();
+    decoder.cleanup();
+#endif
+  }
+
 }  // namespace
 
 /**
@@ -2816,6 +2898,7 @@ int main() {
   test_metal_zero_copy_and_colorspace();
   test_macos_present_gate();
   test_windows_d3d11_zero_copy_helpers();
+  test_windows_d3d11_teardown_order();
 
   if (g_failures == 0) {
     std::cout << "All sidelantern-player unit tests passed.\n";
