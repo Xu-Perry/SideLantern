@@ -12,7 +12,7 @@ use crate::quit_guard::{
     DEFAULT_FORCE_STEP_TIMEOUT_MS, DEFAULT_SESSION_REFRESH_TIMEOUT_MS,
 };
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Window label for the primary desktop UI.
@@ -147,16 +147,287 @@ fn build_tray_menu(
     Ok(menu)
 }
 
+/// Backoff delays (ms) between bounded Windows tray rebuild attempts.
+pub const TRAY_RETRY_DELAYS_MS: &[u64] = &[500, 1_500, 4_000, 8_000];
+/// Minimum cooldown (ms) between separate tray recovery sequences.
+pub const TRAY_REBUILD_COOLDOWN_MS: u64 = 1_500;
+
+/// Pure state machine serializing, debouncing, and bounding tray recovery attempts.
+#[derive(Debug, Default)]
+pub struct TrayRecoveryState {
+    /// Whether a rebuild loop is currently running.
+    pub in_progress: bool,
+    /// Timestamp (ms) of the last recovery start, used to enforce cooldown.
+    pub last_attempt_ms: Option<u64>,
+    /// Monotonic identifier of the active recovery sequence.
+    pub recovery_seq: u64,
+    /// Monotonic generation used to collapse bursts of wake/display/taskbar events.
+    pub debounce_gen: u64,
+}
+
+impl TrayRecoveryState {
+    /// Advances the debounce generation and returns the new token.
+    pub fn bump_debounce(&mut self) -> u64 {
+        self.debounce_gen = self.debounce_gen.wrapping_add(1);
+        self.debounce_gen
+    }
+
+    /// Returns `true` when `gen` is still the latest scheduled debounce token.
+    pub fn is_latest_debounce(&self, gen: u64) -> bool {
+        self.debounce_gen == gen
+    }
+
+    /// Attempts to start a recovery sequence, enforcing single-flight and cooldown guards.
+    pub fn try_begin_recovery(&mut self, now_ms: u64, cooldown_ms: u64) -> Option<u64> {
+        if self.in_progress {
+            return None;
+        }
+        if let Some(prev) = self.last_attempt_ms {
+            if now_ms >= prev && now_ms - prev < cooldown_ms {
+                return None;
+            }
+        }
+        self.in_progress = true;
+        self.last_attempt_ms = Some(now_ms);
+        self.recovery_seq = self.recovery_seq.wrapping_add(1);
+        Some(self.recovery_seq)
+    }
+
+    /// Clears the in-flight flag when `seq` matches the active recovery sequence.
+    pub fn finish_recovery(&mut self, seq: u64) {
+        if self.recovery_seq == seq {
+            self.in_progress = false;
+        }
+    }
+
+    /// Returns the retry backoff delay (ms) for zero-based `attempt_index`.
+    pub fn next_retry_delay_ms(attempt_index: usize) -> Option<u64> {
+        TRAY_RETRY_DELAYS_MS.get(attempt_index).copied()
+    }
+}
+
+/// Managed Tauri state wrapper for [`TrayRecoveryState`].
+#[derive(Default)]
+pub struct TrayRecoveryHandle(pub Mutex<TrayRecoveryState>);
+
+fn log_desktop(app: &AppHandle, line: &str) {
+    if let Some(state) = app.try_state::<SharedState>() {
+        if let Ok(guard) = state.inner.lock() {
+            guard.diagnostics.append("desktop", line);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[cfg(target_os = "windows")]
+fn is_app_quitting(app: &AppHandle) -> bool {
+    crate::managed_process::global_registry().is_shutting_down()
+        || app
+            .try_state::<SharedState>()
+            .is_some_and(|st| st.quit_in_progress.load(Ordering::SeqCst))
+}
+
+/// Evaluates Windows tray health from handle presence, `NIM_MODIFY` tooltip probe, and optional
+/// `Shell_NotifyIconGetRect` result. `rect_result == Ok(None)` is treated as healthy because
+/// Windows 10/11 returns `S_FALSE` for valid icons parked inside the notification overflow flyout.
+pub fn evaluate_tray_health(
+    has_handle: bool,
+    set_tooltip_result: Result<(), String>,
+    rect_result: Result<Option<()>, String>,
+) -> Result<(), String> {
+    if !has_handle {
+        return Err("tray icon handle missing".to_owned());
+    }
+    if let Err(err) = set_tooltip_result {
+        return Err(format!("set_tooltip failed: {err}"));
+    }
+    if let Err(err) = rect_result {
+        return Err(format!("tray rect error: {err}"));
+    }
+    Ok(())
+}
+
+/// Checks whether the Windows system tray icon handle exists and responds to `NIM_MODIFY`.
+#[cfg(target_os = "windows")]
+pub fn check_tray_health(app: &AppHandle) -> Result<(), String> {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return evaluate_tray_health(false, Ok(()), Ok(None));
+    };
+    let (language, hosting, pairings) = current_tray_context(app);
+    let tooltip = format_tray_tooltip(&language, pairings.len(), hosting);
+    let tooltip_res = tray.set_tooltip(Some(&tooltip)).map_err(|e| e.to_string());
+    let rect_res = tray
+        .rect()
+        .map(|opt| opt.map(|_| ()))
+        .map_err(|e| e.to_string());
+    evaluate_tray_health(true, tooltip_res, rect_res)
+}
+
+/// Removes and recreates the tray icon on the current (main) thread.
+pub fn rebuild_tray_now(app: &AppHandle) -> tauri::Result<()> {
+    let _ = app.remove_tray_by_id(TRAY_ID);
+    setup_tray(app)
+}
+
+/// Schedules a non-blocking, debounced tray health check and bounded rebuild on Windows.
+/// No-op on non-Windows platforms.
+pub fn schedule_tray_recovery(app: &AppHandle, reason: &'static str, initial_delay_ms: u64) {
+    #[cfg(target_os = "windows")]
+    {
+        if is_app_quitting(app) {
+            return;
+        }
+        let debounce_gen = if initial_delay_ms > 0 {
+            let Some(handle) = app.try_state::<TrayRecoveryHandle>() else {
+                return;
+            };
+            let Ok(mut st) = handle.0.lock() else {
+                return;
+            };
+            Some(st.bump_debounce())
+        } else {
+            None
+        };
+
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if initial_delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(initial_delay_ms)).await;
+                if let Some(expected_gen) = debounce_gen {
+                    let is_latest = app_clone
+                        .try_state::<TrayRecoveryHandle>()
+                        .and_then(|h| h.0.lock().ok().map(|s| s.is_latest_debounce(expected_gen)))
+                        .unwrap_or(false);
+                    if !is_latest {
+                        return;
+                    }
+                }
+            }
+            if is_app_quitting(&app_clone) {
+                return;
+            }
+            let seq = {
+                let Some(handle) = app_clone.try_state::<TrayRecoveryHandle>() else {
+                    return;
+                };
+                let Ok(mut st) = handle.0.lock() else {
+                    return;
+                };
+                st.try_begin_recovery(now_epoch_ms(), TRAY_REBUILD_COOLDOWN_MS)
+            };
+            let Some(seq) = seq else {
+                return;
+            };
+
+            let finish = |app_ref: &AppHandle, s: u64| {
+                if let Some(handle) = app_ref.try_state::<TrayRecoveryHandle>() {
+                    if let Ok(mut st) = handle.0.lock() {
+                        st.finish_recovery(s);
+                    }
+                }
+            };
+
+            match check_tray_health(&app_clone) {
+                Ok(()) => {
+                    finish(&app_clone, seq);
+                    return;
+                }
+                Err(err) => {
+                    log_desktop(
+                        &app_clone,
+                        &format!("tray unhealthy (reason={reason}, err={err}); starting bounded rebuild"),
+                    );
+                }
+            }
+
+            let total_attempts = TRAY_RETRY_DELAYS_MS.len();
+            for (idx, delay_ms) in TRAY_RETRY_DELAYS_MS.iter().copied().enumerate() {
+                if is_app_quitting(&app_clone) {
+                    finish(&app_clone, seq);
+                    return;
+                }
+                let attempt = idx + 1;
+                let (tx, rx) = tokio::sync::oneshot::channel::<Result<(), String>>();
+                let rebuild_app = app_clone.clone();
+                let dispatched = app_clone.run_on_main_thread(move || {
+                    let res = rebuild_tray_now(&rebuild_app).map_err(|e| e.to_string());
+                    let _ = tx.send(res);
+                });
+                let build_res = match dispatched {
+                    Ok(()) => rx
+                        .await
+                        .unwrap_or_else(|_| Err("rebuild channel dropped".to_owned())),
+                    Err(e) => Err(format!("main-thread dispatch failed: {e}")),
+                };
+                match build_res {
+                    Ok(()) => match check_tray_health(&app_clone) {
+                        Ok(()) => {
+                            log_desktop(
+                                &app_clone,
+                                &format!("tray rebuilt successfully (reason={reason}, attempt={attempt}/{total_attempts})"),
+                            );
+                            finish(&app_clone, seq);
+                            return;
+                        }
+                        Err(health_err) => {
+                            log_desktop(
+                                &app_clone,
+                                &format!("tray rebuild still unhealthy (reason={reason}, attempt={attempt}/{total_attempts}, err={health_err})"),
+                            );
+                        }
+                    },
+                    Err(err) => {
+                        log_desktop(
+                            &app_clone,
+                            &format!("tray rebuild failed (reason={reason}, attempt={attempt}/{total_attempts}, err={err})"),
+                        );
+                    }
+                }
+                if idx + 1 < total_attempts {
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                }
+            }
+
+            log_desktop(
+                &app_clone,
+                &format!("tray rebuild exhausted retries (reason={reason}, attempts={total_attempts})"),
+            );
+            finish(&app_clone, seq);
+        });
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = (app, reason, initial_delay_ms);
+}
+
 /// Refreshes the system tray tooltip and context menu with pending pairings and localized labels.
 pub fn update_tray_menu(app: &AppHandle, pairings: &[serde_json::Value]) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        schedule_tray_recovery(app, "update_tray_menu_missing", 0);
         return;
     };
     let (language, hosting, _) = current_tray_context(app);
     let tooltip = format_tray_tooltip(&language, pairings.len(), hosting);
-    let _ = tray.set_tooltip(Some(&tooltip));
-    if let Ok(menu) = build_tray_menu(app, &language, pairings) {
-        let _ = tray.set_menu(Some(menu));
+    if let Err(err) = tray.set_tooltip(Some(&tooltip)) {
+        log_desktop(app, &format!("tray set_tooltip failed: {err}"));
+        schedule_tray_recovery(app, "set_tooltip_failed", 0);
+    }
+    match build_tray_menu(app, &language, pairings) {
+        Ok(menu) => {
+            if let Err(err) = tray.set_menu(Some(menu)) {
+                log_desktop(app, &format!("tray set_menu failed: {err}"));
+                schedule_tray_recovery(app, "set_menu_failed", 0);
+            }
+        }
+        Err(err) => {
+            log_desktop(app, &format!("tray build_menu failed: {err}"));
+        }
     }
 }
 
@@ -229,6 +500,7 @@ pub fn show_main_window(app: &AppHandle) -> tauri::Result<()> {
             .map(|_| ())
     };
     if shown.is_ok() {
+        schedule_tray_recovery(app, "show_main_window", 0);
         if let Some(state) = app.try_state::<SharedState>() {
             state.trigger_resume_update_check(app);
         }
@@ -345,6 +617,8 @@ pub fn setup_app_menu(app: &AppHandle) -> tauri::Result<()> {
 /// (`player` -> `host` -> `diagnosticsLog`) before exiting the process.
 pub fn request_app_quit(app: AppHandle, source: &'static str, force: bool) {
     let Some(state) = app.try_state::<SharedState>() else {
+        let line = format!("quit requested (source={source}, force={force}, reason=missing_state)");
+        crate::log_panic_or_exit_line(&line);
         crate::managed_process::global_registry().begin_shutdown();
         app.exit(0);
         return;
@@ -362,6 +636,11 @@ pub fn request_app_quit(app: AppHandle, source: &'static str, force: bool) {
     tauri::async_runtime::spawn(async move {
         let (language, diagnostics) = {
             let Ok(guard) = inner.lock() else {
+                let line = format!(
+                    "quit requested (source={source}, force={force}, reason=poisoned_state)"
+                );
+                crate::log_panic_or_exit_line(&line);
+                crate::managed_process::global_registry().begin_shutdown();
                 app.exit(0);
                 return;
             };
@@ -583,6 +862,60 @@ mod tests {
         assert_eq!(
             format_tray_tooltip("zh-CN", 1, false),
             "SideLantern · 1 个待处理配对请求"
+        );
+    }
+
+    #[test]
+    fn serializes_debounces_and_bounds_tray_recovery_state() {
+        let mut st = TrayRecoveryState::default();
+        let g1 = st.bump_debounce();
+        assert!(st.is_latest_debounce(g1));
+        let g2 = st.bump_debounce();
+        assert!(!st.is_latest_debounce(g1));
+        assert!(st.is_latest_debounce(g2));
+
+        let seq1 = st.try_begin_recovery(10_000, TRAY_REBUILD_COOLDOWN_MS).unwrap();
+        assert_eq!(st.try_begin_recovery(10_100, TRAY_REBUILD_COOLDOWN_MS), None);
+        // Stale sequence must not release the active lock.
+        st.finish_recovery(seq1.wrapping_add(99));
+        assert!(st.in_progress);
+
+        st.finish_recovery(seq1);
+        assert!(!st.in_progress);
+        // Still inside cooldown window.
+        assert_eq!(st.try_begin_recovery(11_000, TRAY_REBUILD_COOLDOWN_MS), None);
+        let seq2 = st.try_begin_recovery(11_500, TRAY_REBUILD_COOLDOWN_MS).unwrap();
+        assert_ne!(seq1, seq2);
+        st.finish_recovery(seq2);
+
+        assert_eq!(TrayRecoveryState::next_retry_delay_ms(0), Some(500));
+        assert_eq!(TrayRecoveryState::next_retry_delay_ms(1), Some(1_500));
+        assert_eq!(TrayRecoveryState::next_retry_delay_ms(2), Some(4_000));
+        assert_eq!(TrayRecoveryState::next_retry_delay_ms(3), Some(8_000));
+        assert_eq!(TrayRecoveryState::next_retry_delay_ms(4), None);
+    }
+
+    #[test]
+    fn evaluates_overflow_tray_icon_as_healthy_and_missing_icon_as_unhealthy() {
+        // Visible icon with rect.
+        assert_eq!(evaluate_tray_health(true, Ok(()), Ok(Some(()))), Ok(()));
+        // Valid icon parked in Windows 10/11 overflow flyout (Shell_NotifyIconGetRect -> S_FALSE / None).
+        assert_eq!(evaluate_tray_health(true, Ok(()), Ok(None)), Ok(()));
+        // Missing Tauri tray handle.
+        assert!(evaluate_tray_health(false, Ok(()), Ok(None))
+            .unwrap_err()
+            .contains("missing"));
+        // Explorer lost the icon (Shell_NotifyIconW(NIM_MODIFY) failed).
+        assert!(
+            evaluate_tray_health(true, Err("shell error".to_owned()), Ok(None))
+                .unwrap_err()
+                .contains("set_tooltip failed")
+        );
+        // IPC/main-thread error querying rect.
+        assert!(
+            evaluate_tray_health(true, Ok(()), Err("dispatch failed".to_owned()))
+                .unwrap_err()
+                .contains("tray rect error")
         );
     }
 }

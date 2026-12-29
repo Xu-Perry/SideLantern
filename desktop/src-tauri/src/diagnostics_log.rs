@@ -91,6 +91,46 @@ fn patterns() -> &'static RedactPatterns {
     })
 }
 
+/// Maximum length (in Unicode scalar values) kept for a logged Rust panic payload.
+pub const MAX_PANIC_PAYLOAD_CHARS: usize = 240;
+
+/// Formats a single-line, length-bounded Rust panic report suitable for `desktop.log`.
+pub fn format_panic_log_line(
+    thread_name: &str,
+    location: Option<(&str, u32)>,
+    payload: &str,
+) -> String {
+    let safe_thread: String = thread_name
+        .chars()
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .take(64)
+        .collect();
+    let thread_label = if safe_thread.trim().is_empty() {
+        "unnamed"
+    } else {
+        safe_thread.trim()
+    };
+    let loc = match location {
+        Some((file, line)) => format!("{file}:{line}"),
+        None => "unknown".to_owned(),
+    };
+    let flattened: String = payload
+        .chars()
+        .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+        .collect();
+    let trimmed = flattened.trim();
+    let msg = if trimmed.chars().count() > MAX_PANIC_PAYLOAD_CHARS {
+        let mut s: String = trimmed.chars().take(MAX_PANIC_PAYLOAD_CHARS).collect();
+        s.push_str("...");
+        s
+    } else if trimmed.is_empty() {
+        "<empty>".to_owned()
+    } else {
+        trimmed.to_owned()
+    };
+    format!("rust panic (thread={thread_label}, location={loc}): {msg}")
+}
+
 /// Redacts private keys, session keys, passwords, PINs, auth headers, and EasyTier invites.
 pub fn redact_log_line(input: &str) -> String {
     let p = patterns();
@@ -888,5 +928,22 @@ mod tests {
         assert!(!contents.contains("HIDDEN"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn formats_and_truncates_panic_log_lines() {
+        let short = format_panic_log_line("main", Some(("src/lib.rs", 42)), "boom\nline2");
+        assert_eq!(
+            short,
+            "rust panic (thread=main, location=src/lib.rs:42): boom line2"
+        );
+        let empty = format_panic_log_line("", None, "   ");
+        assert_eq!(empty, "rust panic (thread=unnamed, location=unknown): <empty>");
+
+        let long_payload = "你".repeat(MAX_PANIC_PAYLOAD_CHARS + 10);
+        let truncated = format_panic_log_line("worker", Some(("a.rs", 1)), &long_payload);
+        assert!(truncated.ends_with("..."));
+        assert!(truncated.contains(&"你".repeat(MAX_PANIC_PAYLOAD_CHARS)));
+        assert!(!truncated.contains(&"你".repeat(MAX_PANIC_PAYLOAD_CHARS + 1)));
     }
 }
