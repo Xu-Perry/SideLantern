@@ -299,7 +299,13 @@ namespace sidelantern::player {
 
       SDL_Event ev {};
       bool force_redraw = false;
-      if (SDL_WaitEventTimeout(&ev, 8)) {
+      int wait_timeout_ms = 8;
+#if defined(__APPLE__)
+      if (deferred_frame_) {
+        wait_timeout_ms = std::clamp(present_gate_.remaining_wait_ms(MacosPresentGate::Clock::now()), 1, 8);
+      }
+#endif
+      if (SDL_WaitEventTimeout(&ev, wait_timeout_ms)) {
         do {
           if (ev.type == SDL_EVENT_WINDOW_EXPOSED || ev.type == SDL_EVENT_WINDOW_RESIZED || ev.type == SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || ev.type == SDL_EVENT_WINDOW_METAL_VIEW_RESIZED || ev.type == SDL_EVENT_WINDOW_HDR_STATE_CHANGED) {
             force_redraw = true;
@@ -506,8 +512,24 @@ namespace sidelantern::player {
     SDL_RenderClear(renderer_);
     SDL_RenderPresent(renderer_);
 
+#if defined(__APPLE__)
+    const double display_hz = query_window_display_refresh_hz(window_);
+    active_stream_fps_.store(cmd.fps, std::memory_order_release);
+    present_gate_.configure(vsync_, display_hz, static_cast<double>(cmd.fps));
+    deferred_frame_ = false;
+    std::fprintf(
+      stderr,
+      "[player] display refresh=%.2fHz stream_fps=%d present_gate=%s\n",
+      display_hz,
+      cmd.fps,
+      present_gate_.is_proactive_gating_active() ? "active" : "passthrough"
+    );
+    std::fflush(stderr);
+#endif
+
     capture_system_keys_ = cmd.capture_system_keys;
     show_stats_overlay_ = cmd.show_stats_overlay;
+    stats_overlay_cache_.reset();
     absolute_mouse_mode_ = (cmd.mouse_mode == "absolute");
     fullscreen_ = cmd.fullscreen;
     mouse_captured_ = false;
@@ -597,12 +619,16 @@ namespace sidelantern::player {
       texture_hdr_ = false;
       texture_is_zero_copy_ = false;
     }
+    stats_overlay_cache_.reset();
     if (renderer_ != nullptr) {
       // Destroy renderer before releasing retained CVPixelBuffers so pending Metal command buffers drain first.
       SDL_DestroyRenderer(renderer_);
       renderer_ = nullptr;
     }
 #if defined(__APPLE__)
+    present_gate_.reset();
+    active_stream_fps_.store(0, std::memory_order_release);
+    deferred_frame_ = false;
     in_flight_pixel_buffers_.clear();
     metal_zero_copy_enabled_ = false;
 #endif
@@ -735,6 +761,9 @@ namespace sidelantern::player {
           break;
         case IpcCommandType::SetStatsOverlay:
           show_stats_overlay_ = cmd.stats_overlay_enabled;
+          if (!show_stats_overlay_) {
+            stats_overlay_cache_.reset();
+          }
           render_if_needed(true);
           break;
         case IpcCommandType::SetMicMode:
@@ -856,6 +885,9 @@ namespace sidelantern::player {
     if (hotkey == LocalHotkey::ToggleStatsOverlay) {
       release_pressed_keys();
       show_stats_overlay_ = !show_stats_overlay_;
+      if (!show_stats_overlay_) {
+        stats_overlay_cache_.reset();
+      }
       render_if_needed(true);
       return true;
     }
@@ -1007,6 +1039,23 @@ namespace sidelantern::player {
         window_focused_ = true;
         apply_input_grab();
         return;
+
+#if defined(__APPLE__)
+      case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+        {
+          const double display_hz = query_window_display_refresh_hz(window_);
+          present_gate_.set_display_hz(display_hz);
+          deferred_frame_ = false;
+          std::fprintf(
+            stderr,
+            "[player] window moved to display refresh=%.2fHz (present_gate=%s)\n",
+            display_hz,
+            present_gate_.is_proactive_gating_active() ? "active" : "passthrough"
+          );
+          std::fflush(stderr);
+          return;
+        }
+#endif
 
       case SDL_EVENT_WINDOW_FOCUS_LOST:
         window_focused_ = false;
@@ -1221,6 +1270,21 @@ namespace sidelantern::player {
     }
 
     const bool current_hdr = hdr_active_.load(std::memory_order_acquire);
+#if defined(__APPLE__)
+    const int live_fps = active_stream_fps_.load(std::memory_order_acquire);
+    if (live_fps > 0) {
+      present_gate_.set_stream_fps(static_cast<double>(live_fps));
+    }
+    const bool mic_pending = mic_hud_dirty_.load(std::memory_order_acquire);
+    const bool hdr_pending = (texture_ != nullptr && texture_hdr_ != current_hdr);
+    if (!force_redraw && !mic_pending && !hdr_pending) {
+      if (!present_gate_.allow_present(MacosPresentGate::Clock::now())) {
+        deferred_frame_ = true;
+        return;
+      }
+    }
+    deferred_frame_ = false;
+#endif
     const bool got_frame = video_decoder_.consume_latest_frame(pending_frame_);
     const bool mic_dirty = mic_hud_dirty_.exchange(false, std::memory_order_acq_rel);
     const bool hdr_changed = (texture_ != nullptr && texture_hdr_ != current_hdr);
@@ -1472,10 +1536,20 @@ namespace sidelantern::player {
       metrics.hardware_decode = video_decoder_.using_hardware();
       metrics.hdr_active = current_hdr;
       metrics.is_10bit = video_decoder_.is_10bit();
-      render_stats_overlay(renderer_, out_w, out_h, metrics);
+      stats_overlay_cache_.render(renderer_, out_w, out_h, metrics);
     }
     mic_hud_rect_ = render_mic_hud_pill(renderer_, out_w, out_h, mic_forwarder_.status());
+#if defined(__APPLE__)
+    const auto present_start = MacosPresentGate::Clock::now();
     SDL_RenderPresent(renderer_);
+    const auto present_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                              MacosPresentGate::Clock::now() - present_start
+    )
+                              .count();
+    present_gate_.record_present(present_start, present_us);
+#else
+    SDL_RenderPresent(renderer_);
+#endif
 #if defined(__APPLE__)
     if (updated_frame_slot) {
       // Evict only after SDL_RenderPresent returns so the drawable ring has retired GPU reads.
@@ -1833,6 +1907,9 @@ namespace sidelantern::player {
       return -1;
     }
     self->active_video_format_.store(video_format, std::memory_order_release);
+#if defined(__APPLE__)
+    self->active_stream_fps_.store(redraw_rate > 0 ? redraw_rate : self->active_start_.fps, std::memory_order_release);
+#endif
     return self->video_decoder_.setup(video_format, width, height, redraw_rate);
   }
 
