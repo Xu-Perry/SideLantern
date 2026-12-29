@@ -10,6 +10,7 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <utility>
 
 extern "C" {
 #include <libavutil/error.h>
@@ -17,6 +18,8 @@ extern "C" {
 }
 
 #if defined(__APPLE__)
+  #include "macos_metal_presenter.h"
+
   #include <CoreMedia/CMFormatDescription.h>
   #include <VideoToolbox/VideoToolbox.h>
 #endif
@@ -202,6 +205,108 @@ namespace sidelantern::player {
 
   }  // namespace
 
+  const char *frame_pixel_format_label(FramePixelFormat format) {
+    switch (format) {
+      case FramePixelFormat::NV12:
+        return "nv12";
+      case FramePixelFormat::P010:
+        return "p010";
+      case FramePixelFormat::YUV420P:
+        return "yuv420p";
+      case FramePixelFormat::None:
+        return "none";
+    }
+    return "none";
+  }
+
+  const char *frame_color_matrix_label(FrameColorMatrix matrix) {
+    switch (matrix) {
+      case FrameColorMatrix::BT601:
+        return "bt601";
+      case FrameColorMatrix::BT709:
+        return "bt709";
+      case FrameColorMatrix::BT2020:
+        return "bt2020";
+      case FrameColorMatrix::Unspecified:
+        return "unspecified";
+    }
+    return "unspecified";
+  }
+
+  DecodedFrame::~DecodedFrame() {
+    release_pixel_buffer();
+  }
+
+  DecodedFrame::DecodedFrame(DecodedFrame &&other) noexcept:
+      format(other.format),
+      color_matrix(other.color_matrix),
+      full_range(other.full_range),
+      is_pq_hdr(other.is_pq_hdr),
+      width(other.width),
+      height(other.height),
+      coded_width(other.coded_width),
+      coded_height(other.coded_height),
+      y_pitch(other.y_pitch),
+      uv_pitch(other.uv_pitch),
+      y_plane(std::move(other.y_plane)),
+      u_or_uv_plane(std::move(other.u_or_uv_plane)),
+      v_plane(std::move(other.v_plane)),
+      frame_index(other.frame_index),
+      pixel_buffer_(std::exchange(other.pixel_buffer_, nullptr)) {
+    other.format = FramePixelFormat::None;
+    other.width = 0;
+    other.height = 0;
+    other.coded_width = 0;
+    other.coded_height = 0;
+  }
+
+  DecodedFrame &DecodedFrame::operator=(DecodedFrame &&other) noexcept {
+    if (this == &other) {
+      return *this;
+    }
+    release_pixel_buffer();
+    format = other.format;
+    color_matrix = other.color_matrix;
+    full_range = other.full_range;
+    is_pq_hdr = other.is_pq_hdr;
+    width = other.width;
+    height = other.height;
+    coded_width = other.coded_width;
+    coded_height = other.coded_height;
+    y_pitch = other.y_pitch;
+    uv_pitch = other.uv_pitch;
+    y_plane = std::move(other.y_plane);
+    u_or_uv_plane = std::move(other.u_or_uv_plane);
+    v_plane = std::move(other.v_plane);
+    frame_index = other.frame_index;
+    pixel_buffer_ = std::exchange(other.pixel_buffer_, nullptr);
+    other.format = FramePixelFormat::None;
+    other.width = 0;
+    other.height = 0;
+    other.coded_width = 0;
+    other.coded_height = 0;
+    return *this;
+  }
+
+  void DecodedFrame::set_pixel_buffer(void *cv_pixel_buffer) {
+#if defined(__APPLE__)
+    void *retained = retain_macos_pixel_buffer(cv_pixel_buffer);
+    release_pixel_buffer();
+    pixel_buffer_ = retained;
+#else
+    (void) cv_pixel_buffer;
+#endif
+  }
+
+  void DecodedFrame::release_pixel_buffer() {
+#if defined(__APPLE__)
+    if (pixel_buffer_ != nullptr) {
+      release_macos_pixel_buffer(pixel_buffer_);
+      pixel_buffer_ = nullptr;
+    }
+#endif
+  }
+
   VideoDecoder::VideoDecoder() = default;
 
   VideoDecoder::~VideoDecoder() {
@@ -211,6 +316,19 @@ namespace sidelantern::player {
   void VideoDecoder::set_frame_ready_callback(std::function<void()> callback) {
     std::lock_guard<std::mutex> lock(frame_mutex_);
     on_frame_ready_ = std::move(callback);
+  }
+
+  void VideoDecoder::set_zero_copy_enabled(bool enabled) {
+#if defined(__APPLE__)
+    zero_copy_enabled_.store(enabled, std::memory_order_release);
+#else
+    (void) enabled;
+    zero_copy_enabled_.store(false, std::memory_order_release);
+#endif
+  }
+
+  bool VideoDecoder::zero_copy_enabled() const {
+    return zero_copy_enabled_.load(std::memory_order_acquire);
   }
 
   AVPixelFormat VideoDecoder::select_hw_pixel_format(AVCodecContext *ctx, const AVPixelFormat *pix_fmts) {
@@ -352,6 +470,9 @@ namespace sidelantern::player {
     recovery_.reset();
     last_recovery_log_time_ = {};
     suppressed_recovery_logs_ = 0;
+#if defined(__APPLE__)
+    logged_zero_copy_fallback_ = false;
+#endif
     is_10bit_.store(negotiated_10bit, std::memory_order_release);
 
     if (!open_decoder(codec_id, true)) {
@@ -372,14 +493,15 @@ namespace sidelantern::player {
     const char *impl_name = (codec_ctx_ != nullptr && codec_ctx_->codec != nullptr && codec_ctx_->codec->name != nullptr) ? codec_ctx_->codec->name : avcodec_get_name(codec_id);
     std::fprintf(
       stderr,
-      "[decoder] setup ok codec=%s decoder=%s %dx%d@%dfps bitdepth=%d mode=%s\n",
+      "[decoder] setup ok codec=%s decoder=%s %dx%d@%dfps bitdepth=%d mode=%s zero_copy=%s\n",
       avcodec_get_name(codec_id),
       impl_name,
       width,
       height,
       fps,
       negotiated_10bit ? 10 : 8,
-      hw ? hw_device_type_name(preferred_hw_device_type()) : "sw"
+      hw ? hw_device_type_name(preferred_hw_device_type()) : "sw",
+      (hw && zero_copy_enabled_.load(std::memory_order_acquire)) ? "on" : "off"
     );
     std::fflush(stderr);
     return 0;
@@ -438,11 +560,36 @@ namespace sidelantern::player {
     const int chroma_height = (height + 1) / 2;
     const bool frame_is_10bit = (ready->format == AV_PIX_FMT_P010LE);
 
+    FrameColorMatrix color_matrix = FrameColorMatrix::Unspecified;
+    switch (ready->colorspace) {
+      case AVCOL_SPC_BT2020_NCL:
+      case AVCOL_SPC_BT2020_CL:
+        color_matrix = FrameColorMatrix::BT2020;
+        break;
+      case AVCOL_SPC_BT709:
+        color_matrix = FrameColorMatrix::BT709;
+        break;
+      case AVCOL_SPC_SMPTE170M:
+      case AVCOL_SPC_BT470BG:
+        color_matrix = FrameColorMatrix::BT601;
+        break;
+      default:
+        break;
+    }
+    const bool full_range = (ready->color_range == AVCOL_RANGE_JPEG);
+    const bool is_pq_hdr = (ready->color_trc == AVCOL_TRC_SMPTE2084);
+
     std::function<void()> callback;
     {
       std::lock_guard<std::mutex> lock(frame_mutex_);
+      latest_frame_.release_pixel_buffer();
+      latest_frame_.color_matrix = color_matrix;
+      latest_frame_.full_range = full_range;
+      latest_frame_.is_pq_hdr = is_pq_hdr;
       latest_frame_.width = width;
       latest_frame_.height = height;
+      latest_frame_.coded_width = width;
+      latest_frame_.coded_height = height;
 
       if (ready->format == AV_PIX_FMT_P010LE) {
         const int y_row_bytes = width * 2;
@@ -483,6 +630,89 @@ namespace sidelantern::player {
     }
     return true;
   }
+
+#if defined(__APPLE__)
+  bool VideoDecoder::publish_macos_pixel_buffer_frame(const AVFrame *vt_frame) {
+    if (vt_frame == nullptr || vt_frame->format != AV_PIX_FMT_VIDEOTOOLBOX || vt_frame->data[3] == nullptr) {
+      return false;
+    }
+
+    void *raw_pb = vt_frame->data[3];
+    const MacosPixelBufferInfo info = inspect_macos_pixel_buffer(raw_pb);
+    if (!info.supported) {
+      if (!logged_zero_copy_fallback_) {
+        logged_zero_copy_fallback_ = true;
+        std::fprintf(
+          stderr,
+          "[decoder] CVPixelBuffer not eligible for Metal zero-copy (iosurface=%s cv_fmt=0x%08x); using CPU transfer\n",
+          info.is_iosurface_backed ? "yes" : "no",
+          info.cv_pixel_format
+        );
+        std::fflush(stderr);
+      }
+      return false;
+    }
+
+    const int display_w = (vt_frame->width > 0 && vt_frame->width <= info.width) ? vt_frame->width : info.width;
+    const int display_h = (vt_frame->height > 0 && vt_frame->height <= info.height) ? vt_frame->height : info.height;
+
+    FrameColorMatrix color_matrix = info.color_matrix;
+    switch (vt_frame->colorspace) {
+      case AVCOL_SPC_BT2020_NCL:
+      case AVCOL_SPC_BT2020_CL:
+        color_matrix = FrameColorMatrix::BT2020;
+        break;
+      case AVCOL_SPC_BT709:
+        color_matrix = FrameColorMatrix::BT709;
+        break;
+      case AVCOL_SPC_SMPTE170M:
+      case AVCOL_SPC_BT470BG:
+        color_matrix = FrameColorMatrix::BT601;
+        break;
+      default:
+        break;
+    }
+
+    bool full_range = info.full_range;
+    if (vt_frame->color_range == AVCOL_RANGE_JPEG) {
+      full_range = true;
+    } else if (vt_frame->color_range == AVCOL_RANGE_MPEG) {
+      full_range = false;
+    }
+
+    const bool is_pq_hdr = info.is_pq_hdr || (vt_frame->color_trc == AVCOL_TRC_SMPTE2084);
+
+    std::function<void()> callback;
+    {
+      std::lock_guard<std::mutex> lock(frame_mutex_);
+      latest_frame_.set_pixel_buffer(raw_pb);
+      latest_frame_.format = info.format;
+      latest_frame_.color_matrix = color_matrix;
+      latest_frame_.full_range = full_range;
+      latest_frame_.is_pq_hdr = is_pq_hdr;
+      latest_frame_.width = display_w;
+      latest_frame_.height = display_h;
+      latest_frame_.coded_width = info.width;
+      latest_frame_.coded_height = info.height;
+      latest_frame_.y_pitch = 0;
+      latest_frame_.uv_pitch = 0;
+      latest_frame_.y_plane.clear();
+      latest_frame_.u_or_uv_plane.clear();
+      latest_frame_.v_plane.clear();
+      latest_frame_.frame_index = next_frame_index_++;
+      has_new_frame_ = true;
+      callback = on_frame_ready_;
+    }
+
+    is_10bit_.store(info.is_10bit, std::memory_order_release);
+    active_width_.store(display_w);
+    active_height_.store(display_h);
+    if (callback) {
+      callback();
+    }
+    return true;
+  }
+#endif
 
   bool VideoDecoder::should_log_recovery_event(uint32_t &suppressed_out) {
     const auto now = std::chrono::steady_clock::now();
@@ -681,34 +911,45 @@ namespace sidelantern::player {
         return DR_NEED_IDR;
       }
 
+      bool published_frame = false;
       const AVFrame *software_frame = frame_;
       if (hw_active_.load(std::memory_order_acquire) && frame_->format == hw_pix_fmt_) {
-        av_frame_unref(sw_frame_);
-        AVPixelFormat preferred_sw_fmt = AV_PIX_FMT_NONE;
-        if (frame_->hw_frames_ctx != nullptr && frame_->hw_frames_ctx->data != nullptr) {
-          const auto *hw_frames = reinterpret_cast<const AVHWFramesContext *>(frame_->hw_frames_ctx->data);
-          if (hw_frames->sw_format == AV_PIX_FMT_P010LE || hw_frames->sw_format == AV_PIX_FMT_NV12) {
-            preferred_sw_fmt = hw_frames->sw_format;
+#if defined(__APPLE__)
+        if (frame_->format == AV_PIX_FMT_VIDEOTOOLBOX && zero_copy_enabled_.load(std::memory_order_acquire)) {
+          if (publish_macos_pixel_buffer_frame(frame_)) {
+            has_decoded_hw_frame_ = true;
+            published_frame = true;
           }
         }
-        sw_frame_->format = preferred_sw_fmt;
-        int transfer_err = av_hwframe_transfer_data(sw_frame_, frame_, 0);
-        if (transfer_err < 0 && preferred_sw_fmt != AV_PIX_FMT_NONE) {
+#endif
+        if (!published_frame) {
           av_frame_unref(sw_frame_);
-          sw_frame_->format = AV_PIX_FMT_NONE;
-          transfer_err = av_hwframe_transfer_data(sw_frame_, frame_, 0);
+          AVPixelFormat preferred_sw_fmt = AV_PIX_FMT_NONE;
+          if (frame_->hw_frames_ctx != nullptr && frame_->hw_frames_ctx->data != nullptr) {
+            const auto *hw_frames = reinterpret_cast<const AVHWFramesContext *>(frame_->hw_frames_ctx->data);
+            if (hw_frames->sw_format == AV_PIX_FMT_P010LE || hw_frames->sw_format == AV_PIX_FMT_NV12) {
+              preferred_sw_fmt = hw_frames->sw_format;
+            }
+          }
+          sw_frame_->format = preferred_sw_fmt;
+          int transfer_err = av_hwframe_transfer_data(sw_frame_, frame_, 0);
+          if (transfer_err < 0 && preferred_sw_fmt != AV_PIX_FMT_NONE) {
+            av_frame_unref(sw_frame_);
+            sw_frame_->format = AV_PIX_FMT_NONE;
+            transfer_err = av_hwframe_transfer_data(sw_frame_, frame_, 0);
+          }
+          if (transfer_err < 0) {
+            const auto action = recovery_.on_decode_error(
+              hw_active_.load(std::memory_order_acquire),
+              has_decoded_hw_frame_,
+              is_idr
+            );
+            execute_recovery_action(action, "av_hwframe_transfer_data", transfer_err);
+            return DR_NEED_IDR;
+          }
+          has_decoded_hw_frame_ = true;
+          software_frame = sw_frame_;
         }
-        if (transfer_err < 0) {
-          const auto action = recovery_.on_decode_error(
-            hw_active_.load(std::memory_order_acquire),
-            has_decoded_hw_frame_,
-            is_idr
-          );
-          execute_recovery_action(action, "av_hwframe_transfer_data", transfer_err);
-          return DR_NEED_IDR;
-        }
-        has_decoded_hw_frame_ = true;
-        software_frame = sw_frame_;
       } else if (hw_active_.load(std::memory_order_acquire) && !has_decoded_hw_frame_) {
         // FFmpeg negotiated a software pixel format instead of the hardware surface; reopen
         // cleanly in multi-threaded software mode instead of staying pinned to 1 thread.
@@ -719,7 +960,7 @@ namespace sidelantern::player {
         return DR_NEED_IDR;
       }
 
-      if (publish_software_frame(software_frame)) {
+      if (published_frame || publish_software_frame(software_frame)) {
         published_any = true;
         recovery_.on_frame_published();
         const auto now = std::chrono::steady_clock::now();
@@ -806,6 +1047,14 @@ namespace sidelantern::player {
       return false;
     }
     std::swap(out, latest_frame_);
+    // Immediately release the previously displayed CVPixelBufferRef instead of pinning it
+    // in the handoff slot until the next decoded frame arrives.
+    latest_frame_.release_pixel_buffer();
+    latest_frame_.format = FramePixelFormat::None;
+    latest_frame_.width = 0;
+    latest_frame_.height = 0;
+    latest_frame_.coded_width = 0;
+    latest_frame_.coded_height = 0;
     has_new_frame_ = false;
     return true;
   }

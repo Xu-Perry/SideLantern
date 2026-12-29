@@ -32,18 +32,115 @@ namespace sidelantern::player {
   };
 
   /**
+   * @brief Color matrix metadata associated with a decoded frame.
+   */
+  enum class FrameColorMatrix {
+    Unspecified,  ///< Matrix not specified by decoder or pixel buffer metadata.
+    BT601,  ///< ITU-R BT.601 / SMPTE 170M / BT.470BG standard-definition matrix.
+    BT709,  ///< ITU-R BT.709 high-definition matrix.
+    BT2020,  ///< ITU-R BT.2020 non-constant luminance ultra-HD/HDR matrix.
+  };
+
+  /**
+   * @brief Return a concise lowercase log label for a `FramePixelFormat`.
+   *
+   * @param format Pixel format enum value.
+   * @return Static C string label (`"nv12"`, `"p010"`, `"yuv420p"`, or `"none"`).
+   */
+  const char *frame_pixel_format_label(FramePixelFormat format);
+
+  /**
+   * @brief Return a concise lowercase log label for a `FrameColorMatrix`.
+   *
+   * @param matrix Color matrix enum value.
+   * @return Static C string label (`"bt601"`, `"bt709"`, `"bt2020"`, or `"unspecified"`).
+   */
+  const char *frame_color_matrix_label(FrameColorMatrix matrix);
+
+  /**
    * @brief Self-contained decoded video frame transferred from decoder thread to main thread.
+   *
+   * Holds either tightly packed CPU plane vectors (software / transferred HW path) or a retained
+   * macOS `CVPixelBufferRef` (zero-copy VideoToolbox -> Metal path, `pixel_buffer() != nullptr`).
    */
   struct DecodedFrame {
-    FramePixelFormat format = FramePixelFormat::None;  ///< Pixel format of planes below.
-    int width = 0;  ///< Frame width in pixels.
-    int height = 0;  ///< Frame height in pixels.
-    int y_pitch = 0;  ///< Byte stride of Y plane.
-    int uv_pitch = 0;  ///< Byte stride of UV plane (NV12/P010) or U/V planes (YUV420P).
-    std::vector<uint8_t> y_plane;  ///< Y plane samples.
-    std::vector<uint8_t> u_or_uv_plane;  ///< Interleaved UV plane (NV12/P010) or U plane (YUV420P).
-    std::vector<uint8_t> v_plane;  ///< V plane samples (YUV420P only).
+    /**
+     * @brief Construct an empty decoded frame.
+     */
+    DecodedFrame() = default;
+
+    /**
+     * @brief Destroy the frame and release any retained hardware pixel buffer.
+     */
+    ~DecodedFrame();
+
+    DecodedFrame(const DecodedFrame &) = delete;
+    DecodedFrame &operator=(const DecodedFrame &) = delete;
+
+    /**
+     * @brief Move-construct a decoded frame, transferring hardware buffer ownership.
+     *
+     * @param other Source frame (left with `pixel_buffer() == nullptr`).
+     */
+    DecodedFrame(DecodedFrame &&other) noexcept;
+
+    /**
+     * @brief Move-assign a decoded frame, releasing any previously held hardware buffer.
+     *
+     * @param other Source frame (left with `pixel_buffer() == nullptr`).
+     * @return Reference to `*this`.
+     */
+    DecodedFrame &operator=(DecodedFrame &&other) noexcept;
+
+    /**
+     * @brief Report whether this frame holds a zero-copy hardware `CVPixelBufferRef`.
+     *
+     * @return `true` when `pixel_buffer()` is non-null.
+     */
+    bool has_pixel_buffer() const {
+      return pixel_buffer_ != nullptr;
+    }
+
+    /**
+     * @brief Return the underlying retained hardware pixel buffer (`CVPixelBufferRef` on macOS).
+     *
+     * @return Opaque pixel buffer pointer, or `nullptr` for software frames.
+     */
+    void *pixel_buffer() const {
+      return pixel_buffer_;
+    }
+
+    /**
+     * @brief Replace the retained hardware pixel buffer, retaining the new one before releasing the old.
+     *
+     * No-op on non-Apple platforms.
+     *
+     * @param cv_pixel_buffer New `CVPixelBufferRef` to retain, or `nullptr` to clear.
+     */
+    void set_pixel_buffer(void *cv_pixel_buffer);
+
+    /**
+     * @brief Release any retained hardware pixel buffer and reset `pixel_buffer()` to `nullptr`.
+     */
+    void release_pixel_buffer();
+
+    FramePixelFormat format = FramePixelFormat::None;  ///< Pixel format of planes or pixel buffer.
+    FrameColorMatrix color_matrix = FrameColorMatrix::Unspecified;  ///< Decoded frame color matrix metadata.
+    bool full_range = false;  ///< `true` when luma/chroma samples use full `[0, 255]`/`[0, 1023]` range.
+    bool is_pq_hdr = false;  ///< `true` when transfer characteristics indicate SMPTE ST.2084 PQ HDR10.
+    int width = 0;  ///< Display (cropped) frame width in pixels.
+    int height = 0;  ///< Display (cropped) frame height in pixels.
+    int coded_width = 0;  ///< Backing hardware buffer width in pixels (defaults to `width`).
+    int coded_height = 0;  ///< Backing hardware buffer height in pixels (defaults to `height`).
+    int y_pitch = 0;  ///< Byte stride of Y plane (software path).
+    int uv_pitch = 0;  ///< Byte stride of UV plane (NV12/P010) or U/V planes (YUV420P) (software path).
+    std::vector<uint8_t> y_plane;  ///< Y plane samples (software path).
+    std::vector<uint8_t> u_or_uv_plane;  ///< Interleaved UV plane (NV12/P010) or U plane (YUV420P) (software path).
+    std::vector<uint8_t> v_plane;  ///< V plane samples (YUV420P only, software path).
     uint64_t frame_index = 0;  ///< Monotonically increasing decoded frame sequence number.
+
+  private:
+    void *pixel_buffer_ = nullptr;  ///< Retained `CVPixelBufferRef` when zero-copy is active on macOS.
   };
 
   /**
@@ -212,6 +309,23 @@ namespace sidelantern::player {
     void set_frame_ready_callback(std::function<void()> callback);
 
     /**
+     * @brief Enable or disable zero-copy hardware surface handoff (macOS VideoToolbox `CVPixelBuffer`).
+     *
+     * When disabled (or on non-Apple platforms), hardware frames fall back to CPU transfer via
+     * `av_hwframe_transfer_data()` and packed plane copies.
+     *
+     * @param enabled `true` to publish retained `CVPixelBufferRef` handles without CPU copying.
+     */
+    void set_zero_copy_enabled(bool enabled);
+
+    /**
+     * @brief Report whether zero-copy hardware surface handoff is currently enabled.
+     *
+     * @return `true` when zero-copy handoff is enabled.
+     */
+    bool zero_copy_enabled() const;
+
+    /**
      * @brief Initialize FFmpeg decoder state for the negotiated Moonlight video format.
      *
      * @param video_format Negotiated `VIDEO_FORMAT_*` code.
@@ -318,6 +432,16 @@ namespace sidelantern::player {
      */
     bool publish_software_frame(const AVFrame *src_frame);
 
+#if defined(__APPLE__)
+    /**
+     * @brief Publish a VideoToolbox `CVPixelBufferRef` directly without CPU transfer or plane copies.
+     *
+     * @param vt_frame Decoded `AV_PIX_FMT_VIDEOTOOLBOX` FFmpeg frame.
+     * @return `true` if the buffer was IOSurface-backed, supported, and published cleanly.
+     */
+    bool publish_macos_pixel_buffer_frame(const AVFrame *vt_frame);
+#endif
+
     /**
      * @brief Check whether a rate-limited recovery diagnostic log should be emitted now.
      *
@@ -348,6 +472,16 @@ namespace sidelantern::player {
     std::vector<uint8_t> packet_buffer_;  ///< Contiguous Annex B assembly buffer.
     std::atomic<bool> hw_active_ {false};  ///< `true` when hardware decode is active.
     std::atomic<bool> is_10bit_ {false};  ///< `true` when decoding a 10-bit (P010 / Main10) stream.
+    std::atomic<bool> zero_copy_enabled_ {
+#if defined(__APPLE__)
+      true
+#else
+      false
+#endif
+    };  ///< `true` when macOS VideoToolbox `CVPixelBuffer` zero-copy handoff is enabled.
+#if defined(__APPLE__)
+    bool logged_zero_copy_fallback_ = false;  ///< Rate-limits one-time notice when a VT buffer forces CPU fallback.
+#endif
     bool has_decoded_hw_frame_ = false;  ///< Tracks whether HW decode has produced at least one frame.
     DecoderRecoveryTracker recovery_;  ///< Tracks zero-output stalls and mid-stream decode error escalation.
     std::chrono::steady_clock::time_point last_recovery_log_time_ {};  ///< Last timestamp a rate-limited recovery warning was logged.

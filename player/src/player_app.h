@@ -13,6 +13,7 @@
 
 #if defined(__APPLE__)
   #include "macos_key_capture.h"
+  #include "macos_metal_presenter.h"
 #endif
 
 #include <array>
@@ -41,6 +42,19 @@ namespace sidelantern::player {
    * @return Centered destination `SDL_Rect`.
    */
   SDL_Rect compute_video_dst_rect(int output_w, int output_h, int video_w, int video_h);
+
+  /**
+   * @brief Select the SDL3 YCbCr colorspace matching a decoded frame's matrix, range, and HDR state.
+   *
+   * For 10-bit `P010` frames when HDR is active (or PQ transfer metadata is present), selects
+   * BT.2020 (limited or full range). For 8-bit `NV12`/SDR frames, preserves BT.601/BT.709/BT.2020
+   * and full vs limited range, defaulting unspecified HD streams to BT.709.
+   *
+   * @param frame Decoded frame carrying matrix/range/transfer metadata.
+   * @param hdr_active `true` when the host reports active HDR10 output mode.
+   * @return Corresponding `SDL_Colorspace` enum value.
+   */
+  SDL_Colorspace select_video_colorspace(const DecodedFrame &frame, bool hdr_active);
 
   /**
    * @brief Coordinates stdin NDJSON IPC, moonlight-common-c streaming, and main-thread SDL3 UI.
@@ -308,11 +322,24 @@ namespace sidelantern::player {
     SDL_Window *window_ = nullptr;  ///< Main SDL3 presentation window.
     SDL_Renderer *renderer_ = nullptr;  ///< Accelerated/vsync SDL3 renderer.
     SDL_Texture *texture_ = nullptr;  ///< Streaming P010/NV12/IYUV video texture.
-    int texture_width_ = 0;  ///< Current texture width in pixels.
-    int texture_height_ = 0;  ///< Current texture height in pixels.
+    int texture_width_ = 0;  ///< Current display (cropped) texture width in pixels.
+    int texture_height_ = 0;  ///< Current display (cropped) texture height in pixels.
+    int texture_coded_width_ = 0;  ///< Current backing texture width in pixels (may exceed display width).
+    int texture_coded_height_ = 0;  ///< Current backing texture height in pixels (may exceed display height).
     FramePixelFormat texture_format_ = FramePixelFormat::None;  ///< Current texture pixel format.
-    bool texture_hdr_ = false;  ///< Whether `texture_` was created with HDR10 (BT.2020 PQ) colorspace.
-    DecodedFrame render_frame_;  ///< Main-thread reusable frame buffer.
+    SDL_Colorspace texture_colorspace_ = SDL_COLORSPACE_UNKNOWN;  ///< Colorspace configured on `texture_`.
+    bool texture_hdr_ = false;  ///< Whether `texture_` was created for active HDR10 output.
+    bool texture_is_zero_copy_ = false;  ///< `true` when `texture_` wraps a macOS `CVPixelBufferRef`.
+#if defined(__APPLE__)
+    bool metal_zero_copy_enabled_ = false;  ///< `true` when SDL3 Metal zero-copy presentation is active.
+    bool logged_zero_copy_active_ = false;  ///< Tracks whether the active zero-copy config was logged.
+    FramePixelFormat logged_zero_copy_format_ = FramePixelFormat::None;  ///< Last logged zero-copy pixel format.
+    SDL_Colorspace logged_zero_copy_colorspace_ = SDL_COLORSPACE_UNKNOWN;  ///< Last logged zero-copy colorspace.
+    bool logged_zero_copy_hdr_ = false;  ///< Last logged zero-copy HDR state.
+    MacosInFlightPixelBufferRing in_flight_pixel_buffers_;  ///< Retains previously presented CVPixelBuffers until GPU completes.
+#endif
+    DecodedFrame render_frame_;  ///< Main-thread currently displayed frame buffer.
+    DecodedFrame pending_frame_;  ///< Main-thread reusable staging buffer for newly decoded frames.
     bool vsync_ = false;  ///< Whether renderer presentation VSync is enabled (`--vsync`).
     bool sdl_initialized_ = false;  ///< `true` when `SDL_Init` succeeded.
     uint32_t sdl_wake_event_ = 0;  ///< Main-thread cached SDL wake event ID.
