@@ -48,6 +48,9 @@ extern "C" {
   #include <libavutil/hwcontext_d3d11va.h>
 }
 #endif
+#ifdef __APPLE__
+  #include "platform/macos/av_img_t.h"
+#endif
 
 using namespace std::literals;
 
@@ -243,6 +246,19 @@ namespace video {
     }
 
     // Setup the input frame using the caller's img_t
+#ifdef __APPLE__
+    // macOS capture keeps IOSurface-backed pixel buffers unlocked for zero-copy VideoToolbox
+    // encoding; lazily lock and populate img.data only when software conversion reads it.
+    if (!img.data) {
+      if (auto *av_img = dynamic_cast<platf::av_img_t *>(&img); av_img && av_img->pixel_buffer) {
+        av_img->data = av_img->pixel_buffer->data();
+      }
+    }
+    if (!img.data) {
+      BOOST_LOG(error) << "Couldn't lock macOS pixel buffer for software encoding"sv;
+      return -1;
+    }
+#endif
     sws_input_frame->data[0] = img.data;
     sws_input_frame->linesize[0] = img.row_pitch;
     if (input_fmt == AV_PIX_FMT_NV12) {

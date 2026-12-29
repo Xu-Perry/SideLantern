@@ -4,6 +4,11 @@
  */
 #pragma once
 
+// standard includes
+#include <cstddef>
+#include <cstdint>
+#include <utility>
+
 // platform includes
 #include <CoreMedia/CoreMedia.h>
 #include <CoreVideo/CoreVideo.h>
@@ -35,37 +40,134 @@ namespace platf {
   };
 
   /**
-   * @brief CoreVideo pixel buffer retained by an AV image wrapper.
+   * @brief CoreVideo pixel buffer wrapper with lazy read-only CPU locking.
+   *
+   * Zero-copy hardware paths (such as VideoToolbox encoding) pass `cv_pixel_buffer()`
+   * directly without locking CPU memory. Callers that read pixels on the CPU trigger
+   * `CVPixelBufferLockBaseAddress(..., kCVPixelBufferLock_ReadOnly)` on first access
+   * through `lock_readonly()`, `data()`, or `row_pitch()`, and the lock is released
+   * on destruction or move-assignment only when it was acquired.
    */
   struct av_pixel_buf_t {
-    CVPixelBufferRef buf;  ///< Pixel buffer extracted from the sample buffer.
+    CVPixelBufferRef buf = nullptr;  ///< Pixel buffer extracted from the sample buffer.
 
-    // Constructor
     /**
-     * @brief Lock the sample buffer's pixel buffer for read-only access.
+     * @brief Wrap a sample buffer's pixel buffer without acquiring a CPU lock.
      *
      * @param sb Sample buffer that owns the image data.
      */
     explicit av_pixel_buf_t(CMSampleBufferRef sb):
-        buf(
-          CMSampleBufferGetImageBuffer(sb)
-        ) {
-      CVPixelBufferLockBaseAddress(buf, kCVPixelBufferLock_ReadOnly);
+        buf(sb ? CMSampleBufferGetImageBuffer(sb) : nullptr) {
+    }
+
+    av_pixel_buf_t(const av_pixel_buf_t &) = delete;
+    av_pixel_buf_t &operator=(const av_pixel_buf_t &) = delete;
+
+    /**
+     * @brief Move-construct a pixel buffer wrapper, transferring any active CPU lock.
+     *
+     * @param other Source wrapper to move from.
+     */
+    av_pixel_buf_t(av_pixel_buf_t &&other) noexcept:
+        buf(std::exchange(other.buf, nullptr)),
+        locked_(std::exchange(other.locked_, false)) {
     }
 
     /**
-     * @brief Return the base address of the locked Core Video pixel buffer.
+     * @brief Move-assign a pixel buffer wrapper, unlocking the previous buffer only if locked.
      *
-     * @return Pointer to the first byte of image data in the pixel buffer.
+     * @param other Source wrapper to move from.
+     * @return Reference to this wrapper.
+     */
+    av_pixel_buf_t &operator=(av_pixel_buf_t &&other) noexcept {
+      if (this != &other) {
+        unlock_if_needed();
+        buf = std::exchange(other.buf, nullptr);
+        locked_ = std::exchange(other.locked_, false);
+      }
+      return *this;
+    }
+
+    /**
+     * @brief Return the underlying CoreVideo pixel buffer without locking CPU memory.
+     *
+     * @return Underlying pixel buffer handle, or null if unavailable.
+     */
+    [[nodiscard]] CVPixelBufferRef cv_pixel_buffer() const {
+      return buf;
+    }
+
+    /**
+     * @brief Report whether this wrapper currently holds a read-only CPU lock.
+     *
+     * @return True when `CVPixelBufferLockBaseAddress` succeeded on `buf` and has not been unlocked.
+     */
+    [[nodiscard]] bool is_locked() const {
+      return locked_;
+    }
+
+    /**
+     * @brief Acquire a read-only CPU lock lazily if not already held.
+     *
+     * @return True when `buf` is locked for read-only CPU access.
+     */
+    bool lock_readonly() const {
+      if (buf == nullptr) {
+        return false;
+      }
+      if (locked_) {
+        return true;
+      }
+      if (CVPixelBufferLockBaseAddress(buf, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) {
+        return false;
+      }
+      locked_ = true;
+      return true;
+    }
+
+    /**
+     * @brief Lazily lock and return the base address of the CoreVideo pixel buffer.
+     *
+     * @return Pointer to the first byte of image data, or null when locking fails.
      */
     [[nodiscard]] uint8_t *data() const {
+      if (!lock_readonly()) {
+        return nullptr;
+      }
       return static_cast<uint8_t *>(CVPixelBufferGetBaseAddress(buf));
     }
 
-    // Destructor
+    /**
+     * @brief Lazily lock and return the row stride in bytes of the primary plane.
+     *
+     * @return Bytes per row (plane 0 for planar buffers), or 0 when locking fails.
+     */
+    [[nodiscard]] std::size_t row_pitch() const {
+      if (!lock_readonly()) {
+        return 0;
+      }
+      return CVPixelBufferIsPlanar(buf) ?
+               CVPixelBufferGetBytesPerRowOfPlane(buf, 0) :
+               CVPixelBufferGetBytesPerRow(buf);
+    }
+
+    /**
+     * @brief Unlock the CoreVideo pixel buffer if a read-only lock was acquired.
+     */
     ~av_pixel_buf_t() {
-      if (buf != nullptr) {
+      unlock_if_needed();
+    }
+
+  private:
+    mutable bool locked_ = false;  ///< Whether this wrapper holds an active read-only base-address lock.
+
+    /**
+     * @brief Release the read-only CPU lock if this wrapper acquired it.
+     */
+    void unlock_if_needed() {
+      if (locked_ && buf != nullptr) {
         CVPixelBufferUnlockBaseAddress(buf, kCVPixelBufferLock_ReadOnly);
+        locked_ = false;
       }
     }
   };

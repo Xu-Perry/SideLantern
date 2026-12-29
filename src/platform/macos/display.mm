@@ -114,7 +114,9 @@ namespace platf {
 
       av_img->sample_buffer = new_sample_buffer;
       av_img->pixel_buffer = new_pixel_buffer;
-      img->data = new_pixel_buffer->data();
+      // Keep IOSurface-backed pixel buffers unlocked for zero-copy VideoToolbox encoding;
+      // CPU readers (such as software avcodec fallback) lock lazily via av_pixel_buf_t::data().
+      img->data = nullptr;
 
       img->width = (int) CVPixelBufferGetWidth(new_pixel_buffer->buf);
       img->height = (int) CVPixelBufferGetHeight(new_pixel_buffer->buf);
@@ -323,7 +325,7 @@ namespace platf {
 
         av_img->sample_buffer = new_sample_buffer;
         av_img->pixel_buffer = new_pixel_buffer;
-        img_out->data = new_pixel_buffer->data();
+        img_out->data = nullptr;
 
         img_out->width = (int) CVPixelBufferGetWidth(new_pixel_buffer->buf);
         img_out->height = (int) CVPixelBufferGetHeight(new_pixel_buffer->buf);
@@ -402,7 +404,7 @@ namespace platf {
 
         av_img->sample_buffer = new_sample_buffer;
         av_img->pixel_buffer = new_pixel_buffer;
-        img->data = new_pixel_buffer->data();
+        img->data = nullptr;
 
         img->width = (int) CVPixelBufferGetWidth(new_pixel_buffer->buf);
         img->height = (int) CVPixelBufferGetHeight(new_pixel_buffer->buf);

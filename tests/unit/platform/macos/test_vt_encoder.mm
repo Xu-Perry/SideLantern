@@ -8,6 +8,7 @@
   #include "../../../tests_common.h"
 
   // standard includes
+  #include <chrono>
   #include <cmath>
   #include <cstdarg>
   #include <cstdint>
@@ -216,7 +217,7 @@ namespace {
     auto img = std::make_unique<platf::av_img_t>();
     img->sample_buffer = std::make_shared<platf::av_sample_buf_t>(raw_sample);
     img->pixel_buffer = std::make_shared<platf::av_pixel_buf_t>(img->sample_buffer->buf);
-    img->data = img->pixel_buffer->data();
+    img->data = nullptr;
     img->width = width;
     img->height = height;
     img->row_pitch = static_cast<int>(CVPixelBufferGetBytesPerRowOfPlane(img->pixel_buffer->buf, 0));
@@ -454,55 +455,187 @@ TEST(VTEncoder, FailedInitDoesNotMutateCaptureConfig) {
 }
 
 TEST(VTEncoder, LowLatencyDropTrackerIgnoresSingleAndSpacedDrops) {
+  using namespace std::chrono_literals;
   platf::vt::low_latency_drop_tracker_t tracker;
+  const auto t0 = platf::vt::low_latency_drop_tracker_t::time_point_t {};
+  const auto after_warmup = t0 + platf::vt::low_latency_drop_tracker_t::STARTUP_GRACE_PERIOD;
+
+  EXPECT_TRUE(tracker.in_warmup(t0));
   EXPECT_FALSE(tracker.should_fallback());
   EXPECT_EQ(tracker.recent_drops(), 0u);
 
-  EXPECT_FALSE(tracker.record(false));
-  EXPECT_FALSE(tracker.record(true));
+  // Start the warm-up clock and advance past the grace period.
+  EXPECT_FALSE(tracker.record(false, t0));
+  EXPECT_FALSE(tracker.in_warmup(after_warmup));
+
+  EXPECT_FALSE(tracker.record(false, after_warmup));
+  EXPECT_FALSE(tracker.record(true, after_warmup + 1ms));
   EXPECT_EQ(tracker.recent_drops(), 1u);
   EXPECT_EQ(tracker.consecutive_drops, 1u);
   EXPECT_FALSE(tracker.should_fallback());
 
   for (int i = 0; i < 14; ++i) {
-    EXPECT_FALSE(tracker.record(false));
+    EXPECT_FALSE(tracker.record(false, after_warmup + std::chrono::milliseconds(i + 2)));
   }
   EXPECT_EQ(tracker.recent_drops(), 1u);
   EXPECT_EQ(tracker.consecutive_drops, 0u);
 
   // Pushing one more non-dropped frame shifts the old drop out of the 15-frame window.
-  EXPECT_FALSE(tracker.record(false));
+  EXPECT_FALSE(tracker.record(false, after_warmup + 16ms));
   EXPECT_EQ(tracker.recent_drops(), 0u);
 
   // Two drops within the window still do not trigger fallback.
-  EXPECT_FALSE(tracker.record(true));
-  EXPECT_FALSE(tracker.record(false));
-  EXPECT_FALSE(tracker.record(true));
+  EXPECT_FALSE(tracker.record(true, after_warmup + 17ms));
+  EXPECT_FALSE(tracker.record(false, after_warmup + 18ms));
+  EXPECT_FALSE(tracker.record(true, after_warmup + 19ms));
   EXPECT_EQ(tracker.recent_drops(), 2u);
   EXPECT_FALSE(tracker.should_fallback());
 }
 
+TEST(VTEncoder, LowLatencyDropTrackerIgnoresStartupBurstDropsDuringWarmup) {
+  using namespace std::chrono_literals;
+  platf::vt::low_latency_drop_tracker_t tracker;
+  const auto t0 = platf::vt::low_latency_drop_tracker_t::time_point_t {};
+
+  // Reproduce live 4K120 immediate_idr startup burst: 3 drops within 15 ms must NOT trigger fallback.
+  EXPECT_FALSE(tracker.record(true, t0));
+  EXPECT_FALSE(tracker.record(true, t0 + 7ms));
+  EXPECT_FALSE(tracker.record(true, t0 + 15ms));
+  EXPECT_TRUE(tracker.in_warmup(t0 + 15ms));
+  EXPECT_EQ(tracker.recent_drops(), 0u);
+  EXPECT_EQ(tracker.consecutive_drops, 0u);
+  EXPECT_FALSE(tracker.should_fallback());
+
+  // Startup burst drops must not pollute the post-warm-up sliding window either.
+  const auto after_grace = t0 + platf::vt::low_latency_drop_tracker_t::STARTUP_GRACE_PERIOD;
+  EXPECT_FALSE(tracker.in_warmup(after_grace));
+  EXPECT_FALSE(tracker.record(true, after_grace));
+  EXPECT_EQ(tracker.recent_drops(), 1u);
+  EXPECT_FALSE(tracker.should_fallback());
+  EXPECT_FALSE(tracker.record(true, after_grace + 8ms));
+  EXPECT_EQ(tracker.recent_drops(), 2u);
+  EXPECT_FALSE(tracker.should_fallback());
+  EXPECT_TRUE(tracker.record(true, after_grace + 16ms));
+  EXPECT_EQ(tracker.recent_drops(), 3u);
+  EXPECT_TRUE(tracker.should_fallback());
+}
+
+TEST(VTEncoder, LowLatencyDropTrackerEndsWarmupAfterSettledFrames) {
+  using namespace std::chrono_literals;
+  platf::vt::low_latency_drop_tracker_t tracker;
+  const auto t0 = platf::vt::low_latency_drop_tracker_t::time_point_t {};
+
+  // Encoding STARTUP_WARMUP_FRAMES non-dropped frames ends warm-up even before STARTUP_GRACE_PERIOD elapses.
+  for (std::size_t i = 0; i < platf::vt::low_latency_drop_tracker_t::STARTUP_WARMUP_FRAMES; ++i) {
+    EXPECT_TRUE(tracker.in_warmup(t0 + std::chrono::milliseconds(i * 5)));
+    EXPECT_FALSE(tracker.record(false, t0 + std::chrono::milliseconds(i * 5)));
+  }
+
+  const auto settled_time = t0 + 200ms;
+  EXPECT_LT(settled_time - t0, platf::vt::low_latency_drop_tracker_t::STARTUP_GRACE_PERIOD);
+  EXPECT_FALSE(tracker.in_warmup(settled_time));
+
+  EXPECT_FALSE(tracker.record(true, settled_time));
+  EXPECT_FALSE(tracker.record(true, settled_time + 8ms));
+  EXPECT_TRUE(tracker.record(true, settled_time + 16ms));
+  EXPECT_TRUE(tracker.should_fallback());
+}
+
 TEST(VTEncoder, LowLatencyDropTrackerTriggersFallbackOnConsecutiveOrFrequentDrops) {
+  using namespace std::chrono_literals;
+  const auto t0 = platf::vt::low_latency_drop_tracker_t::time_point_t {};
+  const auto after_warmup = t0 + platf::vt::low_latency_drop_tracker_t::STARTUP_GRACE_PERIOD;
+
   platf::vt::low_latency_drop_tracker_t consecutive;
-  EXPECT_FALSE(consecutive.record(true));
-  EXPECT_FALSE(consecutive.record(true));
-  EXPECT_TRUE(consecutive.record(true));
+  consecutive.reset(t0);
+  EXPECT_FALSE(consecutive.record(true, after_warmup));
+  EXPECT_FALSE(consecutive.record(true, after_warmup + 8ms));
+  EXPECT_TRUE(consecutive.record(true, after_warmup + 16ms));
   EXPECT_EQ(consecutive.consecutive_drops, 3u);
   EXPECT_TRUE(consecutive.should_fallback());
-  consecutive.reset();
+
+  // Resetting clears history and restores startup warm-up for the new session.
+  const auto t1 = after_warmup + 500ms;
+  consecutive.reset(t1);
   EXPECT_FALSE(consecutive.should_fallback());
   EXPECT_EQ(consecutive.recent_drops(), 0u);
   EXPECT_EQ(consecutive.consecutive_drops, 0u);
+  EXPECT_EQ(consecutive.warmup_encoded_frames, 0u);
+  EXPECT_TRUE(consecutive.in_warmup(t1));
+  EXPECT_FALSE(consecutive.record(true, t1 + 5ms));
+  EXPECT_FALSE(consecutive.record(true, t1 + 10ms));
+  EXPECT_FALSE(consecutive.record(true, t1 + 15ms));
 
   platf::vt::low_latency_drop_tracker_t spaced;
-  EXPECT_FALSE(spaced.record(true));
-  EXPECT_FALSE(spaced.record(false));
-  EXPECT_FALSE(spaced.record(false));
-  EXPECT_FALSE(spaced.record(true));
-  EXPECT_FALSE(spaced.record(false));
-  EXPECT_TRUE(spaced.record(true));
+  spaced.reset(t0);
+  EXPECT_FALSE(spaced.record(true, after_warmup));
+  EXPECT_FALSE(spaced.record(false, after_warmup + 8ms));
+  EXPECT_FALSE(spaced.record(false, after_warmup + 16ms));
+  EXPECT_FALSE(spaced.record(true, after_warmup + 24ms));
+  EXPECT_FALSE(spaced.record(false, after_warmup + 32ms));
+  EXPECT_TRUE(spaced.record(true, after_warmup + 40ms));
   EXPECT_EQ(spaced.recent_drops(), 3u);
   EXPECT_TRUE(spaced.should_fallback());
+}
+
+TEST(VTEncoder, AvPixelBufLocksLazilyAndMovesSafely) {
+  // Null sample buffer stays unlocked and rejects CPU access.
+  platf::av_pixel_buf_t empty {nullptr};
+  EXPECT_EQ(empty.cv_pixel_buffer(), nullptr);
+  EXPECT_FALSE(empty.is_locked());
+  EXPECT_FALSE(empty.lock_readonly());
+  EXPECT_EQ(empty.data(), nullptr);
+  EXPECT_EQ(empty.row_pitch(), 0u);
+
+  auto img1 = make_nv12_av_img(64, 64);
+  ASSERT_NE(img1->pixel_buffer, nullptr);
+  EXPECT_EQ(img1->data, nullptr);
+  EXPECT_NE(img1->pixel_buffer->cv_pixel_buffer(), nullptr);
+  EXPECT_FALSE(img1->pixel_buffer->is_locked());
+
+  // Move-constructing an unlocked wrapper keeps it unlocked.
+  platf::av_pixel_buf_t moved_unlocked {std::move(*img1->pixel_buffer)};
+  EXPECT_EQ(img1->pixel_buffer->cv_pixel_buffer(), nullptr);
+  EXPECT_FALSE(img1->pixel_buffer->is_locked());
+  EXPECT_NE(moved_unlocked.cv_pixel_buffer(), nullptr);
+  EXPECT_FALSE(moved_unlocked.is_locked());
+
+  // CPU access acquires the read-only lock once and subsequent calls stay idempotent.
+  EXPECT_GT(moved_unlocked.row_pitch(), 0u);
+  EXPECT_TRUE(moved_unlocked.is_locked());
+  EXPECT_TRUE(moved_unlocked.lock_readonly());
+  EXPECT_TRUE(moved_unlocked.is_locked());
+  auto *base_addr = moved_unlocked.data();
+  EXPECT_NE(base_addr, nullptr);
+  EXPECT_TRUE(moved_unlocked.is_locked());
+
+  // Move-assignment unlocks the previous locked buffer and transfers the new wrapper's state.
+  auto img2 = make_nv12_av_img(64, 64);
+  EXPECT_FALSE(img2->pixel_buffer->is_locked());
+  moved_unlocked = std::move(*img2->pixel_buffer);
+  EXPECT_NE(moved_unlocked.cv_pixel_buffer(), nullptr);
+  EXPECT_FALSE(moved_unlocked.is_locked());
+  EXPECT_EQ(img2->pixel_buffer->cv_pixel_buffer(), nullptr);
+  EXPECT_FALSE(img2->pixel_buffer->is_locked());
+
+  // Pure VideoToolbox encode path never acquires a CPU lock.
+  auto img_vt = make_nv12_av_img(320, 180);
+  EXPECT_FALSE(img_vt->pixel_buffer->is_locked());
+  auto device = platf::vt::make_encode_device(platf::pix_fmt_e::nv12, nullptr, nullptr);
+  ASSERT_NE(device, nullptr);
+  video::config_t config {};
+  config.width = 320;
+  config.height = 180;
+  config.framerate = 60;
+  config.bitrate = 4000;
+  config.videoFormat = 1;
+  const video::sunshine_colorspace_t colorspace {video::colorspace_e::rec709, false, 8};
+  if (device->init_encoder(config, colorspace)) {
+    ASSERT_EQ(device->convert(*img_vt), 0);
+    const auto encoded = device->encode_frame(1, true);
+    EXPECT_FALSE(encoded.data.empty());
+    EXPECT_FALSE(img_vt->pixel_buffer->is_locked());
+  }
 }
 
 TEST(VTEncoder, HevcLowBitrateHighResolutionEncodesWithoutFatalErrors) {
@@ -680,12 +813,12 @@ namespace {
 }  // namespace
 
 TEST(VTEncoder, HevcStandardRateControlDecodesPastPoc2048WithoutErrors) {
-  auto device = platf::vt::make_encode_device(platf::pix_fmt_e::nv12, nullptr, nullptr);
+  // Explicitly request standard rate control so this test deterministically exercises the
+  // HEVC standard-RC + DataRateLimits path (where unbounded MaxKeyFrameInterval previously
+  // failed at POC 2048 with missing ref POC 2045) instead of relying on transient startup drops.
+  auto device = platf::vt::make_encode_device(platf::pix_fmt_e::nv12, nullptr, nullptr, false);
   ASSERT_NE(device, nullptr);
 
-  // 2560x1440@60 at 4 Mbps reliably triggers low-latency -> standard rate control fallback
-  // on Apple silicon, exercising the exact HEVC standard-RC + DataRateLimits path where
-  // unbounded MaxKeyFrameInterval previously failed at POC 2048 (missing ref POC 2045).
   video::config_t config {};
   config.width = 2560;
   config.height = 1440;
