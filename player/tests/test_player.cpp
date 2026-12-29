@@ -14,6 +14,11 @@
 
 #if defined(__APPLE__)
   #include "macos_key_capture.h"
+  #include "macos_metal_presenter.h"
+
+  #include <CoreFoundation/CoreFoundation.h>
+  #include <CoreVideo/CoreVideo.h>
+  #include <IOSurface/IOSurface.h>
 #endif
 
 #include <array>
@@ -877,6 +882,13 @@ namespace {
                 DecodedFrame out_frame;
                 CHECK(decoder.consume_latest_frame(out_frame));
                 CHECK(out_frame.width == 128 && out_frame.height == 128);
+#if defined(__APPLE__)
+                if (decoder.using_hardware() && decoder.zero_copy_enabled()) {
+                  CHECK(out_frame.has_pixel_buffer());
+                  CHECK(out_frame.y_plane.empty());
+                  CHECK(out_frame.u_or_uv_plane.empty());
+                }
+#endif
 
                 // After a published frame, a full kZeroOutputIdrThreshold streak is required before DR_NEED_IDR.
                 for (uint32_t i = 1; i < DecoderRecoveryTracker::kZeroOutputIdrThreshold; ++i) {
@@ -2008,6 +2020,299 @@ namespace {
 #endif
   }
 
+  /**
+   * @brief Verify colorspace selection, zero-copy `DecodedFrame` ownership, Metal plane binding, and SW fallback.
+   */
+  void test_metal_zero_copy_and_colorspace() {
+    // 1. Cross-platform colorspace selection & format/matrix labels.
+    {
+      CHECK(std::strcmp(frame_pixel_format_label(FramePixelFormat::NV12), "nv12") == 0);
+      CHECK(std::strcmp(frame_pixel_format_label(FramePixelFormat::P010), "p010") == 0);
+      CHECK(std::strcmp(frame_pixel_format_label(FramePixelFormat::YUV420P), "yuv420p") == 0);
+      CHECK(std::strcmp(frame_pixel_format_label(FramePixelFormat::None), "none") == 0);
+      CHECK(std::strcmp(frame_color_matrix_label(FrameColorMatrix::BT601), "bt601") == 0);
+      CHECK(std::strcmp(frame_color_matrix_label(FrameColorMatrix::BT709), "bt709") == 0);
+      CHECK(std::strcmp(frame_color_matrix_label(FrameColorMatrix::BT2020), "bt2020") == 0);
+      CHECK(std::strcmp(frame_color_matrix_label(FrameColorMatrix::Unspecified), "unspecified") == 0);
+
+      DecodedFrame frame;
+      frame.format = FramePixelFormat::NV12;
+      frame.color_matrix = FrameColorMatrix::Unspecified;
+      frame.full_range = false;
+      CHECK(select_video_colorspace(frame, false) == SDL_COLORSPACE_BT709_LIMITED);
+      frame.full_range = true;
+      CHECK(select_video_colorspace(frame, false) == SDL_COLORSPACE_BT709_FULL);
+
+      frame.color_matrix = FrameColorMatrix::BT601;
+      frame.full_range = false;
+      CHECK(select_video_colorspace(frame, false) == SDL_COLORSPACE_BT601_LIMITED);
+      frame.full_range = true;
+      CHECK(select_video_colorspace(frame, true) == SDL_COLORSPACE_BT601_FULL);
+
+      frame.color_matrix = FrameColorMatrix::BT709;
+      frame.full_range = false;
+      CHECK(select_video_colorspace(frame, false) == SDL_COLORSPACE_BT709_LIMITED);
+
+      frame.format = FramePixelFormat::P010;
+      frame.color_matrix = FrameColorMatrix::Unspecified;
+      frame.full_range = false;
+      CHECK(select_video_colorspace(frame, true) == SDL_COLORSPACE_BT2020_LIMITED);
+      frame.full_range = true;
+      CHECK(select_video_colorspace(frame, true) == SDL_COLORSPACE_BT2020_FULL);
+
+      frame.full_range = false;
+      frame.is_pq_hdr = true;
+      CHECK(select_video_colorspace(frame, false) == SDL_COLORSPACE_BT2020_LIMITED);
+
+      frame.is_pq_hdr = false;
+      frame.color_matrix = FrameColorMatrix::BT2020;
+      CHECK(select_video_colorspace(frame, false) == SDL_COLORSPACE_BT2020_LIMITED);
+    }
+
+    // 2. Fallback toggle defaults and software DecodedFrame semantics.
+    {
+      VideoDecoder decoder;
+#if defined(__APPLE__)
+      CHECK(decoder.zero_copy_enabled());
+      decoder.set_zero_copy_enabled(false);
+      CHECK(!decoder.zero_copy_enabled());
+      decoder.set_zero_copy_enabled(true);
+      CHECK(decoder.zero_copy_enabled());
+#else
+      CHECK(!decoder.zero_copy_enabled());
+      decoder.set_zero_copy_enabled(true);
+      CHECK(!decoder.zero_copy_enabled());
+#endif
+      DecodedFrame sw;
+      sw.format = FramePixelFormat::NV12;
+      sw.width = 64;
+      sw.height = 64;
+      sw.y_plane.assign(64 * 64, 16);
+      sw.u_or_uv_plane.assign(64 * 32, 128);
+      CHECK(!sw.has_pixel_buffer());
+      DecodedFrame moved(std::move(sw));
+      CHECK(!moved.has_pixel_buffer());
+      CHECK(moved.width == 64 && moved.y_plane.size() == 64 * 64);
+    }
+
+#if defined(__APPLE__)
+    auto make_cv_pb = [](OSType fmt, int w, int h, bool iosurface_backed) -> CVPixelBufferRef {
+      CFMutableDictionaryRef attrs = CFDictionaryCreateMutable(
+        kCFAllocatorDefault,
+        1,
+        &kCFTypeDictionaryKeyCallBacks,
+        &kCFTypeDictionaryValueCallBacks
+      );
+      if (iosurface_backed) {
+        CFMutableDictionaryRef io_props = CFDictionaryCreateMutable(
+          kCFAllocatorDefault,
+          0,
+          &kCFTypeDictionaryKeyCallBacks,
+          &kCFTypeDictionaryValueCallBacks
+        );
+        CFDictionarySetValue(attrs, kCVPixelBufferIOSurfacePropertiesKey, io_props);
+        CFRelease(io_props);
+      }
+      CVPixelBufferRef pb = nullptr;
+      const CVReturn cr = CVPixelBufferCreate(kCFAllocatorDefault, w, h, fmt, attrs, &pb);
+      CFRelease(attrs);
+      return cr == kCVReturnSuccess ? pb : nullptr;
+    };
+
+    // 3. DecodedFrame CVPixelBufferRef retain/overwrite/move/release lifecycle.
+    {
+      CVPixelBufferRef pb1 = make_cv_pb(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, 128, 72, true);
+      CVPixelBufferRef pb2 = make_cv_pb(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, 128, 72, true);
+      CHECK(pb1 != nullptr && pb2 != nullptr);
+      CHECK(CFGetRetainCount(pb1) == 1);
+      CHECK(CFGetRetainCount(pb2) == 1);
+
+      {
+        DecodedFrame f1;
+        f1.set_pixel_buffer(pb1);
+        CHECK(f1.has_pixel_buffer());
+        CHECK(f1.pixel_buffer() == pb1);
+        CHECK(CFGetRetainCount(pb1) == 2);
+
+        // Self-replacement must retain before releasing (never drops to 0).
+        f1.set_pixel_buffer(pb1);
+        CHECK(CFGetRetainCount(pb1) == 2);
+
+        // Overwrite releases pb1 and retains pb2 immediately.
+        f1.set_pixel_buffer(pb2);
+        CHECK(f1.pixel_buffer() == pb2);
+        CHECK(CFGetRetainCount(pb1) == 1);
+        CHECK(CFGetRetainCount(pb2) == 2);
+
+        // Move constructor transfers ownership without extra retain.
+        DecodedFrame f2(std::move(f1));
+        CHECK(!f1.has_pixel_buffer());
+        CHECK(f2.pixel_buffer() == pb2);
+        CHECK(CFGetRetainCount(pb2) == 2);
+
+        // Move assignment releases previous buffer on destination.
+        DecodedFrame f3;
+        f3.set_pixel_buffer(pb1);
+        CHECK(CFGetRetainCount(pb1) == 2);
+        f3 = std::move(f2);
+        CHECK(!f2.has_pixel_buffer());
+        CHECK(f3.pixel_buffer() == pb2);
+        CHECK(CFGetRetainCount(pb1) == 1);
+        CHECK(CFGetRetainCount(pb2) == 2);
+      }
+
+      // Destructor released pb2 cleanly.
+      CHECK(CFGetRetainCount(pb1) == 1);
+      CHECK(CFGetRetainCount(pb2) == 1);
+      CFRelease(pb1);
+      CFRelease(pb2);
+    }
+
+    // 4. macOS Metal zero-copy inspection + CVMetalTextureCache binding (NV12 SDR & P010 HDR10).
+    {
+      constexpr uint32_t kMtlR8Unorm = 10U;
+      constexpr uint32_t kMtlR16Unorm = 20U;
+      constexpr uint32_t kMtlRG8Unorm = 30U;
+      constexpr uint32_t kMtlRG16Unorm = 60U;
+
+      // 8-bit NV12 SDR (limited & full range).
+      CVPixelBufferRef nv12_lim = make_cv_pb(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, 128, 72, true);
+      CHECK(nv12_lim != nullptr);
+      CVBufferSetAttachment(nv12_lim, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, kCVAttachmentMode_ShouldPropagate);
+      const MacosPixelBufferInfo nv12_info = inspect_macos_pixel_buffer(nv12_lim);
+      CHECK(nv12_info.supported && nv12_info.is_iosurface_backed);
+      CHECK(!nv12_info.is_10bit && !nv12_info.full_range && !nv12_info.is_pq_hdr);
+      CHECK(nv12_info.format == FramePixelFormat::NV12);
+      CHECK(nv12_info.color_matrix == FrameColorMatrix::BT709);
+      CHECK(nv12_info.width == 128 && nv12_info.height == 72);
+
+      const MacosMetalPlaneProbe nv12_probe = probe_cv_pixel_buffer_metal_planes(nv12_lim);
+      CHECK(nv12_probe.ok);
+      CHECK(nv12_probe.y_pixel_format == kMtlR8Unorm);
+      CHECK(nv12_probe.uv_pixel_format == kMtlRG8Unorm);
+      CHECK(nv12_probe.y_width == 128 && nv12_probe.y_height == 72);
+      CHECK(nv12_probe.uv_width == 64 && nv12_probe.uv_height == 36);
+
+      CVPixelBufferRef nv12_full = make_cv_pb(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, 64, 64, true);
+      CHECK(nv12_full != nullptr);
+      CVBufferSetAttachment(nv12_full, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_601_4, kCVAttachmentMode_ShouldPropagate);
+      const MacosPixelBufferInfo nv12_full_info = inspect_macos_pixel_buffer(nv12_full);
+      CHECK(nv12_full_info.supported && nv12_full_info.full_range);
+      CHECK(nv12_full_info.color_matrix == FrameColorMatrix::BT601);
+
+      // 10-bit P010 HDR10 (video & full range).
+      CVPixelBufferRef p010_lim = make_cv_pb(kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange, 128, 72, true);
+      CHECK(p010_lim != nullptr);
+      CVBufferSetAttachment(p010_lim, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020, kCVAttachmentMode_ShouldPropagate);
+      CVBufferSetAttachment(p010_lim, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, kCVAttachmentMode_ShouldPropagate);
+      const MacosPixelBufferInfo p010_info = inspect_macos_pixel_buffer(p010_lim);
+      CHECK(p010_info.supported && p010_info.is_iosurface_backed);
+      CHECK(p010_info.is_10bit && !p010_info.full_range && p010_info.is_pq_hdr);
+      CHECK(p010_info.format == FramePixelFormat::P010);
+      CHECK(p010_info.color_matrix == FrameColorMatrix::BT2020);
+
+      const MacosMetalPlaneProbe p010_probe = probe_cv_pixel_buffer_metal_planes(p010_lim);
+      CHECK(p010_probe.ok);
+      CHECK(p010_probe.y_pixel_format == kMtlR16Unorm);
+      CHECK(p010_probe.uv_pixel_format == kMtlRG16Unorm);
+      CHECK(p010_probe.y_width == 128 && p010_probe.y_height == 72);
+      CHECK(p010_probe.uv_width == 64 && p010_probe.uv_height == 36);
+
+      CVPixelBufferRef p010_full = make_cv_pb(kCVPixelFormatType_420YpCbCr10BiPlanarFullRange, 64, 64, true);
+      CHECK(p010_full != nullptr);
+      const MacosPixelBufferInfo p010_full_info = inspect_macos_pixel_buffer(p010_full);
+      CHECK(p010_full_info.supported && p010_full_info.is_10bit && p010_full_info.full_range);
+
+      // Non-IOSurface buffer must be rejected so decoder falls back safely to CPU transfer.
+      CVPixelBufferRef non_io = make_cv_pb(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, 64, 64, false);
+      CHECK(non_io != nullptr);
+      const MacosPixelBufferInfo non_io_info = inspect_macos_pixel_buffer(non_io);
+      CHECK(!non_io_info.is_iosurface_backed && !non_io_info.supported);
+      CHECK(!probe_cv_pixel_buffer_metal_planes(non_io).ok);
+
+      // Null safety.
+      CHECK(!inspect_macos_pixel_buffer(nullptr).supported);
+      CHECK(retain_macos_pixel_buffer(nullptr) == nullptr);
+      release_macos_pixel_buffer(nullptr);
+
+      // 5. SDL3 Metal renderer layer configuration & zero-copy texture binding smoke test.
+      if (SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+        SDL_Window *win = SDL_CreateWindow("zerocopy-smoke", 128, 72, SDL_WINDOW_HIDDEN);
+        if (win != nullptr) {
+          SDL_PropertiesID rprops = SDL_CreateProperties();
+          SDL_SetPointerProperty(rprops, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, win);
+          SDL_SetNumberProperty(rprops, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, 0);
+          SDL_SetNumberProperty(rprops, SDL_PROP_RENDERER_CREATE_OUTPUT_COLORSPACE_NUMBER, static_cast<Sint64>(SDL_COLORSPACE_SRGB_LINEAR));
+          SDL_Renderer *ren = SDL_CreateRendererWithProperties(rprops);
+          SDL_DestroyProperties(rprops);
+          if (ren != nullptr && SDL_GetRendererName(ren) != nullptr && std::strcmp(SDL_GetRendererName(ren), "metal") == 0) {
+            uint32_t max_drawables = 0;
+            bool edr = false;
+            CHECK(configure_metal_layer_low_latency(ren, false, max_drawables, edr));
+            CHECK(max_drawables == 2);
+            CHECK(edr);
+
+            CHECK(configure_metal_layer_low_latency(ren, true, max_drawables, edr));
+            CHECK(max_drawables == 3);
+
+            CHECK(configure_metal_layer_low_latency(ren, false, max_drawables, edr));
+            CHECK(max_drawables == 2);
+
+            IOSurfaceRef nv12_ios = CVPixelBufferGetIOSurface(nv12_lim);
+            const CFIndex nv12_ios_before = CFGetRetainCount(nv12_ios);
+            SDL_Texture *nv12_tex_idle = create_metal_zero_copy_texture(ren, nv12_lim, 128, 72, SDL_PIXELFORMAT_NV12, SDL_COLORSPACE_BT709_LIMITED);
+            CHECK(nv12_tex_idle != nullptr);
+            SDL_DestroyTexture(nv12_tex_idle);
+            CHECK(CFGetRetainCount(nv12_ios) == nv12_ios_before);
+
+            SDL_Texture *nv12_tex = create_metal_zero_copy_texture(ren, nv12_lim, 128, 72, SDL_PIXELFORMAT_NV12, SDL_COLORSPACE_BT709_LIMITED);
+            CHECK(nv12_tex != nullptr);
+            CHECK(SDL_RenderClear(ren) && SDL_RenderTexture(ren, nv12_tex, nullptr, nullptr));
+            CHECK(SDL_RenderPresent(ren));
+            SDL_DestroyTexture(nv12_tex);
+
+            IOSurfaceRef p010_ios = CVPixelBufferGetIOSurface(p010_lim);
+            const CFIndex p010_ios_before = CFGetRetainCount(p010_ios);
+            SDL_Texture *p010_tex_idle = create_metal_zero_copy_texture(ren, p010_lim, 128, 72, SDL_PIXELFORMAT_P010, SDL_COLORSPACE_BT2020_LIMITED);
+            CHECK(p010_tex_idle != nullptr);
+            SDL_DestroyTexture(p010_tex_idle);
+            CHECK(CFGetRetainCount(p010_ios) == p010_ios_before);
+
+            SDL_Texture *p010_tex = create_metal_zero_copy_texture(ren, p010_lim, 128, 72, SDL_PIXELFORMAT_P010, SDL_COLORSPACE_BT2020_LIMITED);
+            CHECK(p010_tex != nullptr);
+            CHECK(SDL_RenderClear(ren) && SDL_RenderTexture(ren, p010_tex, nullptr, nullptr));
+            CHECK(SDL_RenderPresent(ren));
+            SDL_DestroyTexture(p010_tex);
+
+            // Non-IOSurface buffer must fail cleanly.
+            CHECK(create_metal_zero_copy_texture(ren, non_io, 64, 64, SDL_PIXELFORMAT_NV12, SDL_COLORSPACE_BT709_LIMITED) == nullptr);
+
+            // Flushing and tearing down the renderer must release all GPU-retained IOSurface refs.
+            SDL_DestroyRenderer(ren);
+            ren = nullptr;
+            for (int wait_i = 0; wait_i < 20 && (CFGetRetainCount(nv12_ios) != nv12_ios_before || CFGetRetainCount(p010_ios) != p010_ios_before); ++wait_i) {
+              SDL_Delay(5);
+            }
+            CHECK(CFGetRetainCount(nv12_ios) == nv12_ios_before);
+            CHECK(CFGetRetainCount(p010_ios) == p010_ios_before);
+          }
+          if (ren != nullptr) {
+            SDL_DestroyRenderer(ren);
+          }
+          SDL_DestroyWindow(win);
+        }
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+      }
+
+      CFRelease(non_io);
+      CFRelease(p010_full);
+      CFRelease(p010_lim);
+      CFRelease(nv12_full);
+      CFRelease(nv12_lim);
+    }
+#endif
+  }
+
 }  // namespace
 
 /**
@@ -2028,6 +2333,7 @@ int main() {
   test_stats_overlay();
   test_macos_key_capture_logic();
   test_mic_forwarding_and_ducking();
+  test_metal_zero_copy_and_colorspace();
 
   if (g_failures == 0) {
     std::cout << "All sidelantern-player unit tests passed.\n";

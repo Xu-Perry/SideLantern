@@ -186,7 +186,10 @@ add_library(sidelantern_player_core STATIC
 )
 
 if(APPLE)
-    target_sources(sidelantern_player_core PRIVATE src/macos_key_capture.mm)
+    target_sources(sidelantern_player_core PRIVATE
+        src/macos_key_capture.mm
+        src/macos_metal_presenter.mm
+    )
 endif()
 
 target_include_directories(sidelantern_player_core
@@ -238,6 +241,8 @@ if(APPLE)
         "-framework CoreFoundation"
         "-framework CoreGraphics"
         "-framework CoreServices"
+        "-framework Metal"
+        "-framework QuartzCore"
     )
 elseif(WIN32)
     target_compile_definitions(sidelantern_player_core PUBLIC

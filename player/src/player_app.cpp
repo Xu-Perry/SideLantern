@@ -7,10 +7,15 @@
 #include "stats_overlay.h"
 #include "stream_config.h"
 
+#if defined(__APPLE__)
+  #include "macos_metal_presenter.h"
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstring>
 #include <optional>
 #include <utility>
 
@@ -82,6 +87,23 @@ namespace sidelantern::player {
       dst.y = (output_h - dst.h) / 2;
     }
     return dst;
+  }
+
+  SDL_Colorspace select_video_colorspace(const DecodedFrame &frame, bool hdr_active) {
+    const bool full = frame.full_range;
+    if (frame.format == FramePixelFormat::P010 && (hdr_active || frame.is_pq_hdr)) {
+      return full ? SDL_COLORSPACE_BT2020_FULL : SDL_COLORSPACE_BT2020_LIMITED;
+    }
+    switch (frame.color_matrix) {
+      case FrameColorMatrix::BT2020:
+        return full ? SDL_COLORSPACE_BT2020_FULL : SDL_COLORSPACE_BT2020_LIMITED;
+      case FrameColorMatrix::BT601:
+        return full ? SDL_COLORSPACE_BT601_FULL : SDL_COLORSPACE_BT601_LIMITED;
+      case FrameColorMatrix::BT709:
+      case FrameColorMatrix::Unspecified:
+        return full ? SDL_COLORSPACE_BT709_FULL : SDL_COLORSPACE_BT709_LIMITED;
+    }
+    return full ? SDL_COLORSPACE_BT709_FULL : SDL_COLORSPACE_BT709_LIMITED;
   }
 
   PlayerApp::PlayerApp(std::istream &input, std::ostream &output, bool vsync):
@@ -431,6 +453,44 @@ namespace sidelantern::player {
     );
     std::fflush(stderr);
 
+    metal_zero_copy_enabled_ = false;
+    logged_zero_copy_active_ = false;
+    logged_zero_copy_format_ = FramePixelFormat::None;
+    logged_zero_copy_colorspace_ = SDL_COLORSPACE_UNKNOWN;
+    logged_zero_copy_hdr_ = false;
+#if defined(__APPLE__)
+    if (renderer_name != nullptr && std::strcmp(renderer_name, "metal") == 0) {
+      uint32_t max_drawables = 0;
+      bool edr_enabled = false;
+      if (configure_metal_layer_low_latency(renderer_, vsync_, max_drawables, edr_enabled)) {
+        metal_zero_copy_enabled_ = true;
+        std::fprintf(
+          stderr,
+          "[player] metal layer configured (vsync=%s, max_drawables=%u, edr=%s)\n",
+          vsync_ ? "on" : "off",
+          max_drawables,
+          edr_enabled ? "true" : "false"
+        );
+      } else {
+        std::fprintf(
+          stderr,
+          "[player] metal zero-copy unavailable (CAMetalLayer init failed); falling back to CPU transfer\n"
+        );
+      }
+      std::fflush(stderr);
+    } else {
+      std::fprintf(
+        stderr,
+        "[player] SDL3 renderer '%s' is not metal; using CPU transfer path\n",
+        renderer_name != nullptr ? renderer_name : "unknown"
+      );
+      std::fflush(stderr);
+    }
+    video_decoder_.set_zero_copy_enabled(metal_zero_copy_enabled_);
+#else
+    video_decoder_.set_zero_copy_enabled(false);
+#endif
+
     SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
     SDL_RenderClear(renderer_);
     SDL_RenderPresent(renderer_);
@@ -519,9 +579,15 @@ namespace sidelantern::player {
       texture_ = nullptr;
       texture_width_ = 0;
       texture_height_ = 0;
+      texture_coded_width_ = 0;
+      texture_coded_height_ = 0;
       texture_format_ = FramePixelFormat::None;
+      texture_colorspace_ = SDL_COLORSPACE_UNKNOWN;
       texture_hdr_ = false;
+      texture_is_zero_copy_ = false;
     }
+    render_frame_ = DecodedFrame {};
+    metal_zero_copy_enabled_ = false;
     if (renderer_ != nullptr) {
       SDL_DestroyRenderer(renderer_);
       renderer_ = nullptr;
@@ -1149,73 +1215,165 @@ namespace sidelantern::player {
     const auto render_start = got_frame ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point {};
 
     if ((got_frame || hdr_changed) && render_frame_.width > 0 && render_frame_.height > 0 && render_frame_.format != FramePixelFormat::None) {
-      if (texture_ == nullptr || texture_width_ != render_frame_.width || texture_height_ != render_frame_.height || texture_format_ != render_frame_.format || texture_hdr_ != current_hdr) {
-        if (texture_ != nullptr) {
-          SDL_DestroyTexture(texture_);
-          texture_ = nullptr;
-        }
-        SDL_PixelFormat sdl_fmt = SDL_PIXELFORMAT_IYUV;
-        if (render_frame_.format == FramePixelFormat::P010) {
-          sdl_fmt = SDL_PIXELFORMAT_P010;
-        } else if (render_frame_.format == FramePixelFormat::NV12) {
-          sdl_fmt = SDL_PIXELFORMAT_NV12;
-        }
-        const SDL_Colorspace tex_colorspace = current_hdr ? SDL_COLORSPACE_BT2020_LIMITED : SDL_COLORSPACE_BT709_LIMITED;
-        const SDL_PropertiesID tex_props = SDL_CreateProperties();
-        if (tex_props != 0) {
-          SDL_SetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, static_cast<Sint64>(sdl_fmt));
-          SDL_SetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
-          SDL_SetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, render_frame_.width);
-          SDL_SetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, render_frame_.height);
-          SDL_SetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, static_cast<Sint64>(tex_colorspace));
-          texture_ = SDL_CreateTextureWithProperties(renderer_, tex_props);
-          SDL_DestroyProperties(tex_props);
-        }
-        if (texture_ != nullptr) {
-          SDL_SetTextureScaleMode(texture_, SDL_SCALEMODE_LINEAR);
-          texture_width_ = render_frame_.width;
-          texture_height_ = render_frame_.height;
-          texture_format_ = render_frame_.format;
-          texture_hdr_ = current_hdr;
+      bool handled_zero_copy = false;
+#if defined(__APPLE__)
+      if (render_frame_.has_pixel_buffer()) {
+        handled_zero_copy = true;
+        if (metal_zero_copy_enabled_) {
+          const SDL_PixelFormat sdl_fmt = (render_frame_.format == FramePixelFormat::P010) ? SDL_PIXELFORMAT_P010 : SDL_PIXELFORMAT_NV12;
+          const SDL_Colorspace desired_colorspace = select_video_colorspace(render_frame_, current_hdr);
+          const int coded_w = render_frame_.coded_width > 0 ? render_frame_.coded_width : render_frame_.width;
+          const int coded_h = render_frame_.coded_height > 0 ? render_frame_.coded_height : render_frame_.height;
+          const bool need_rebind = got_frame || hdr_changed || texture_ == nullptr || !texture_is_zero_copy_ || texture_colorspace_ != desired_colorspace;
+          if (need_rebind) {
+            if (texture_ != nullptr) {
+              SDL_DestroyTexture(texture_);
+              texture_ = nullptr;
+            }
+            texture_ = create_metal_zero_copy_texture(
+              renderer_,
+              render_frame_.pixel_buffer(),
+              coded_w,
+              coded_h,
+              sdl_fmt,
+              desired_colorspace
+            );
+            if (texture_ != nullptr) {
+              texture_width_ = render_frame_.width;
+              texture_height_ = render_frame_.height;
+              texture_coded_width_ = coded_w;
+              texture_coded_height_ = coded_h;
+              texture_format_ = render_frame_.format;
+              texture_colorspace_ = desired_colorspace;
+              texture_hdr_ = current_hdr;
+              texture_is_zero_copy_ = true;
+              if (!logged_zero_copy_active_ || logged_zero_copy_format_ != render_frame_.format || logged_zero_copy_colorspace_ != desired_colorspace || logged_zero_copy_hdr_ != current_hdr) {
+                logged_zero_copy_active_ = true;
+                logged_zero_copy_format_ = render_frame_.format;
+                logged_zero_copy_colorspace_ = desired_colorspace;
+                logged_zero_copy_hdr_ = current_hdr;
+                const char *matrix_label = SDL_ISCOLORSPACE_MATRIX_BT2020_NCL(desired_colorspace)
+                                             ? "bt2020"
+                                             : (SDL_ISCOLORSPACE_MATRIX_BT601(desired_colorspace) ? "bt601" : "bt709");
+                std::fprintf(
+                  stderr,
+                  "[player] metal zero-copy active (CVPixelBuffer -> Metal, format=%s, range=%s, matrix=%s, hdr=%s)\n",
+                  frame_pixel_format_label(render_frame_.format),
+                  SDL_ISCOLORSPACE_FULL_RANGE(desired_colorspace) ? "full" : "limited",
+                  matrix_label,
+                  current_hdr ? "true" : "false"
+                );
+                std::fflush(stderr);
+              }
+            } else {
+              std::fprintf(
+                stderr,
+                "[player] metal zero-copy texture wrap failed (%dx%d fmt=%s hdr=%s: %s); disabling zero-copy and falling back to CPU transfer\n",
+                coded_w,
+                coded_h,
+                frame_pixel_format_label(render_frame_.format),
+                current_hdr ? "true" : "false",
+                SDL_GetError()
+              );
+              std::fflush(stderr);
+              metal_zero_copy_enabled_ = false;
+              video_decoder_.set_zero_copy_enabled(false);
+              render_frame_.release_pixel_buffer();
+              render_frame_.format = FramePixelFormat::None;
+              texture_width_ = 0;
+              texture_height_ = 0;
+              texture_coded_width_ = 0;
+              texture_coded_height_ = 0;
+              texture_format_ = FramePixelFormat::None;
+              texture_colorspace_ = SDL_COLORSPACE_UNKNOWN;
+              texture_hdr_ = false;
+              texture_is_zero_copy_ = false;
+            }
+          }
         } else {
-          std::fprintf(
-            stderr,
-            "[player] SDL_CreateTextureWithProperties failed (%dx%d fmt=%d hdr=%s): %s\n",
-            render_frame_.width,
-            render_frame_.height,
-            static_cast<int>(render_frame_.format),
-            current_hdr ? "true" : "false",
-            SDL_GetError()
-          );
-          std::fflush(stderr);
-          texture_width_ = 0;
-          texture_height_ = 0;
-          texture_format_ = FramePixelFormat::None;
-          texture_hdr_ = false;
+          // Zero-copy was disabled after a previous frame was queued; drop it and wait for CPU-transferred frames.
+          render_frame_.release_pixel_buffer();
+          render_frame_.format = FramePixelFormat::None;
         }
       }
+#endif
+      if (!handled_zero_copy) {
+        if (texture_ == nullptr || texture_is_zero_copy_ || texture_width_ != render_frame_.width || texture_height_ != render_frame_.height || texture_format_ != render_frame_.format || texture_hdr_ != current_hdr) {
+          if (texture_ != nullptr) {
+            SDL_DestroyTexture(texture_);
+            texture_ = nullptr;
+          }
+          SDL_PixelFormat sdl_fmt = SDL_PIXELFORMAT_IYUV;
+          if (render_frame_.format == FramePixelFormat::P010) {
+            sdl_fmt = SDL_PIXELFORMAT_P010;
+          } else if (render_frame_.format == FramePixelFormat::NV12) {
+            sdl_fmt = SDL_PIXELFORMAT_NV12;
+          }
+          const SDL_Colorspace tex_colorspace = current_hdr ? SDL_COLORSPACE_BT2020_LIMITED : SDL_COLORSPACE_BT709_LIMITED;
+          const SDL_PropertiesID tex_props = SDL_CreateProperties();
+          if (tex_props != 0) {
+            SDL_SetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_FORMAT_NUMBER, static_cast<Sint64>(sdl_fmt));
+            SDL_SetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_ACCESS_NUMBER, SDL_TEXTUREACCESS_STREAMING);
+            SDL_SetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_WIDTH_NUMBER, render_frame_.width);
+            SDL_SetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_HEIGHT_NUMBER, render_frame_.height);
+            SDL_SetNumberProperty(tex_props, SDL_PROP_TEXTURE_CREATE_COLORSPACE_NUMBER, static_cast<Sint64>(tex_colorspace));
+            texture_ = SDL_CreateTextureWithProperties(renderer_, tex_props);
+            SDL_DestroyProperties(tex_props);
+          }
+          if (texture_ != nullptr) {
+            SDL_SetTextureScaleMode(texture_, SDL_SCALEMODE_LINEAR);
+            texture_width_ = render_frame_.width;
+            texture_height_ = render_frame_.height;
+            texture_coded_width_ = render_frame_.width;
+            texture_coded_height_ = render_frame_.height;
+            texture_format_ = render_frame_.format;
+            texture_colorspace_ = tex_colorspace;
+            texture_hdr_ = current_hdr;
+            texture_is_zero_copy_ = false;
+          } else {
+            std::fprintf(
+              stderr,
+              "[player] SDL_CreateTextureWithProperties failed (%dx%d fmt=%d hdr=%s): %s\n",
+              render_frame_.width,
+              render_frame_.height,
+              static_cast<int>(render_frame_.format),
+              current_hdr ? "true" : "false",
+              SDL_GetError()
+            );
+            std::fflush(stderr);
+            texture_width_ = 0;
+            texture_height_ = 0;
+            texture_coded_width_ = 0;
+            texture_coded_height_ = 0;
+            texture_format_ = FramePixelFormat::None;
+            texture_colorspace_ = SDL_COLORSPACE_UNKNOWN;
+            texture_hdr_ = false;
+            texture_is_zero_copy_ = false;
+          }
+        }
 
-      if (texture_ != nullptr) {
-        if (render_frame_.format == FramePixelFormat::P010 || render_frame_.format == FramePixelFormat::NV12) {
-          SDL_UpdateNVTexture(
-            texture_,
-            nullptr,
-            render_frame_.y_plane.data(),
-            render_frame_.y_pitch,
-            render_frame_.u_or_uv_plane.data(),
-            render_frame_.uv_pitch
-          );
-        } else {
-          SDL_UpdateYUVTexture(
-            texture_,
-            nullptr,
-            render_frame_.y_plane.data(),
-            render_frame_.y_pitch,
-            render_frame_.u_or_uv_plane.data(),
-            render_frame_.uv_pitch,
-            render_frame_.v_plane.data(),
-            render_frame_.uv_pitch
-          );
+        if (texture_ != nullptr) {
+          if (render_frame_.format == FramePixelFormat::P010 || render_frame_.format == FramePixelFormat::NV12) {
+            SDL_UpdateNVTexture(
+              texture_,
+              nullptr,
+              render_frame_.y_plane.data(),
+              render_frame_.y_pitch,
+              render_frame_.u_or_uv_plane.data(),
+              render_frame_.uv_pitch
+            );
+          } else {
+            SDL_UpdateYUVTexture(
+              texture_,
+              nullptr,
+              render_frame_.y_plane.data(),
+              render_frame_.y_pitch,
+              render_frame_.u_or_uv_plane.data(),
+              render_frame_.uv_pitch,
+              render_frame_.v_plane.data(),
+              render_frame_.uv_pitch
+            );
+          }
         }
       }
     }
@@ -1233,7 +1391,18 @@ namespace sidelantern::player {
         static_cast<float>(dst.w),
         static_cast<float>(dst.h),
       };
-      SDL_RenderTexture(renderer_, texture_, nullptr, &dst_f);
+      SDL_FRect src_f {};
+      const SDL_FRect *src_ptr = nullptr;
+      if (texture_is_zero_copy_ && (texture_width_ < texture_coded_width_ || texture_height_ < texture_coded_height_)) {
+        src_f = SDL_FRect {
+          0.0f,
+          0.0f,
+          static_cast<float>(texture_width_),
+          static_cast<float>(texture_height_),
+        };
+        src_ptr = &src_f;
+      }
+      SDL_RenderTexture(renderer_, texture_, src_ptr, &dst_f);
     }
     if (show_stats_overlay_) {
       OverlayMetrics metrics;
