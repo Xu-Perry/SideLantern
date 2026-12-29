@@ -1,33 +1,35 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-28T11:12:55Z",
-  "latestTag": "v0.0.6-rc.4",
-  "releaseDate": "2026-12-28",
+  "updatedAt": "2026-12-29T09:00:54Z",
+  "latestTag": "v0.0.6-rc.5",
+  "releaseDate": "2026-12-29",
   "repoUrl": "https://github.com/Xu-Perry/SideLantern",
-  "checksumsUrl": "https://dl.sidelantern.com/v0.0.6-rc.4/SHA256SUMS.txt",
+  "checksumsUrl": "https://dl.sidelantern.com/v0.0.6-rc.5/SHA256SUMS.txt",
   "platforms": {
     "macos-arm64": {
-      "version": "0.0.6-rc.4",
+      "version": "0.0.6-rc.5",
       "channel": "prerelease",
-      "tag": "v0.0.6-rc.4",
-      "publishedAt": "2026-12-28T11:12:55Z",
-      "filename": "SideLantern-0.0.6-rc.4-arm64.dmg",
-      "url": "https://dl.sidelantern.com/v0.0.6-rc.4/SideLantern-0.0.6-rc.4-arm64.dmg",
-      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.4/SideLantern-0.0.6-rc.4-arm64.dmg",
-      "sha256": "5b357cb7d43049844004f6149d36e4d6d0639ba898bcb4d4b772187958cf2bc9",
-      "sizeBytes": 23374245,
+      "tag": "v0.0.6-rc.5",
+      "publishedAt": "2026-12-29T09:00:54Z",
+      "filename": "SideLantern-0.0.6-rc.5-arm64.dmg",
+      "url": "https://dl.sidelantern.com/v0.0.6-rc.5/SideLantern-0.0.6-rc.5-arm64.dmg",
+      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.5/SideLantern-0.0.6-rc.5-arm64.dmg",
+      "sha256": "8d4664558d521a0727e63f2e7cb0503f6470bbf90e4dcecab16e8bc2780c6746",
+      "sizeBytes": 22549699,
       "minOs": "15.0",
       "notes": {
         "zh": [
-          "Windows 开机即可直接远程连接：电脑重启停在锁屏界面、还没登录桌面时，就能直接用手机或另一台电脑连上并解锁进入系统。",
-          "新增「防止系统自动睡眠」选项：在「应用设置」中按需开启，开启后屏幕仍会正常熄屏，但电脑不会因为闲置自动进入睡眠导致远程掉线；Windows 的开机自启选项也已统一整合到「应用设置」。",
-          "修复与体验优化：修复了 Windows 上切换画质预设后可能连接失败或设置恢复默认的问题，并改进了主机引擎暂不可用时的连接提示。",
+          "大幅降低串流与鼠标操作延迟：优化桌面端播放器画面渲染与主机输入响应，macOS 画面解码采用硬件零拷贝直出，并解决外接 60Hz 显示器在高帧率串流下画面等待拖慢鼠标的问题，玩游戏与操作桌面都明显更跟手。",
+          "性能监控面板更轻量、更准确：优化性能悬浮面板绘制效率，开启后不再拖慢画面，同时更真实地反映渲染耗时。",
+          "主机默认编码更低延迟：优化 Windows 主机「自动」画质档位的编码延迟表现（保留「高画质」档位不变），电脑端与手机/平板端连入均可直接受益。",
+          "修复 macOS 退出后端口占用问题：修复 macOS 通过快捷键退出、程序坞退出或异常关闭后，后台进程可能残留导致下次启动提示端口被占用的问题。",
           "说明：iOS 与 Android 客户端保持 v0.0.6-rc.3 不变，无需更新。"
         ],
         "en": [
-          "Windows cold-boot remote connection: When your PC restarts and is sitting at the lock screen before signing in, you can connect directly from your phone or another computer and unlock into the desktop.",
-          "New \"Prevent automatic sleep\" option: Turn it on in App Settings as needed; the screen still turns off normally, but your computer won't go to sleep while idle and drop the remote connection. Startup options on Windows are now also unified in App Settings.",
-          "Fixes and improvements: Fixed an issue on Windows where changing the quality preset could cause connection failure or reset settings to default, and improved the connection message when the host engine is temporarily unavailable.",
+          "Significantly lower streaming and mouse latency: improved desktop player rendering and host input response, hardware zero-copy direct output for video decoding on macOS, and fixed mouse lag caused by frame pacing on external 60Hz displays during high-frame-rate streaming—gaming and desktop control feel noticeably more responsive.",
+          "Lighter, more accurate performance HUD: optimized the performance overlay drawing so enabling it no longer slows down the picture, while reporting render timing more accurately.",
+          "Lower default host encoding latency: improved encoding latency of the Automatic quality preset on Windows hosts (High quality preset unchanged), benefiting both computer and phone/tablet clients.",
+          "Fixed port-in-use issue after quitting on macOS: fixed background processes potentially lingering after quitting via shortcut, Dock, or abnormal close, which could cause a port-in-use message on next launch.",
           "Note: The iOS and Android apps remain at v0.0.6-rc.3 and don't need an update."
         ]
       },
@@ -44,27 +46,29 @@
       }
     },
     "windows-x64": {
-      "version": "0.0.6-rc.4",
+      "version": "0.0.6-rc.5",
       "channel": "prerelease",
-      "tag": "v0.0.6-rc.4",
-      "publishedAt": "2026-12-28T11:12:55Z",
-      "filename": "SideLantern-0.0.6-rc.4-win-x64-setup.exe",
-      "url": "https://dl.sidelantern.com/v0.0.6-rc.4/SideLantern-0.0.6-rc.4-win-x64-setup.exe",
-      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.4/SideLantern-0.0.6-rc.4-win-x64-setup.exe",
-      "sha256": "4792aff6ce52ae17607c8fa2817e2bed2882272b4bfcca3890b12332fd500f5b",
-      "sizeBytes": 35062127,
+      "tag": "v0.0.6-rc.5",
+      "publishedAt": "2026-12-29T09:00:54Z",
+      "filename": "SideLantern-0.0.6-rc.5-win-x64-setup.exe",
+      "url": "https://dl.sidelantern.com/v0.0.6-rc.5/SideLantern-0.0.6-rc.5-win-x64-setup.exe",
+      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.5/SideLantern-0.0.6-rc.5-win-x64-setup.exe",
+      "sha256": "592fd3d3ac9a545e896ffa215ccf246885253bb9845653d44a951115bda778f8",
+      "sizeBytes": 35071952,
       "minOs": "10.0.19041",
       "notes": {
         "zh": [
-          "Windows 开机即可直接远程连接：电脑重启停在锁屏界面、还没登录桌面时，就能直接用手机或另一台电脑连上并解锁进入系统。",
-          "新增「防止系统自动睡眠」选项：在「应用设置」中按需开启，开启后屏幕仍会正常熄屏，但电脑不会因为闲置自动进入睡眠导致远程掉线；Windows 的开机自启选项也已统一整合到「应用设置」。",
-          "修复与体验优化：修复了 Windows 上切换画质预设后可能连接失败或设置恢复默认的问题，并改进了主机引擎暂不可用时的连接提示。",
+          "大幅降低串流与鼠标操作延迟：优化桌面端播放器画面渲染与主机输入响应，macOS 画面解码采用硬件零拷贝直出，并解决外接 60Hz 显示器在高帧率串流下画面等待拖慢鼠标的问题，玩游戏与操作桌面都明显更跟手。",
+          "性能监控面板更轻量、更准确：优化性能悬浮面板绘制效率，开启后不再拖慢画面，同时更真实地反映渲染耗时。",
+          "主机默认编码更低延迟：优化 Windows 主机「自动」画质档位的编码延迟表现（保留「高画质」档位不变），电脑端与手机/平板端连入均可直接受益。",
+          "修复 macOS 退出后端口占用问题：修复 macOS 通过快捷键退出、程序坞退出或异常关闭后，后台进程可能残留导致下次启动提示端口被占用的问题。",
           "说明：iOS 与 Android 客户端保持 v0.0.6-rc.3 不变，无需更新。"
         ],
         "en": [
-          "Windows cold-boot remote connection: When your PC restarts and is sitting at the lock screen before signing in, you can connect directly from your phone or another computer and unlock into the desktop.",
-          "New \"Prevent automatic sleep\" option: Turn it on in App Settings as needed; the screen still turns off normally, but your computer won't go to sleep while idle and drop the remote connection. Startup options on Windows are now also unified in App Settings.",
-          "Fixes and improvements: Fixed an issue on Windows where changing the quality preset could cause connection failure or reset settings to default, and improved the connection message when the host engine is temporarily unavailable.",
+          "Significantly lower streaming and mouse latency: improved desktop player rendering and host input response, hardware zero-copy direct output for video decoding on macOS, and fixed mouse lag caused by frame pacing on external 60Hz displays during high-frame-rate streaming—gaming and desktop control feel noticeably more responsive.",
+          "Lighter, more accurate performance HUD: optimized the performance overlay drawing so enabling it no longer slows down the picture, while reporting render timing more accurately.",
+          "Lower default host encoding latency: improved encoding latency of the Automatic quality preset on Windows hosts (High quality preset unchanged), benefiting both computer and phone/tablet clients.",
+          "Fixed port-in-use issue after quitting on macOS: fixed background processes potentially lingering after quitting via shortcut, Dock, or abnormal close, which could cause a port-in-use message on next launch.",
           "Note: The iOS and Android apps remain at v0.0.6-rc.3 and don't need an update."
         ]
       },
