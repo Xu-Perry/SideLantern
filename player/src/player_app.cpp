@@ -137,6 +137,33 @@ namespace sidelantern::player {
     return full ? SDL_COLORSPACE_BT709_FULL : SDL_COLORSPACE_BT709_LIMITED;
   }
 
+  RendererPlan build_renderer_plan(
+    bool hdr_requested,
+    bool linux_platform,
+    bool linux_egl_zerocopy,
+    bool user_driver_hint_set
+  ) {
+    RendererPlan plan;
+    if (hdr_requested && !linux_platform) {
+      plan.candidates.push_back({SDL_COLORSPACE_HDR10, nullptr, "hdr10"});
+      plan.candidates.push_back({SDL_COLORSPACE_SRGB_LINEAR, nullptr, "srgb-linear-hdr"});
+    }
+    if (hdr_requested && linux_platform) {
+      // SDL3 Linux opengl/opengles2/software renderers only accept SDL_COLORSPACE_SRGB output and
+      // vulkan rejects HDR10; requesting HDR10 also makes SDL 3.2's software renderer call
+      // SDL_GetWindowSurface() before failing, leaving window->surface attached to the shared
+      // SDL_Window so all retries fail with "Surface already associated with window".
+      plan.linux_hdr_sdr_fallback = true;
+    }
+    const bool prefer_opengles2 = linux_platform && linux_egl_zerocopy && !user_driver_hint_set;
+    if (prefer_opengles2) {
+      // Linux VA-API EGL DMA-BUF zero-copy presentation requires SDL3's opengles2 renderer.
+      plan.candidates.push_back({SDL_COLORSPACE_UNKNOWN, "opengles2", "sdr"});
+    }
+    plan.candidates.push_back({SDL_COLORSPACE_UNKNOWN, nullptr, "sdr"});
+    return plan;
+  }
+
   PlayerApp::PlayerApp(std::istream &input, std::ostream &output, bool vsync):
       input_(input),
       shared_(std::make_shared<SharedIpcState>()),
@@ -416,16 +443,54 @@ namespace sidelantern::player {
 
     const std::string base_title = cmd.title.empty() ? "SideLantern" : cmd.title;
     const std::string window_title = base_title + " [Ctrl+Alt+Shift+Z: Mouse | Q: Quit | S: HUD]";
-    window_ = SDL_CreateWindow(window_title.c_str(), win_w, win_h, flags);
+    const auto create_main_window = [&](int pos_x, int pos_y, int width, int height, SDL_WindowFlags window_flags, bool apply_position) -> SDL_Window * {
+      SDL_Window *win = SDL_CreateWindow(window_title.c_str(), width, height, window_flags);
+      if (win == nullptr) {
+        return nullptr;
+      }
+      if (apply_position && (window_flags & SDL_WINDOW_FULLSCREEN) == 0) {
+        SDL_SetWindowPosition(win, pos_x, pos_y);
+      }
+      // Disable SDL text-input/IME composition so Windows Chinese IME never intercepts
+      // Ctrl+Shift or Ctrl+Alt+Shift+Q/Z/F/S hotkeys or swallows game keystrokes.
+      SDL_StopTextInput(win);
+      return win;
+    };
+
+    window_ = create_main_window(SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, win_w, win_h, flags, false);
     if (window_ == nullptr) {
       error_out = std::string("SDL_CreateWindow failed: ") + SDL_GetError();
       shutdown_sdl_session();
       return false;
     }
 
-    // Disable SDL text-input/IME composition so Windows Chinese IME never intercepts
-    // Ctrl+Shift or Ctrl+Alt+Shift+Q/Z/F/S hotkeys or swallows game keystrokes.
-    SDL_StopTextInput(window_);
+    // Destroy and recreate the SDL_Window before retrying renderer creation. A failed
+    // SDL_CreateRendererWithProperties() attempt (for example SDL 3.2's software renderer calling
+    // SDL_GetWindowSurface() before rejecting HDR10) can leave window->surface or renderer-specific
+    // window flags behind, and SDL3 then rejects every retry on that window with
+    // "Surface already associated with window". Recreating the window clears all stale state.
+    const auto recreate_window_for_renderer_fallback = [&]() -> bool {
+      int pos_x = SDL_WINDOWPOS_UNDEFINED;
+      int pos_y = SDL_WINDOWPOS_UNDEFINED;
+      int cur_w = win_w;
+      int cur_h = win_h;
+      bool has_position = false;
+      SDL_WindowFlags cur_flags = flags;
+      if (window_ != nullptr) {
+        has_position = SDL_GetWindowPosition(window_, &pos_x, &pos_y);
+        SDL_GetWindowSize(window_, &cur_w, &cur_h);
+        const SDL_WindowFlags observed = SDL_GetWindowFlags(window_);
+        const SDL_WindowFlags preserved_mask =
+          SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_FULLSCREEN |
+          SDL_WINDOW_BORDERLESS | SDL_WINDOW_ALWAYS_ON_TOP;
+        const SDL_WindowFlags preserved = observed & preserved_mask;
+        cur_flags = preserved != 0 ? preserved : flags;
+        SDL_DestroyWindow(window_);
+        window_ = nullptr;
+      }
+      window_ = create_main_window(pos_x, pos_y, cur_w, cur_h, cur_flags, has_position);
+      return window_ != nullptr;
+    };
 
 #if defined(_WIN32)
     // Must be set before SDL_CreateRendererWithProperties() so SDL3 omits
@@ -455,44 +520,73 @@ namespace sidelantern::player {
       return ren;
     };
 
-    const char *renderer_colorspace_label = "sdr";
-    if (cmd.hdr) {
-      renderer_ = create_renderer(SDL_COLORSPACE_HDR10);
-      if (renderer_ != nullptr) {
-        renderer_colorspace_label = "hdr10";
+    const char *user_driver_hint = SDL_GetHint(SDL_HINT_RENDER_DRIVER);
+    const bool user_driver_hint_set = user_driver_hint != nullptr && user_driver_hint[0] != '\0';
+#if defined(__linux__)
+    constexpr bool linux_platform = true;
+#else
+    constexpr bool linux_platform = false;
+#endif
+#if defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI) && defined(SIDELANTERN_HAVE_LINUX_EGL_DMABUF)
+    constexpr bool linux_egl_zerocopy = true;
+#else
+    constexpr bool linux_egl_zerocopy = false;
+#endif
+    const RendererPlan renderer_plan = build_renderer_plan(cmd.hdr, linux_platform, linux_egl_zerocopy, user_driver_hint_set);
+
+    if (renderer_plan.linux_hdr_sdr_fallback) {
+      if (linux_egl_zerocopy && !user_driver_hint_set) {
+        std::fprintf(
+          stderr,
+          "[player] HDR10 output colorspace is unsupported by SDL3 opengles2 on Linux; using SDR output via opengles2 (P010/NV12, VA-API zero-copy preferred)\n"
+        );
       } else {
         std::fprintf(
           stderr,
-          "[player] HDR10 swapchain unavailable (%s); trying extended linear HDR (EDR/scRGB)\n",
-          SDL_GetError()
+          "[player] HDR10 output colorspace is unsupported by SDL3 renderers on Linux; falling back to SDR output\n"
         );
-        std::fflush(stderr);
-        renderer_ = create_renderer(SDL_COLORSPACE_SRGB_LINEAR);
-        if (renderer_ != nullptr) {
-          renderer_colorspace_label = "srgb-linear-hdr";
-        } else {
+      }
+      std::fflush(stderr);
+    }
+
+    const char *renderer_colorspace_label = "sdr";
+    for (size_t i = 0; i < renderer_plan.candidates.size(); ++i) {
+      const RendererCandidate &candidate = renderer_plan.candidates[i];
+      std::optional<SDL_Colorspace> requested_colorspace;
+      if (candidate.output_colorspace != SDL_COLORSPACE_UNKNOWN) {
+        requested_colorspace = candidate.output_colorspace;
+      }
+      renderer_ = create_renderer(requested_colorspace, candidate.driver_name);
+      if (renderer_ != nullptr) {
+        renderer_colorspace_label = candidate.colorspace_label != nullptr ? candidate.colorspace_label : "sdr";
+        break;
+      }
+      const std::string attempt_error = SDL_GetError();
+      std::fprintf(
+        stderr,
+        "[player] SDL3 renderer candidate %s (driver=%s) failed: %s\n",
+        candidate.colorspace_label != nullptr ? candidate.colorspace_label : "sdr",
+        candidate.driver_name != nullptr ? candidate.driver_name : "auto",
+        attempt_error.c_str()
+      );
+      if (i + 1 < renderer_plan.candidates.size()) {
+        if (window_ != nullptr && SDL_WindowHasSurface(window_)) {
           std::fprintf(
             stderr,
-            "[player] extended linear HDR renderer unavailable (%s); falling back to SDR\n",
-            SDL_GetError()
+            "[player] failed renderer attempt left a surface attached to the SDL window; recreating window before next candidate\n"
           );
-          std::fflush(stderr);
         }
+        std::fflush(stderr);
+        if (!recreate_window_for_renderer_fallback()) {
+          error_out = std::string("SDL_CreateWindow failed: ") + SDL_GetError();
+          shutdown_sdl_session();
+          return false;
+        }
+      } else {
+        std::fflush(stderr);
       }
     }
-    if (renderer_ == nullptr) {
-#if defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI) && defined(SIDELANTERN_HAVE_LINUX_EGL_DMABUF)
-      // Prefer SDL3's opengles2 renderer on Linux SDR builds when EGL DMA-BUF zero-copy is enabled.
-      const char *user_driver = SDL_GetHint(SDL_HINT_RENDER_DRIVER);
-      if (user_driver == nullptr || user_driver[0] == '\0') {
-        renderer_ = create_renderer(std::nullopt, "opengles2");
-      }
-#endif
-      if (renderer_ == nullptr) {
-        renderer_ = create_renderer(std::nullopt);
-      }
-      renderer_colorspace_label = "sdr";
-    }
+
     if (renderer_ == nullptr) {
       error_out = std::string("SDL_CreateRendererWithProperties failed: ") + SDL_GetError();
       shutdown_sdl_session();

@@ -3202,6 +3202,83 @@ namespace {
   }
 
   /**
+   * @brief Verify renderer candidate ordering, Linux HDR-to-SDR fallback, and opengles2 zero-copy preference.
+   */
+  void test_renderer_candidate_plan() {
+    const auto driver_is = [](const RendererCandidate &candidate, const char *expected) {
+      if (expected == nullptr) {
+        return candidate.driver_name == nullptr;
+      }
+      return candidate.driver_name != nullptr && std::strcmp(candidate.driver_name, expected) == 0;
+    };
+    const auto label_is = [](const RendererCandidate &candidate, const char *expected) {
+      return candidate.colorspace_label != nullptr && std::strcmp(candidate.colorspace_label, expected) == 0;
+    };
+
+    // Non-Linux HDR: try HDR10, then extended linear HDR, then SDR using SDL's default driver order.
+    const RendererPlan generic_hdr = build_renderer_plan(true, false, false, false);
+    CHECK(!generic_hdr.linux_hdr_sdr_fallback);
+    CHECK(generic_hdr.candidates.size() == 3);
+    CHECK(generic_hdr.candidates[0].output_colorspace == SDL_COLORSPACE_HDR10);
+    CHECK(driver_is(generic_hdr.candidates[0], nullptr));
+    CHECK(label_is(generic_hdr.candidates[0], "hdr10"));
+    CHECK(generic_hdr.candidates[1].output_colorspace == SDL_COLORSPACE_SRGB_LINEAR);
+    CHECK(driver_is(generic_hdr.candidates[1], nullptr));
+    CHECK(label_is(generic_hdr.candidates[1], "srgb-linear-hdr"));
+    CHECK(generic_hdr.candidates[2].output_colorspace == SDL_COLORSPACE_UNKNOWN);
+    CHECK(driver_is(generic_hdr.candidates[2], nullptr));
+    CHECK(label_is(generic_hdr.candidates[2], "sdr"));
+
+    // Non-Linux SDR: one default SDR attempt even when the Linux EGL flag is passed.
+    const RendererPlan generic_sdr = build_renderer_plan(false, false, true, false);
+    CHECK(!generic_sdr.linux_hdr_sdr_fallback);
+    CHECK(generic_sdr.candidates.size() == 1);
+    CHECK(generic_sdr.candidates[0].output_colorspace == SDL_COLORSPACE_UNKNOWN);
+    CHECK(driver_is(generic_sdr.candidates[0], nullptr));
+    CHECK(label_is(generic_sdr.candidates[0], "sdr"));
+
+    // Linux VA-API EGL + HDR10 request (Steam Deck Game Mode HDR10 crash):
+    // never request HDR10/SRGB_LINEAR on the shared window; prefer SDR opengles2, then default SDR.
+    const RendererPlan linux_vaapi_hdr = build_renderer_plan(true, true, true, false);
+    CHECK(linux_vaapi_hdr.linux_hdr_sdr_fallback);
+    CHECK(linux_vaapi_hdr.candidates.size() == 2);
+    CHECK(driver_is(linux_vaapi_hdr.candidates[0], "opengles2"));
+    CHECK(label_is(linux_vaapi_hdr.candidates[0], "sdr"));
+    CHECK(driver_is(linux_vaapi_hdr.candidates[1], nullptr));
+    CHECK(label_is(linux_vaapi_hdr.candidates[1], "sdr"));
+    for (const auto &candidate : linux_vaapi_hdr.candidates) {
+      CHECK(candidate.output_colorspace == SDL_COLORSPACE_UNKNOWN);
+      CHECK(candidate.output_colorspace != SDL_COLORSPACE_HDR10);
+      CHECK(candidate.output_colorspace != SDL_COLORSPACE_SRGB_LINEAR);
+    }
+
+    // Linux VA-API EGL SDR request keeps opengles2 zero-copy as the primary renderer.
+    const RendererPlan linux_vaapi_sdr = build_renderer_plan(false, true, true, false);
+    CHECK(!linux_vaapi_sdr.linux_hdr_sdr_fallback);
+    CHECK(linux_vaapi_sdr.candidates.size() == 2);
+    CHECK(driver_is(linux_vaapi_sdr.candidates[0], "opengles2"));
+    CHECK(linux_vaapi_sdr.candidates[0].output_colorspace == SDL_COLORSPACE_UNKNOWN);
+    CHECK(driver_is(linux_vaapi_sdr.candidates[1], nullptr));
+    CHECK(linux_vaapi_sdr.candidates[1].output_colorspace == SDL_COLORSPACE_UNKNOWN);
+
+    // Linux VA-API EGL with user SDL_HINT_RENDER_DRIVER override: respect override, still SDR.
+    const RendererPlan linux_override_hdr = build_renderer_plan(true, true, true, true);
+    CHECK(linux_override_hdr.linux_hdr_sdr_fallback);
+    CHECK(linux_override_hdr.candidates.size() == 1);
+    CHECK(driver_is(linux_override_hdr.candidates[0], nullptr));
+    CHECK(label_is(linux_override_hdr.candidates[0], "sdr"));
+    CHECK(linux_override_hdr.candidates[0].output_colorspace == SDL_COLORSPACE_UNKNOWN);
+
+    // Linux without VA-API EGL + HDR10 request: SDR default renderer with diagnostic flag.
+    const RendererPlan linux_generic_hdr = build_renderer_plan(true, true, false, false);
+    CHECK(linux_generic_hdr.linux_hdr_sdr_fallback);
+    CHECK(linux_generic_hdr.candidates.size() == 1);
+    CHECK(driver_is(linux_generic_hdr.candidates[0], nullptr));
+    CHECK(label_is(linux_generic_hdr.candidates[0], "sdr"));
+    CHECK(linux_generic_hdr.candidates[0].output_colorspace == SDL_COLORSPACE_UNKNOWN);
+  }
+
+  /**
    * @brief Verify gamepad overlay toggle chord, menu navigation, actions, and pad mouse mode.
    */
   void test_gamepad_overlay_and_chords() {
@@ -3351,6 +3428,7 @@ int main() {
   test_windows_d3d11_zero_copy_helpers();
   test_windows_d3d11_teardown_order();
   test_linux_vaapi_zero_copy_helpers();
+  test_renderer_candidate_plan();
   test_gamepad_overlay_and_chords();
 
   if (g_failures == 0) {

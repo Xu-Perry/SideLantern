@@ -34,6 +34,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <vector>
 
 namespace sidelantern::player {
 
@@ -60,6 +61,47 @@ namespace sidelantern::player {
    * @return Corresponding `SDL_Colorspace` enum value.
    */
   SDL_Colorspace select_video_colorspace(const DecodedFrame &frame, bool hdr_active);
+
+  /**
+   * @brief One ordered SDL3 renderer creation attempt in the fallback plan.
+   */
+  struct RendererCandidate {
+    SDL_Colorspace output_colorspace = SDL_COLORSPACE_UNKNOWN;  ///< Requested output colorspace, or `SDL_COLORSPACE_UNKNOWN` to omit the create property and use SDL's SDR default.
+    const char *driver_name = nullptr;  ///< Requested SDL renderer driver name, or `nullptr` for SDL's default driver order.
+    const char *colorspace_label = "sdr";  ///< Human-readable colorspace label used in startup diagnostics.
+  };
+
+  /**
+   * @brief Ordered SDL3 renderer fallback plan and platform diagnostics.
+   */
+  struct RendererPlan {
+    std::vector<RendererCandidate> candidates;  ///< Renderer creation attempts in execution order.
+    bool linux_hdr_sdr_fallback = false;  ///< `true` when requested HDR output must fall back to SDR on Linux and log a diagnostic.
+  };
+
+  /**
+   * @brief Build the ordered SDL3 renderer creation plan for the requested output mode.
+   *
+   * Non-Linux platforms try `SDL_COLORSPACE_HDR10`, then `SDL_COLORSPACE_SRGB_LINEAR`, before
+   * falling back to SDR. Linux SDL3 renderers cannot provide HDR10 output (opengl/opengles2/software
+   * accept only SRGB, and vulkan rejects HDR10), and requesting HDR10 on SDL3 3.2 lets the failed
+   * software renderer fallback leave a window surface attached to the shared `SDL_Window`, which
+   * makes every later retry fail with
+   * `"Surface already associated with window"`. Linux therefore selects SDR output directly and
+   * prefers the `opengles2` driver when VA-API EGL DMA-BUF zero-copy presentation is available.
+   *
+   * @param hdr_requested `true` when the start command requested HDR output.
+   * @param linux_platform `true` when running on Linux/SteamOS.
+   * @param linux_egl_zerocopy `true` when built with Linux VA-API + EGL DMA-BUF zero-copy support.
+   * @param user_driver_hint_set `true` when `SDL_HINT_RENDER_DRIVER` is explicitly set.
+   * @return Ordered renderer plan including whether to log the Linux HDR-to-SDR fallback diagnostic.
+   */
+  RendererPlan build_renderer_plan(
+    bool hdr_requested,
+    bool linux_platform,
+    bool linux_egl_zerocopy,
+    bool user_driver_hint_set
+  );
 
   /**
    * @brief Coordinates stdin NDJSON IPC, moonlight-common-c streaming, and main-thread SDL3 UI.
