@@ -1364,8 +1364,9 @@ impl RuntimeState {
     pub fn new(data_dir: PathBuf, default_language: &str, installed: bool) -> Self {
         let preferences_store = PreferencesStore::new(&data_dir, default_language);
         let preferences = preferences_store.load();
+        let handheld_detected = crate::platform_linux::detect_handheld_environment();
         let mut client_store = ClientStore::new(&data_dir);
-        let _ = client_store.load();
+        let _ = client_store.load_with_handheld(handheld_detected);
         let diagnostics = Arc::new(DiagnosticsLog::new(&data_dir, DEFAULT_MAX_LOG_BYTES));
         let host_port = resolve_active_host_port(installed, Some(&preferences), None);
         let display = format_virtual_display_status(node_platform_name(), None, None);
@@ -1415,7 +1416,7 @@ impl RuntimeState {
             pending_main_pairing_prompt: None,
             installed,
             client_only: crate::platform_linux::is_client_only(),
-            handheld_detected: crate::platform_linux::detect_handheld_environment(),
+            handheld_detected,
             remote_access_json: json!({
                 "available": false,
                 "enabled": false,
@@ -1809,17 +1810,21 @@ impl SharedState {
 
         let network_router = Arc::new(NetworkRouter::new(tailscale, easytier));
 
+        let diag_lan = Arc::clone(&diagnostics);
         let app_lan = Arc::clone(&app_handle);
-        let lan_discovery = Arc::new(LanDiscovery::new(
-            DEFAULT_SERVICE,
-            Arc::new(move |_| {
-                if let Some(app) = app_lan.lock().ok().and_then(|g| g.clone()) {
-                    if let Some(st) = app.try_state::<SharedState>() {
-                        let _ = app.emit(EVENT_STATE, &st.build_snapshot());
+        let lan_discovery = Arc::new(
+            LanDiscovery::new(
+                DEFAULT_SERVICE,
+                Arc::new(move |_| {
+                    if let Some(app) = app_lan.lock().ok().and_then(|g| g.clone()) {
+                        if let Some(st) = app.try_state::<SharedState>() {
+                            let _ = app.emit(EVENT_STATE, &st.build_snapshot());
+                        }
                     }
-                }
-            }),
-        ));
+                }),
+            )
+            .with_logger(Arc::new(move |line| diag_lan.append("desktop", line))),
+        );
 
         let diag_cb = Arc::clone(&diagnostics);
         let clipboard_sync = Arc::new(ClipboardSyncController::new(Arc::new(move |line| {
@@ -4416,6 +4421,14 @@ pub async fn get_remote_host_details(
     })
 }
 
+/// Resolves whether `sidelantern-player` should launch fullscreen.
+///
+/// Gamescope (SteamOS Game Mode) always launches fullscreen edge-to-edge so the compositor
+/// does not leave 4-sided black borders around a smaller windowed surface.
+pub(crate) fn resolve_launch_fullscreen(window_mode: &str, is_gamescope: bool) -> bool {
+    window_mode == "fullscreen" || is_gamescope
+}
+
 #[tauri::command]
 pub async fn start_remote_stream(
     app: tauri::AppHandle,
@@ -4619,9 +4632,17 @@ pub async fn start_remote_stream(
             "captureSystemKeys": client_settings.capture_system_keys,
             "showStatsOverlay": client_settings.show_stats_overlay,
             "mouseMode": client_settings.mouse_mode,
-            "fullscreen": client_settings.window_mode == "fullscreen",
+            "fullscreen": resolve_launch_fullscreen(
+                &client_settings.window_mode,
+                crate::platform_linux::is_gamescope_session(),
+            ),
             "title": if started.app_title.is_empty() { device.name.clone() } else { format!("{} · {}", device.name, started.app_title) },
+            "hostHeader": active_ep.host_header,
+            "clientCertPem": identity.cert_pem,
+            "clientKeyPem": identity.key_pem,
+            "serverCertPem": active_ep.server_cert_pem,
             "micMode": client_settings.mic_mode,
+            "language": language,
         }))
         .await;
     if let Err(err) = player_res {
@@ -7505,5 +7526,13 @@ mod tests {
         ));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_launch_fullscreen_forces_fullscreen_in_gamescope() {
+        assert!(!resolve_launch_fullscreen("windowed", false));
+        assert!(resolve_launch_fullscreen("fullscreen", false));
+        assert!(resolve_launch_fullscreen("windowed", true));
+        assert!(resolve_launch_fullscreen("fullscreen", true));
     }
 }

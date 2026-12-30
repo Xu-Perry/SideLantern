@@ -15,14 +15,44 @@ namespace sidelantern::player {
   constexpr int kRemotePacketSize = 1024;  ///< Safe RTP packet payload size for Tailscale/WAN streams (fits 1280B WireGuard MTU).
 
   /**
+   * @brief UI language used by the in-stream glass slide-over sidebar.
+   */
+  enum class OverlayLanguage {
+    ZhCN,  ///< Simplified Chinese (`zh-CN`).
+    En,  ///< English (`en`).
+  };
+
+  /**
    * @brief Parsed command-line options for `sidelantern-player`.
    */
   struct PlayerCliOptions {
     bool ipc_stdio = false;  ///< Run in `--ipc-stdio` NDJSON control mode.
     bool show_help = false;  ///< Print usage help and exit successfully.
     bool vsync = false;  ///< Enable renderer presentation VSync (`--vsync`, default disabled for lower latency).
+    std::string lang;  ///< Optional `--lang <zh-CN|en>` UI language override (empty = auto from env).
     std::string error_message;  ///< Error description when parsing fails.
   };
+
+  /**
+   * @brief Resolve the sidebar UI language from an explicit CLI value and environment variables.
+   *
+   * When `cli_lang` is non-empty, any value starting with `zh` (case-insensitive) resolves to
+   * `OverlayLanguage::ZhCN` and anything starting with `en` resolves to `OverlayLanguage::En`.
+   * Otherwise checks `env_lc_all`, `env_lc_messages`, and `env_lang` in order, defaulting to
+   * `OverlayLanguage::ZhCN` when a locale starts with `zh` and `OverlayLanguage::En` otherwise.
+   *
+   * @param cli_lang Value passed via `--lang` (may be empty).
+   * @param env_lc_all Value of `LC_ALL` (may be `nullptr`).
+   * @param env_lc_messages Value of `LC_MESSAGES` (may be `nullptr`).
+   * @param env_lang Value of `LANG` (may be `nullptr`).
+   * @return Resolved `OverlayLanguage`.
+   */
+  OverlayLanguage resolve_overlay_language(
+    const std::string &cli_lang,
+    const char *env_lc_all,
+    const char *env_lc_messages,
+    const char *env_lang
+  );
 
   /**
    * @brief Parse command-line arguments for `sidelantern-player`.

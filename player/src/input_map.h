@@ -109,14 +109,21 @@ namespace sidelantern::player {
    * Never binds `SDL_GAMEPAD_BUTTON_GUIDE` (reserved by SteamOS / Xbox Game Bar). Latches once
    * all four chord buttons are simultaneously held and suppresses releases of chord buttons
    * until released so no stale inputs stick on the remote host.
+   *
+   * Also suppresses `Back + Start` (`View + Menu` / `Option + Start`) combinations and
+   * `Back`/`Start` presses while both shoulders (`LB + RB`) are held so staggered chord entry
+   * never forwards `BACK_FLAG | PLAY_FLAG` or triggers Sunshine's long-press `BACK -> HOME/Guide`
+   * emulation (`XUSB_GAMEPAD_GUIDE` / Xbox Game Bar) on the Windows host.
    */
   class GamepadChordDetector {
   public:
-    static constexpr uint32_t kChordMask =
-      (1U << 0) |  // LB
-      (1U << 1) |  // RB
-      (1U << 2) |  // Back / View
-      (1U << 3);  // Start / Menu
+    static constexpr uint32_t kBitLB = (1U << 0);  ///< Bit for Left Shoulder (`LB`).
+    static constexpr uint32_t kBitRB = (1U << 1);  ///< Bit for Right Shoulder (`RB`).
+    static constexpr uint32_t kBitBack = (1U << 2);  ///< Bit for Back / View / Option.
+    static constexpr uint32_t kBitStart = (1U << 3);  ///< Bit for Start / Menu.
+    static constexpr uint32_t kShoulderMask = kBitLB | kBitRB;  ///< Both shoulder buttons held.
+    static constexpr uint32_t kMenuPairMask = kBitBack | kBitStart;  ///< `Back + Start` (`View + Menu`) pair.
+    static constexpr uint32_t kChordMask = kShoulderMask | kMenuPairMask;  ///< Full 4-button overlay chord.
 
     /**
      * @brief Process a gamepad button press or release.
@@ -136,6 +143,16 @@ namespace sidelantern::player {
      * @brief Clear all held, latched, and suppressed chord tracking state.
      */
     void reset();
+
+    /**
+     * @brief Report whether chord or `Back + Start` suppression is currently active.
+     */
+    bool is_suppressing() const;
+
+    /**
+     * @brief Return Moonlight button bitflags that must be cleared on the host while suppressed.
+     */
+    int suppressed_li_button_mask() const;
 
     /**
      * @brief Report whether the given button is part of the 4-button overlay chord.

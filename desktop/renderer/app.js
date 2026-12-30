@@ -162,6 +162,9 @@ let tailscaleListenPortDirty = false;
 let tailscalePortFeedback = { message: '', key: '', isError: false };
 let easytierFeedback = { key: '', text: '', isError: false };
 let remoteOnlyFeedback = { key: '', text: '', isError: false };
+let bpClientOptimistic = null;
+let bpClientQueue = null;
+let bpClientSaving = false;
 
 function isRemoteOnlyEnabled(snapshot) {
   return snapshot?.remoteOnlyMode === true || snapshot?.preferences?.remoteOnlyMode === true;
@@ -2040,9 +2043,62 @@ function render() {
   renderBigPictureShell(state);
 }
 
+function queueBigPictureClientSettings(patch) {
+  if (!api?.setClientStreamSettings || !state?.clientSettings || !patch || typeof patch !== 'object') {
+    return Promise.resolve(false);
+  }
+  bpClientOptimistic = { ...(bpClientOptimistic || {}), ...patch };
+  bpClientQueue = { ...(bpClientQueue || {}), ...patch };
+  if (bpClientSaving) return Promise.resolve(true);
+  bpClientSaving = true;
+  return (async () => {
+    let ok = true;
+    while (bpClientQueue && ok) {
+      const batch = bpClientQueue;
+      bpClientQueue = null;
+      let waited = 0;
+      while (busy && waited < 200) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        waited += 1;
+      }
+      if (busy) {
+        ok = false;
+        break;
+      }
+      const payload = { ...(state?.clientSettings || {}), ...batch };
+      ok = await run(() => api.setClientStreamSettings(payload));
+      if (ok && bpClientOptimistic) {
+        for (const key of Object.keys(batch)) {
+          if (!bpClientQueue || !Object.hasOwn(bpClientQueue, key)) delete bpClientOptimistic[key];
+        }
+        if (Object.keys(bpClientOptimistic).length === 0) bpClientOptimistic = null;
+      }
+    }
+    if (!ok) {
+      bpClientQueue = null;
+      bpClientOptimistic = null;
+    }
+    bpClientSaving = false;
+    if (state) render();
+    return ok;
+  })();
+}
+
+function getEasyTierTokenCodec() {
+  return window.sideLanternEasyTierToken || null;
+}
+
+function showBigPictureError(message) {
+  showError(message);
+  if (state) render();
+}
+
 function renderBigPictureShell(snapshot) {
   if (!window.sideLanternBigPicture?.render) return;
-  window.sideLanternBigPicture.render(snapshot, {
+  const renderedSnapshot = bpClientOptimistic && snapshot
+    ? { ...snapshot, clientSettings: { ...(snapshot.clientSettings || {}), ...bpClientOptimistic } }
+    : snapshot;
+  window.sideLanternBigPicture.render(renderedSnapshot, {
     api,
     language,
     onShowPage: (page) => showPage(page),
@@ -2064,8 +2120,7 @@ function renderBigPictureShell(snapshot) {
     onAddDevice: () => byId('add-device')?.click(),
     onViewLogs: () => byId('view-logs')?.click(),
     onSaveClientSettings: (patch) => {
-      if (busy || !api?.setClientStreamSettings || !snapshot?.clientSettings) return;
-      void run(() => api.setClientStreamSettings({ ...snapshot.clientSettings, ...patch }));
+      void queueBigPictureClientSettings(patch);
     },
     onSavePreferences: (patch) => {
       if (busy || !api?.setPreferences) return;
@@ -2076,12 +2131,186 @@ function renderBigPictureShell(snapshot) {
       });
     },
     onToggleTailscale: (enabled) => {
-      if (busy || snapshot?.remoteAccess?.available !== true || !api?.setRemoteAccessEnabled) return;
+      if (busy || state?.remoteAccess?.available !== true || !api?.setRemoteAccessEnabled) return;
       void run(() => api.setRemoteAccessEnabled(Boolean(enabled)));
     },
+    onTailscaleLogin: () => {
+      if (busy || state?.remoteAccess?.available !== true || !api?.loginRemoteAccess) return Promise.resolve(false);
+      return run(() => api.loginRemoteAccess());
+    },
+    onTailscaleLogout: () => {
+      if (!state || busy || state.remoteAccess?.available !== true || !api?.logoutRemoteAccess) return;
+      ask({
+        title: 'remoteAccessLogoutTitle',
+        detail: 'remoteAccessLogoutDetail',
+        label: 'remoteAccessSignOut',
+        command: () => run(() => api.logoutRemoteAccess())
+      });
+    },
+    onTailscaleCopyAddress: () => {
+      const target = state?.remoteAccess?.displayAddress || state?.remoteAccess?.ip;
+      if (!target || busy || !api?.copyText) return Promise.resolve(false);
+      return run(async () => {
+        await api.copyText(target);
+        showNotice(t('remoteAccessCopied'), { tone: 'info', key: 'remoteAccessCopied' });
+        return state;
+      });
+    },
+    onTailscaleCopyAuthUrl: (url) => {
+      if (!url || busy || !api?.copyText) return Promise.resolve(false);
+      return run(async () => {
+        await api.copyText(url);
+        showNotice(t('bpLoginUrlCopied'), { tone: 'info', key: 'bpLoginUrlCopied' });
+        return state;
+      });
+    },
+    onTailscaleListenPortApply: (rawPort) => {
+      if (busy || state?.remoteAccess?.available !== true || !api?.setRemoteAccessListenPort) return Promise.resolve(false);
+      const parsed = parseOptionalListenPortInput(rawPort);
+      if (!parsed.ok) {
+        showBigPictureError(t('meshListenPortInvalid'));
+        return Promise.resolve(false);
+      }
+      const willRestart = state.remoteAccess?.enabled === true;
+      const key = parsed.port === 0
+        ? (willRestart ? 'meshListenPortResetRestarting' : 'meshListenPortReset')
+        : (willRestart ? 'meshListenPortSavedRestarting' : 'meshListenPortSaved');
+      return run(async () => {
+        const next = await api.setRemoteAccessListenPort(parsed.port);
+        showNotice(t(key), { tone: 'info', key });
+        return next;
+      });
+    },
     onToggleEasyTier: (enabled) => {
-      if (busy || snapshot?.easytier?.available !== true || !api?.setEasyTierEnabled) return;
-      void run(() => api.setEasyTierEnabled(Boolean(enabled)));
+      if (busy || state?.easytier?.available !== true || !api?.setEasyTierEnabled) return;
+      const next = Boolean(enabled);
+      const configuredPeers = Array.isArray(state.easytier?.customPeers) ? state.easytier.customPeers : [];
+      if (next && configuredPeers.length === 0) {
+        showBigPictureError(t('easytierNodeRequiredPrompt'));
+        return;
+      }
+      return run(() => api.setEasyTierEnabled(next));
+    },
+    onEasyTierApply: (payload) => {
+      if (busy || state?.easytier?.available !== true || !api?.setEasyTierPeers) return Promise.resolve(false);
+      const peersRaw = String(payload?.peers ?? '');
+      const networkName = String(payload?.networkName ?? '').trim();
+      const networkSecret = String(payload?.networkSecret ?? '').trim();
+      if (!peersRaw.trim()) {
+        showBigPictureError(t('easytierNodeRequiredPrompt'));
+        return Promise.resolve(false);
+      }
+      const currentName = String(state.easytier?.networkName || '').trim();
+      const wantsCredentials = networkSecret.length > 0 || (networkName.length > 0 && networkName !== currentName);
+      if (wantsCredentials) {
+        if (!networkName) {
+          showBigPictureError(t('bpEasyTierNameRequired'));
+          return Promise.resolve(false);
+        }
+        const codec = getEasyTierTokenCodec();
+        const nameOk = codec
+          ? codec.isValidNetworkName(networkName)
+          : networkName.length <= 64 && !/[\x00-\x1f\x7f]/.test(networkName);
+        if (!nameOk) {
+          showBigPictureError(t('bpEasyTierNameInvalid'));
+          return Promise.resolve(false);
+        }
+        if (networkSecret.length > 0) {
+          const secretOk = codec
+            ? codec.isValidNetworkSecret(networkSecret)
+            : networkSecret.length <= 128 && !/[\x00-\x1f\x7f]/.test(networkSecret);
+          if (!secretOk) {
+            showBigPictureError(t('bpEasyTierSecretInvalid'));
+            return Promise.resolve(false);
+          }
+        }
+      }
+      return run(async () => {
+        let next = await api.setEasyTierPeers(peersRaw);
+        const savedPeers = Array.isArray(next?.easytier?.customPeers)
+          ? next.easytier.customPeers.filter((peer) => typeof peer === 'string' && peer.trim())
+          : [];
+        if (savedPeers.length === 0) throw new Error(t('easytierNodeRequiredPrompt'));
+        if (!wantsCredentials) {
+          if (next?.easytier?.enabled !== true && api.setEasyTierEnabled) {
+            const enabledState = await api.setEasyTierEnabled(true);
+            showNotice(t('easytierPeersSavedConnecting'), { tone: 'info', key: 'easytierPeersSavedConnecting' });
+            return enabledState;
+          }
+          showNotice(t('easytierPeersSaved'), { tone: 'info', key: 'easytierPeersSaved' });
+          return next;
+        }
+        const codec = getEasyTierTokenCodec();
+        if (!codec || !api.getEasyTierInvite || !api.importEasyTierInvite) {
+          throw new Error(t('easytierNotAvailable'));
+        }
+        const baseToken = await api.getEasyTierInvite();
+        const base = codec.decodeEasyTierToken(baseToken);
+        const token = codec.encodeEasyTierToken({
+          networkName,
+          networkSecret: networkSecret || base.networkSecret,
+          peers: savedPeers
+        });
+        const finalState = await api.importEasyTierInvite(token);
+        showNotice(t('bpEasyTierSavedConnected'), { tone: 'info', key: 'bpEasyTierSavedConnected' });
+        return finalState;
+      });
+    },
+    onEasyTierCopyInvite: () => {
+      if (busy || state?.easytier?.available !== true || !api?.getEasyTierInvite || !api?.copyText) return Promise.resolve(false);
+      return run(async () => {
+        const token = await api.getEasyTierInvite();
+        await api.copyText(token);
+        showNotice(t('easytierInviteCopied'), { tone: 'info', key: 'easytierInviteCopied' });
+        return state;
+      });
+    },
+    onEasyTierRegenerate: () => {
+      if (busy || state?.easytier?.available !== true || !api?.regenerateEasyTier) return;
+      ask({
+        title: 'easytierRegenerateTitle',
+        detail: 'easytierRegenerateDetail',
+        label: 'easytierRegenerate',
+        command: () => {
+          void run(async () => {
+            const next = await api.regenerateEasyTier();
+            showNotice(t('easytierRegenerated'), { tone: 'info', key: 'easytierRegenerated' });
+            return next;
+          });
+        }
+      });
+    },
+    onEasyTierImportInvite: (rawToken) => {
+      if (busy || state?.easytier?.available !== true || !api?.importEasyTierInvite) return Promise.resolve(false);
+      const token = String(rawToken ?? '').trim();
+      if (!token) {
+        showBigPictureError(t('bpEasyTierInviteRequired'));
+        return Promise.resolve(false);
+      }
+      return run(async () => {
+        const next = await api.importEasyTierInvite(token);
+        showNotice(t('easytierImportSuccess'), { tone: 'info', key: 'easytierImportSuccess' });
+        return next;
+      });
+    },
+    onEasyTierListenPortApply: (rawPort) => {
+      if (busy || state?.easytier?.available !== true || !api?.setEasyTierListenPort) return Promise.resolve(false);
+      const parsed = parseOptionalListenPortInput(rawPort);
+      if (!parsed.ok) {
+        showBigPictureError(t('meshListenPortInvalid'));
+        return Promise.resolve(false);
+      }
+      const willRestart = state.easytier?.enabled === true &&
+        Array.isArray(state.easytier?.customPeers) &&
+        state.easytier.customPeers.length > 0;
+      const key = parsed.port === 0
+        ? (willRestart ? 'meshListenPortResetRestarting' : 'meshListenPortReset')
+        : (willRestart ? 'meshListenPortSavedRestarting' : 'meshListenPortSaved');
+      return run(async () => {
+        const next = await api.setEasyTierListenPort(parsed.port);
+        showNotice(t(key), { tone: 'info', key });
+        return next;
+      });
     },
     onToggleAllowRemote: (next) => {
       if (!state || busy || !api?.setAllowRemoteControl) return;
@@ -2107,7 +2336,10 @@ function renderBigPictureShell(snapshot) {
       if (target === currentlyOn) return;
       void run(() => api.setRemoteOnlyMode(target));
     },
-    onDismissNotice: () => showNotice('')
+    onDismissNotice: () => {
+      showNotice('');
+      if (state) render();
+    }
   });
 }
 

@@ -250,6 +250,10 @@ namespace sidelantern::player {
     return "unspecified";
   }
 
+  bool should_downconvert_p010_to_nv12(AVPixelFormat src_fmt, bool p010_output_supported) {
+    return !p010_output_supported && is_high_bitdepth_pix_fmt(src_fmt);
+  }
+
   DecodedFrame::~DecodedFrame() {
     release_pixel_buffer();
     release_vaapi_frame();
@@ -379,6 +383,14 @@ namespace sidelantern::player {
 
   bool VideoDecoder::zero_copy_enabled() const {
     return zero_copy_enabled_.load(std::memory_order_acquire);
+  }
+
+  void VideoDecoder::set_p010_output_supported(bool supported) {
+    p010_output_supported_.store(supported, std::memory_order_release);
+  }
+
+  bool VideoDecoder::p010_output_supported() const {
+    return p010_output_supported_.load(std::memory_order_acquire);
   }
 
   AVPixelFormat VideoDecoder::select_hw_pixel_format(AVCodecContext *ctx, const AVPixelFormat *pix_fmts) {
@@ -542,6 +554,8 @@ namespace sidelantern::player {
     suppressed_recovery_logs_ = 0;
 #if defined(__APPLE__) || defined(_WIN32)
     logged_zero_copy_fallback_ = false;
+#elif defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI)
+    logged_vaapi_cpu_transfer_ = false;
 #endif
     is_10bit_.store(negotiated_10bit, std::memory_order_release);
 
@@ -583,9 +597,11 @@ namespace sidelantern::player {
     }
 
     const auto src_fmt = static_cast<AVPixelFormat>(src_frame->format);
+    const bool p010_supported = p010_output_supported_.load(std::memory_order_acquire);
+    const bool downconvert_p010 = should_downconvert_p010_to_nv12(src_fmt, p010_supported);
     const AVFrame *ready = src_frame;
-    if (src_fmt != AV_PIX_FMT_P010LE && src_fmt != AV_PIX_FMT_NV12 && src_fmt != AV_PIX_FMT_YUV420P) {
-      const AVPixelFormat target_fmt = is_high_bitdepth_pix_fmt(src_fmt) ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12;
+    if (downconvert_p010 || (src_fmt != AV_PIX_FMT_P010LE && src_fmt != AV_PIX_FMT_NV12 && src_fmt != AV_PIX_FMT_YUV420P)) {
+      const AVPixelFormat target_fmt = (is_high_bitdepth_pix_fmt(src_fmt) && p010_supported) ? AV_PIX_FMT_P010LE : AV_PIX_FMT_NV12;
       sws_ctx_ = sws_getCachedContext(
         sws_ctx_,
         src_frame->width,
@@ -608,6 +624,10 @@ namespace sidelantern::player {
         converted_frame_->format = target_fmt;
         converted_frame_->width = src_frame->width;
         converted_frame_->height = src_frame->height;
+        converted_frame_->colorspace = src_frame->colorspace;
+        converted_frame_->color_range = src_frame->color_range;
+        converted_frame_->color_primaries = src_frame->color_primaries;
+        converted_frame_->color_trc = src_frame->color_trc;
         if (av_frame_get_buffer(converted_frame_, 32) < 0) {
           return false;
         }
@@ -1195,6 +1215,25 @@ namespace sidelantern::player {
           }
           has_decoded_hw_frame_ = true;
           software_frame = sw_frame_;
+#if defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI)
+          if (frame_->format == AV_PIX_FMT_VAAPI && !logged_vaapi_cpu_transfer_) {
+            logged_vaapi_cpu_transfer_ = true;
+            const char *hw_sw_name = av_get_pix_fmt_name(preferred_sw_fmt);
+            const char *dst_name = av_get_pix_fmt_name(static_cast<AVPixelFormat>(sw_frame_->format));
+            std::fprintf(
+              stderr,
+              "[decoder] vaapi CPU transfer active (hw_sw_fmt=%s dst_fmt=%s %dx%d linesize=[%d,%d] zero_copy=%s)\n",
+              hw_sw_name != nullptr ? hw_sw_name : "none",
+              dst_name != nullptr ? dst_name : "unknown",
+              sw_frame_->width,
+              sw_frame_->height,
+              sw_frame_->linesize[0],
+              sw_frame_->linesize[1],
+              zero_copy_enabled_.load(std::memory_order_acquire) ? "on" : "off"
+            );
+            std::fflush(stderr);
+          }
+#endif
         }
       } else if (hw_active_.load(std::memory_order_acquire) && !has_decoded_hw_frame_) {
         // FFmpeg negotiated a software pixel format instead of the hardware surface; reopen
@@ -1281,6 +1320,9 @@ namespace sidelantern::player {
     recovery_.reset();
     last_recovery_log_time_ = {};
     suppressed_recovery_logs_ = 0;
+#if defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI)
+    logged_vaapi_cpu_transfer_ = false;
+#endif
     packet_buffer_.clear();
     packet_buffer_.shrink_to_fit();
     {

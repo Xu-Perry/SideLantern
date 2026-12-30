@@ -79,8 +79,8 @@ test('player controller sends secrets via stdin NDJSON only, never argv, and han
   });
 
   await new Promise(r => setImmediate(r));
-  // Verify argv never contains the AES key!
-  assert.deepEqual(spawnedProc.args, ['--ipc-stdio']);
+  // Verify argv passes --ipc-stdio and --lang, and never contains the AES key!
+  assert.deepEqual(spawnedProc.args, ['--ipc-stdio', '--lang', 'zh-CN']);
   assert.equal(spawnedProc.args.join(' ').includes(secretKey), false);
 
   assert.equal(spawnedProc.commands[0].type, 'start');
@@ -319,6 +319,7 @@ test('player controller formats overlay loopback connection errors without leaki
     riKeyHex: '0123456789ABCDEF0123456789ABCDEF',
     route: 'tailscale'
   });
+  assert.deepEqual(spawnedProc.args, ['--ipc-stdio', '--lang', 'en']);
 
   spawnedProc.emitEvent({
     type: 'error',

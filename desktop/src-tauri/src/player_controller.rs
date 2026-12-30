@@ -267,18 +267,89 @@ struct ActivePlayer {
     exited_rx: watch::Receiver<bool>,
 }
 
-/// Builds the `sidelantern-player --ipc-stdio` command with `CREATE_NO_WINDOW` on Windows.
+/// Normalizes a UI language tag to the `--lang` value accepted by `sidelantern-player`.
+pub(crate) fn normalize_player_lang(raw: &str) -> &'static str {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.starts_with("en") {
+        "en"
+    } else {
+        "zh-CN"
+    }
+}
+
+/// Builds the `sidelantern-player --ipc-stdio --lang <zh-CN|en>` command with `CREATE_NO_WINDOW` on Windows.
 ///
 /// Suppresses the console host window for the console-subsystem player binary while preserving
 /// stdin/stdout/stderr pipes and leaving the SDL3 streaming window unaffected.
-pub(crate) fn build_player_command(binary_path: &Path) -> Command {
+pub(crate) fn build_player_command(binary_path: &Path, lang: &str) -> Command {
     let mut cmd = Command::new(binary_path);
     crate::platform_windows::hide_tokio_window(&mut cmd);
     cmd.arg("--ipc-stdio")
+        .arg("--lang")
+        .arg(normalize_player_lang(lang))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     cmd
+}
+
+/// Resolved launch parameters passed into [`build_start_command`].
+pub(crate) struct PlayerStartParams<'a> {
+    pub host_address: &'a str,
+    pub rtsp_url: &'a str,
+    pub ri_key_hex: &'a str,
+    pub route: &'a str,
+    pub packet_size: u32,
+    pub hdr: bool,
+    pub capture_keys: bool,
+    pub stats_overlay: bool,
+    pub mic_mode: &'a str,
+}
+
+/// Builds the NDJSON `start` command delivered exclusively over stdin to `sidelantern-player`.
+///
+/// Forwards optional mTLS microphone credentials (`hostHeader`, `clientCertPem`, `clientKeyPem`,
+/// `serverCertPem`) only when non-empty to match Electron's `player-controller.cjs` contract.
+/// Callers must never log the returned JSON payload because it contains `riKeyHex` and `clientKeyPem`.
+pub(crate) fn build_start_command(options: &Value, params: PlayerStartParams<'_>) -> Value {
+    let mut start_cmd = json!({
+        "type": "start",
+        "hostAddress": params.host_address,
+        "httpPort": options.get("httpPort").and_then(Value::as_u64).unwrap_or(47989),
+        "httpsPort": options.get("httpsPort").and_then(Value::as_u64).unwrap_or(47984),
+        "rtspSessionUrl": params.rtsp_url,
+        "appVersion": options.get("appVersion").and_then(Value::as_str).unwrap_or("7.1.431.-1"),
+        "gfeVersion": options.get("gfeVersion").and_then(Value::as_str).unwrap_or("3.23.0.74"),
+        "serverCodecModeSupport": options.get("serverCodecModeSupport").and_then(Value::as_u64).unwrap_or(0),
+        "width": options.get("width").and_then(Value::as_u64).unwrap_or(1920),
+        "height": options.get("height").and_then(Value::as_u64).unwrap_or(1080),
+        "fps": options.get("fps").and_then(Value::as_u64).unwrap_or(60),
+        "bitrateKbps": options.get("bitrateKbps").and_then(Value::as_u64).unwrap_or(20000),
+        "codec": options.get("codec").and_then(Value::as_str).unwrap_or("auto"),
+        "hdr": params.hdr,
+        "riKeyHex": params.ri_key_hex,
+        "riKeyId": options.get("riKeyId").and_then(Value::as_u64).unwrap_or(0),
+        "route": params.route,
+        "packetSize": params.packet_size,
+        "captureSystemKeys": params.capture_keys,
+        "showStatsOverlay": params.stats_overlay,
+        "mouseMode": if options.get("mouseMode").and_then(Value::as_str) == Some("absolute") { "absolute" } else { "relative" },
+        "fullscreen": options.get("fullscreen").and_then(Value::as_bool).unwrap_or(false),
+        "title": options.get("title").or_else(|| options.get("hostName")).and_then(Value::as_str).unwrap_or("SideLantern"),
+        "micMode": params.mic_mode,
+    });
+    if let Some(obj) = start_cmd.as_object_mut() {
+        for key in ["hostHeader", "clientCertPem", "clientKeyPem", "serverCertPem"] {
+            if let Some(val) = options
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                obj.insert(key.to_owned(), Value::String(val.to_owned()));
+            }
+        }
+    }
+    start_cmd
 }
 
 /// Supervises the standalone `sidelantern-player --ipc-stdio` executable.
@@ -438,8 +509,12 @@ impl PlayerController {
         if registry.is_shutting_down() {
             return Err("应用正在退出，已取消启动播放器。".to_owned());
         }
+        let lang = options
+            .get("language")
+            .and_then(Value::as_str)
+            .unwrap_or("zh-CN");
         let player_bin = self.current_binary_path();
-        let mut child = build_player_command(&player_bin)
+        let mut child = build_player_command(&player_bin, lang)
             .spawn()
             .map_err(|e| format!("无法启动播放器：{e}"))?;
         let child_pid = child.id();
@@ -629,32 +704,20 @@ impl PlayerController {
             let _ = exited_tx.send(true);
         });
 
-        let start_cmd = json!({
-            "type": "start",
-            "hostAddress": host_address,
-            "httpPort": options.get("httpPort").and_then(Value::as_u64).unwrap_or(47989),
-            "httpsPort": options.get("httpsPort").and_then(Value::as_u64).unwrap_or(47984),
-            "rtspSessionUrl": rtsp_url,
-            "appVersion": options.get("appVersion").and_then(Value::as_str).unwrap_or("7.1.431.-1"),
-            "gfeVersion": options.get("gfeVersion").and_then(Value::as_str).unwrap_or("3.23.0.74"),
-            "serverCodecModeSupport": options.get("serverCodecModeSupport").and_then(Value::as_u64).unwrap_or(0),
-            "width": options.get("width").and_then(Value::as_u64).unwrap_or(1920),
-            "height": options.get("height").and_then(Value::as_u64).unwrap_or(1080),
-            "fps": options.get("fps").and_then(Value::as_u64).unwrap_or(60),
-            "bitrateKbps": options.get("bitrateKbps").and_then(Value::as_u64).unwrap_or(20000),
-            "codec": options.get("codec").and_then(Value::as_str).unwrap_or("auto"),
-            "hdr": hdr,
-            "riKeyHex": ri_key_hex,
-            "riKeyId": options.get("riKeyId").and_then(Value::as_u64).unwrap_or(0),
-            "route": route,
-            "packetSize": packet_size,
-            "captureSystemKeys": capture_keys,
-            "showStatsOverlay": stats_overlay,
-            "mouseMode": if options.get("mouseMode").and_then(Value::as_str) == Some("absolute") { "absolute" } else { "relative" },
-            "fullscreen": options.get("fullscreen").and_then(Value::as_bool).unwrap_or(false),
-            "title": options.get("title").or_else(|| options.get("hostName")).and_then(Value::as_str).unwrap_or("SideLantern"),
-            "micMode": mic_mode,
-        });
+        let start_cmd = build_start_command(
+            options,
+            PlayerStartParams {
+                host_address,
+                rtsp_url,
+                ri_key_hex,
+                route: &route,
+                packet_size,
+                hdr,
+                capture_keys,
+                stats_overlay,
+                mic_mode,
+            },
+        );
         let _ = cmd_tx.send(start_cmd.to_string());
 
         *self.active.lock().await = Some(ActivePlayer {
@@ -807,12 +870,84 @@ mod tests {
     }
 
     #[test]
-    fn build_player_command_configures_ipc_stdio() {
+    fn build_player_command_configures_ipc_stdio_and_lang() {
         let path = Path::new("/tmp/sidelantern-player");
-        let cmd = build_player_command(path);
-        assert_eq!(cmd.as_std().get_program(), path.as_os_str());
-        let args: Vec<_> = cmd.as_std().get_args().collect();
-        assert_eq!(args, [std::ffi::OsStr::new("--ipc-stdio")]);
+        let cmd_zh = build_player_command(path, "zh-CN");
+        assert_eq!(cmd_zh.as_std().get_program(), path.as_os_str());
+        let args_zh: Vec<_> = cmd_zh.as_std().get_args().collect();
+        assert_eq!(
+            args_zh,
+            [
+                std::ffi::OsStr::new("--ipc-stdio"),
+                std::ffi::OsStr::new("--lang"),
+                std::ffi::OsStr::new("zh-CN"),
+            ]
+        );
+
+        let cmd_en = build_player_command(path, "en-US");
+        let args_en: Vec<_> = cmd_en.as_std().get_args().collect();
+        assert_eq!(
+            args_en,
+            [
+                std::ffi::OsStr::new("--ipc-stdio"),
+                std::ffi::OsStr::new("--lang"),
+                std::ffi::OsStr::new("en"),
+            ]
+        );
+    }
+
+    #[test]
+    fn build_start_command_forwards_non_empty_mic_mtls_fields() {
+        let with_creds = json!({
+            "hostHeader": "100.64.0.5:47984",
+            "clientCertPem": "CLIENT_CERT_PEM",
+            "clientKeyPem": "CLIENT_KEY_PEM",
+            "serverCertPem": "SERVER_CERT_PEM",
+        });
+        let cmd = build_start_command(
+            &with_creds,
+            PlayerStartParams {
+                host_address: "127.0.0.1",
+                rtsp_url: "rtsp://127.0.0.1:48010",
+                ri_key_hex: "0123456789ABCDEF0123456789ABCDEF",
+                route: "tailscale",
+                packet_size: REMOTE_PACKET_SIZE,
+                hdr: false,
+                capture_keys: false,
+                stats_overlay: false,
+                mic_mode: "auto",
+            },
+        );
+        assert_eq!(cmd.get("hostHeader").and_then(Value::as_str), Some("100.64.0.5:47984"));
+        assert_eq!(cmd.get("clientCertPem").and_then(Value::as_str), Some("CLIENT_CERT_PEM"));
+        assert_eq!(cmd.get("clientKeyPem").and_then(Value::as_str), Some("CLIENT_KEY_PEM"));
+        assert_eq!(cmd.get("serverCertPem").and_then(Value::as_str), Some("SERVER_CERT_PEM"));
+        assert_eq!(cmd.get("micMode").and_then(Value::as_str), Some("auto"));
+
+        let without_creds = json!({
+            "hostHeader": "",
+            "clientCertPem": "",
+            "serverCertPem": "",
+        });
+        let cmd_empty = build_start_command(
+            &without_creds,
+            PlayerStartParams {
+                host_address: "192.168.1.10",
+                rtsp_url: "rtsp://192.168.1.10:48010",
+                ri_key_hex: "0123456789ABCDEF0123456789ABCDEF",
+                route: "lan",
+                packet_size: LAN_PACKET_SIZE,
+                hdr: false,
+                capture_keys: false,
+                stats_overlay: false,
+                mic_mode: "off",
+            },
+        );
+        assert!(cmd_empty.get("hostHeader").is_none());
+        assert!(cmd_empty.get("clientCertPem").is_none());
+        assert!(cmd_empty.get("clientKeyPem").is_none());
+        assert!(cmd_empty.get("serverCertPem").is_none());
+        assert_eq!(cmd_empty.get("micMode").and_then(Value::as_str), Some("off"));
     }
 
     #[test]

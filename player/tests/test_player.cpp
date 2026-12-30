@@ -10,6 +10,7 @@
 #include "macos_key_capture_logic.h"
 #include "mic_forwarder.h"
 #include "player_app.h"
+#include "sidebar_font.h"
 #include "stats_overlay.h"
 #include "stream_config.h"
 #include "video_decoder.h"
@@ -328,6 +329,30 @@ namespace {
     const char *argv_unknown[] = {"sidelantern-player", "--ipc-stdio", "--bogus"};
     CHECK(!parse_player_cli_options(3, argv_unknown, opts));
     CHECK(!opts.error_message.empty());
+
+    const char *argv_lang_zh[] = {"sidelantern-player", "--ipc-stdio", "--lang", "zh-CN"};
+    CHECK(parse_player_cli_options(4, argv_lang_zh, opts));
+    CHECK(opts.lang == "zh-CN");
+
+    const char *argv_lang_en_eq[] = {"sidelantern-player", "--ipc-stdio", "--lang=en-US"};
+    CHECK(parse_player_cli_options(3, argv_lang_en_eq, opts));
+    CHECK(opts.lang == "en");
+
+    const char *argv_lang_bad[] = {"sidelantern-player", "--ipc-stdio", "--lang", "fr"};
+    CHECK(!parse_player_cli_options(4, argv_lang_bad, opts));
+
+    const char *argv_lang_missing[] = {"sidelantern-player", "--ipc-stdio", "--lang"};
+    CHECK(!parse_player_cli_options(3, argv_lang_missing, opts));
+
+    // resolve_overlay_language precedence: CLI > LC_ALL > LC_MESSAGES > LANG > En.
+    CHECK(resolve_overlay_language("zh-CN", "en_US.UTF-8", nullptr, nullptr) == OverlayLanguage::ZhCN);
+    CHECK(resolve_overlay_language("en", "zh_CN.UTF-8", nullptr, nullptr) == OverlayLanguage::En);
+    CHECK(resolve_overlay_language("", "zh_CN.UTF-8", "en_US.UTF-8", "en_US.UTF-8") == OverlayLanguage::ZhCN);
+    CHECK(resolve_overlay_language("", "en_US.UTF-8", "zh_CN.UTF-8", "zh_CN.UTF-8") == OverlayLanguage::En);
+    CHECK(resolve_overlay_language("", nullptr, "zh_HK.UTF-8", "en_US.UTF-8") == OverlayLanguage::ZhCN);
+    CHECK(resolve_overlay_language("", nullptr, nullptr, "zh_TW.UTF-8") == OverlayLanguage::ZhCN);
+    CHECK(resolve_overlay_language("", nullptr, nullptr, "C.UTF-8") == OverlayLanguage::En);
+    CHECK(resolve_overlay_language("", nullptr, nullptr, nullptr) == OverlayLanguage::En);
   }
 
   /**
@@ -571,6 +596,20 @@ namespace {
 
     auto pillarbox = compute_video_dst_rect(2560, 1080, 1920, 1080);
     CHECK(pillarbox.x == 320 && pillarbox.y == 0 && pillarbox.w == 1920 && pillarbox.h == 1080);
+
+    // Fullscreen keeps full display bounds (never shrunk to 90% usable -> no 4-sided black borders on Deck).
+    auto deck_fs = compute_initial_window_size(1280, 800, true, 1280, 800, 1280, 800);
+    CHECK(deck_fs.width == 1280 && deck_fs.height == 800);
+    auto deck_fs_1080 = compute_initial_window_size(1920, 1080, true, 1280, 800, 1280, 800);
+    CHECK(deck_fs_1080.width == 1280 && deck_fs_1080.height == 800);
+    auto fs_fallback = compute_initial_window_size(1280, 800, true, 0, 0, 1280, 800);
+    CHECK(fs_fallback.width == 1280 && fs_fallback.height == 800);
+
+    // Windowed keeps the desktop 90% usable-bounds clamp.
+    auto deck_win = compute_initial_window_size(1280, 800, false, 1280, 800, 1280, 800);
+    CHECK(deck_win.width == 1152 && deck_win.height == 720);
+    auto desk_win = compute_initial_window_size(2560, 1440, false, 1920, 1080, 1920, 1080);
+    CHECK(desk_win.width == 1728 && desk_win.height == 972);
   }
 
   /**
@@ -2363,6 +2402,16 @@ namespace {
       decoder.set_zero_copy_enabled(true);
       CHECK(!decoder.zero_copy_enabled());
 #endif
+      CHECK(decoder.p010_output_supported());
+      CHECK(should_downconvert_p010_to_nv12(AV_PIX_FMT_P010LE, false));
+      CHECK(should_downconvert_p010_to_nv12(AV_PIX_FMT_YUV420P10LE, false));
+      CHECK(!should_downconvert_p010_to_nv12(AV_PIX_FMT_P010LE, true));
+      CHECK(!should_downconvert_p010_to_nv12(AV_PIX_FMT_NV12, false));
+      CHECK(!should_downconvert_p010_to_nv12(AV_PIX_FMT_YUV420P, false));
+      decoder.set_p010_output_supported(false);
+      CHECK(!decoder.p010_output_supported());
+      decoder.set_p010_output_supported(true);
+      CHECK(decoder.p010_output_supported());
       DecodedFrame sw;
       sw.format = FramePixelFormat::NV12;
       sw.width = 64;
@@ -2938,53 +2987,224 @@ namespace {
     }
     CHECK(closed_fds.size() == 2);
 
-    // DRM PRIME layer layout (must reject multi-plane / aux layers).
-    CHECK(is_valid_drm_prime_layer_layout(2, 1, 1));
-    CHECK(!is_valid_drm_prime_layer_layout(1, 2, 0));
-    CHECK(!is_valid_drm_prime_layer_layout(2, 2, 1));
-    CHECK(!is_valid_drm_prime_layer_layout(2, 1, 2));
-    CHECK(!is_valid_drm_prime_layer_layout(2, 0, 1));
-    CHECK(!is_valid_drm_prime_layer_layout(3, 1, 1));
+    // DRM PRIME export layout classification (composed single layer or flattenable separate layers).
+    CHECK(classify_drm_prime_export_layout(1, 2, 0) == LinuxVaapiExportLayout::ComposedSingleLayer);
+    CHECK(classify_drm_prime_export_layout(1, 3, 0) == LinuxVaapiExportLayout::ComposedSingleLayer);
+    CHECK(classify_drm_prime_export_layout(1, 4, 0) == LinuxVaapiExportLayout::ComposedSingleLayer);
+    CHECK(classify_drm_prime_export_layout(1, 1, 0) == LinuxVaapiExportLayout::Unsupported);
+    CHECK(classify_drm_prime_export_layout(1, 5, 0) == LinuxVaapiExportLayout::Unsupported);
+    CHECK(classify_drm_prime_export_layout(2, 1, 1) == LinuxVaapiExportLayout::SeparateTwoLayers);
+    CHECK(classify_drm_prime_export_layout(2, 2, 1) == LinuxVaapiExportLayout::Unsupported);
+    CHECK(classify_drm_prime_export_layout(2, 1, 2) == LinuxVaapiExportLayout::Unsupported);
+    CHECK(classify_drm_prime_export_layout(2, 0, 1) == LinuxVaapiExportLayout::Unsupported);
+    CHECK(classify_drm_prime_export_layout(3, 1, 1) == LinuxVaapiExportLayout::Unsupported);
+    CHECK(classify_drm_prime_export_layout(0, 0, 0) == LinuxVaapiExportLayout::Unsupported);
 
-    // DRM PRIME plane validation.
-    LinuxVaapiDrmPlane y_nv12 {10, 0, 1280, 1280, 800, kDrmFormatR8, kDrmFormatModInvalid};
-    LinuxVaapiDrmPlane uv_nv12 {11, 1024000, 1280, 640, 400, kDrmFormatGR88, kDrmFormatModInvalid};
+    // Separate Y/UV layers flatten into a composed NV12/P010 surface.
+    LinuxVaapiLayerPlane y_nv12 {10, 0, 1280, kDrmFormatR8, kDrmFormatModInvalid};
+    LinuxVaapiLayerPlane uv_nv12 {11, 1024000, 1280, kDrmFormatGR88, kDrmFormatModInvalid};
+    LinuxVaapiComposedSurface composed_nv12;
     std::string err;
-    CHECK(validate_drm_prime_planes(y_nv12, uv_nv12, kDrmFormatNV12, 1280, 800, &err));
+    CHECK(compose_separate_layers_surface(kDrmFormatNV12, 1280, 800, y_nv12, uv_nv12, composed_nv12, &err));
+    CHECK(composed_nv12.fourcc == kDrmFormatNV12);
+    CHECK(composed_nv12.width == 1280 && composed_nv12.height == 800);
+    CHECK(composed_nv12.num_planes == 2);
+    CHECK(composed_nv12.planes[0].fd == 10 && composed_nv12.planes[0].offset == 0 && composed_nv12.planes[0].pitch == 1280);
+    CHECK(composed_nv12.planes[1].fd == 11 && composed_nv12.planes[1].offset == 1024000 && composed_nv12.planes[1].pitch == 1280);
+    CHECK(composed_nv12.planes[0].modifier == kDrmFormatModInvalid);
+    CHECK(composed_nv12.planes[1].modifier == kDrmFormatModInvalid);
 
-    LinuxVaapiDrmPlane y_p010 {12, 0, 2560, 1280, 800, kDrmFormatR16, 0x0200000000001803ULL};
-    LinuxVaapiDrmPlane uv_p010 {13, 2048000, 2560, 640, 400, kDrmFormatGR1616, 0x0200000000001803ULL};
-    CHECK(validate_drm_prime_planes(y_p010, uv_p010, kDrmFormatP010, 1280, 800, &err));
+    constexpr uint64_t kP010Modifier = 0x0200000000001803ULL;
+    LinuxVaapiLayerPlane y_p010 {12, 0, 2560, kDrmFormatR16, kP010Modifier};
+    LinuxVaapiLayerPlane uv_p010 {13, 2048000, 2560, kDrmFormatGR1616, kP010Modifier};
+    LinuxVaapiComposedSurface composed_p010;
+    CHECK(compose_separate_layers_surface(kDrmFormatP010, 1280, 800, y_p010, uv_p010, composed_p010, &err));
+    CHECK(composed_p010.fourcc == kDrmFormatP010 && composed_p010.num_planes == 2);
+    CHECK(composed_p010.planes[0].pitch == 2560 && composed_p010.planes[1].pitch == 2560);
+    CHECK(composed_p010.planes[0].modifier == kP010Modifier && composed_p010.planes[1].modifier == kP010Modifier);
 
-    // Rejection cases.
-    CHECK(!validate_drm_prime_planes(y_nv12, uv_nv12, kDrmFormatR8, 1280, 800, &err));
-    CHECK(!validate_drm_prime_planes(y_nv12, uv_nv12, kDrmFormatNV12, 1279, 800, &err));
-    CHECK(!validate_drm_prime_planes(y_nv12, uv_p010, kDrmFormatNV12, 1280, 800, &err));
-    LinuxVaapiDrmPlane bad_fd = y_nv12;
+    // Separate-layer rejection cases.
+    LinuxVaapiComposedSurface rejected_surface;
+    CHECK(!compose_separate_layers_surface(kDrmFormatR8, 1280, 800, y_nv12, uv_nv12, rejected_surface, &err));
+    CHECK(!err.empty());
+    CHECK(!compose_separate_layers_surface(kDrmFormatNV12, 1279, 800, y_nv12, uv_nv12, rejected_surface, &err));
+    CHECK(!compose_separate_layers_surface(kDrmFormatNV12, 1280, 800, y_nv12, uv_p010, rejected_surface, &err));
+    LinuxVaapiLayerPlane bad_fd = y_nv12;
     bad_fd.fd = -1;
-    CHECK(!validate_drm_prime_planes(bad_fd, uv_nv12, kDrmFormatNV12, 1280, 800, &err));
-    LinuxVaapiDrmPlane bad_pitch = y_nv12;
+    CHECK(!compose_separate_layers_surface(kDrmFormatNV12, 1280, 800, bad_fd, uv_nv12, rejected_surface, &err));
+    LinuxVaapiLayerPlane bad_pitch = y_nv12;
     bad_pitch.pitch = 0;
-    CHECK(!validate_drm_prime_planes(bad_pitch, uv_nv12, kDrmFormatNV12, 1280, 800, &err));
-    LinuxVaapiDrmPlane small_uv = uv_nv12;
-    small_uv.width = 320;
-    CHECK(!validate_drm_prime_planes(y_nv12, small_uv, kDrmFormatNV12, 1280, 800, &err));
+    CHECK(!compose_separate_layers_surface(kDrmFormatNV12, 1280, 800, bad_pitch, uv_nv12, rejected_surface, &err));
+    LinuxVaapiLayerPlane mismatched_modifier = uv_nv12;
+    mismatched_modifier.modifier = kP010Modifier;
+    CHECK(!compose_separate_layers_surface(kDrmFormatNV12, 1280, 800, y_nv12, mismatched_modifier, rejected_surface, &err));
 
-    // EGL DMA-BUF attribute builder (without & with DRM format modifier).
+    // Composed surface validation (2-plane NV12/P010 plus optional aux plane with uniform modifier).
+    CHECK(validate_composed_vaapi_surface(composed_nv12, 1280, 800, &err));
+    CHECK(validate_composed_vaapi_surface(composed_p010, 1280, 800, &err));
+    LinuxVaapiComposedSurface aux_surface = composed_p010;
+    aux_surface.num_planes = 3;
+    aux_surface.planes[2] = LinuxVaapiComposedPlane {14, 4096000, 1280, kP010Modifier};
+    CHECK(validate_composed_vaapi_surface(aux_surface, 1280, 800, &err));
+
+    LinuxVaapiComposedSurface invalid_surface = composed_nv12;
+    invalid_surface.fourcc = kDrmFormatR8;
+    CHECK(!validate_composed_vaapi_surface(invalid_surface, 1280, 800, &err));
+    invalid_surface = composed_nv12;
+    invalid_surface.width = 1279;
+    CHECK(!validate_composed_vaapi_surface(invalid_surface, 1280, 800, &err));
+    invalid_surface = composed_nv12;
+    CHECK(!validate_composed_vaapi_surface(invalid_surface, 0, 800, &err));
+    CHECK(!validate_composed_vaapi_surface(invalid_surface, 1280, 801, &err));
+    invalid_surface = composed_nv12;
+    invalid_surface.num_planes = 1;
+    CHECK(!validate_composed_vaapi_surface(invalid_surface, 1280, 800, &err));
+    invalid_surface = composed_nv12;
+    invalid_surface.num_planes = 5;
+    CHECK(!validate_composed_vaapi_surface(invalid_surface, 1280, 800, &err));
+    invalid_surface = composed_nv12;
+    invalid_surface.planes[0].fd = -1;
+    CHECK(!validate_composed_vaapi_surface(invalid_surface, 1280, 800, &err));
+    invalid_surface = composed_nv12;
+    invalid_surface.planes[1].pitch = 0;
+    CHECK(!validate_composed_vaapi_surface(invalid_surface, 1280, 800, &err));
+    invalid_surface = composed_nv12;
+    invalid_surface.planes[0].modifier = kP010Modifier;
+    CHECK(!validate_composed_vaapi_surface(invalid_surface, 1280, 800, &err));
+    invalid_surface = composed_nv12;
+    invalid_surface.planes[0].modifier = kP010Modifier;
+    invalid_surface.planes[1].modifier = kP010Modifier + 1;
+    CHECK(!validate_composed_vaapi_surface(invalid_surface, 1280, 800, &err));
+
+    // SDL colorspace -> EGL YUV hint mapping (Mesa defaults to BT.601 unless hints are supplied).
+    LinuxVaapiYuvHints hints = make_vaapi_yuv_hints(SDL_COLORSPACE_BT709_LIMITED);
+    CHECK(hints.color_space == LinuxVaapiYuvColorSpace::BT709);
+    CHECK(!hints.full_range);
+    CHECK(hints.has_chroma_siting && !hints.chroma_h_center && hints.chroma_v_center);
+
+    hints = make_vaapi_yuv_hints(SDL_COLORSPACE_BT601_FULL);
+    CHECK(hints.color_space == LinuxVaapiYuvColorSpace::BT601 && hints.full_range);
+    hints = make_vaapi_yuv_hints(SDL_COLORSPACE_BT2020_LIMITED);
+    CHECK(hints.color_space == LinuxVaapiYuvColorSpace::BT2020 && !hints.full_range);
+    hints = make_vaapi_yuv_hints(SDL_COLORSPACE_UNKNOWN);
+    CHECK(hints.color_space == LinuxVaapiYuvColorSpace::Unspecified && !hints.has_chroma_siting);
+
+    const SDL_Colorspace center_chroma = static_cast<SDL_Colorspace>(SDL_DEFINE_COLORSPACE(
+      SDL_COLOR_TYPE_YCBCR,
+      SDL_COLOR_RANGE_LIMITED,
+      SDL_COLOR_PRIMARIES_BT709,
+      SDL_TRANSFER_CHARACTERISTICS_BT709,
+      SDL_MATRIX_COEFFICIENTS_BT709,
+      SDL_CHROMA_LOCATION_CENTER
+    ));
+    hints = make_vaapi_yuv_hints(center_chroma);
+    CHECK(hints.has_chroma_siting && hints.chroma_h_center && hints.chroma_v_center);
+    const SDL_Colorspace topleft_chroma = static_cast<SDL_Colorspace>(SDL_DEFINE_COLORSPACE(
+      SDL_COLOR_TYPE_YCBCR,
+      SDL_COLOR_RANGE_LIMITED,
+      SDL_COLOR_PRIMARIES_BT709,
+      SDL_TRANSFER_CHARACTERISTICS_BT709,
+      SDL_MATRIX_COEFFICIENTS_BT709,
+      SDL_CHROMA_LOCATION_TOPLEFT
+    ));
+    hints = make_vaapi_yuv_hints(topleft_chroma);
+    CHECK(hints.has_chroma_siting && !hints.chroma_h_center && !hints.chroma_v_center);
+
+    // EGL DMA-BUF attribute builder for composed NV12/P010 (without & with modifiers and hints).
+    const auto find_attr = [](const std::vector<intptr_t> &list, intptr_t key) -> const intptr_t * {
+      for (size_t i = 0; i + 1 < list.size(); i += 2) {
+        if (list[i] == kEglNone) {
+          break;
+        }
+        if (list[i] == key) {
+          return &list[i + 1];
+        }
+      }
+      return nullptr;
+    };
+
     std::vector<intptr_t> attrs;
-    build_egl_dmabuf_attribs(y_nv12, true, attrs);
+    build_egl_dmabuf_attribs(composed_nv12, make_vaapi_yuv_hints(SDL_COLORSPACE_BT709_LIMITED), true, attrs);
     CHECK(!attrs.empty() && attrs.back() == kEglNone);
-    CHECK(attrs.size() == 13);  // 6 key/value pairs + EGL_NONE
+    CHECK(find_attr(attrs, kEglWidth) != nullptr && *find_attr(attrs, kEglWidth) == 1280);
+    CHECK(find_attr(attrs, kEglHeight) != nullptr && *find_attr(attrs, kEglHeight) == 800);
+    CHECK(find_attr(attrs, kEglLinuxDrmFourccExt) != nullptr && *find_attr(attrs, kEglLinuxDrmFourccExt) == kDrmFormatNV12);
+    CHECK(find_attr(attrs, kEglDmaBufPlane0FdExt) != nullptr && *find_attr(attrs, kEglDmaBufPlane0FdExt) == 10);
+    CHECK(find_attr(attrs, kEglDmaBufPlane0OffsetExt) != nullptr && *find_attr(attrs, kEglDmaBufPlane0OffsetExt) == 0);
+    CHECK(find_attr(attrs, kEglDmaBufPlane0PitchExt) != nullptr && *find_attr(attrs, kEglDmaBufPlane0PitchExt) == 1280);
+    CHECK(find_attr(attrs, kEglDmaBufPlane1FdExt) != nullptr && *find_attr(attrs, kEglDmaBufPlane1FdExt) == 11);
+    CHECK(find_attr(attrs, kEglDmaBufPlane1OffsetExt) != nullptr && *find_attr(attrs, kEglDmaBufPlane1OffsetExt) == 1024000);
+    CHECK(find_attr(attrs, kEglDmaBufPlane1PitchExt) != nullptr && *find_attr(attrs, kEglDmaBufPlane1PitchExt) == 1280);
+    CHECK(find_attr(attrs, kEglDmaBufPlane0ModifierLoExt) == nullptr);
+    CHECK(find_attr(attrs, kEglYuvColorSpaceHintExt) != nullptr && *find_attr(attrs, kEglYuvColorSpaceHintExt) == kEglItuRec709Ext);
+    CHECK(find_attr(attrs, kEglSampleRangeHintExt) != nullptr && *find_attr(attrs, kEglSampleRangeHintExt) == kEglYuvNarrowRangeExt);
+    CHECK(find_attr(attrs, kEglYuvChromaHorizontalSitingHintExt) != nullptr && *find_attr(attrs, kEglYuvChromaHorizontalSitingHintExt) == kEglYuvChromaSiting0Ext);
+    CHECK(find_attr(attrs, kEglYuvChromaVerticalSitingHintExt) != nullptr && *find_attr(attrs, kEglYuvChromaVerticalSitingHintExt) == kEglYuvChromaSiting05Ext);
 
-    build_egl_dmabuf_attribs(y_p010, false, attrs);
-    CHECK(attrs.size() == 13 && attrs.back() == kEglNone);
+    LinuxVaapiYuvHints p010_hints;
+    p010_hints.color_space = LinuxVaapiYuvColorSpace::BT2020;
+    p010_hints.full_range = true;
+    p010_hints.has_chroma_siting = false;
+    build_egl_dmabuf_attribs(composed_p010, p010_hints, true, attrs);
+    CHECK(find_attr(attrs, kEglDmaBufPlane0ModifierLoExt) != nullptr);
+    CHECK(static_cast<uint64_t>(*find_attr(attrs, kEglDmaBufPlane0ModifierLoExt)) == 0x00001803ULL);
+    CHECK(find_attr(attrs, kEglDmaBufPlane0ModifierHiExt) != nullptr);
+    CHECK(static_cast<uint64_t>(*find_attr(attrs, kEglDmaBufPlane0ModifierHiExt)) == 0x02000000ULL);
+    CHECK(find_attr(attrs, kEglDmaBufPlane1ModifierLoExt) != nullptr);
+    CHECK(find_attr(attrs, kEglDmaBufPlane1ModifierHiExt) != nullptr);
+    CHECK(find_attr(attrs, kEglYuvColorSpaceHintExt) != nullptr && *find_attr(attrs, kEglYuvColorSpaceHintExt) == kEglItuRec2020Ext);
+    CHECK(find_attr(attrs, kEglSampleRangeHintExt) != nullptr && *find_attr(attrs, kEglSampleRangeHintExt) == kEglYuvFullRangeExt);
+    CHECK(find_attr(attrs, kEglYuvChromaHorizontalSitingHintExt) == nullptr);
+    CHECK(find_attr(attrs, kEglYuvChromaVerticalSitingHintExt) == nullptr);
 
-    build_egl_dmabuf_attribs(y_p010, true, attrs);
-    CHECK(attrs.size() == 17 && attrs.back() == kEglNone);
-    CHECK(attrs[12] == kEglDmaBufPlane0ModifierLoExt);
-    CHECK(static_cast<uint64_t>(attrs[13]) == 0x00001803ULL);
-    CHECK(attrs[14] == kEglDmaBufPlane0ModifierHiExt);
-    CHECK(static_cast<uint64_t>(attrs[15]) == 0x02000000ULL);
+    build_egl_dmabuf_attribs(composed_p010, p010_hints, false, attrs);
+    CHECK(find_attr(attrs, kEglDmaBufPlane0ModifierLoExt) == nullptr);
+    CHECK(find_attr(attrs, kEglDmaBufPlane1ModifierLoExt) == nullptr);
+
+    build_egl_dmabuf_attribs(aux_surface, p010_hints, true, attrs);
+    CHECK(find_attr(attrs, kEglDmaBufPlane2FdExt) != nullptr && *find_attr(attrs, kEglDmaBufPlane2FdExt) == 14);
+    CHECK(find_attr(attrs, kEglDmaBufPlane2OffsetExt) != nullptr && *find_attr(attrs, kEglDmaBufPlane2OffsetExt) == 4096000);
+    CHECK(find_attr(attrs, kEglDmaBufPlane2PitchExt) != nullptr && *find_attr(attrs, kEglDmaBufPlane2PitchExt) == 1280);
+    CHECK(find_attr(attrs, kEglDmaBufPlane2ModifierLoExt) != nullptr && *find_attr(attrs, kEglDmaBufPlane2ModifierLoExt) == 0x00001803ULL);
+
+    build_egl_dmabuf_attribs(composed_nv12, make_vaapi_yuv_hints(SDL_COLORSPACE_UNKNOWN), true, attrs);
+    CHECK(find_attr(attrs, kEglYuvColorSpaceHintExt) == nullptr);
+    CHECK(find_attr(attrs, kEglSampleRangeHintExt) != nullptr);
+
+    // Extension token matching, environment toggle, and renderer format list helpers.
+    CHECK(has_extension_name("EGL_EXT_image_dma_buf_import EGL_KHR_image", "EGL_EXT_image_dma_buf_import"));
+    CHECK(has_extension_name("EGL_KHR_image EGL_EXT_image_dma_buf_import_modifiers", "EGL_EXT_image_dma_buf_import_modifiers"));
+    CHECK(!has_extension_name("EGL_EXT_image_dma_buf_import_modifiers", "EGL_EXT_image_dma_buf_import"));
+    CHECK(has_extension_name("EGL_EXT_image_dma_buf_import", "EGL_EXT_image_dma_buf_import"));
+    CHECK(!has_extension_name(nullptr, "EGL_EXT_image_dma_buf_import"));
+    CHECK(!has_extension_name("", "EGL_EXT_image_dma_buf_import"));
+    CHECK(!has_extension_name("EGL_EXT_image_dma_buf_import", nullptr));
+    CHECK(!has_extension_name("EGL_EXT_image_dma_buf_import", ""));
+
+    CHECK(!vaapi_zerocopy_disabled_by_env(nullptr));
+    CHECK(!vaapi_zerocopy_disabled_by_env(""));
+    CHECK(!vaapi_zerocopy_disabled_by_env("   "));
+    CHECK(!vaapi_zerocopy_disabled_by_env("0"));
+    CHECK(!vaapi_zerocopy_disabled_by_env("false"));
+    CHECK(!vaapi_zerocopy_disabled_by_env("no"));
+    CHECK(!vaapi_zerocopy_disabled_by_env("off"));
+    CHECK(vaapi_zerocopy_disabled_by_env("1"));
+    CHECK(vaapi_zerocopy_disabled_by_env("true"));
+    CHECK(vaapi_zerocopy_disabled_by_env("TRUE"));
+    CHECK(vaapi_zerocopy_disabled_by_env("yes"));
+    CHECK(vaapi_zerocopy_disabled_by_env("on"));
+    CHECK(vaapi_zerocopy_disabled_by_env(" 1 "));
+
+    const SDL_PixelFormat format_list[] = {
+      SDL_PIXELFORMAT_BGRA32,
+      SDL_PIXELFORMAT_NV12,
+      SDL_PIXELFORMAT_EXTERNAL_OES,
+      SDL_PIXELFORMAT_UNKNOWN,
+    };
+    CHECK(pixel_format_list_contains(format_list, SDL_PIXELFORMAT_NV12));
+    CHECK(pixel_format_list_contains(format_list, SDL_PIXELFORMAT_EXTERNAL_OES));
+    CHECK(!pixel_format_list_contains(format_list, SDL_PIXELFORMAT_P010));
+    CHECK(!pixel_format_list_contains(nullptr, SDL_PIXELFORMAT_NV12));
 
     // 3-slot retention ring lifecycle.
     LinuxVaapiSlotRing ring;
@@ -3021,6 +3241,92 @@ namespace {
   }
 
   /**
+   * @brief Verify renderer candidate ordering, Linux HDR-to-SDR fallback, and opengles2 zero-copy preference.
+   */
+  void test_renderer_candidate_plan() {
+    const auto driver_is = [](const RendererCandidate &candidate, const char *expected) {
+      if (expected == nullptr) {
+        return candidate.driver_name == nullptr;
+      }
+      return candidate.driver_name != nullptr && std::strcmp(candidate.driver_name, expected) == 0;
+    };
+    const auto label_is = [](const RendererCandidate &candidate, const char *expected) {
+      return candidate.colorspace_label != nullptr && std::strcmp(candidate.colorspace_label, expected) == 0;
+    };
+
+    // Non-Linux HDR: try HDR10, then extended linear HDR, then SDR using SDL's default driver order.
+    const RendererPlan generic_hdr = build_renderer_plan(true, false, false, false);
+    CHECK(!generic_hdr.linux_hdr_sdr_fallback);
+    CHECK(generic_hdr.candidates.size() == 3);
+    CHECK(generic_hdr.candidates[0].output_colorspace == SDL_COLORSPACE_HDR10);
+    CHECK(driver_is(generic_hdr.candidates[0], nullptr));
+    CHECK(label_is(generic_hdr.candidates[0], "hdr10"));
+    CHECK(generic_hdr.candidates[1].output_colorspace == SDL_COLORSPACE_SRGB_LINEAR);
+    CHECK(driver_is(generic_hdr.candidates[1], nullptr));
+    CHECK(label_is(generic_hdr.candidates[1], "srgb-linear-hdr"));
+    CHECK(generic_hdr.candidates[2].output_colorspace == SDL_COLORSPACE_UNKNOWN);
+    CHECK(driver_is(generic_hdr.candidates[2], nullptr));
+    CHECK(label_is(generic_hdr.candidates[2], "sdr"));
+
+    // Non-Linux SDR: one default SDR attempt even when the Linux EGL flag is passed.
+    const RendererPlan generic_sdr = build_renderer_plan(false, false, true, false);
+    CHECK(!generic_sdr.linux_hdr_sdr_fallback);
+    CHECK(generic_sdr.candidates.size() == 1);
+    CHECK(generic_sdr.candidates[0].output_colorspace == SDL_COLORSPACE_UNKNOWN);
+    CHECK(driver_is(generic_sdr.candidates[0], nullptr));
+    CHECK(label_is(generic_sdr.candidates[0], "sdr"));
+
+    // Linux VA-API EGL + HDR10 request (Steam Deck Game Mode HDR10 crash):
+    // never request HDR10/SRGB_LINEAR on the shared window; prefer SDR opengles2, then default SDR.
+    const RendererPlan linux_vaapi_hdr = build_renderer_plan(true, true, true, false);
+    CHECK(linux_vaapi_hdr.linux_hdr_sdr_fallback);
+    CHECK(linux_vaapi_hdr.candidates.size() == 2);
+    CHECK(driver_is(linux_vaapi_hdr.candidates[0], "opengles2"));
+    CHECK(label_is(linux_vaapi_hdr.candidates[0], "sdr"));
+    CHECK(driver_is(linux_vaapi_hdr.candidates[1], nullptr));
+    CHECK(label_is(linux_vaapi_hdr.candidates[1], "sdr"));
+    for (const auto &candidate : linux_vaapi_hdr.candidates) {
+      CHECK(candidate.output_colorspace == SDL_COLORSPACE_UNKNOWN);
+      CHECK(candidate.output_colorspace != SDL_COLORSPACE_HDR10);
+      CHECK(candidate.output_colorspace != SDL_COLORSPACE_SRGB_LINEAR);
+    }
+
+    // Linux VA-API EGL SDR request keeps opengles2 zero-copy as the primary renderer.
+    const RendererPlan linux_vaapi_sdr = build_renderer_plan(false, true, true, false);
+    CHECK(!linux_vaapi_sdr.linux_hdr_sdr_fallback);
+    CHECK(linux_vaapi_sdr.candidates.size() == 2);
+    CHECK(driver_is(linux_vaapi_sdr.candidates[0], "opengles2"));
+    CHECK(linux_vaapi_sdr.candidates[0].output_colorspace == SDL_COLORSPACE_UNKNOWN);
+    CHECK(driver_is(linux_vaapi_sdr.candidates[1], nullptr));
+    CHECK(linux_vaapi_sdr.candidates[1].output_colorspace == SDL_COLORSPACE_UNKNOWN);
+
+    // Linux VA-API EGL with user SDL_HINT_RENDER_DRIVER override: respect override, still SDR.
+    const RendererPlan linux_override_hdr = build_renderer_plan(true, true, true, true);
+    CHECK(linux_override_hdr.linux_hdr_sdr_fallback);
+    CHECK(linux_override_hdr.candidates.size() == 1);
+    CHECK(driver_is(linux_override_hdr.candidates[0], nullptr));
+    CHECK(label_is(linux_override_hdr.candidates[0], "sdr"));
+    CHECK(linux_override_hdr.candidates[0].output_colorspace == SDL_COLORSPACE_UNKNOWN);
+
+    // Linux without VA-API EGL + HDR10 request: SDR default renderer with diagnostic flag.
+    const RendererPlan linux_generic_hdr = build_renderer_plan(true, true, false, false);
+    CHECK(linux_generic_hdr.linux_hdr_sdr_fallback);
+    CHECK(linux_generic_hdr.candidates.size() == 1);
+    CHECK(driver_is(linux_generic_hdr.candidates[0], nullptr));
+    CHECK(label_is(linux_generic_hdr.candidates[0], "sdr"));
+    CHECK(linux_generic_hdr.candidates[0].output_colorspace == SDL_COLORSPACE_UNKNOWN);
+
+    // Default present VSync is disabled (0) across all platforms including Linux Gamescope;
+    // explicit --vsync requests interval 1.
+    CHECK(resolve_present_vsync_mode(false, false, nullptr) == SDL_RENDERER_VSYNC_DISABLED);
+    CHECK(resolve_present_vsync_mode(false, true, nullptr) == SDL_RENDERER_VSYNC_DISABLED);
+    CHECK(resolve_present_vsync_mode(false, true, "gamescope-0") == SDL_RENDERER_VSYNC_DISABLED);
+    CHECK(resolve_present_vsync_mode(true, false, nullptr) == 1);
+    CHECK(resolve_present_vsync_mode(true, true, nullptr) == 1);
+    CHECK(resolve_present_vsync_mode(true, true, "gamescope-0") == 1);
+  }
+
+  /**
    * @brief Verify gamepad overlay toggle chord, menu navigation, actions, and pad mouse mode.
    */
   void test_gamepad_overlay_and_chords() {
@@ -3034,9 +3340,14 @@ namespace {
 
     CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, true) == GamepadChordAction::Forward);
     CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true) == GamepadChordAction::Forward);
-    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, true) == GamepadChordAction::Forward);
-    // Guide never fires the chord.
-    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_GUIDE, true) == GamepadChordAction::Forward);
+    // Once LB+RB are both held, Back/View is immediately suppressed so it cannot start
+    // Sunshine's BACK->HOME/Guide timer on the Windows host.
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, true) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.is_suppressing());
+    CHECK((chord.suppressed_li_button_mask() & (BACK_FLAG | PLAY_FLAG | SPECIAL_FLAG | MISC_FLAG)) == (BACK_FLAG | PLAY_FLAG | SPECIAL_FLAG | MISC_FLAG));
+    // Guide and Share/MISC1 are never forwarded while suppressed.
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_GUIDE, true) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_MISC1, true) == GamepadChordAction::SwallowSuppressed);
     // 4th button triggers chord once and latches.
     CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, true) == GamepadChordAction::TriggeredOpenOrToggle);
     // Holding/repeating suppressed button is swallowed.
@@ -3046,41 +3357,94 @@ namespace {
     CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, false) == GamepadChordAction::SwallowSuppressed);
     CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, false) == GamepadChordAction::SwallowSuppressed);
     CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, false) == GamepadChordAction::SwallowSuppressed);
+    CHECK(!chord.is_suppressing());
     // After release, normal forwarding resumes.
     CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, true) == GamepadChordAction::Forward);
     CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, false) == GamepadChordAction::Forward);
 
-    // Overlay state machine: open defaults to QuitStream (index 0).
+    // Stagger order: View+Menu (Back+Start / Option+Start) pressed BEFORE LB+RB.
+    // Must suppress Back+Start (never leaking BACK+PLAY or SPECIAL_FLAG) and still open sidebar.
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, true) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.is_suppressing());
+    CHECK((chord.suppressed_li_button_mask() & (BACK_FLAG | PLAY_FLAG | SPECIAL_FLAG)) == (BACK_FLAG | PLAY_FLAG | SPECIAL_FLAG));
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_GUIDE, true) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, true) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true) == GamepadChordAction::TriggeredOpenOrToggle);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, false) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, false) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, false) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, false) == GamepadChordAction::SwallowSuppressed);
+    CHECK(!chord.is_suppressing());
+
+    // Standalone View+Menu (Option+Start) without shoulders is suppressed and cleanly cleared on release.
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, true) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, false) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, false) == GamepadChordAction::SwallowSuppressed);
+    CHECK(!chord.is_suppressing());
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, false) == GamepadChordAction::Forward);
+
+    // Disconnect / focus-loss reset while holding LB+RB or Back+Start clears suppression cleanly
+    // so dropped OS button-up events never leave Back/Start/Guide permanently swallowed.
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, true) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.is_suppressing());
+    chord.reset();
+    CHECK(!chord.is_suppressing());
+    CHECK(chord.suppressed_li_button_mask() == 0);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, false) == GamepadChordAction::Forward);
+
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, true) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.is_suppressing());
+    chord.reset();
+    CHECK(!chord.is_suppressing());
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_GUIDE, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, false) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, false) == GamepadChordAction::Forward);
+
+    // Overlay state machine: 4-item right-edge sidebar, defaults to ToggleStatsHud (index 0).
     GamepadOverlayController overlay;
     CHECK(!overlay.is_open());
     overlay.open();
     CHECK(overlay.is_open());
     CHECK(overlay.selected_index() == 0);
-    CHECK(overlay.selected_item() == GamepadOverlayItem::QuitStream);
+    CHECK(overlay.selected_item() == GamepadOverlayItem::ToggleStatsHud);
 
-    // D-Pad wrap up -> Resume (last item).
+    // D-Pad wrap up -> QuitStream (last item).
     CHECK(overlay.on_button_event(SDL_GAMEPAD_BUTTON_DPAD_UP, true) == GamepadOverlayAction::None);
-    CHECK(overlay.selected_item() == GamepadOverlayItem::Resume);
-    // D-Pad down -> QuitStream.
-    CHECK(overlay.on_button_event(SDL_GAMEPAD_BUTTON_DPAD_DOWN, true) == GamepadOverlayAction::None);
     CHECK(overlay.selected_item() == GamepadOverlayItem::QuitStream);
+    // D-Pad down -> ToggleStatsHud.
+    CHECK(overlay.on_button_event(SDL_GAMEPAD_BUTTON_DPAD_DOWN, true) == GamepadOverlayAction::None);
+    CHECK(overlay.selected_item() == GamepadOverlayItem::ToggleStatsHud);
 
     // Left-stick navigation with deadzone, initial delay (360ms), and repeat (140ms).
     const auto t0 = GamepadOverlayController::Clock::now();
     CHECK(!overlay.on_axis_event(SDL_GAMEPAD_AXIS_LEFTY, 5000, t0));
     CHECK(overlay.on_axis_event(SDL_GAMEPAD_AXIS_LEFTY, 25000, t0));
-    CHECK(overlay.selected_item() == GamepadOverlayItem::ToggleStatsHud);
+    CHECK(overlay.selected_item() == GamepadOverlayItem::ToggleMic);
     CHECK(!overlay.tick(t0 + std::chrono::milliseconds(200)));
     CHECK(overlay.tick(t0 + std::chrono::milliseconds(370)));
-    CHECK(overlay.selected_item() == GamepadOverlayItem::ToggleMic);
+    CHECK(overlay.selected_item() == GamepadOverlayItem::ToggleGamepadMouse);
     CHECK(!overlay.tick(t0 + std::chrono::milliseconds(450)));
     CHECK(overlay.tick(t0 + std::chrono::milliseconds(520)));
-    CHECK(overlay.selected_item() == GamepadOverlayItem::ToggleGamepadMouse);
+    CHECK(overlay.selected_item() == GamepadOverlayItem::QuitStream);
     // Returning stick inside deadzone clears repeat.
     CHECK(!overlay.on_axis_event(SDL_GAMEPAD_AXIS_LEFTY, 0, t0 + std::chrono::milliseconds(530)));
     CHECK(!overlay.tick(t0 + std::chrono::milliseconds(1000)));
 
-    // Activate toggles with A (stays open for toggles, closes for Resume & QuitStream).
+    // Hover selection helper.
+    CHECK(overlay.set_selected_index(2));
+    CHECK(!overlay.set_selected_index(2));
+    CHECK(!overlay.set_selected_index(-1));
+    CHECK(!overlay.set_selected_index(99));
+
+    // Activate toggles with A (stays open for toggles, closes for QuitStream).
     CHECK(overlay.on_button_event(SDL_GAMEPAD_BUTTON_SOUTH, true) == GamepadOverlayAction::ToggleGamepadMouse);
     CHECK(overlay.is_open());
     overlay.on_button_event(SDL_GAMEPAD_BUTTON_DPAD_UP, true);
@@ -3094,51 +3458,182 @@ namespace {
     CHECK(!overlay.is_open());
     // QuitStream closes and returns QuitStream.
     overlay.open();
+    CHECK(overlay.set_selected_index(static_cast<int>(GamepadOverlayItem::QuitStream)));
     CHECK(overlay.on_button_event(SDL_GAMEPAD_BUTTON_SOUTH, true) == GamepadOverlayAction::QuitStream);
     CHECK(!overlay.is_open());
 
-    // Formatting helpers.
-    GamepadOverlaySnapshot snap;
-    snap.stats_hud_enabled = true;
-    snap.mic_supported = true;
-    snap.mic_muted = true;
-    snap.gamepad_mouse_enabled = true;
-    snap.width = 1280;
-    snap.height = 800;
-    snap.fps = 90.0;
-    snap.rtt_ms = 12;
-    snap.codec_label = "HEVC";
-    snap.hardware_decode = true;
-    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::QuitStream, snap) == "QUIT STREAM");
-    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleStatsHud, snap) == "PERF HUD: ON");
-    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleMic, snap) == "MICROPHONE: MUTED");
-    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleGamepadMouse, snap) == "PAD MOUSE: ON");
-    CHECK(GamepadOverlayController::format_status_footer(snap) == "1280x800 90FPS  HEVC HW  RTT 12MS");
+    // Sidebar layout & hit-testing (right-edge flush, Steam Deck 1280x800).
+    const GamepadOverlayLayout layout = compute_sidebar_layout(1280, 800);
+    CHECK(layout.panel_rect.y == 0.0f);
+    CHECK(layout.panel_rect.h == 800.0f);
+    CHECK(layout.panel_rect.x + layout.panel_rect.w == 1280.0f);
+    CHECK(layout.panel_rect.w >= 340.0f && layout.panel_rect.w <= 380.0f);
+    CHECK(layout.hit_test(100.0f, 400.0f) == GamepadOverlayLayout::kHitScrim);
+    CHECK(layout.hit_test(layout.panel_rect.x + 8.0f, 10.0f) == GamepadOverlayLayout::kHitPanel);
+    for (int i = 0; i < GamepadOverlayController::kItemCount; ++i) {
+      const auto &r = layout.item_rects[static_cast<size_t>(i)];
+      CHECK(layout.hit_test(r.x + r.w * 0.5f, r.y + r.h * 0.5f) == i);
+    }
 
-    // Gamepad mouse mode: deadzone, accumulation, and RT/LT click hysteresis.
+    // Bilingual formatting helpers + glyph atlas completeness check (zero missing glyphs).
+    const auto check_all_glyphs_present = [](const std::string &utf8) {
+      const char *ptr = utf8.data();
+      const char *end = ptr + utf8.size();
+      while (ptr < end) {
+        const uint32_t cp = sidebar_font::next_utf8_codepoint(ptr, end);
+        CHECK(sidebar_font::find_glyph(cp) != nullptr);
+      }
+    };
+
+    GamepadOverlaySnapshot snap_zh;
+    snap_zh.language = OverlayLanguage::ZhCN;
+    snap_zh.stats_hud_enabled = true;
+    snap_zh.mic_supported = true;
+    snap_zh.mic_muted = true;
+    snap_zh.gamepad_mouse_enabled = true;
+    snap_zh.width = 1280;
+    snap_zh.height = 800;
+    snap_zh.fps = 90.0;
+    snap_zh.rtt_ms = 12;
+    snap_zh.codec_label = "HEVC";
+    snap_zh.hardware_decode = true;
+
+    CHECK(GamepadOverlayController::format_title(OverlayLanguage::ZhCN) == "串流设置");
+    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleStatsHud, snap_zh) == "性能监控");
+    CHECK(GamepadOverlayController::format_item_badge(GamepadOverlayItem::ToggleStatsHud, snap_zh) == "开");
+    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleMic, snap_zh) == "麦克风转发");
+    CHECK(GamepadOverlayController::format_item_badge(GamepadOverlayItem::ToggleMic, snap_zh) == "已静音");
+    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleGamepadMouse, snap_zh) == "手柄模拟鼠标");
+    CHECK(GamepadOverlayController::format_item_badge(GamepadOverlayItem::ToggleGamepadMouse, snap_zh) == "开");
+    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::QuitStream, snap_zh) == "退出串流");
+    CHECK(GamepadOverlayController::format_status_footer(snap_zh) == "1280x800 · 90FPS · HEVC HW · 12ms");
+
+    check_all_glyphs_present(GamepadOverlayController::format_title(OverlayLanguage::ZhCN));
+    check_all_glyphs_present(GamepadOverlayController::format_footer_hint(OverlayLanguage::ZhCN));
+    check_all_glyphs_present(GamepadOverlayController::format_status_footer(snap_zh));
+    for (int i = 0; i < GamepadOverlayController::kItemCount; ++i) {
+      const auto item = static_cast<GamepadOverlayItem>(i);
+      check_all_glyphs_present(GamepadOverlayController::format_item_label(item, snap_zh));
+      check_all_glyphs_present(GamepadOverlayController::format_item_subtitle(item, OverlayLanguage::ZhCN));
+      check_all_glyphs_present(GamepadOverlayController::format_item_badge(item, snap_zh));
+    }
+    // Also verify off / unsupported / auto Chinese badges exist in the atlas.
+    GamepadOverlaySnapshot snap_variants = snap_zh;
+    snap_variants.stats_hud_enabled = false;
+    snap_variants.mic_supported = false;
+    check_all_glyphs_present(GamepadOverlayController::format_item_badge(GamepadOverlayItem::ToggleStatsHud, snap_variants));
+    check_all_glyphs_present(GamepadOverlayController::format_item_badge(GamepadOverlayItem::ToggleMic, snap_variants));
+    snap_variants.mic_supported = true;
+    snap_variants.mic_muted = false;
+    snap_variants.mic_active = false;
+    check_all_glyphs_present(GamepadOverlayController::format_item_badge(GamepadOverlayItem::ToggleMic, snap_variants));
+
+    GamepadOverlaySnapshot snap_en = snap_zh;
+    snap_en.language = OverlayLanguage::En;
+    CHECK(GamepadOverlayController::format_title(OverlayLanguage::En) == "Stream Menu");
+    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleStatsHud, snap_en) == "Performance HUD");
+    CHECK(GamepadOverlayController::format_item_badge(GamepadOverlayItem::ToggleStatsHud, snap_en) == "ON");
+    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleMic, snap_en) == "Microphone");
+    CHECK(GamepadOverlayController::format_item_badge(GamepadOverlayItem::ToggleMic, snap_en) == "MUTED");
+    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleGamepadMouse, snap_en) == "Gamepad Mouse");
+    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::QuitStream, snap_en) == "Quit Stream");
+
+    // Gamepad mouse mode: LS move, RS scroll, A/R2 left click, B/L2 right click, X middle click.
     GamepadMouseState pad_mouse;
     CHECK(!pad_mouse.is_enabled());
-    int dx = 0, dy = 0, lc = 0, rc = 0;
-    pad_mouse.set_stick(32767, 0);
+    int dx = 0, dy = 0, sv = 0, sh = 0, lc = 0, rc = 0;
+    pad_mouse.set_move_stick(32767, 0);
     CHECK(!pad_mouse.step_cursor(0.016f, dx, dy));
+    CHECK(!pad_mouse.update_button(SDL_GAMEPAD_BUTTON_SOUTH, true).consumed);
+
     pad_mouse.set_enabled(true);
-    pad_mouse.set_stick(3000, -3000);  // inside deadzone
+    pad_mouse.set_move_stick(3000, -3000);  // inside deadzone
     CHECK(!pad_mouse.step_cursor(0.05f, dx, dy));
-    pad_mouse.set_stick(32767, -32767);
+    pad_mouse.set_move_stick(32767, -32767);
     CHECK(pad_mouse.step_cursor(0.016f, dx, dy));
     CHECK(dx > 0 && dy < 0);
 
-    pad_mouse.update_triggers(0, 120, lc, rc);
-    CHECK(lc == 1 && rc == 0 && pad_mouse.left_button_down());
-    pad_mouse.update_triggers(0, 90, lc, rc);  // inside hysteresis band -> stays held
+    // Right stick scrolls: up (-ry) -> positive vertical, right (+rx) -> positive horizontal.
+    pad_mouse.set_scroll_stick(32767, -32767);
+    CHECK(pad_mouse.step_scroll(0.05f, sv, sh));
+    CHECK(sv > 0 && sh > 0);
+    pad_mouse.set_scroll_stick(0, 0);
+
+    // A + R2 share left click cleanly (releasing one keeps left button held).
+    auto btn_a_down = pad_mouse.update_button(SDL_GAMEPAD_BUTTON_SOUTH, true);
+    CHECK(btn_a_down.consumed && btn_a_down.li_button == BUTTON_LEFT && btn_a_down.action == 1);
+    CHECK(pad_mouse.left_button_down());
+    pad_mouse.update_triggers(0, 120, lc, rc);  // R2 also pressed -> no duplicate press edge
+    CHECK(lc == 0 && rc == 0 && pad_mouse.left_button_down());
+    auto btn_a_up = pad_mouse.update_button(SDL_GAMEPAD_BUTTON_SOUTH, false);
+    CHECK(btn_a_up.consumed && btn_a_up.action == 0 && pad_mouse.left_button_down());
+    pad_mouse.update_triggers(0, 70, lc, rc);  // inside hysteresis band -> stays held
     CHECK(lc == 0 && pad_mouse.left_button_down());
-    pad_mouse.update_triggers(0, 50, lc, rc);
+    pad_mouse.update_triggers(0, 40, lc, rc);  // released -> emits -1 release
     CHECK(lc == -1 && !pad_mouse.left_button_down());
 
+    // B + L2 share right click cleanly.
+    auto btn_b_down = pad_mouse.update_button(SDL_GAMEPAD_BUTTON_EAST, true);
+    CHECK(btn_b_down.consumed && btn_b_down.li_button == BUTTON_RIGHT && btn_b_down.action == 1);
     pad_mouse.update_triggers(130, 0, lc, rc);
-    CHECK(rc == 1 && pad_mouse.right_button_down());
+    CHECK(rc == 0 && pad_mouse.right_button_down());
+    pad_mouse.update_button(SDL_GAMEPAD_BUTTON_EAST, false);
+    CHECK(pad_mouse.right_button_down());
+    pad_mouse.update_triggers(20, 0, lc, rc);
+    CHECK(rc == -1 && !pad_mouse.right_button_down());
+
+    // X maps to middle click; disabling clears held states.
+    auto btn_x_down = pad_mouse.update_button(SDL_GAMEPAD_BUTTON_WEST, true);
+    CHECK(btn_x_down.consumed && btn_x_down.li_button == BUTTON_MIDDLE && btn_x_down.action == 1);
+    CHECK(pad_mouse.middle_button_down());
     pad_mouse.set_enabled(false);
-    CHECK(!pad_mouse.right_button_down() && !pad_mouse.left_button_down());
+    CHECK(!pad_mouse.right_button_down() && !pad_mouse.left_button_down() && !pad_mouse.middle_button_down());
+
+    // Steam Deck / DualSense touchpad-to-mouse state machine.
+    GamepadTouchpadMouse tp;
+    CHECK(!tp.has_active_touch());
+
+    // 1. Single-finger quick tap -> left click.
+    tp.on_touch_down(0, 0, 0.50f, 0.50f, 100000000ULL);
+    CHECK(tp.has_active_touch() && tp.max_active_fingers_on_pad() == 1);
+    auto tap_up = tp.on_touch_up(0, 0, 0.505f, 0.504f, 180000000ULL);
+    CHECK(tap_up.left_click && !tap_up.right_click && !tp.has_active_touch());
+
+    // 2. Single-finger drag -> relative mouse motion, NOT a tap.
+    tp.on_touch_down(1, 0, 0.40f, 0.40f, 200000000ULL);
+    auto drag = tp.on_touch_motion(1, 0, 0.50f, 0.45f, 250000000ULL);
+    CHECK(drag.move_dx > 0 && drag.move_dy > 0);
+    auto drag_up = tp.on_touch_up(1, 0, 0.50f, 0.45f, 260000000ULL);
+    CHECK(!drag_up.left_click && !drag_up.right_click);
+
+    // 3. Long press (>260ms) -> NOT a tap.
+    tp.on_touch_down(0, 0, 0.50f, 0.50f, 300000000ULL);
+    auto hold_up = tp.on_touch_up(0, 0, 0.50f, 0.50f, 700000000ULL);
+    CHECK(!hold_up.left_click && !hold_up.right_click);
+
+    // 4. Two-finger drag -> smooth high-res scroll.
+    tp.on_touch_down(0, 0, 0.40f, 0.50f, 800000000ULL);
+    tp.on_touch_down(0, 1, 0.60f, 0.50f, 805000000ULL);
+    CHECK(tp.max_active_fingers_on_pad() == 2);
+    auto sc = tp.on_touch_motion(0, 0, 0.40f, 0.60f, 850000000ULL);
+    CHECK(sc.scroll_v > 0 && sc.move_dx == 0 && sc.move_dy == 0);
+    auto sc_up0 = tp.on_touch_up(0, 0, 0.40f, 0.60f, 880000000ULL);
+    auto sc_up1 = tp.on_touch_up(0, 1, 0.60f, 0.50f, 890000000ULL);
+    CHECK(!sc_up0.left_click && !sc_up0.right_click && !sc_up1.left_click && !sc_up1.right_click);
+
+    // 5. Two-finger quick tap -> right click.
+    tp.on_touch_down(0, 0, 0.40f, 0.50f, 1000000000ULL);
+    tp.on_touch_down(0, 1, 0.60f, 0.50f, 1010000000ULL);
+    auto two_up0 = tp.on_touch_up(0, 0, 0.40f, 0.50f, 1080000000ULL);
+    CHECK(!two_up0.right_click);  // waits until both fingers lift
+    auto two_up1 = tp.on_touch_up(0, 1, 0.60f, 0.50f, 1090000000ULL);
+    CHECK(two_up1.right_click && !two_up1.left_click && !tp.has_active_touch());
+
+    // 6. Reset clears active touches safely.
+    tp.on_touch_down(1, 0, 0.50f, 0.50f, 1200000000ULL);
+    CHECK(tp.has_active_touch());
+    tp.reset();
+    CHECK(!tp.has_active_touch() && tp.max_active_fingers_on_pad() == 0);
   }
 
 }  // namespace
@@ -3170,6 +3665,7 @@ int main() {
   test_windows_d3d11_zero_copy_helpers();
   test_windows_d3d11_teardown_order();
   test_linux_vaapi_zero_copy_helpers();
+  test_renderer_candidate_plan();
   test_gamepad_overlay_and_chords();
 
   if (g_failures == 0) {

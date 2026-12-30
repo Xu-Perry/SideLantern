@@ -17,6 +17,25 @@
     { value: 'extend', key: 'displayModeExtend' }
   ];
   const BITRATE_OPTIONS = [10, 20, 25, 30, 40, 60, 80];
+  const BITRATE_MIN_MBPS = 2;
+  const BITRATE_MAX_MBPS = 150;
+  const BITRATE_STEP_MBPS = 1;
+  const BITRATE_GAMEPAD_STEP_MBPS = 5;
+  const REMOTE_ACCESS_PHASE_LABELS = {
+    stopped: 'remoteAccessStopped',
+    starting: 'remoteAccessStarting',
+    needs_login: 'remoteAccessNeedsLogin',
+    needs_machine_auth: 'remoteAccessNeedsApproval',
+    running: 'remoteAccessRunning',
+    error: 'remoteAccessError'
+  };
+  const EASYTIER_PHASE_LABELS = {
+    stopped: 'easytierPhaseStopped',
+    starting: 'easytierPhaseStarting',
+    reconnecting: 'easytierPhaseStarting',
+    running: 'easytierPhaseRunning',
+    error: 'easytierPhaseError'
+  };
   const APPS_RETRY_COOLDOWN_MS = 15000;
 
   let shellEl = null;
@@ -29,6 +48,18 @@
   let latestCtx = null;
   let hostAppsCache = new Map();
   let lastLang = 'zh-CN';
+  const netDrafts = {
+    tailscaleListenPort: '',
+    tailscaleListenPortDirty: false,
+    easytierNetworkName: '',
+    easytierNetworkNameDirty: false,
+    easytierNetworkSecret: '',
+    easytierPeers: '',
+    easytierPeersDirty: false,
+    easytierInvite: '',
+    easytierListenPort: '',
+    easytierListenPortDirty: false
+  };
 
   function captureFocusKey(container) {
     const active = document.activeElement;
@@ -441,6 +472,662 @@
     return card;
   }
 
+  function clampBitrateMbps(value) {
+    const numeric = Number(value);
+    if (!Number.isFinite(numeric)) return BITRATE_MIN_MBPS;
+    return Math.min(BITRATE_MAX_MBPS, Math.max(BITRATE_MIN_MBPS, Math.round(numeric)));
+  }
+
+  function roundBitrateMbps(kbps, fallbackMbps) {
+    const numeric = Number(kbps);
+    if (!Number.isFinite(numeric)) return clampBitrateMbps(fallbackMbps);
+    return clampBitrateMbps(Math.round(numeric / 1000));
+  }
+
+  function setRangeFill(input, mbps) {
+    const span = BITRATE_MAX_MBPS - BITRATE_MIN_MBPS;
+    const ratio = span > 0 ? ((Number(mbps) - BITRATE_MIN_MBPS) / span) * 100 : 0;
+    const percent = Math.max(0, Math.min(100, ratio));
+    if (input.style && typeof input.style.setProperty === 'function') {
+      input.style.setProperty('--bp-fill', `${percent}%`);
+    }
+  }
+
+  function makeBitrateCard(presetPrefix, sliderKey, title, desc, kbps, fallbackMbps, onCommit) {
+    const current = roundBitrateMbps(kbps, fallbackMbps);
+    const card = el('div', 'bp-setting-card bp-slider-card');
+    const meta = el('div', 'bp-setting-meta');
+    meta.append(el('strong', '', title));
+    if (desc) meta.append(el('small', '', desc));
+
+    const control = el('div', 'bp-slider-control');
+    const head = el('div', 'bp-slider-head');
+    const valueEl = el('output', 'bp-slider-value', `${current} Mbps`);
+    valueEl.setAttribute('aria-live', 'off');
+    head.append(valueEl);
+
+    const input = el('input', 'bp-range');
+    input.type = 'range';
+    input.min = String(BITRATE_MIN_MBPS);
+    input.max = String(BITRATE_MAX_MBPS);
+    input.step = String(BITRATE_STEP_MBPS);
+    input.value = String(current);
+    input.setAttribute('min', String(BITRATE_MIN_MBPS));
+    input.setAttribute('max', String(BITRATE_MAX_MBPS));
+    input.setAttribute('step', String(BITRATE_STEP_MBPS));
+    input.setAttribute('aria-label', title);
+    input.setAttribute('aria-valuetext', `${current} Mbps`);
+    input.dataset.bpFocusKey = sliderKey;
+    input.dataset.bpRangeStep = String(BITRATE_GAMEPAD_STEP_MBPS);
+    setRangeFill(input, current);
+
+    const presets = el('div', 'bp-slider-presets');
+    presets.setAttribute('role', 'group');
+    presets.setAttribute('aria-label', t('bpBitratePresetsLabel'));
+    const presetButtons = new Map();
+
+    const syncUi = (mbps) => {
+      valueEl.textContent = `${mbps} Mbps`;
+      input.setAttribute('aria-valuetext', `${mbps} Mbps`);
+      setRangeFill(input, mbps);
+      for (const [preset, button] of presetButtons) {
+        button.setAttribute('aria-pressed', String(preset === mbps));
+      }
+    };
+
+    for (const preset of BITRATE_OPTIONS) {
+      const button = el('button', 'bp-opt-pill small', `${preset}M`);
+      button.type = 'button';
+      button.dataset.bpFocusKey = `${presetPrefix}:${preset}`;
+      button.setAttribute('aria-pressed', String(preset === current));
+      button.addEventListener('click', () => {
+        if (button.disabled) return;
+        input.value = String(preset);
+        syncUi(preset);
+        onCommit(preset * 1000);
+      });
+      presetButtons.set(preset, button);
+      presets.append(button);
+    }
+
+    input.addEventListener('input', () => {
+      const mbps = clampBitrateMbps(input.value);
+      input.value = String(mbps);
+      syncUi(mbps);
+    });
+    input.addEventListener('change', () => {
+      const mbps = clampBitrateMbps(input.value);
+      input.value = String(mbps);
+      syncUi(mbps);
+      onCommit(mbps * 1000);
+    });
+
+    const ticks = el('div', 'bp-slider-ticks');
+    const mid = Math.round((BITRATE_MIN_MBPS + BITRATE_MAX_MBPS) / 2);
+    ticks.append(
+      el('span', '', `${BITRATE_MIN_MBPS} Mbps`),
+      el('span', '', `${mid} Mbps`),
+      el('span', '', `${BITRATE_MAX_MBPS} Mbps`)
+    );
+
+    control.append(
+      head,
+      input,
+      ticks,
+      presets,
+      el('p', 'bp-slider-hint', t('bpBitrateSliderHint'))
+    );
+    card.append(meta, control);
+    return card;
+  }
+
+  function readNoticeState() {
+    const notice = byId('bp-notice');
+    const message = byId('bp-notice-message');
+    if (!notice || !message || notice.hidden) return null;
+    const text = String(message.textContent || '').trim();
+    if (!text) return null;
+    return {
+      text,
+      tone: String(notice.className || '').includes('notice-info') ? 'info' : 'error'
+    };
+  }
+
+  function makeNetworkFeedback(notice, prefix) {
+    const box = el('div', `bp-net-feedback${notice?.tone === 'info' ? ' info' : ''}`);
+    box.setAttribute('role', notice?.tone === 'info' ? 'status' : 'alert');
+    box.hidden = !notice;
+    if (!notice) return box;
+    box.append(el('span', 'bp-net-feedback-text', notice.text));
+    const dismiss = el('button', 'bp-btn-glass tiny', t('close'));
+    dismiss.type = 'button';
+    dismiss.dataset.bpFocusKey = `${prefix}:notice-dismiss`;
+    dismiss.addEventListener('click', () => latestCtx?.onDismissNotice?.());
+    box.append(dismiss);
+    return box;
+  }
+
+  function peerLinesToList(raw) {
+    return String(raw ?? '')
+      .split(/[\r\n,]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+
+  function snapshotPeerKey(peers) {
+    const list = Array.isArray(peers) ? peers.map((item) => String(item ?? '').trim()).filter(Boolean) : [];
+    return list.join('\n');
+  }
+
+  function syncNetDrafts(snapshot) {
+    const ts = snapshot?.remoteAccess || {};
+    const et = snapshot?.easytier || {};
+    if (netDrafts.tailscaleListenPortDirty) {
+      const configured = Number.isInteger(ts.customListenPort) && ts.customListenPort > 0 ? String(ts.customListenPort) : '';
+      if (String(netDrafts.tailscaleListenPort ?? '').trim() === configured) {
+        netDrafts.tailscaleListenPortDirty = false;
+        netDrafts.tailscaleListenPort = '';
+      }
+    }
+    if (netDrafts.easytierNetworkNameDirty) {
+      if (String(netDrafts.easytierNetworkName ?? '').trim() === String(et.networkName ?? '').trim()) {
+        netDrafts.easytierNetworkNameDirty = false;
+        netDrafts.easytierNetworkName = '';
+      }
+    }
+    if (netDrafts.easytierPeersDirty) {
+      const draftKey = peerLinesToList(netDrafts.easytierPeers).join('\n');
+      if (draftKey === snapshotPeerKey(et.customPeers)) {
+        netDrafts.easytierPeersDirty = false;
+        netDrafts.easytierPeers = '';
+      }
+    }
+    if (netDrafts.easytierListenPortDirty) {
+      const configured = Number.isInteger(et.customListenPort) && et.customListenPort > 0 ? String(et.customListenPort) : '';
+      if (String(netDrafts.easytierListenPort ?? '').trim() === configured) {
+        netDrafts.easytierListenPortDirty = false;
+        netDrafts.easytierListenPort = '';
+      }
+    }
+  }
+
+  function clearTailscalePortDraft() {
+    netDrafts.tailscaleListenPort = '';
+    netDrafts.tailscaleListenPortDirty = false;
+  }
+
+  function clearEasyTierPortDraft() {
+    netDrafts.easytierListenPort = '';
+    netDrafts.easytierListenPortDirty = false;
+  }
+
+  function clearInviteDraft() {
+    netDrafts.easytierInvite = '';
+  }
+
+  function clearEasyTierDrafts() {
+    netDrafts.easytierNetworkName = '';
+    netDrafts.easytierNetworkNameDirty = false;
+    netDrafts.easytierNetworkSecret = '';
+    netDrafts.easytierPeers = '';
+    netDrafts.easytierPeersDirty = false;
+    netDrafts.easytierInvite = '';
+  }
+
+  function handleActionResult(result, onSuccess) {
+    if (result && typeof result.then === 'function') {
+      result.then((ok) => {
+        if (ok === false) return;
+        if (typeof onSuccess === 'function') onSuccess();
+        if (latestSnapshot) render(latestSnapshot, latestCtx || {});
+      }).catch(() => {});
+      return;
+    }
+    if (result === false) return;
+    if (typeof onSuccess === 'function') onSuccess();
+  }
+
+  function makeScopeToggle(scope, id, enabled, available, onChange, ariaLabel) {
+    if (scope === 'sheet') {
+      const button = el('button', 'bp-switch');
+      button.type = 'button';
+      button.setAttribute('role', 'switch');
+      button.setAttribute('aria-checked', String(enabled));
+      button.setAttribute('aria-label', ariaLabel);
+      button.disabled = !available;
+      button.dataset.bpFocusKey = `net:${id}`;
+      button.addEventListener('click', () => {
+        if (button.disabled) return;
+        onChange(!enabled);
+      });
+      return button;
+    }
+    const group = el('div', 'bp-pill-group');
+    for (const value of [true, false]) {
+      const button = el('button', 'bp-opt-pill small', t(value ? 'bpOn' : 'bpOff'));
+      button.type = 'button';
+      button.disabled = !available;
+      button.dataset.bpFocusKey = `set-pill:${id}:${value}`;
+      button.setAttribute('aria-pressed', String(enabled === value));
+      button.addEventListener('click', () => {
+        if (button.disabled || enabled === value) return;
+        onChange(value);
+      });
+      group.append(button);
+    }
+    return group;
+  }
+
+  function makeInfoItem(label, value) {
+    const item = el('div', 'bp-net-info');
+    item.append(el('span', 'bp-net-info-label', label));
+    const valueEl = el('span', 'bp-net-info-value');
+    if (Array.isArray(value)) valueEl.append(...value);
+    else valueEl.textContent = value;
+    item.append(valueEl);
+    return item;
+  }
+
+  function getEasyTierPhaseLabel(et) {
+    const phase = et?.phase || 'stopped';
+    const hasError = typeof et?.error === 'string' && et.error.trim().length > 0;
+    if ((phase === 'starting' || phase === 'reconnecting') && et?.signalingConnected !== true && hasError) {
+      return 'easytierPhaseUnreachable';
+    }
+    return EASYTIER_PHASE_LABELS[phase] || 'easytierPhaseStopped';
+  }
+
+  function draftPortValue(configured, draft, dirty) {
+    if (dirty) return draft;
+    return Number.isInteger(configured) && configured > 0 ? String(configured) : '';
+  }
+
+  function buildTailscalePanel(ts, scope) {
+    const prefix = scope === 'sheet' ? 'bp-net' : 'set-net';
+    const available = ts.available === true;
+    const enabled = ts.enabled === true;
+    const phase = ts.phase || 'stopped';
+    const online = enabled && phase === 'running';
+    const warn = enabled && !online && (phase === 'starting' || phase === 'needs_login' || phase === 'needs_machine_auth');
+
+    const panel = el('section', 'bp-net-panel bp-net-panel-tailscale');
+    const head = el('div', 'bp-net-head');
+    const heading = el('div', 'bp-net-heading');
+    heading.append(el('span', `bp-dot${online ? ' on' : warn ? ' warn' : ''}`));
+    const headingText = el('div', 'bp-net-heading-text');
+    const stateText = t(REMOTE_ACCESS_PHASE_LABELS[phase] || 'remoteAccessStopped');
+    headingText.append(
+      el('strong', '', 'Tailscale'),
+      el('span', `bp-net-state${online ? ' on' : phase === 'error' ? ' error' : warn ? ' warn' : ''}`, stateText)
+    );
+    heading.append(headingText);
+    const headActions = el('div', 'bp-net-head-actions');
+    headActions.append(makeScopeToggle(
+      scope,
+      'tailscale',
+      enabled,
+      available,
+      (next) => latestCtx?.onToggleTailscale?.(next),
+      t('tailscaleToggleLabel')
+    ));
+    head.append(heading, headActions);
+    panel.append(head);
+
+    if (!available) {
+      panel.append(el('p', 'bp-net-unavailable', t('tailscaleNotAvailable')));
+      return panel;
+    }
+
+    if (ts.error) panel.append(el('p', 'bp-net-error', String(ts.error)));
+    if ((phase === 'running' || phase === 'starting') && ts.wgPortFallback === true) {
+      panel.append(el('p', 'bp-net-warning', t('meshPortFallbackNotice')));
+    }
+
+    const ip = ts.ip || ts.displayAddress || '';
+    const hostname = ts.dnsName || ts.hostname || '';
+    const peers = Array.isArray(ts.peers) ? ts.peers : [];
+    const onlinePeers = peers.filter((peer) => peer && peer.online).length;
+    const relayName = peers
+      .map((peer) => (typeof peer?.relay === 'string' ? peer.relay : ''))
+      .find(Boolean) || '';
+    const wgPort = Number.isInteger(ts.wgPort) && ts.wgPort > 0 && ts.wgPort <= 65535 ? ts.wgPort : 0;
+    const mode = phase !== 'running'
+      ? t('bpNetIdle')
+      : ts.connectionMode === 'direct'
+        ? `${t('bpDirect')}${ts.directIpFamily ? ` (${String(ts.directIpFamily).toUpperCase()})` : ''}`
+        : ts.connectionMode === 'relay'
+          ? `${t('routeRelay')}${relayName ? ` · ${relayName}` : ''}`
+          : t('bpNetIdle');
+
+    const infoGrid = el('div', 'bp-net-info-grid');
+    infoGrid.append(
+      makeInfoItem(t('bpNetIpLabel'), [el('code', '', ip || '—')]),
+      makeInfoItem(t('bpNetHostnameLabel'), hostname || '—'),
+      makeInfoItem(t('bpNetUdpPortLabel'), wgPort > 0 ? String(wgPort) : '—'),
+      makeInfoItem(t('bpNetPeersLabel'), t('bpNetPeersOnline', { online: onlinePeers, total: peers.length })),
+      makeInfoItem(t('bpNetModeLabel'), mode)
+    );
+    panel.append(infoGrid);
+
+    const authUrl = typeof ts.authUrl === 'string' && ts.authUrl.startsWith('https://') ? ts.authUrl : '';
+    if (authUrl) {
+      const loginBox = el('div', 'bp-login-box');
+      const loginHead = el('div', 'bp-login-head');
+      loginHead.append(el('span', 'bp-login-label', t('bpNetLoginUrlLabel')));
+      const copyUrl = el('button', 'bp-btn-glass tiny bp-btn-primary', t('bpNetCopyLoginUrl'));
+      copyUrl.type = 'button';
+      copyUrl.dataset.bpFocusKey = `${prefix}:tailscale:copy-url`;
+      copyUrl.addEventListener('click', () => latestCtx?.onTailscaleCopyAuthUrl?.(authUrl));
+      loginHead.append(copyUrl);
+      loginBox.append(loginHead, el('code', 'bp-login-url', authUrl));
+      panel.append(loginBox);
+    } else if (phase === 'needs_login') {
+      panel.append(el('p', 'bp-net-hint', t('bpNetLoginHint')));
+    } else if (phase === 'needs_machine_auth') {
+      panel.append(el('p', 'bp-net-hint', t('remoteAccessNeedsApprovalHelp')));
+    }
+
+    const actions = el('div', 'bp-net-actions');
+    const loginBtn = el(
+      'button',
+      `bp-btn-glass small${phase === 'needs_login' || phase === 'needs_machine_auth' ? ' bp-btn-primary' : ''}`,
+      t('remoteAccessSignIn')
+    );
+    loginBtn.type = 'button';
+    loginBtn.dataset.bpFocusKey = `${prefix}:tailscale:login`;
+    loginBtn.addEventListener('click', () => latestCtx?.onTailscaleLogin?.());
+
+    const copyAddr = el('button', 'bp-btn-glass small', t('copyRemoteAddress'));
+    copyAddr.type = 'button';
+    copyAddr.disabled = !ip;
+    copyAddr.dataset.bpFocusKey = `${prefix}:tailscale:copy-address`;
+    copyAddr.addEventListener('click', () => latestCtx?.onTailscaleCopyAddress?.());
+
+    const logoutBtn = el('button', 'bp-btn-glass small bp-btn-danger', t('remoteAccessSignOut'));
+    logoutBtn.type = 'button';
+    logoutBtn.disabled = !enabled && phase === 'stopped' && !authUrl;
+    logoutBtn.dataset.bpFocusKey = `${prefix}:tailscale:logout`;
+    logoutBtn.addEventListener('click', () => latestCtx?.onTailscaleLogout?.());
+
+    actions.append(loginBtn, copyAddr, logoutBtn);
+    panel.append(actions);
+
+    const portBlock = el('div', 'bp-net-block');
+    portBlock.append(el('span', 'bp-net-field-label', t('meshListenPortHeading')));
+    const portRow = el('div', 'bp-net-inline');
+    const portInput = el('input');
+    portInput.type = 'number';
+    portInput.min = '1024';
+    portInput.max = '65535';
+    portInput.step = '1';
+    portInput.inputMode = 'numeric';
+    portInput.autocomplete = 'off';
+    portInput.setAttribute('min', '1024');
+    portInput.setAttribute('max', '65535');
+    portInput.setAttribute('step', '1');
+    portInput.setAttribute('inputmode', 'numeric');
+    portInput.setAttribute('autocomplete', 'off');
+    portInput.setAttribute('aria-label', t('meshListenPortHeading'));
+    portInput.placeholder = t('tailscaleListenPortPlaceholder');
+    portInput.setAttribute('placeholder', t('tailscaleListenPortPlaceholder'));
+    portInput.dataset.bpFocusKey = `${prefix}:tailscale:port`;
+    portInput.value = draftPortValue(ts.customListenPort, netDrafts.tailscaleListenPort, netDrafts.tailscaleListenPortDirty);
+    portInput.addEventListener('input', () => {
+      netDrafts.tailscaleListenPort = portInput.value;
+      netDrafts.tailscaleListenPortDirty = true;
+    });
+    const portSave = el('button', 'bp-btn-glass small', t('meshListenPortSave'));
+    portSave.type = 'button';
+    portSave.dataset.bpFocusKey = `${prefix}:tailscale:port-save`;
+    portSave.addEventListener('click', () => {
+      const rawPort = String(portInput.value ?? '').trim();
+      netDrafts.tailscaleListenPort = portInput.value;
+      netDrafts.tailscaleListenPortDirty = true;
+      const result = latestCtx?.onTailscaleListenPortApply?.(rawPort);
+      handleActionResult(result, clearTailscalePortDraft);
+    });
+    portRow.append(portInput, portSave);
+    portBlock.append(portRow, el('small', 'bp-net-hint', t('tailscaleListenPortHint')));
+    panel.append(portBlock);
+    return panel;
+  }
+
+  function buildEasyTierPanel(et, scope) {
+    const prefix = scope === 'sheet' ? 'bp-net' : 'set-net';
+    const available = et.available === true;
+    const enabled = et.enabled === true;
+    const phase = et.phase || 'stopped';
+    const online = enabled && phase === 'running';
+    const warn = enabled && (phase === 'starting' || phase === 'reconnecting');
+
+    const panel = el('section', 'bp-net-panel bp-net-panel-easytier');
+    const head = el('div', 'bp-net-head');
+    const heading = el('div', 'bp-net-heading');
+    heading.append(el('span', `bp-dot${online ? ' on' : warn ? ' warn' : ''}`));
+    const headingText = el('div', 'bp-net-heading-text');
+    const stateText = t(getEasyTierPhaseLabel(et));
+    headingText.append(
+      el('strong', '', 'EasyTier'),
+      el('span', `bp-net-state${online ? ' on' : phase === 'error' ? ' error' : warn ? ' warn' : ''}`, stateText)
+    );
+    heading.append(headingText);
+    const headActions = el('div', 'bp-net-head-actions');
+    headActions.append(makeScopeToggle(
+      scope,
+      'easytier',
+      enabled,
+      available,
+      (next) => latestCtx?.onToggleEasyTier?.(next),
+      t('easytierToggleLabel')
+    ));
+    head.append(heading, headActions);
+    panel.append(head);
+
+    if (!available) {
+      panel.append(el('p', 'bp-net-unavailable', t('easytierNotAvailable')));
+      return panel;
+    }
+
+    if (et.error) panel.append(el('p', 'bp-net-error', String(et.error)));
+    if ((phase === 'running' || phase === 'starting' || phase === 'reconnecting') && et.listenPortFallback === true) {
+      panel.append(el('p', 'bp-net-warning', t('meshPortFallbackNotice')));
+    }
+
+    const ip = et.ip || et.displayAddress || '';
+    const peers = Array.isArray(et.peers) ? et.peers : [];
+    const onlinePeers = peers.filter((peer) => peer && peer.online).length;
+    const relayName = et.relay || peers
+      .map((peer) => (typeof peer?.relay === 'string' ? peer.relay : ''))
+      .find(Boolean) || '';
+    const mode = phase !== 'running'
+      ? t('bpNetIdle')
+      : et.connectionMode === 'direct'
+        ? `${t('bpDirect')}${et.directIpFamily ? ` (${String(et.directIpFamily).toUpperCase()})` : ''}`
+        : et.connectionMode === 'relay'
+          ? `${t('bpRelay')}${relayName ? ` · ${relayName}` : ''}`
+          : t('bpNetIdle');
+    const infoGrid = el('div', 'bp-net-info-grid');
+    infoGrid.append(
+      makeInfoItem(t('bpNetVirtualIp'), ip || '—'),
+      makeInfoItem(t('bpNetPeersLabel'), t('easytierPeerCount', { count: onlinePeers })),
+      makeInfoItem(t('bpNetModeLabel'), mode)
+    );
+    panel.append(infoGrid);
+    panel.append(el('p', 'bp-net-hint', t('easytierCardHelp')));
+
+    const form = el('div', 'bp-net-form');
+    const fieldGrid = el('div', 'bp-net-field-grid');
+
+    const nameField = el('label', 'bp-net-field');
+    nameField.append(el('span', '', t('bpEasyTierNetworkName')));
+    const nameInput = el('input');
+    nameInput.type = 'text';
+    nameInput.maxLength = 64;
+    nameInput.spellcheck = false;
+    nameInput.autocomplete = 'off';
+    nameInput.setAttribute('maxlength', '64');
+    nameInput.setAttribute('autocomplete', 'off');
+    nameInput.setAttribute('spellcheck', 'false');
+    nameInput.placeholder = t('bpEasyTierNetworkNamePlaceholder');
+    nameInput.setAttribute('placeholder', t('bpEasyTierNetworkNamePlaceholder'));
+    nameInput.dataset.bpFocusKey = `${prefix}:easytier:name`;
+    nameInput.value = netDrafts.easytierNetworkNameDirty
+      ? netDrafts.easytierNetworkName
+      : (et.networkName || '');
+    nameInput.addEventListener('input', () => {
+      netDrafts.easytierNetworkName = nameInput.value;
+      netDrafts.easytierNetworkNameDirty = true;
+    });
+    nameField.append(nameInput);
+
+    const secretField = el('label', 'bp-net-field');
+    secretField.append(el('span', '', t('bpEasyTierNetworkSecret')));
+    const secretInput = el('input');
+    secretInput.type = 'password';
+    secretInput.maxLength = 128;
+    secretInput.autocomplete = 'new-password';
+    secretInput.spellcheck = false;
+    secretInput.setAttribute('maxlength', '128');
+    secretInput.setAttribute('autocomplete', 'new-password');
+    secretInput.setAttribute('spellcheck', 'false');
+    secretInput.placeholder = t('bpEasyTierSecretPlaceholder');
+    secretInput.setAttribute('placeholder', t('bpEasyTierSecretPlaceholder'));
+    secretInput.dataset.bpFocusKey = `${prefix}:easytier:secret`;
+    secretInput.value = netDrafts.easytierNetworkSecret || '';
+    secretInput.addEventListener('input', () => {
+      netDrafts.easytierNetworkSecret = secretInput.value;
+    });
+    secretField.append(secretInput);
+
+    fieldGrid.append(nameField, secretField);
+
+    const peersField = el('label', 'bp-net-field');
+    peersField.append(el('span', '', t('easytierNodesHeading')));
+    const peersInput = el('textarea');
+    peersInput.rows = 2;
+    peersInput.spellcheck = false;
+    peersInput.setAttribute('rows', '2');
+    peersInput.setAttribute('spellcheck', 'false');
+    peersInput.placeholder = t('easytierNodesPlaceholder');
+    peersInput.setAttribute('placeholder', t('easytierNodesPlaceholder'));
+    peersInput.dataset.bpFocusKey = `${prefix}:easytier:peers`;
+    peersInput.value = netDrafts.easytierPeersDirty
+      ? netDrafts.easytierPeers
+      : (Array.isArray(et.customPeers) ? et.customPeers.join('\n') : '');
+    peersInput.addEventListener('input', () => {
+      netDrafts.easytierPeers = peersInput.value;
+      netDrafts.easytierPeersDirty = true;
+    });
+    peersField.append(peersInput);
+
+    const actions = el('div', 'bp-net-actions');
+    const applyBtn = el('button', 'bp-btn-glass small bp-btn-primary', t('easytierSaveAndConnect'));
+    applyBtn.type = 'button';
+    applyBtn.dataset.bpFocusKey = `${prefix}:easytier:apply`;
+    applyBtn.addEventListener('click', () => {
+      const payload = {
+        networkName: String(nameInput.value ?? '').trim(),
+        networkSecret: String(secretInput.value ?? ''),
+        peers: String(peersInput.value ?? '')
+      };
+      netDrafts.easytierNetworkName = nameInput.value;
+      netDrafts.easytierNetworkNameDirty = true;
+      netDrafts.easytierNetworkSecret = secretInput.value;
+      netDrafts.easytierPeers = peersInput.value;
+      netDrafts.easytierPeersDirty = true;
+      const result = latestCtx?.onEasyTierApply?.(payload);
+      handleActionResult(result, clearEasyTierDrafts);
+    });
+
+    const copyBtn = el('button', 'bp-btn-glass small', t('easytierCopyInvite'));
+    copyBtn.type = 'button';
+    copyBtn.dataset.bpFocusKey = `${prefix}:easytier:copy-invite`;
+    copyBtn.addEventListener('click', () => latestCtx?.onEasyTierCopyInvite?.());
+
+    const regenBtn = el('button', 'bp-btn-glass small', t('easytierRegenerate'));
+    regenBtn.type = 'button';
+    regenBtn.dataset.bpFocusKey = `${prefix}:easytier:regenerate`;
+    regenBtn.addEventListener('click', () => latestCtx?.onEasyTierRegenerate?.());
+
+    actions.append(applyBtn, copyBtn, regenBtn);
+    form.append(fieldGrid, peersField, actions, el('p', 'bp-net-hint', t('bpEasyTierSecretKeepNote')));
+
+    const joinBlock = el('div', 'bp-net-block');
+    joinBlock.append(el('span', 'bp-net-field-label', t('easytierJoinHeading')));
+    const joinRow = el('div', 'bp-net-inline');
+    const inviteInput = el('input');
+    inviteInput.type = 'text';
+    inviteInput.spellcheck = false;
+    inviteInput.autocomplete = 'off';
+    inviteInput.setAttribute('spellcheck', 'false');
+    inviteInput.setAttribute('autocomplete', 'off');
+    inviteInput.placeholder = t('easytierInvitePlaceholder');
+    inviteInput.setAttribute('placeholder', t('easytierInvitePlaceholder'));
+    inviteInput.dataset.bpFocusKey = `${prefix}:easytier:invite`;
+    inviteInput.value = netDrafts.easytierInvite || '';
+    inviteInput.addEventListener('input', () => {
+      netDrafts.easytierInvite = inviteInput.value;
+    });
+    const importBtn = el('button', 'bp-btn-glass small', t('easytierImportInvite'));
+    importBtn.type = 'button';
+    importBtn.dataset.bpFocusKey = `${prefix}:easytier:import`;
+    importBtn.addEventListener('click', () => {
+      const token = String(inviteInput.value ?? '').trim();
+      netDrafts.easytierInvite = inviteInput.value;
+      const result = latestCtx?.onEasyTierImportInvite?.(token);
+      handleActionResult(result, clearInviteDraft);
+    });
+    joinRow.append(inviteInput, importBtn);
+    joinBlock.append(joinRow);
+
+    const portBlock = el('div', 'bp-net-block');
+    portBlock.append(el('span', 'bp-net-field-label', t('meshListenPortHeading')));
+    const portRow = el('div', 'bp-net-inline');
+    const portInput = el('input');
+    portInput.type = 'number';
+    portInput.min = '1024';
+    portInput.max = '65535';
+    portInput.step = '1';
+    portInput.inputMode = 'numeric';
+    portInput.autocomplete = 'off';
+    portInput.setAttribute('min', '1024');
+    portInput.setAttribute('max', '65535');
+    portInput.setAttribute('step', '1');
+    portInput.setAttribute('inputmode', 'numeric');
+    portInput.setAttribute('autocomplete', 'off');
+    portInput.setAttribute('aria-label', t('meshListenPortHeading'));
+    portInput.placeholder = t('easytierListenPortPlaceholder');
+    portInput.setAttribute('placeholder', t('easytierListenPortPlaceholder'));
+    portInput.dataset.bpFocusKey = `${prefix}:easytier:port`;
+    portInput.value = draftPortValue(et.customListenPort, netDrafts.easytierListenPort, netDrafts.easytierListenPortDirty);
+    portInput.addEventListener('input', () => {
+      netDrafts.easytierListenPort = portInput.value;
+      netDrafts.easytierListenPortDirty = true;
+    });
+    const portSave = el('button', 'bp-btn-glass small', t('meshListenPortSave'));
+    portSave.type = 'button';
+    portSave.dataset.bpFocusKey = `${prefix}:easytier:port-save`;
+    portSave.addEventListener('click', () => {
+      const rawPort = String(portInput.value ?? '').trim();
+      netDrafts.easytierListenPort = portInput.value;
+      netDrafts.easytierListenPortDirty = true;
+      const result = latestCtx?.onEasyTierListenPortApply?.(rawPort);
+      handleActionResult(result, clearEasyTierPortDraft);
+    });
+    portRow.append(portInput, portSave);
+    portBlock.append(portRow, el('small', 'bp-net-hint', t('easytierListenPortHint')));
+
+    panel.append(form, joinBlock, portBlock);
+    return panel;
+  }
+
+  function buildNetworkPanels(snapshot, scope) {
+    return [
+      buildTailscalePanel(snapshot?.remoteAccess || {}, scope),
+      buildEasyTierPanel(snapshot?.easytier || {}, scope)
+    ];
+  }
+
   function renderSettings(snapshot) {
     const cats = byId('bp-settings-cats');
     const content = byId('bp-settings-content');
@@ -471,6 +1158,7 @@
     const prefs = snapshot?.preferences || {};
     const saveClient = (patch) => latestCtx?.onSaveClientSettings?.(patch);
     const savePrefs = (patch) => latestCtx?.onSavePreferences?.(patch);
+    syncNetDrafts(snapshot);
 
     const savedContentFocus = captureFocusKey(content);
     content.replaceChildren();
@@ -508,13 +1196,14 @@
           cs.displayMode || 'secondary',
           (value) => saveClient({ displayMode: value })
         ),
-        makePillGroupCard(
+        makeBitrateCard(
           'set-pill:lanBitrate',
+          'set-slider:lanBitrate',
           t('bpLanBitrateShort'),
           t('clientBitrateHelp'),
-          BITRATE_OPTIONS.map((m) => ({ value: m, label: `${m}M` })),
-          Math.round((cs.bitrateKbps || 20000) / 1000),
-          (value) => saveClient({ bitrateKbps: Number(value) * 1000 })
+          cs.bitrateKbps || 20000,
+          20,
+          (kbps) => saveClient({ bitrateKbps: kbps })
         ),
         makePillGroupCard(
           'set-pill:hdr',
@@ -589,41 +1278,21 @@
         )
       );
     } else if (activeSettingsCat === 'network') {
-      const ts = snapshot?.remoteAccess || {};
-      const et = snapshot?.easytier || {};
-      const tsAvail = ts.available === true;
-      const etAvail = et.available === true;
+      const notice = readNoticeState();
+      const networkStack = el('div', 'bp-net-stack');
+      networkStack.append(...buildNetworkPanels(snapshot, 'settings'));
       content.append(
-        makePillGroupCard(
+        makeBitrateCard(
           'set-pill:remoteBitrate',
+          'set-slider:remoteBitrate',
           t('bpRemoteBitrateShort'),
           t('clientRemoteBitrateHelp'),
-          BITRATE_OPTIONS.map((m) => ({ value: m, label: `${m}M` })),
-          Math.round((cs.remoteBitrateKbps || 30000) / 1000),
-          (value) => saveClient({ remoteBitrateKbps: Number(value) * 1000 })
+          cs.remoteBitrateKbps || 30000,
+          30,
+          (kbps) => saveClient({ remoteBitrateKbps: kbps })
         ),
-        makePillGroupCard(
-          'set-pill:tailscale',
-          'Tailscale',
-          !tsAvail
-            ? t('tailscaleNotAvailable')
-            : (ts.phase === 'running' ? (ts.displayAddress || ts.ip || t('remoteAccessRunning')) : t('remoteAccessStopped')),
-          [{ value: true, label: t('bpOn') }, { value: false, label: t('bpOff') }],
-          ts.enabled === true,
-          (value) => { if (tsAvail) latestCtx?.onToggleTailscale?.(value === true); },
-          { disabled: !tsAvail }
-        ),
-        makePillGroupCard(
-          'set-pill:easytier',
-          'EasyTier',
-          !etAvail
-            ? t('easytierNotAvailable')
-            : (et.phase === 'running' ? (et.displayAddress || et.ip || t('easytierPhaseRunning')) : t('easytierPhaseStopped')),
-          [{ value: true, label: t('bpOn') }, { value: false, label: t('bpOff') }],
-          et.enabled === true,
-          (value) => { if (etAvail) latestCtx?.onToggleEasyTier?.(value === true); },
-          { disabled: !etAvail }
-        )
+        makeNetworkFeedback(notice, 'set-net'),
+        networkStack
       );
     } else {
       content.append(
@@ -736,42 +1405,23 @@
     backdrop.hidden = !networkSheetOpen;
     if (!networkSheetOpen) return;
 
-    const ts = snapshot?.remoteAccess || {};
-    const et = snapshot?.easytier || {};
+    syncNetDrafts(snapshot);
     const savedFocus = captureFocusKey(body);
     body.replaceChildren();
 
-    const makeNetCard = (key, name, obj, unavailableKey, onToggle) => {
-      const avail = obj?.available === true;
-      const online = obj?.enabled === true && obj?.phase === 'running';
-      const card = el('div', 'bp-net-card');
-      const top = el('div', 'bp-net-card-top');
-      const title = el('span', 'bp-net-card-title');
-      title.append(el('span', `bp-dot${online ? ' on' : ''}`), document.createTextNode(name));
-      const toggle = el('button', 'bp-btn-glass small', online ? t('bpOff') : t('bpOn'));
-      toggle.type = 'button';
-      toggle.disabled = !avail;
-      toggle.dataset.bpFocusKey = `net:${key}`;
-      toggle.addEventListener('click', () => {
-        if (!avail) return;
-        onToggle(!online);
-      });
-      top.append(title, toggle);
-      const peersOnline = Array.isArray(obj?.peers) ? obj.peers.filter((p) => p?.online).length : 0;
-      const metaText = !avail
-        ? t(unavailableKey)
-        : (online
-            ? [obj.displayAddress || obj.ip, peersOnline > 0 ? `${peersOnline} peers` : ''].filter(Boolean).join(' · ')
-            : t('remoteAccessStopped'));
-      card.append(top, el('div', 'bp-net-card-meta', metaText));
-      return card;
-    };
-
-    body.append(
-      makeNetCard('tailscale', 'Tailscale', ts, 'tailscaleNotAvailable', (next) => latestCtx?.onToggleTailscale?.(next)),
-      makeNetCard('easytier', 'EasyTier', et, 'easytierNotAvailable', (next) => latestCtx?.onToggleEasyTier?.(next))
-    );
+    const notice = readNoticeState();
+    const stack = el('div', 'bp-net-stack');
+    stack.append(...buildNetworkPanels(snapshot, 'sheet'));
+    body.append(makeNetworkFeedback(notice, 'bp-net'), stack);
     restoreFocusKey(body, savedFocus);
+  }
+
+  function setNetworkSheetOpen(open) {
+    const next = Boolean(open);
+    if (networkSheetOpen === next) return;
+    networkSheetOpen = next;
+    renderNetworkSheet(latestSnapshot);
+    if (!next && latestSnapshot) renderSettings(latestSnapshot);
   }
 
   function wireStaticListeners() {
@@ -788,17 +1438,14 @@
     byId('bp-toggle-desktop')?.addEventListener('click', () => latestCtx?.onToggleDesktop?.());
     byId('bp-stop-stream')?.addEventListener('click', () => latestCtx?.onStopStream?.());
     byId('bp-network-pill')?.addEventListener('click', () => {
-      networkSheetOpen = !networkSheetOpen;
-      renderNetworkSheet(latestSnapshot);
+      setNetworkSheetOpen(!networkSheetOpen);
     });
     byId('bp-network-sheet-close')?.addEventListener('click', () => {
-      networkSheetOpen = false;
-      renderNetworkSheet(latestSnapshot);
+      setNetworkSheetOpen(false);
     });
     byId('bp-network-sheet')?.addEventListener('click', (e) => {
       if (e.target === byId('bp-network-sheet')) {
-        networkSheetOpen = false;
-        renderNetworkSheet(latestSnapshot);
+        setNetworkSheetOpen(false);
       }
     });
     byId('bp-notice-dismiss')?.addEventListener('click', () => latestCtx?.onDismissNotice?.());
@@ -816,8 +1463,7 @@
 
   function closeOverlays() {
     if (networkSheetOpen) {
-      networkSheetOpen = false;
-      renderNetworkSheet(latestSnapshot);
+      setNetworkSheetOpen(false);
       return true;
     }
     return false;
@@ -847,6 +1493,7 @@
     }
     ensureClock();
     wireStaticListeners();
+    syncNetDrafts(snapshot);
     renderTopBar(snapshot);
     renderStreamBanner(snapshot);
     renderHero(snapshot);

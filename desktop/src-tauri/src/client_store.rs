@@ -90,6 +90,20 @@ impl Default for StreamSettings {
     }
 }
 
+/// Returns default `StreamSettings` tailored to the host environment.
+///
+/// Handheld environments (Steam Deck / Gamescope / Gamepad UI) default to `1280x800`
+/// fullscreen so streaming fills the panel edge-to-edge without black borders; desktops
+/// keep `2560x1440` windowed.
+pub fn default_stream_settings_for_env(handheld: bool) -> StreamSettings {
+    let mut settings = StreamSettings::default();
+    if handheld {
+        settings.resolution = "1280x800".to_owned();
+        settings.window_mode = "fullscreen".to_owned();
+    }
+    settings
+}
+
 /// Parsed and validated resolution dimensions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Resolution {
@@ -768,8 +782,15 @@ impl ClientStore {
         write_file_atomic(&self.store_file, &bytes)
     }
 
-    /// Loads state from disk, deduplicating hosts and detecting legacy host upgrades.
+    /// Loads state from disk using desktop defaults when no saved settings exist.
+    #[allow(dead_code)]
     pub fn load(&mut self) -> ClientState {
+        self.load_with_handheld(false)
+    }
+
+    /// Loads state from disk, deduplicating hosts and applying handheld defaults only when no saved settings exist.
+    pub fn load_with_handheld(&mut self, handheld: bool) -> ClientState {
+        let default_settings = default_stream_settings_for_env(handheld);
         if let Ok(text) = fs::read_to_string(&self.store_file) {
             if let Ok(raw) = serde_json::from_str::<Value>(&text) {
                 let hosts: Vec<HostEntry> = raw
@@ -782,11 +803,9 @@ impl ClientStore {
                             .collect()
                     })
                     .unwrap_or_default();
-                let stream_settings = validate_stream_settings(
-                    raw.get("streamSettings"),
-                    &StreamSettings::default(),
-                )
-                .unwrap_or_default();
+                let stream_settings =
+                    validate_stream_settings(raw.get("streamSettings"), &default_settings)
+                        .unwrap_or_else(|_| default_settings.clone());
                 let recent_host_id = raw
                     .get("recentHostId")
                     .and_then(Value::as_str)
@@ -819,7 +838,7 @@ impl ClientStore {
             migrated_from_legacy_host: upgraded,
             recent_host_id: None,
             hosts: Vec::new(),
-            stream_settings: StreamSettings::default(),
+            stream_settings: default_settings,
         };
         if upgraded {
             let _ = self.persist();
@@ -1184,5 +1203,44 @@ mod tests {
         assert_eq!(updated.fps, 90);
 
         assert!(validate_stream_settings(Some(&json!({ "fps": 75 })), &base).is_err());
+    }
+
+    #[test]
+    fn default_stream_settings_and_load_respect_handheld_without_overwriting_saved() {
+        let desktop_defaults = default_stream_settings_for_env(false);
+        assert_eq!(desktop_defaults.resolution, "2560x1440");
+        assert_eq!(desktop_defaults.window_mode, "windowed");
+
+        let handheld_defaults = default_stream_settings_for_env(true);
+        assert_eq!(handheld_defaults.resolution, "1280x800");
+        assert_eq!(handheld_defaults.window_mode, "fullscreen");
+
+        // Fresh store on handheld initializes to 1280x800 fullscreen.
+        let dir_fresh = temp_dir("handheld-fresh");
+        let mut store_fresh = ClientStore::new(&dir_fresh);
+        let fresh = store_fresh.load_with_handheld(true);
+        assert_eq!(fresh.stream_settings.resolution, "1280x800");
+        assert_eq!(fresh.stream_settings.window_mode, "fullscreen");
+        let _ = fs::remove_dir_all(&dir_fresh);
+
+        // Existing saved user preferences are preserved even on handheld.
+        let dir_saved = temp_dir("handheld-saved");
+        fs::create_dir_all(&dir_saved).unwrap();
+        fs::write(
+            dir_saved.join("client-state.json"),
+            serde_json::to_vec(&json!({
+                "streamSettings": {
+                    "resolution": "1920x1080",
+                    "windowMode": "windowed"
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let mut store_saved = ClientStore::new(&dir_saved);
+        let saved = store_saved.load_with_handheld(true);
+        assert_eq!(saved.stream_settings.resolution, "1920x1080");
+        assert_eq!(saved.stream_settings.window_mode, "windowed");
+        let _ = fs::remove_dir_all(&dir_saved);
     }
 }
