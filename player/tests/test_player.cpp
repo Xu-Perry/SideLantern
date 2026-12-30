@@ -33,6 +33,8 @@
 #endif
 #include <cstring>
 #include <iostream>
+#include <limits>
+#include <cmath>
 #include <nlohmann/json.hpp>
 #include <openssl/bio.h>
 #include <openssl/evp.h>
@@ -3673,6 +3675,213 @@ namespace {
     CHECK(!tp.has_active_touch() && tp.max_active_fingers_on_pad() == 0);
   }
 
+  /**
+   * @brief Verify gamepad type mapping, capability masks, battery, motion conversion, feedback queue, and PS touchpad routing.
+   */
+  void test_gamepad_types_capabilities_motion_and_touchpad() {
+    // 1. SDL_GamepadType -> LI_CTYPE_*
+    CHECK(sdl_gamepad_type_to_li(SDL_GAMEPAD_TYPE_PS3) == LI_CTYPE_PS);
+    CHECK(sdl_gamepad_type_to_li(SDL_GAMEPAD_TYPE_PS4) == LI_CTYPE_PS);
+    CHECK(sdl_gamepad_type_to_li(SDL_GAMEPAD_TYPE_PS5) == LI_CTYPE_PS);
+    CHECK(sdl_gamepad_type_to_li(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO) == LI_CTYPE_NINTENDO);
+    CHECK(sdl_gamepad_type_to_li(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT) == LI_CTYPE_NINTENDO);
+    CHECK(sdl_gamepad_type_to_li(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT) == LI_CTYPE_NINTENDO);
+    CHECK(sdl_gamepad_type_to_li(SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR) == LI_CTYPE_NINTENDO);
+    CHECK(sdl_gamepad_type_to_li(SDL_GAMEPAD_TYPE_XBOX360) == LI_CTYPE_XBOX);
+    CHECK(sdl_gamepad_type_to_li(SDL_GAMEPAD_TYPE_XBOXONE) == LI_CTYPE_XBOX);
+    CHECK(sdl_gamepad_type_to_li(SDL_GAMEPAD_TYPE_STANDARD) == LI_CTYPE_XBOX);
+    CHECK(sdl_gamepad_type_to_li(SDL_GAMEPAD_TYPE_UNKNOWN) == LI_CTYPE_XBOX);
+    CHECK(std::string(li_gamepad_type_label(LI_CTYPE_PS)) == "ps");
+    CHECK(std::string(li_gamepad_type_label(LI_CTYPE_NINTENDO)) == "nintendo");
+    CHECK(std::string(li_gamepad_type_label(LI_CTYPE_XBOX)) == "xbox");
+
+    // 2. Capability bitmask builder
+    {
+      // PS5 DualSense: analog triggers, rumble, accel, gyro, touchpad, RGB LED, battery
+      GamepadCapabilityInputs ps5_in;
+      ps5_in.sdl_type = SDL_GAMEPAD_TYPE_PS5;
+      ps5_in.has_left_trigger_axis = true;
+      ps5_in.has_right_trigger_axis = true;
+      ps5_in.has_rumble = true;
+      ps5_in.has_accel = true;
+      ps5_in.has_gyro = true;
+      ps5_in.num_touchpads = 1;
+      ps5_in.has_rgb_led = true;
+      ps5_in.power_state = SDL_POWERSTATE_ON_BATTERY;
+      const GamepadMetadata ps5 = compute_gamepad_metadata(ps5_in);
+      CHECK(ps5.li_type == LI_CTYPE_PS);
+      CHECK(ps5.has_accel && ps5.has_gyro && ps5.has_touchpad && ps5.has_rgb_led && ps5.has_battery);
+      CHECK(ps5.capabilities == (LI_CCAP_ANALOG_TRIGGERS | LI_CCAP_RUMBLE | LI_CCAP_ACCEL | LI_CCAP_GYRO | LI_CCAP_TOUCHPAD | LI_CCAP_RGB_LED | LI_CCAP_BATTERY_STATE));
+
+      // Xbox One/Series: analog triggers, rumble, trigger rumble, no gyro/touchpad/LED
+      GamepadCapabilityInputs xbox_in;
+      xbox_in.sdl_type = SDL_GAMEPAD_TYPE_XBOXONE;
+      xbox_in.has_left_trigger_axis = true;
+      xbox_in.has_right_trigger_axis = true;
+      xbox_in.has_rumble = true;
+      xbox_in.has_trigger_rumble = true;
+      xbox_in.power_state = SDL_POWERSTATE_NO_BATTERY;
+      const GamepadMetadata xbox = compute_gamepad_metadata(xbox_in);
+      CHECK(xbox.li_type == LI_CTYPE_XBOX);
+      CHECK(!xbox.has_accel && !xbox.has_gyro && !xbox.has_touchpad && !xbox.has_rgb_led && xbox.has_battery);
+      CHECK(xbox.capabilities == (LI_CCAP_ANALOG_TRIGGERS | LI_CCAP_RUMBLE | LI_CCAP_TRIGGER_RUMBLE | LI_CCAP_BATTERY_STATE));
+
+      // Switch Pro: digital triggers must NOT advertise LI_CCAP_ANALOG_TRIGGERS even if SDL reports trigger axes
+      GamepadCapabilityInputs sw_in;
+      sw_in.sdl_type = SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO;
+      sw_in.has_left_trigger_axis = true;
+      sw_in.has_right_trigger_axis = true;
+      sw_in.has_rumble = true;
+      sw_in.has_accel = true;
+      sw_in.has_gyro = true;
+      sw_in.power_state = SDL_POWERSTATE_CHARGING;
+      const GamepadMetadata sw = compute_gamepad_metadata(sw_in);
+      CHECK(sw.li_type == LI_CTYPE_NINTENDO);
+      CHECK((sw.capabilities & LI_CCAP_ANALOG_TRIGGERS) == 0);
+      CHECK(sw.capabilities == (LI_CCAP_RUMBLE | LI_CCAP_ACCEL | LI_CCAP_GYRO | LI_CCAP_BATTERY_STATE));
+
+      // Non-PS controller with touchpads (e.g. Steam Deck) MUST NOT advertise LI_CCAP_TOUCHPAD
+      GamepadCapabilityInputs deck_in;
+      deck_in.sdl_type = SDL_GAMEPAD_TYPE_STANDARD;
+      deck_in.has_left_trigger_axis = true;
+      deck_in.has_right_trigger_axis = true;
+      deck_in.has_rumble = true;
+      deck_in.has_accel = true;
+      deck_in.has_gyro = true;
+      deck_in.num_touchpads = 2;
+      deck_in.power_state = SDL_POWERSTATE_UNKNOWN;
+      const GamepadMetadata deck = compute_gamepad_metadata(deck_in);
+      CHECK(deck.li_type == LI_CTYPE_XBOX);
+      CHECK(!deck.has_touchpad);
+      CHECK((deck.capabilities & LI_CCAP_TOUCHPAD) == 0);
+      CHECK(!deck.has_battery);
+      CHECK((deck.capabilities & LI_CCAP_BATTERY_STATE) == 0);
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+      deck_in.sdl_type = SDL_GAMEPAD_TYPE_STEAM;
+      const GamepadMetadata steam_deck = compute_gamepad_metadata(deck_in);
+      CHECK(steam_deck.li_type == LI_CTYPE_XBOX);
+      CHECK(!steam_deck.has_touchpad);
+      CHECK((steam_deck.capabilities & LI_CCAP_TOUCHPAD) == 0);
+#endif
+    }
+
+    // 3. Supported button flags builder
+    {
+      CHECK(compute_supported_button_flags(nullptr) == 0);
+      const uint32_t subset = compute_supported_button_flags([](SDL_GamepadButton b) {
+        return b == SDL_GAMEPAD_BUTTON_SOUTH ||
+               b == SDL_GAMEPAD_BUTTON_NORTH ||
+               b == SDL_GAMEPAD_BUTTON_LEFT_SHOULDER ||
+               b == SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1 ||
+               b == SDL_GAMEPAD_BUTTON_LEFT_PADDLE2 ||
+               b == SDL_GAMEPAD_BUTTON_MISC1 ||
+               b == SDL_GAMEPAD_BUTTON_TOUCHPAD;
+      });
+      CHECK(subset == (A_FLAG | Y_FLAG | LB_FLAG | PADDLE1_FLAG | PADDLE4_FLAG | MISC_FLAG | TOUCHPAD_FLAG));
+    }
+
+    // 4. Battery state conversion & percentage clamping
+    {
+      const auto discharging = sdl_power_state_to_li_battery(SDL_POWERSTATE_ON_BATTERY, 73);
+      CHECK(discharging.state == LI_BATTERY_STATE_DISCHARGING && discharging.percentage == 73);
+      const auto charging = sdl_power_state_to_li_battery(SDL_POWERSTATE_CHARGING, 105);
+      CHECK(charging.state == LI_BATTERY_STATE_CHARGING && charging.percentage == LI_BATTERY_PERCENTAGE_UNKNOWN);
+      const auto charged = sdl_power_state_to_li_battery(SDL_POWERSTATE_CHARGED, 100);
+      CHECK(charged.state == LI_BATTERY_STATE_FULL && charged.percentage == 100);
+      const auto none = sdl_power_state_to_li_battery(SDL_POWERSTATE_NO_BATTERY, -1);
+      CHECK(none.state == LI_BATTERY_STATE_NOT_PRESENT && none.percentage == LI_BATTERY_PERCENTAGE_UNKNOWN);
+      const auto err = sdl_power_state_to_li_battery(SDL_POWERSTATE_ERROR, 50);
+      CHECK(err.state == LI_BATTERY_STATE_UNKNOWN && err.percentage == 50);
+    }
+
+    // 5. Gyro rad/s -> deg/s and Accel m/s^2 conversion + NaN/Inf safety
+    {
+      constexpr float kPi = 3.14159265358979323846f;
+      uint8_t mtype = 0;
+      MotionVector3 vec {};
+
+      CHECK(convert_sdl_sensor_to_li_motion(SDL_SENSOR_GYRO, kPi, -kPi * 0.5f, 0.0f, mtype, vec));
+      CHECK(mtype == LI_MOTION_TYPE_GYRO);
+      CHECK(std::abs(vec.x - 180.0f) < 0.001f);
+      CHECK(std::abs(vec.y - (-90.0f)) < 0.001f);
+      CHECK(std::abs(vec.z) < 0.001f);
+
+      CHECK(convert_sdl_sensor_to_li_motion(SDL_SENSOR_ACCEL, -1.25f, 9.80665f, 0.5f, mtype, vec));
+      CHECK(mtype == LI_MOTION_TYPE_ACCEL);
+      CHECK(std::abs(vec.x - (-1.25f)) < 0.0001f);
+      CHECK(std::abs(vec.y - 9.80665f) < 0.0001f);
+      CHECK(std::abs(vec.z - 0.5f) < 0.0001f);
+
+      const float nan_val = std::numeric_limits<float>::quiet_NaN();
+      const float inf_val = std::numeric_limits<float>::infinity();
+      CHECK(!convert_sdl_sensor_to_li_motion(SDL_SENSOR_GYRO, nan_val, 0.0f, 0.0f, mtype, vec));
+      CHECK(!convert_sdl_sensor_to_li_motion(SDL_SENSOR_ACCEL, 0.0f, inf_val, 0.0f, mtype, vec));
+      CHECK(!convert_sdl_sensor_to_li_motion(SDL_SENSOR_UNKNOWN, 1.0f, 2.0f, 3.0f, mtype, vec));
+    }
+
+    // 6. Motion & LED feedback queue dispatch and reconnect retention
+    {
+      GamepadFeedbackQueue q;
+      CHECK(!q.set_motion_request(16, LI_MOTION_TYPE_GYRO, 100));
+      CHECK(!q.set_motion_request(0, 99, 100));
+      CHECK(!q.set_led_request(16, 1, 2, 3));
+
+      CHECK(q.set_motion_request(0, LI_MOTION_TYPE_GYRO, 100));
+      CHECK(q.set_motion_request(0, LI_MOTION_TYPE_ACCEL, 50));
+      CHECK(q.set_led_request(0, 10, 20, 30));
+      CHECK(q.set_led_request(0, 40, 50, 60));  // coalesces to latest RGB
+      CHECK(q.desired_gyro_enabled(0) && q.desired_accel_enabled(0));
+
+      const auto pending1 = q.take_pending(0);
+      CHECK(pending1.has_gyro_update && pending1.gyro_rate_hz == 100);
+      CHECK(pending1.has_accel_update && pending1.accel_rate_hz == 50);
+      CHECK(pending1.has_led_update && pending1.led_r == 40 && pending1.led_g == 50 && pending1.led_b == 60);
+
+      // Subsequent take_pending is empty until another host request arrives.
+      const auto empty_pending = q.take_pending(0);
+      CHECK(!empty_pending.has_gyro_update && !empty_pending.has_accel_update && !empty_pending.has_led_update);
+
+      // Reconnect arrival consumes full desired state cleanly.
+      const auto arrival = q.consume_desired_for_arrival(0);
+      CHECK(arrival.has_gyro_update && arrival.gyro_rate_hz == 100);
+      CHECK(arrival.has_accel_update && arrival.accel_rate_hz == 50);
+      CHECK(arrival.has_led_update && arrival.led_r == 40 && arrival.led_g == 50 && arrival.led_b == 60);
+
+      // Disable gyro only; accel remains enabled.
+      CHECK(q.set_motion_request(0, LI_MOTION_TYPE_GYRO, 0));
+      CHECK(!q.desired_gyro_enabled(0) && q.desired_accel_enabled(0));
+      const auto disable_gyro = q.take_pending(0);
+      CHECK(disable_gyro.has_gyro_update && disable_gyro.gyro_rate_hz == 0);
+      CHECK(!disable_gyro.has_accel_update);
+
+      q.reset_all();
+      CHECK(!q.desired_gyro_enabled(0) && !q.desired_accel_enabled(0));
+    }
+
+    // 7. Native PS touchpad vs local touchpad_mouse_ routing + pointerId uniqueness + clamping
+    {
+      CHECK(should_use_native_ps_touchpad(LI_CTYPE_PS, true, false, false, true));
+      CHECK(!should_use_native_ps_touchpad(LI_CTYPE_PS, false, false, false, true));
+      CHECK(!should_use_native_ps_touchpad(LI_CTYPE_PS, true, true, false, true));  // gamepad mouse ON
+      CHECK(!should_use_native_ps_touchpad(LI_CTYPE_PS, true, false, true, true));  // overlay open
+      CHECK(!should_use_native_ps_touchpad(LI_CTYPE_PS, true, false, false, false));  // not streaming
+      CHECK(!should_use_native_ps_touchpad(LI_CTYPE_XBOX, true, false, false, true));  // non-PS
+      CHECK(!should_use_native_ps_touchpad(LI_CTYPE_NINTENDO, true, false, false, true));  // non-PS
+
+      const uint32_t p00 = make_controller_touch_pointer_id(0, 0, 0);
+      const uint32_t p01 = make_controller_touch_pointer_id(0, 0, 1);
+      const uint32_t p10 = make_controller_touch_pointer_id(1, 0, 0);
+      const uint32_t p_pad1 = make_controller_touch_pointer_id(0, 1, 0);
+      CHECK(p00 != p01 && p00 != p10 && p00 != p_pad1 && p01 != p10);
+
+      CHECK(clamp_touch_unit(-0.5f) == 0.0f);
+      CHECK(clamp_touch_unit(0.42f) == 0.42f);
+      CHECK(clamp_touch_unit(1.7f) == 1.0f);
+      CHECK(clamp_touch_unit(std::numeric_limits<float>::quiet_NaN()) == 0.0f);
+      CHECK(clamp_touch_unit(std::numeric_limits<float>::infinity()) == 0.0f);
+    }
+  }
+
 }  // namespace
 
 /**
@@ -3704,6 +3913,7 @@ int main() {
   test_linux_vaapi_zero_copy_helpers();
   test_renderer_candidate_plan();
   test_gamepad_overlay_and_chords();
+  test_gamepad_types_capabilities_motion_and_touchpad();
 
   if (g_failures == 0) {
     std::cout << "All sidelantern-player unit tests passed.\n";

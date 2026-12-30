@@ -4,7 +4,9 @@
  */
 #pragma once
 
+#include <array>
 #include <cstdint>
+#include <functional>
 #include <Limelight.h>
 #include <SDL3/SDL.h>
 
@@ -93,6 +95,263 @@ namespace sidelantern::player {
    * @return Moonlight `*_FLAG` bitmask, or `0` if unmapped.
    */
   int sdl_controller_button_to_li_flag(SDL_GamepadButton button);
+
+  /**
+   * @brief Map an `SDL_GamepadType` to a Moonlight `LI_CTYPE_*` controller type.
+   *
+   * @param type SDL3 gamepad type reported by `SDL_GetGamepadType()`.
+   * @return `LI_CTYPE_PS`, `LI_CTYPE_NINTENDO`, or `LI_CTYPE_XBOX`.
+   */
+  uint8_t sdl_gamepad_type_to_li(SDL_GamepadType type);
+
+  /**
+   * @brief Return a concise human-readable label for a `LI_CTYPE_*` constant.
+   *
+   * @param li_type Moonlight controller type constant.
+   * @return Static label string (e.g. `"ps"`, `"nintendo"`, `"xbox"`).
+   */
+  const char *li_gamepad_type_label(uint8_t li_type);
+
+  /**
+   * @brief Raw SDL3 capability probes used to compute Moonlight arrival metadata.
+   */
+  struct GamepadCapabilityInputs {
+    SDL_GamepadType sdl_type = SDL_GAMEPAD_TYPE_UNKNOWN;  ///< Reported SDL3 gamepad type.
+    bool has_left_trigger_axis = false;  ///< `SDL_GamepadHasAxis(ctrl, SDL_GAMEPAD_AXIS_LEFT_TRIGGER)`.
+    bool has_right_trigger_axis = false;  ///< `SDL_GamepadHasAxis(ctrl, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)`.
+    bool has_rumble = false;  ///< `SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN`.
+    bool has_trigger_rumble = false;  ///< `SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN`.
+    bool has_accel = false;  ///< `SDL_GamepadHasSensor(ctrl, SDL_SENSOR_ACCEL)`.
+    bool has_gyro = false;  ///< `SDL_GamepadHasSensor(ctrl, SDL_SENSOR_GYRO)`.
+    int num_touchpads = 0;  ///< `SDL_GetNumGamepadTouchpads(ctrl)`.
+    bool has_rgb_led = false;  ///< `SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN`.
+    SDL_PowerState power_state = SDL_POWERSTATE_UNKNOWN;  ///< `SDL_GetGamepadPowerInfo(ctrl, &pct)`.
+  };
+
+  /**
+   * @brief Computed Moonlight controller type, capability bitmask, and per-feature flags.
+   */
+  struct GamepadMetadata {
+    uint8_t li_type = LI_CTYPE_XBOX;  ///< Moonlight `LI_CTYPE_*` controller type.
+    uint16_t capabilities = 0;  ///< Bitmask of `LI_CCAP_*` flags for `LiSendControllerArrivalEvent()`.
+    bool has_accel = false;  ///< `true` if accelerometer sensor is present.
+    bool has_gyro = false;  ///< `true` if gyroscope sensor is present.
+    bool has_touchpad = false;  ///< `true` if native PS touchpad forwarding should be advertised/used.
+    bool has_rgb_led = false;  ///< `true` if RGB LED control is supported.
+    bool has_battery = false;  ///< `true` if a valid power state was reported by SDL3.
+  };
+
+  /**
+   * @brief Compute Moonlight controller type and `LI_CCAP_*` flags from SDL3 capability probes.
+   *
+   * Nintendo Switch controllers omit `LI_CCAP_ANALOG_TRIGGERS` because their triggers are digital.
+   * `LI_CCAP_TOUCHPAD` is advertised only for PlayStation (`LI_CTYPE_PS`) controllers so non-PS
+   * devices (such as Steam Deck pads) do not unexpectedly trigger DS4 emulation on the host.
+   *
+   * @param inputs Populated SDL3 capability probe values.
+   * @return Derived `GamepadMetadata`.
+   */
+  GamepadMetadata compute_gamepad_metadata(const GamepadCapabilityInputs &inputs);
+
+  /**
+   * @brief Compute Moonlight `supportedButtonFlags` from a button-presence predicate.
+   *
+   * @param has_button Predicate returning `true` when the gamepad exposes the given button.
+   * @return Bitmask of supported Moonlight button `*_FLAG` bits.
+   */
+  uint32_t compute_supported_button_flags(const std::function<bool(SDL_GamepadButton)> &has_button);
+
+  /**
+   * @brief Converted Moonlight controller battery state and percentage.
+   */
+  struct LiBatteryInfo {
+    uint8_t state = LI_BATTERY_STATE_UNKNOWN;  ///< Moonlight `LI_BATTERY_STATE_*` constant.
+    uint8_t percentage = LI_BATTERY_PERCENTAGE_UNKNOWN;  ///< Battery percentage `[0, 100]` or `LI_BATTERY_PERCENTAGE_UNKNOWN`.
+  };
+
+  /**
+   * @brief Map SDL3 `SDL_PowerState` and percent reading to Moonlight battery constants.
+   *
+   * @param state SDL power state from `SDL_GetGamepadPowerInfo()` or `SDL_JoyBatteryEvent`.
+   * @param percent Battery percentage reported by SDL3 (negative or >100 treated as unknown).
+   * @return Translated `LiBatteryInfo`.
+   */
+  LiBatteryInfo sdl_power_state_to_li_battery(SDL_PowerState state, int percent);
+
+  /**
+   * @brief 3-axis motion vector formatted for `LiSendControllerMotionEvent()`.
+   */
+  struct MotionVector3 {
+    float x = 0.0f;  ///< X axis component.
+    float y = 0.0f;  ///< Y axis component.
+    float z = 0.0f;  ///< Z axis component.
+  };
+
+  /**
+   * @brief Convert SDL3 sensor values into Moonlight motion type and units.
+   *
+   * `SDL_SENSOR_GYRO` (rad/s) is converted to `LI_MOTION_TYPE_GYRO` (deg/s).
+   * `SDL_SENSOR_ACCEL` (m/s^2) is forwarded 1:1 as `LI_MOTION_TYPE_ACCEL` (m/s^2).
+   * Axis conventions match SDL3 directly per `Limelight.h`.
+   *
+   * @param sensor_type SDL3 sensor type from `SDL_GamepadSensorEvent::sensor`.
+   * @param in_x Raw X component.
+   * @param in_y Raw Y component.
+   * @param in_z Raw Z component.
+   * @param out_motion_type Receives `LI_MOTION_TYPE_ACCEL` or `LI_MOTION_TYPE_GYRO` on success.
+   * @param out_vec Receives converted 3-axis values on success.
+   * @return `true` when valid and finite; `false` for unsupported sensors or NaN/Inf inputs.
+   */
+  bool convert_sdl_sensor_to_li_motion(
+    SDL_SensorType sensor_type,
+    float in_x,
+    float in_y,
+    float in_z,
+    uint8_t &out_motion_type,
+    MotionVector3 &out_vec
+  );
+
+  /**
+   * @brief Decide whether touchpad events for a controller should be forwarded natively to the host.
+   *
+   * Native forwarding is enabled strictly for PlayStation controllers (`LI_CTYPE_PS`) with a
+   * touchpad while streaming, with both the overlay sidebar and gamepad-mouse mode closed.
+   *
+   * @param li_type Controller `LI_CTYPE_*` type.
+   * @param has_touchpad Whether the controller advertises a native PS touchpad.
+   * @param gamepad_mouse_enabled Whether local gamepad-as-mouse emulation is enabled.
+   * @param overlay_open Whether the in-stream settings sidebar is open.
+   * @param streaming Whether the Moonlight session is actively streaming.
+   * @return `true` to call `LiSendControllerTouchEvent()`; `false` to keep local `touchpad_mouse_` routing.
+   */
+  bool should_use_native_ps_touchpad(
+    uint8_t li_type,
+    bool has_touchpad,
+    bool gamepad_mouse_enabled,
+    bool overlay_open,
+    bool streaming
+  );
+
+  /**
+   * @brief Build a stable unique `pointerId` for `LiSendControllerTouchEvent()`.
+   *
+   * @param slot Controller slot index `[0, 15]`.
+   * @param touchpad Touchpad index on the controller.
+   * @param finger Finger index reported by SDL3.
+   * @return Unique 32-bit pointer ID.
+   */
+  uint32_t make_controller_touch_pointer_id(int slot, int touchpad, int finger);
+
+  /**
+   * @brief Clamp a normalized touchpad coordinate or pressure value to `[0.0f, 1.0f]`.
+   *
+   * Non-finite (NaN/Inf) inputs return `0.0f`.
+   *
+   * @param value Raw float from `SDL_GamepadTouchpadEvent`.
+   * @return Clamped float in `[0.0f, 1.0f]`.
+   */
+  float clamp_touch_unit(float value);
+
+  /**
+   * @brief Queued motion-sensor and RGB LED state for one controller slot.
+   */
+  struct ControllerFeedbackUpdate {
+    bool has_gyro_update = false;  ///< `true` if `gyro_rate_hz` should be applied.
+    uint16_t gyro_rate_hz = 0;  ///< Requested gyro rate (0 disables).
+    bool has_accel_update = false;  ///< `true` if `accel_rate_hz` should be applied.
+    uint16_t accel_rate_hz = 0;  ///< Requested accel rate (0 disables).
+    bool has_led_update = false;  ///< `true` if `(led_r, led_g, led_b)` should be applied.
+    uint8_t led_r = 0;  ///< LED red channel `[0, 255]`.
+    uint8_t led_g = 0;  ///< LED green channel `[0, 255]`.
+    uint8_t led_b = 0;  ///< LED blue channel `[0, 255]`.
+  };
+
+  /**
+   * @brief Pure per-slot tracker bridging moonlight-common-c feedback callbacks to the SDL main thread.
+   *
+   * Retains the desired gyro/accel report rate and RGB LED color per slot so requests arriving
+   * before `add_gamepad()` (or right around stream start/reconnect) are applied once the
+   * controller opens on the main thread. External locking is required when shared across threads.
+   */
+  class GamepadFeedbackQueue {
+  public:
+    static constexpr std::size_t kMaxSlots = 16;  ///< Maximum Moonlight controller slots.
+
+    /**
+     * @brief Record a host `setMotionEventState` request for `slot`.
+     *
+     * @param slot Controller slot index `[0, 15]`.
+     * @param motion_type `LI_MOTION_TYPE_GYRO` or `LI_MOTION_TYPE_ACCEL`.
+     * @param report_rate_hz Requested rate in Hz (`0` disables reporting).
+     * @return `true` if accepted; `false` for invalid slot or unknown motion type.
+     */
+    bool set_motion_request(std::size_t slot, uint8_t motion_type, uint16_t report_rate_hz);
+
+    /**
+     * @brief Record a host `setControllerLED` request for `slot`.
+     *
+     * @param slot Controller slot index `[0, 15]`.
+     * @param r Red channel `[0, 255]`.
+     * @param g Green channel `[0, 255]`.
+     * @param b Blue channel `[0, 255]`.
+     * @return `true` if accepted; `false` for invalid slot.
+     */
+    bool set_led_request(std::size_t slot, uint8_t r, uint8_t g, uint8_t b);
+
+    /**
+     * @brief Pop pending dirty motion/LED updates for `slot` without clearing desired state.
+     *
+     * @param slot Controller slot index `[0, 15]`.
+     * @return Pending updates to apply on the SDL main thread.
+     */
+    ControllerFeedbackUpdate take_pending(std::size_t slot);
+
+    /**
+     * @brief Return the full desired motion/LED snapshot for `slot` (e.g. on controller arrival).
+     *
+     * Also clears any pending dirty flags for `slot` because the caller is applying the full state.
+     *
+     * @param slot Controller slot index `[0, 15]`.
+     * @return Desired state update reflecting any prior host requests.
+     */
+    ControllerFeedbackUpdate consume_desired_for_arrival(std::size_t slot);
+
+    /**
+     * @brief Return whether gyro reporting is currently requested for `slot`.
+     *
+     * @param slot Controller slot index `[0, 15]`.
+     * @return `true` if `gyro_rate_hz > 0`.
+     */
+    bool desired_gyro_enabled(std::size_t slot) const;
+
+    /**
+     * @brief Return whether accelerometer reporting is currently requested for `slot`.
+     *
+     * @param slot Controller slot index `[0, 15]`.
+     * @return `true` if `accel_rate_hz > 0`.
+     */
+    bool desired_accel_enabled(std::size_t slot) const;
+
+    /**
+     * @brief Clear all desired and pending state across every slot (on session start/stop).
+     */
+    void reset_all();
+
+  private:
+    struct SlotState {
+      uint16_t gyro_rate_hz = 0;
+      bool gyro_dirty = false;
+      uint16_t accel_rate_hz = 0;
+      bool accel_dirty = false;
+      bool led_set = false;
+      bool led_dirty = false;
+      uint8_t led_r = 0;
+      uint8_t led_g = 0;
+      uint8_t led_b = 0;
+    };
+
+    std::array<SlotState, kMaxSlots> slots_ {};  ///< Per-slot feedback state.
+  };
 
   /**
    * @brief Event returned by `GamepadChordDetector` when handling a gamepad button transition.

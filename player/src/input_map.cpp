@@ -4,6 +4,9 @@
  */
 #include "input_map.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace sidelantern::player {
 
   KeyMapping sdl_scancode_to_vk(SDL_Scancode scancode) {
@@ -293,6 +296,271 @@ namespace sidelantern::player {
       default:
         return 0;
     }
+  }
+
+  uint8_t sdl_gamepad_type_to_li(SDL_GamepadType type) {
+    switch (type) {
+      case SDL_GAMEPAD_TYPE_PS3:
+      case SDL_GAMEPAD_TYPE_PS4:
+      case SDL_GAMEPAD_TYPE_PS5:
+        return LI_CTYPE_PS;
+      case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+      case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+      case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+      case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR:
+        return LI_CTYPE_NINTENDO;
+      case SDL_GAMEPAD_TYPE_XBOX360:
+      case SDL_GAMEPAD_TYPE_XBOXONE:
+      case SDL_GAMEPAD_TYPE_STANDARD:
+      case SDL_GAMEPAD_TYPE_UNKNOWN:
+      default:
+        return LI_CTYPE_XBOX;
+    }
+  }
+
+  const char *li_gamepad_type_label(uint8_t li_type) {
+    switch (li_type) {
+      case LI_CTYPE_PS:
+        return "ps";
+      case LI_CTYPE_NINTENDO:
+        return "nintendo";
+      case LI_CTYPE_XBOX:
+        return "xbox";
+      case LI_CTYPE_STEAM:
+        return "steam";
+      default:
+        return "unknown";
+    }
+  }
+
+  LiBatteryInfo sdl_power_state_to_li_battery(SDL_PowerState state, int percent) {
+    LiBatteryInfo info;
+    switch (state) {
+      case SDL_POWERSTATE_ON_BATTERY:
+        info.state = LI_BATTERY_STATE_DISCHARGING;
+        break;
+      case SDL_POWERSTATE_NO_BATTERY:
+        info.state = LI_BATTERY_STATE_NOT_PRESENT;
+        break;
+      case SDL_POWERSTATE_CHARGING:
+        info.state = LI_BATTERY_STATE_CHARGING;
+        break;
+      case SDL_POWERSTATE_CHARGED:
+        info.state = LI_BATTERY_STATE_FULL;
+        break;
+      case SDL_POWERSTATE_ERROR:
+      case SDL_POWERSTATE_UNKNOWN:
+      default:
+        info.state = LI_BATTERY_STATE_UNKNOWN;
+        break;
+    }
+    if (percent >= 0 && percent <= 100) {
+      info.percentage = static_cast<uint8_t>(percent);
+    } else {
+      info.percentage = LI_BATTERY_PERCENTAGE_UNKNOWN;
+    }
+    return info;
+  }
+
+  GamepadMetadata compute_gamepad_metadata(const GamepadCapabilityInputs &inputs) {
+    GamepadMetadata meta;
+    meta.li_type = sdl_gamepad_type_to_li(inputs.sdl_type);
+
+    // Nintendo Switch Pro / Joy-Con expose digital ZL/ZR buttons even though SDL maps them to trigger axes.
+    if (meta.li_type != LI_CTYPE_NINTENDO && inputs.has_left_trigger_axis && inputs.has_right_trigger_axis) {
+      meta.capabilities |= LI_CCAP_ANALOG_TRIGGERS;
+    }
+    if (inputs.has_rumble) {
+      meta.capabilities |= LI_CCAP_RUMBLE;
+    }
+    if (inputs.has_trigger_rumble) {
+      meta.capabilities |= LI_CCAP_TRIGGER_RUMBLE;
+    }
+    if (inputs.has_accel) {
+      meta.has_accel = true;
+      meta.capabilities |= LI_CCAP_ACCEL;
+    }
+    if (inputs.has_gyro) {
+      meta.has_gyro = true;
+      meta.capabilities |= LI_CCAP_GYRO;
+    }
+    // Restrict LI_CCAP_TOUCHPAD to PlayStation controllers so non-PS touchpads (e.g. Steam Deck)
+    // keep local trackpad mouse behavior and do not unexpectedly force DS4 emulation on the host.
+    if (inputs.num_touchpads > 0 && meta.li_type == LI_CTYPE_PS) {
+      meta.has_touchpad = true;
+      meta.capabilities |= LI_CCAP_TOUCHPAD;
+    }
+    if (inputs.has_rgb_led) {
+      meta.has_rgb_led = true;
+      meta.capabilities |= LI_CCAP_RGB_LED;
+    }
+    const LiBatteryInfo battery = sdl_power_state_to_li_battery(inputs.power_state, -1);
+    if (battery.state != LI_BATTERY_STATE_UNKNOWN) {
+      meta.has_battery = true;
+      meta.capabilities |= LI_CCAP_BATTERY_STATE;
+    }
+    return meta;
+  }
+
+  uint32_t compute_supported_button_flags(const std::function<bool(SDL_GamepadButton)> &has_button) {
+    if (!has_button) {
+      return 0;
+    }
+    uint32_t flags = 0;
+    for (int b = 0; b < static_cast<int>(SDL_GAMEPAD_BUTTON_COUNT); ++b) {
+      const auto btn = static_cast<SDL_GamepadButton>(b);
+      const int li_flag = sdl_controller_button_to_li_flag(btn);
+      if (li_flag != 0 && has_button(btn)) {
+        flags |= static_cast<uint32_t>(li_flag);
+      }
+    }
+    return flags;
+  }
+
+  bool convert_sdl_sensor_to_li_motion(
+    SDL_SensorType sensor_type,
+    float in_x,
+    float in_y,
+    float in_z,
+    uint8_t &out_motion_type,
+    MotionVector3 &out_vec
+  ) {
+    out_motion_type = 0;
+    out_vec = MotionVector3 {};
+    if (!std::isfinite(in_x) || !std::isfinite(in_y) || !std::isfinite(in_z)) {
+      return false;
+    }
+    constexpr float kRadToDeg = 57.2957795130823208768f;
+    switch (sensor_type) {
+      case SDL_SENSOR_ACCEL:
+        out_motion_type = LI_MOTION_TYPE_ACCEL;
+        out_vec = {in_x, in_y, in_z};
+        return true;
+      case SDL_SENSOR_GYRO:
+        out_motion_type = LI_MOTION_TYPE_GYRO;
+        out_vec = {in_x * kRadToDeg, in_y * kRadToDeg, in_z * kRadToDeg};
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  bool should_use_native_ps_touchpad(
+    uint8_t li_type,
+    bool has_touchpad,
+    bool gamepad_mouse_enabled,
+    bool overlay_open,
+    bool streaming
+  ) {
+    return streaming && !overlay_open && !gamepad_mouse_enabled && li_type == LI_CTYPE_PS && has_touchpad;
+  }
+
+  uint32_t make_controller_touch_pointer_id(int slot, int touchpad, int finger) {
+    return (static_cast<uint32_t>(slot & 0xFF) << 24) |
+           (static_cast<uint32_t>(touchpad & 0xFF) << 16) |
+           static_cast<uint32_t>(finger & 0xFFFF);
+  }
+
+  float clamp_touch_unit(float value) {
+    if (!std::isfinite(value)) {
+      return 0.0f;
+    }
+    return std::clamp(value, 0.0f, 1.0f);
+  }
+
+  bool GamepadFeedbackQueue::set_motion_request(std::size_t slot, uint8_t motion_type, uint16_t report_rate_hz) {
+    if (slot >= kMaxSlots) {
+      return false;
+    }
+    SlotState &s = slots_[slot];
+    if (motion_type == LI_MOTION_TYPE_GYRO) {
+      s.gyro_rate_hz = report_rate_hz;
+      s.gyro_dirty = true;
+      return true;
+    }
+    if (motion_type == LI_MOTION_TYPE_ACCEL) {
+      s.accel_rate_hz = report_rate_hz;
+      s.accel_dirty = true;
+      return true;
+    }
+    return false;
+  }
+
+  bool GamepadFeedbackQueue::set_led_request(std::size_t slot, uint8_t r, uint8_t g, uint8_t b) {
+    if (slot >= kMaxSlots) {
+      return false;
+    }
+    SlotState &s = slots_[slot];
+    s.led_r = r;
+    s.led_g = g;
+    s.led_b = b;
+    s.led_set = true;
+    s.led_dirty = true;
+    return true;
+  }
+
+  ControllerFeedbackUpdate GamepadFeedbackQueue::take_pending(std::size_t slot) {
+    ControllerFeedbackUpdate out;
+    if (slot >= kMaxSlots) {
+      return out;
+    }
+    SlotState &s = slots_[slot];
+    if (s.gyro_dirty) {
+      out.has_gyro_update = true;
+      out.gyro_rate_hz = s.gyro_rate_hz;
+      s.gyro_dirty = false;
+    }
+    if (s.accel_dirty) {
+      out.has_accel_update = true;
+      out.accel_rate_hz = s.accel_rate_hz;
+      s.accel_dirty = false;
+    }
+    if (s.led_dirty) {
+      out.has_led_update = true;
+      out.led_r = s.led_r;
+      out.led_g = s.led_g;
+      out.led_b = s.led_b;
+      s.led_dirty = false;
+    }
+    return out;
+  }
+
+  ControllerFeedbackUpdate GamepadFeedbackQueue::consume_desired_for_arrival(std::size_t slot) {
+    ControllerFeedbackUpdate out;
+    if (slot >= kMaxSlots) {
+      return out;
+    }
+    SlotState &s = slots_[slot];
+    if (s.gyro_rate_hz > 0) {
+      out.has_gyro_update = true;
+      out.gyro_rate_hz = s.gyro_rate_hz;
+    }
+    s.gyro_dirty = false;
+    if (s.accel_rate_hz > 0) {
+      out.has_accel_update = true;
+      out.accel_rate_hz = s.accel_rate_hz;
+    }
+    s.accel_dirty = false;
+    if (s.led_set) {
+      out.has_led_update = true;
+      out.led_r = s.led_r;
+      out.led_g = s.led_g;
+      out.led_b = s.led_b;
+    }
+    s.led_dirty = false;
+    return out;
+  }
+
+  bool GamepadFeedbackQueue::desired_gyro_enabled(std::size_t slot) const {
+    return slot < kMaxSlots && slots_[slot].gyro_rate_hz > 0;
+  }
+
+  bool GamepadFeedbackQueue::desired_accel_enabled(std::size_t slot) const {
+    return slot < kMaxSlots && slots_[slot].accel_rate_hz > 0;
+  }
+
+  void GamepadFeedbackQueue::reset_all() {
+    slots_ = {};
   }
 
   uint32_t GamepadChordDetector::chord_bit(SDL_GamepadButton button) {

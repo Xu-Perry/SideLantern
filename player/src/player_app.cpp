@@ -886,6 +886,11 @@ namespace sidelantern::player {
     pressed_keys_.clear();
     apply_input_grab();
 
+    {
+      std::lock_guard<std::mutex> lock(gamepad_feedback_mutex_);
+      gamepad_feedback_queue_.reset_all();
+    }
+
     int gamepad_count = 0;
     if (SDL_JoystickID *gamepad_ids = SDL_GetGamepads(&gamepad_count); gamepad_ids != nullptr) {
       for (int i = 0; i < gamepad_count; ++i) {
@@ -1040,6 +1045,8 @@ namespace sidelantern::player {
       cl_callbacks.setHdrMode = &PlayerApp::cb_set_hdr_mode;
       cl_callbacks.rumble = &PlayerApp::cb_rumble;
       cl_callbacks.rumbleTriggers = &PlayerApp::cb_rumble_triggers;
+      cl_callbacks.setMotionEventState = &PlayerApp::cb_set_motion_event_state;
+      cl_callbacks.setControllerLED = &PlayerApp::cb_set_controller_led;
 
       DECODER_RENDERER_CALLBACKS dr_callbacks {};
       LiInitializeVideoCallbacks(&dr_callbacks);
@@ -1105,6 +1112,10 @@ namespace sidelantern::player {
       LiStopConnection();
     }
     mic_forwarder_.stop();
+    {
+      std::lock_guard<std::mutex> lock(gamepad_feedback_mutex_);
+      gamepad_feedback_queue_.reset_all();
+    }
     streaming_.store(false, std::memory_order_release);
     g_active_player.store(nullptr, std::memory_order_release);
   }
@@ -1337,25 +1348,38 @@ namespace sidelantern::player {
       return;
     }
     uint16_t mask = 0;
-    std::array<bool, 16> present {};
+    struct ArrivalInfo {
+      bool present = false;
+      uint8_t li_type = LI_CTYPE_XBOX;
+      uint32_t supported_buttons = 0;
+      uint16_t capabilities = 0;
+    };
+    std::array<ArrivalInfo, 16> arrivals {};
     {
       std::lock_guard<std::mutex> lock(gamepads_mutex_);
       mask = active_gamepad_mask();
       for (int i = 0; i < static_cast<int>(gamepads_.size()); ++i) {
-        present[i] = (gamepads_[i].controller != nullptr);
+        if (gamepads_[i].controller != nullptr) {
+          arrivals[i].present = true;
+          arrivals[i].li_type = gamepads_[i].li_type;
+          arrivals[i].supported_buttons = gamepads_[i].supported_buttons;
+          arrivals[i].capabilities = gamepads_[i].capabilities;
+        }
       }
     }
-    for (int i = 0; i < static_cast<int>(present.size()); ++i) {
-      if (!present[i]) {
+    for (int i = 0; i < static_cast<int>(arrivals.size()); ++i) {
+      if (!arrivals[i].present) {
         continue;
       }
       LiSendControllerArrivalEvent(
         static_cast<uint8_t>(i),
         mask,
-        LI_CTYPE_XBOX,
-        0xFFFF,
-        LI_CCAP_ANALOG_TRIGGERS | LI_CCAP_RUMBLE
+        arrivals[i].li_type,
+        arrivals[i].supported_buttons,
+        arrivals[i].capabilities
       );
+      send_gamepad_battery(i);
+      apply_gamepad_feedback(i, true);
       send_gamepad_state(i);
     }
   }
@@ -1396,6 +1420,7 @@ namespace sidelantern::player {
           }
         }
       }
+      apply_gamepad_feedback();
       return;
     }
 
@@ -1445,6 +1470,7 @@ namespace sidelantern::player {
         release_pressed_keys();
         release_gamepad_mouse_buttons();
         release_touchpad_click_buttons();
+        cancel_all_controller_touches();
         touchpad_mouse_.reset();
         gamepad_chord_.reset();
         swallow_next_mouse_up_ = false;
@@ -1617,6 +1643,31 @@ namespace sidelantern::player {
 
       case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
         if (!gamepad_overlay_.is_open() && streaming_.load(std::memory_order_acquire)) {
+          const int slot = find_gamepad_slot(ev.gtouchpad.which);
+          if (slot >= 0 && should_use_native_ps_touchpad(
+                             gamepads_[slot].li_type,
+                             gamepads_[slot].has_touchpad,
+                             gamepad_mouse_.is_enabled(),
+                             gamepad_overlay_.is_open(),
+                             true
+                           )) {
+            if (ev.gtouchpad.touchpad == 0) {
+              const uint32_t ptr_id = make_controller_touch_pointer_id(slot, ev.gtouchpad.touchpad, ev.gtouchpad.finger);
+              auto &active = gamepads_[slot].active_touch_pointers;
+              if (std::find(active.begin(), active.end(), ptr_id) == active.end()) {
+                active.push_back(ptr_id);
+              }
+              LiSendControllerTouchEvent(
+                static_cast<uint8_t>(slot),
+                LI_TOUCH_EVENT_DOWN,
+                ptr_id,
+                clamp_touch_unit(ev.gtouchpad.x),
+                clamp_touch_unit(ev.gtouchpad.y),
+                clamp_touch_unit(ev.gtouchpad.pressure)
+              );
+            }
+            return;
+          }
           touchpad_mouse_.on_touch_down(
             ev.gtouchpad.touchpad,
             ev.gtouchpad.finger,
@@ -1629,6 +1680,30 @@ namespace sidelantern::player {
 
       case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
         if (!gamepad_overlay_.is_open() && streaming_.load(std::memory_order_acquire)) {
+          const int slot = find_gamepad_slot(ev.gtouchpad.which);
+          if (slot >= 0 && should_use_native_ps_touchpad(
+                             gamepads_[slot].li_type,
+                             gamepads_[slot].has_touchpad,
+                             gamepad_mouse_.is_enabled(),
+                             gamepad_overlay_.is_open(),
+                             true
+                           )) {
+            if (ev.gtouchpad.touchpad == 0) {
+              const uint32_t ptr_id = make_controller_touch_pointer_id(slot, ev.gtouchpad.touchpad, ev.gtouchpad.finger);
+              const auto &active = gamepads_[slot].active_touch_pointers;
+              if (std::find(active.begin(), active.end(), ptr_id) != active.end()) {
+                LiSendControllerTouchEvent(
+                  static_cast<uint8_t>(slot),
+                  LI_TOUCH_EVENT_MOVE,
+                  ptr_id,
+                  clamp_touch_unit(ev.gtouchpad.x),
+                  clamp_touch_unit(ev.gtouchpad.y),
+                  clamp_touch_unit(ev.gtouchpad.pressure)
+                );
+              }
+            }
+            return;
+          }
           const TouchpadMouseOutput out = touchpad_mouse_.on_touch_motion(
             ev.gtouchpad.touchpad,
             ev.gtouchpad.finger,
@@ -1650,6 +1725,32 @@ namespace sidelantern::player {
 
       case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:
         if (!gamepad_overlay_.is_open() && streaming_.load(std::memory_order_acquire)) {
+          const int slot = find_gamepad_slot(ev.gtouchpad.which);
+          if (slot >= 0 && should_use_native_ps_touchpad(
+                             gamepads_[slot].li_type,
+                             gamepads_[slot].has_touchpad,
+                             gamepad_mouse_.is_enabled(),
+                             gamepad_overlay_.is_open(),
+                             true
+                           )) {
+            if (ev.gtouchpad.touchpad == 0) {
+              const uint32_t ptr_id = make_controller_touch_pointer_id(slot, ev.gtouchpad.touchpad, ev.gtouchpad.finger);
+              auto &active = gamepads_[slot].active_touch_pointers;
+              const auto it = std::find(active.begin(), active.end(), ptr_id);
+              if (it != active.end()) {
+                active.erase(it);
+                LiSendControllerTouchEvent(
+                  static_cast<uint8_t>(slot),
+                  LI_TOUCH_EVENT_UP,
+                  ptr_id,
+                  clamp_touch_unit(ev.gtouchpad.x),
+                  clamp_touch_unit(ev.gtouchpad.y),
+                  clamp_touch_unit(ev.gtouchpad.pressure)
+                );
+              }
+            }
+            return;
+          }
           const TouchpadMouseOutput out = touchpad_mouse_.on_touch_up(
             ev.gtouchpad.touchpad,
             ev.gtouchpad.finger,
@@ -1668,6 +1769,60 @@ namespace sidelantern::player {
           }
         }
         return;
+
+      case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:
+        {
+          if (gamepad_overlay_.is_open() || gamepad_mouse_.is_enabled() || !streaming_.load(std::memory_order_acquire)) {
+            return;
+          }
+          const int slot = find_gamepad_slot(ev.gsensor.which);
+          if (slot < 0) {
+            return;
+          }
+          const auto &gp = gamepads_[slot];
+          const auto sensor_type = static_cast<SDL_SensorType>(ev.gsensor.sensor);
+          if (sensor_type == SDL_SENSOR_GYRO && (!gp.has_gyro || !gp.gyro_enabled)) {
+            return;
+          }
+          if (sensor_type == SDL_SENSOR_ACCEL && (!gp.has_accel || !gp.accel_enabled)) {
+            return;
+          }
+          uint8_t li_motion_type = 0;
+          MotionVector3 vec {};
+          if (!convert_sdl_sensor_to_li_motion(
+                sensor_type,
+                ev.gsensor.data[0],
+                ev.gsensor.data[1],
+                ev.gsensor.data[2],
+                li_motion_type,
+                vec
+              )) {
+            return;
+          }
+          LiSendControllerMotionEvent(static_cast<uint8_t>(slot), li_motion_type, vec.x, vec.y, vec.z);
+          return;
+        }
+
+      case SDL_EVENT_JOYSTICK_BATTERY_UPDATED:
+        {
+          const int slot = find_gamepad_slot(ev.jbattery.which);
+          if (slot < 0) {
+            return;
+          }
+          const LiBatteryInfo battery = sdl_power_state_to_li_battery(ev.jbattery.state, ev.jbattery.percent);
+          if (battery.state == LI_BATTERY_STATE_UNKNOWN) {
+            return;
+          }
+          auto &gp = gamepads_[slot];
+          if (gp.battery_state == battery.state && gp.battery_percentage == battery.percentage) {
+            return;
+          }
+          gp.has_battery = true;
+          gp.battery_state = battery.state;
+          gp.battery_percentage = battery.percentage;
+          send_gamepad_battery(slot);
+          return;
+        }
 
       case SDL_EVENT_GAMEPAD_ADDED:
         add_gamepad(ev.gdevice.which);
@@ -1712,8 +1867,17 @@ namespace sidelantern::player {
             return;
           }
 
-          // Map physical Steam Deck / DualSense touchpad press to left/right click when touching or in pad-mouse mode.
-          if (btn == SDL_GAMEPAD_BUTTON_TOUCHPAD) {
+          // Map physical Steam Deck / non-PS (or pad-mouse mode) touchpad press to left/right click.
+          // Native PS controllers send TOUCHPAD_FLAG directly to the host when pad-mouse mode is off.
+          const int btn_slot = find_gamepad_slot(ev.gbutton.which);
+          const bool native_ps_touch = (btn_slot >= 0) && should_use_native_ps_touchpad(
+            gamepads_[btn_slot].li_type,
+            gamepads_[btn_slot].has_touchpad,
+            gamepad_mouse_.is_enabled(),
+            gamepad_overlay_.is_open(),
+            streaming_.load(std::memory_order_acquire)
+          );
+          if (btn == SDL_GAMEPAD_BUTTON_TOUCHPAD && !native_ps_touch) {
             if (is_down && (gamepad_mouse_.is_enabled() || touchpad_mouse_.has_active_touch())) {
               if (touchpad_click_left_down_ || touchpad_click_right_down_) {
                 return;
@@ -2494,6 +2658,30 @@ namespace sidelantern::player {
       return;
     }
     const SDL_JoystickID opened_id = SDL_GetGamepadID(controller);
+    const SDL_PropertiesID props = SDL_GetGamepadProperties(controller);
+    const SDL_GamepadType sdl_type = SDL_GetGamepadType(controller);
+    int battery_percent = -1;
+    const SDL_PowerState power_state = SDL_GetGamepadPowerInfo(controller, &battery_percent);
+
+    GamepadCapabilityInputs cap_inputs;
+    cap_inputs.sdl_type = sdl_type;
+    cap_inputs.has_left_trigger_axis = SDL_GamepadHasAxis(controller, SDL_GAMEPAD_AXIS_LEFT_TRIGGER);
+    cap_inputs.has_right_trigger_axis = SDL_GamepadHasAxis(controller, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER);
+    cap_inputs.has_rumble = (props != 0) && SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_RUMBLE_BOOLEAN, false);
+    cap_inputs.has_trigger_rumble = (props != 0) && SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_TRIGGER_RUMBLE_BOOLEAN, false);
+    cap_inputs.has_accel = SDL_GamepadHasSensor(controller, SDL_SENSOR_ACCEL);
+    cap_inputs.has_gyro = SDL_GamepadHasSensor(controller, SDL_SENSOR_GYRO);
+    cap_inputs.num_touchpads = SDL_GetNumGamepadTouchpads(controller);
+    cap_inputs.has_rgb_led = (props != 0) && SDL_GetBooleanProperty(props, SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN, false);
+    cap_inputs.power_state = power_state;
+
+    const GamepadMetadata meta = compute_gamepad_metadata(cap_inputs);
+    const uint32_t supported_buttons = compute_supported_button_flags([controller](SDL_GamepadButton btn) {
+      return SDL_GamepadHasButton(controller, btn);
+    });
+    const LiBatteryInfo battery = sdl_power_state_to_li_battery(power_state, battery_percent);
+    const char *gp_name = SDL_GetGamepadName(controller);
+
     int free_slot = -1;
     uint16_t mask = 0;
     {
@@ -2513,36 +2701,81 @@ namespace sidelantern::player {
         return;
       }
 
-      gamepads_[free_slot] = GamepadSlot {};
-      gamepads_[free_slot].controller = controller;
-      gamepads_[free_slot].instance_id = opened_id;
+      GamepadSlot entry {};
+      entry.controller = controller;
+      entry.instance_id = opened_id;
+      entry.li_type = meta.li_type;
+      entry.supported_buttons = supported_buttons;
+      entry.capabilities = meta.capabilities;
+      entry.has_gyro = meta.has_gyro;
+      entry.has_accel = meta.has_accel;
+      entry.has_led = meta.has_rgb_led;
+      entry.has_touchpad = meta.has_touchpad;
+      entry.has_battery = meta.has_battery;
+      entry.battery_state = battery.state;
+      entry.battery_percentage = battery.percentage;
+      gamepads_[free_slot] = std::move(entry);
       mask = active_gamepad_mask();
     }
+
+    std::fprintf(
+      stderr,
+      "[player] gamepad slot=%d added name=\"%s\" sdl_type=%d li_type=%s(0x%02x) buttons=0x%08x caps=0x%04x [analog=%d rumble=%d trig_rumble=%d accel=%d gyro=%d touchpad=%d rgb_led=%d battery=%d(%u%%)]\n",
+      free_slot,
+      gp_name != nullptr ? gp_name : "unknown",
+      static_cast<int>(sdl_type),
+      li_gamepad_type_label(meta.li_type),
+      static_cast<unsigned>(meta.li_type),
+      static_cast<unsigned>(supported_buttons),
+      static_cast<unsigned>(meta.capabilities),
+      (meta.capabilities & LI_CCAP_ANALOG_TRIGGERS) != 0 ? 1 : 0,
+      (meta.capabilities & LI_CCAP_RUMBLE) != 0 ? 1 : 0,
+      (meta.capabilities & LI_CCAP_TRIGGER_RUMBLE) != 0 ? 1 : 0,
+      meta.has_accel ? 1 : 0,
+      meta.has_gyro ? 1 : 0,
+      meta.has_touchpad ? 1 : 0,
+      meta.has_rgb_led ? 1 : 0,
+      meta.has_battery ? 1 : 0,
+      static_cast<unsigned>(battery.percentage)
+    );
+    std::fflush(stderr);
 
     if (streaming_.load(std::memory_order_acquire)) {
       LiSendControllerArrivalEvent(
         static_cast<uint8_t>(free_slot),
         mask,
-        LI_CTYPE_XBOX,
-        0xFFFF,
-        LI_CCAP_ANALOG_TRIGGERS | LI_CCAP_RUMBLE
+        meta.li_type,
+        supported_buttons,
+        meta.capabilities
       );
+      send_gamepad_battery(free_slot);
+      apply_gamepad_feedback(free_slot, true);
       send_gamepad_state(free_slot);
+    } else {
+      apply_gamepad_feedback(free_slot, true);
     }
   }
 
   void PlayerApp::remove_gamepad(SDL_JoystickID instance_id) {
     int slot = -1;
     uint16_t mask = 0;
+    std::vector<uint32_t> cancelled_pointers;
     {
       std::lock_guard<std::mutex> lock(gamepads_mutex_);
       slot = find_gamepad_slot(instance_id);
       if (slot < 0) {
         return;
       }
+      cancelled_pointers = std::move(gamepads_[slot].active_touch_pointers);
       SDL_CloseGamepad(gamepads_[slot].controller);
       gamepads_[slot] = GamepadSlot {};
       mask = active_gamepad_mask();
+    }
+
+    if (streaming_.load(std::memory_order_acquire)) {
+      for (uint32_t ptr_id : cancelled_pointers) {
+        LiSendControllerTouchEvent(static_cast<uint8_t>(slot), LI_TOUCH_EVENT_CANCEL, ptr_id, 0.0f, 0.0f, 0.0f);
+      }
     }
 
     if (gamepad_mouse_.is_enabled()) {
@@ -2606,7 +2839,102 @@ namespace sidelantern::player {
     );
   }
 
+  void PlayerApp::send_gamepad_battery(int slot_index) {
+    if (!streaming_.load(std::memory_order_acquire) || slot_index < 0 || slot_index >= static_cast<int>(gamepads_.size())) {
+      return;
+    }
+    const auto &gp = gamepads_[slot_index];
+    if (!gp.has_battery || gp.battery_state == LI_BATTERY_STATE_UNKNOWN) {
+      return;
+    }
+    LiSendControllerBatteryEvent(
+      static_cast<uint8_t>(slot_index),
+      gp.battery_state,
+      gp.battery_percentage
+    );
+  }
+
+  void PlayerApp::apply_gamepad_feedback(int slot_index, bool apply_full_desired) {
+    const int begin_slot = (slot_index >= 0) ? slot_index : 0;
+    const int end_slot = (slot_index >= 0) ? (slot_index + 1) : static_cast<int>(gamepads_.size());
+    for (int i = begin_slot; i < end_slot && i < static_cast<int>(gamepads_.size()); ++i) {
+      ControllerFeedbackUpdate update;
+      {
+        std::lock_guard<std::mutex> lock(gamepad_feedback_mutex_);
+        update = apply_full_desired
+                   ? gamepad_feedback_queue_.consume_desired_for_arrival(static_cast<std::size_t>(i))
+                   : gamepad_feedback_queue_.take_pending(static_cast<std::size_t>(i));
+      }
+      if (!update.has_gyro_update && !update.has_accel_update && !update.has_led_update) {
+        continue;
+      }
+      auto &gp = gamepads_[i];
+      if (gp.controller == nullptr) {
+        continue;
+      }
+      if (update.has_gyro_update && gp.has_gyro) {
+        const bool enable = update.gyro_rate_hz > 0;
+        if (SDL_SetGamepadSensorEnabled(gp.controller, SDL_SENSOR_GYRO, enable)) {
+          if (gp.gyro_enabled != enable) {
+            std::fprintf(
+              stderr,
+              "[player] gamepad slot=%d gyro %s (rate=%uHz)\n",
+              i,
+              enable ? "enabled" : "disabled",
+              static_cast<unsigned>(update.gyro_rate_hz)
+            );
+            std::fflush(stderr);
+          }
+          gp.gyro_enabled = enable;
+        }
+      }
+      if (update.has_accel_update && gp.has_accel) {
+        const bool enable = update.accel_rate_hz > 0;
+        if (SDL_SetGamepadSensorEnabled(gp.controller, SDL_SENSOR_ACCEL, enable)) {
+          if (gp.accel_enabled != enable) {
+            std::fprintf(
+              stderr,
+              "[player] gamepad slot=%d accel %s (rate=%uHz)\n",
+              i,
+              enable ? "enabled" : "disabled",
+              static_cast<unsigned>(update.accel_rate_hz)
+            );
+            std::fflush(stderr);
+          }
+          gp.accel_enabled = enable;
+        }
+      }
+      if (update.has_led_update && gp.has_led) {
+        SDL_SetGamepadLED(gp.controller, update.led_r, update.led_g, update.led_b);
+      }
+    }
+  }
+
+  void PlayerApp::cancel_controller_touches_for_slot(int slot_index) {
+    if (slot_index < 0 || slot_index >= static_cast<int>(gamepads_.size())) {
+      return;
+    }
+    auto &active = gamepads_[slot_index].active_touch_pointers;
+    if (active.empty()) {
+      return;
+    }
+    const bool is_streaming = streaming_.load(std::memory_order_acquire);
+    for (uint32_t ptr_id : active) {
+      if (is_streaming) {
+        LiSendControllerTouchEvent(static_cast<uint8_t>(slot_index), LI_TOUCH_EVENT_CANCEL, ptr_id, 0.0f, 0.0f, 0.0f);
+      }
+    }
+    active.clear();
+  }
+
+  void PlayerApp::cancel_all_controller_touches() {
+    for (int i = 0; i < static_cast<int>(gamepads_.size()); ++i) {
+      cancel_controller_touches_for_slot(i);
+    }
+  }
+
   void PlayerApp::release_all_gamepads_to_host() {
+    cancel_all_controller_touches();
     std::array<bool, 16> present {};
     uint16_t mask = 0;
     {
@@ -2659,6 +2987,7 @@ namespace sidelantern::player {
       release_gamepad_mouse_buttons();
     }
     release_touchpad_click_buttons();
+    cancel_all_controller_touches();
     touchpad_mouse_.reset();
     restore_mouse_capture_after_overlay_ = mouse_captured_;
     mouse_captured_ = false;
@@ -2739,6 +3068,7 @@ namespace sidelantern::player {
         {
           const bool next_enabled = !gamepad_mouse_.is_enabled();
           if (next_enabled) {
+            cancel_all_controller_touches();
             release_all_gamepads_to_host();
           } else {
             release_gamepad_mouse_buttons();
@@ -2931,6 +3261,36 @@ namespace sidelantern::player {
     std::lock_guard<std::mutex> lock(self->gamepads_mutex_);
     if (SDL_Gamepad *ctrl = self->gamepads_[controller_number].controller; ctrl != nullptr) {
       SDL_RumbleGamepadTriggers(ctrl, left_trigger, right_trigger, 10000);
+    }
+  }
+
+  void PlayerApp::cb_set_motion_event_state(uint16_t controller_number, uint8_t motion_type, uint16_t report_rate_hz) {
+    auto *self = g_active_player.load(std::memory_order_acquire);
+    if (self == nullptr || controller_number >= GamepadFeedbackQueue::kMaxSlots) {
+      return;
+    }
+    bool accepted = false;
+    {
+      std::lock_guard<std::mutex> lock(self->gamepad_feedback_mutex_);
+      accepted = self->gamepad_feedback_queue_.set_motion_request(controller_number, motion_type, report_rate_hz);
+    }
+    if (accepted) {
+      push_sdl_wake_event(self->shared_);
+    }
+  }
+
+  void PlayerApp::cb_set_controller_led(uint16_t controller_number, uint8_t r, uint8_t g, uint8_t b) {
+    auto *self = g_active_player.load(std::memory_order_acquire);
+    if (self == nullptr || controller_number >= GamepadFeedbackQueue::kMaxSlots) {
+      return;
+    }
+    bool accepted = false;
+    {
+      std::lock_guard<std::mutex> lock(self->gamepad_feedback_mutex_);
+      accepted = self->gamepad_feedback_queue_.set_led_request(controller_number, r, g, b);
+    }
+    if (accepted) {
+      push_sdl_wake_event(self->shared_);
     }
   }
 

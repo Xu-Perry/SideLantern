@@ -216,6 +216,19 @@ namespace sidelantern::player {
     struct GamepadSlot {
       SDL_Gamepad *controller = nullptr;  ///< Opened SDL3 gamepad handle.
       SDL_JoystickID instance_id = 0;  ///< SDL joystick instance ID.
+      uint8_t li_type = LI_CTYPE_XBOX;  ///< Reported Moonlight `LI_CTYPE_*` type.
+      uint32_t supported_buttons = 0;  ///< Reported Moonlight `supportedButtonFlags` bitmask.
+      uint16_t capabilities = 0;  ///< Reported Moonlight `LI_CCAP_*` bitmask.
+      bool has_gyro = false;  ///< `true` when controller exposes `SDL_SENSOR_GYRO`.
+      bool has_accel = false;  ///< `true` when controller exposes `SDL_SENSOR_ACCEL`.
+      bool has_led = false;  ///< `true` when controller exposes RGB LED control.
+      bool has_touchpad = false;  ///< `true` when native PS touchpad forwarding is enabled.
+      bool has_battery = false;  ///< `true` when SDL reported a valid power state.
+      bool gyro_enabled = false;  ///< `true` while `SDL_SENSOR_GYRO` is actively enabled.
+      bool accel_enabled = false;  ///< `true` while `SDL_SENSOR_ACCEL` is actively enabled.
+      uint8_t battery_state = LI_BATTERY_STATE_UNKNOWN;  ///< Last known `LI_BATTERY_STATE_*`.
+      uint8_t battery_percentage = LI_BATTERY_PERCENTAGE_UNKNOWN;  ///< Last known battery percentage.
+      std::vector<uint32_t> active_touch_pointers;  ///< Currently active native PS touchpad pointer IDs.
       int buttons = 0;  ///< Current Moonlight button bitmask.
       uint8_t left_trigger = 0;  ///< Normalized left trigger `[0, 255]`.
       uint8_t right_trigger = 0;  ///< Normalized right trigger `[0, 255]`.
@@ -393,6 +406,33 @@ namespace sidelantern::player {
     void send_gamepad_state(int slot_index);
 
     /**
+     * @brief Send the cached battery state for `slot_index` to the host if valid.
+     *
+     * @param slot_index Slot index in `[0, 15]`.
+     */
+    void send_gamepad_battery(int slot_index);
+
+    /**
+     * @brief Apply queued motion-sensor and RGB LED updates on the SDL main thread.
+     *
+     * @param slot_index Specific slot index, or `-1` to drain pending updates across all slots.
+     * @param apply_full_desired If `true` and `slot_index >= 0`, re-apply desired state (for arrivals).
+     */
+    void apply_gamepad_feedback(int slot_index = -1, bool apply_full_desired = false);
+
+    /**
+     * @brief Send `LI_TOUCH_EVENT_CANCEL` for all active native PS touchpad contacts on `slot_index`.
+     *
+     * @param slot_index Slot index in `[0, 15]`.
+     */
+    void cancel_controller_touches_for_slot(int slot_index);
+
+    /**
+     * @brief Send `LI_TOUCH_EVENT_CANCEL` for all active native PS touchpad contacts across every slot.
+     */
+    void cancel_all_controller_touches();
+
+    /**
      * @brief Clear local state and transmit all-zero release for all connected gamepads.
      */
     void release_all_gamepads_to_host();
@@ -449,6 +489,8 @@ namespace sidelantern::player {
     static void cb_set_hdr_mode(bool hdr_enabled);
     static void cb_rumble(unsigned short controller_number, unsigned short low_freq, unsigned short high_freq);
     static void cb_rumble_triggers(uint16_t controller_number, uint16_t left_trigger, uint16_t right_trigger);
+    static void cb_set_motion_event_state(uint16_t controller_number, uint8_t motion_type, uint16_t report_rate_hz);
+    static void cb_set_controller_led(uint16_t controller_number, uint8_t r, uint8_t g, uint8_t b);
 
     static int cb_video_setup(int video_format, int width, int height, int redraw_rate, void *context, int dr_flags);
     static void cb_video_start();
@@ -568,6 +610,8 @@ namespace sidelantern::player {
     std::atomic<int> active_video_format_ {0};  ///< Negotiated `VIDEO_FORMAT_*` from `cb_video_setup`.
     mutable std::mutex gamepads_mutex_;  ///< Guards `gamepads_` against rumble callbacks.
     std::array<GamepadSlot, 16> gamepads_ {};  ///< Connected SDL game controller slots.
+    std::mutex gamepad_feedback_mutex_;  ///< Guards `gamepad_feedback_queue_` across Moonlight and SDL threads.
+    GamepadFeedbackQueue gamepad_feedback_queue_;  ///< Thread-safe pending motion/LED requests from the host.
   };
 
 }  // namespace sidelantern::player
