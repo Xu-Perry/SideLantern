@@ -10,6 +10,7 @@
 #include "macos_key_capture_logic.h"
 #include "mic_forwarder.h"
 #include "player_app.h"
+#include "sidebar_font.h"
 #include "stats_overlay.h"
 #include "stream_config.h"
 #include "video_decoder.h"
@@ -328,6 +329,30 @@ namespace {
     const char *argv_unknown[] = {"sidelantern-player", "--ipc-stdio", "--bogus"};
     CHECK(!parse_player_cli_options(3, argv_unknown, opts));
     CHECK(!opts.error_message.empty());
+
+    const char *argv_lang_zh[] = {"sidelantern-player", "--ipc-stdio", "--lang", "zh-CN"};
+    CHECK(parse_player_cli_options(4, argv_lang_zh, opts));
+    CHECK(opts.lang == "zh-CN");
+
+    const char *argv_lang_en_eq[] = {"sidelantern-player", "--ipc-stdio", "--lang=en-US"};
+    CHECK(parse_player_cli_options(3, argv_lang_en_eq, opts));
+    CHECK(opts.lang == "en");
+
+    const char *argv_lang_bad[] = {"sidelantern-player", "--ipc-stdio", "--lang", "fr"};
+    CHECK(!parse_player_cli_options(4, argv_lang_bad, opts));
+
+    const char *argv_lang_missing[] = {"sidelantern-player", "--ipc-stdio", "--lang"};
+    CHECK(!parse_player_cli_options(3, argv_lang_missing, opts));
+
+    // resolve_overlay_language precedence: CLI > LC_ALL > LC_MESSAGES > LANG > En.
+    CHECK(resolve_overlay_language("zh-CN", "en_US.UTF-8", nullptr, nullptr) == OverlayLanguage::ZhCN);
+    CHECK(resolve_overlay_language("en", "zh_CN.UTF-8", nullptr, nullptr) == OverlayLanguage::En);
+    CHECK(resolve_overlay_language("", "zh_CN.UTF-8", "en_US.UTF-8", "en_US.UTF-8") == OverlayLanguage::ZhCN);
+    CHECK(resolve_overlay_language("", "en_US.UTF-8", "zh_CN.UTF-8", "zh_CN.UTF-8") == OverlayLanguage::En);
+    CHECK(resolve_overlay_language("", nullptr, "zh_HK.UTF-8", "en_US.UTF-8") == OverlayLanguage::ZhCN);
+    CHECK(resolve_overlay_language("", nullptr, nullptr, "zh_TW.UTF-8") == OverlayLanguage::ZhCN);
+    CHECK(resolve_overlay_language("", nullptr, nullptr, "C.UTF-8") == OverlayLanguage::En);
+    CHECK(resolve_overlay_language("", nullptr, nullptr, nullptr) == OverlayLanguage::En);
   }
 
   /**
@@ -3276,6 +3301,15 @@ namespace {
     CHECK(driver_is(linux_generic_hdr.candidates[0], nullptr));
     CHECK(label_is(linux_generic_hdr.candidates[0], "sdr"));
     CHECK(linux_generic_hdr.candidates[0].output_colorspace == SDL_COLORSPACE_UNKNOWN);
+
+    // Default present VSync is disabled (0) across all platforms including Linux Gamescope;
+    // explicit --vsync requests interval 1.
+    CHECK(resolve_present_vsync_mode(false, false, nullptr) == SDL_RENDERER_VSYNC_DISABLED);
+    CHECK(resolve_present_vsync_mode(false, true, nullptr) == SDL_RENDERER_VSYNC_DISABLED);
+    CHECK(resolve_present_vsync_mode(false, true, "gamescope-0") == SDL_RENDERER_VSYNC_DISABLED);
+    CHECK(resolve_present_vsync_mode(true, false, nullptr) == 1);
+    CHECK(resolve_present_vsync_mode(true, true, nullptr) == 1);
+    CHECK(resolve_present_vsync_mode(true, true, "gamescope-0") == 1);
   }
 
   /**
@@ -3292,9 +3326,14 @@ namespace {
 
     CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, true) == GamepadChordAction::Forward);
     CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true) == GamepadChordAction::Forward);
-    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, true) == GamepadChordAction::Forward);
-    // Guide never fires the chord.
-    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_GUIDE, true) == GamepadChordAction::Forward);
+    // Once LB+RB are both held, Back/View is immediately suppressed so it cannot start
+    // Sunshine's BACK->HOME/Guide timer on the Windows host.
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, true) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.is_suppressing());
+    CHECK((chord.suppressed_li_button_mask() & (BACK_FLAG | PLAY_FLAG | SPECIAL_FLAG | MISC_FLAG)) == (BACK_FLAG | PLAY_FLAG | SPECIAL_FLAG | MISC_FLAG));
+    // Guide and Share/MISC1 are never forwarded while suppressed.
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_GUIDE, true) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_MISC1, true) == GamepadChordAction::SwallowSuppressed);
     // 4th button triggers chord once and latches.
     CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, true) == GamepadChordAction::TriggeredOpenOrToggle);
     // Holding/repeating suppressed button is swallowed.
@@ -3304,41 +3343,72 @@ namespace {
     CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, false) == GamepadChordAction::SwallowSuppressed);
     CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, false) == GamepadChordAction::SwallowSuppressed);
     CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, false) == GamepadChordAction::SwallowSuppressed);
+    CHECK(!chord.is_suppressing());
     // After release, normal forwarding resumes.
     CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, true) == GamepadChordAction::Forward);
     CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, false) == GamepadChordAction::Forward);
 
-    // Overlay state machine: open defaults to QuitStream (index 0).
+    // Stagger order: View+Menu (Back+Start / Option+Start) pressed BEFORE LB+RB.
+    // Must suppress Back+Start (never leaking BACK+PLAY or SPECIAL_FLAG) and still open sidebar.
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, true) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.is_suppressing());
+    CHECK((chord.suppressed_li_button_mask() & (BACK_FLAG | PLAY_FLAG | SPECIAL_FLAG)) == (BACK_FLAG | PLAY_FLAG | SPECIAL_FLAG));
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_GUIDE, true) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, true) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true) == GamepadChordAction::TriggeredOpenOrToggle);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, false) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, false) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, false) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, false) == GamepadChordAction::SwallowSuppressed);
+    CHECK(!chord.is_suppressing());
+
+    // Standalone View+Menu (Option+Start) without shoulders is suppressed and cleanly cleared on release.
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, true) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, false) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, false) == GamepadChordAction::SwallowSuppressed);
+    CHECK(!chord.is_suppressing());
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, false) == GamepadChordAction::Forward);
+
+    // Overlay state machine: 4-item right-edge sidebar, defaults to ToggleStatsHud (index 0).
     GamepadOverlayController overlay;
     CHECK(!overlay.is_open());
     overlay.open();
     CHECK(overlay.is_open());
     CHECK(overlay.selected_index() == 0);
-    CHECK(overlay.selected_item() == GamepadOverlayItem::QuitStream);
+    CHECK(overlay.selected_item() == GamepadOverlayItem::ToggleStatsHud);
 
-    // D-Pad wrap up -> Resume (last item).
+    // D-Pad wrap up -> QuitStream (last item).
     CHECK(overlay.on_button_event(SDL_GAMEPAD_BUTTON_DPAD_UP, true) == GamepadOverlayAction::None);
-    CHECK(overlay.selected_item() == GamepadOverlayItem::Resume);
-    // D-Pad down -> QuitStream.
-    CHECK(overlay.on_button_event(SDL_GAMEPAD_BUTTON_DPAD_DOWN, true) == GamepadOverlayAction::None);
     CHECK(overlay.selected_item() == GamepadOverlayItem::QuitStream);
+    // D-Pad down -> ToggleStatsHud.
+    CHECK(overlay.on_button_event(SDL_GAMEPAD_BUTTON_DPAD_DOWN, true) == GamepadOverlayAction::None);
+    CHECK(overlay.selected_item() == GamepadOverlayItem::ToggleStatsHud);
 
     // Left-stick navigation with deadzone, initial delay (360ms), and repeat (140ms).
     const auto t0 = GamepadOverlayController::Clock::now();
     CHECK(!overlay.on_axis_event(SDL_GAMEPAD_AXIS_LEFTY, 5000, t0));
     CHECK(overlay.on_axis_event(SDL_GAMEPAD_AXIS_LEFTY, 25000, t0));
-    CHECK(overlay.selected_item() == GamepadOverlayItem::ToggleStatsHud);
+    CHECK(overlay.selected_item() == GamepadOverlayItem::ToggleMic);
     CHECK(!overlay.tick(t0 + std::chrono::milliseconds(200)));
     CHECK(overlay.tick(t0 + std::chrono::milliseconds(370)));
-    CHECK(overlay.selected_item() == GamepadOverlayItem::ToggleMic);
+    CHECK(overlay.selected_item() == GamepadOverlayItem::ToggleGamepadMouse);
     CHECK(!overlay.tick(t0 + std::chrono::milliseconds(450)));
     CHECK(overlay.tick(t0 + std::chrono::milliseconds(520)));
-    CHECK(overlay.selected_item() == GamepadOverlayItem::ToggleGamepadMouse);
+    CHECK(overlay.selected_item() == GamepadOverlayItem::QuitStream);
     // Returning stick inside deadzone clears repeat.
     CHECK(!overlay.on_axis_event(SDL_GAMEPAD_AXIS_LEFTY, 0, t0 + std::chrono::milliseconds(530)));
     CHECK(!overlay.tick(t0 + std::chrono::milliseconds(1000)));
 
-    // Activate toggles with A (stays open for toggles, closes for Resume & QuitStream).
+    // Hover selection helper.
+    CHECK(overlay.set_selected_index(2));
+    CHECK(!overlay.set_selected_index(2));
+    CHECK(!overlay.set_selected_index(-1));
+    CHECK(!overlay.set_selected_index(99));
+
+    // Activate toggles with A (stays open for toggles, closes for QuitStream).
     CHECK(overlay.on_button_event(SDL_GAMEPAD_BUTTON_SOUTH, true) == GamepadOverlayAction::ToggleGamepadMouse);
     CHECK(overlay.is_open());
     overlay.on_button_event(SDL_GAMEPAD_BUTTON_DPAD_UP, true);
@@ -3352,51 +3422,182 @@ namespace {
     CHECK(!overlay.is_open());
     // QuitStream closes and returns QuitStream.
     overlay.open();
+    CHECK(overlay.set_selected_index(static_cast<int>(GamepadOverlayItem::QuitStream)));
     CHECK(overlay.on_button_event(SDL_GAMEPAD_BUTTON_SOUTH, true) == GamepadOverlayAction::QuitStream);
     CHECK(!overlay.is_open());
 
-    // Formatting helpers.
-    GamepadOverlaySnapshot snap;
-    snap.stats_hud_enabled = true;
-    snap.mic_supported = true;
-    snap.mic_muted = true;
-    snap.gamepad_mouse_enabled = true;
-    snap.width = 1280;
-    snap.height = 800;
-    snap.fps = 90.0;
-    snap.rtt_ms = 12;
-    snap.codec_label = "HEVC";
-    snap.hardware_decode = true;
-    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::QuitStream, snap) == "QUIT STREAM");
-    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleStatsHud, snap) == "PERF HUD: ON");
-    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleMic, snap) == "MICROPHONE: MUTED");
-    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleGamepadMouse, snap) == "PAD MOUSE: ON");
-    CHECK(GamepadOverlayController::format_status_footer(snap) == "1280x800 90FPS  HEVC HW  RTT 12MS");
+    // Sidebar layout & hit-testing (right-edge flush, Steam Deck 1280x800).
+    const GamepadOverlayLayout layout = compute_sidebar_layout(1280, 800);
+    CHECK(layout.panel_rect.y == 0.0f);
+    CHECK(layout.panel_rect.h == 800.0f);
+    CHECK(layout.panel_rect.x + layout.panel_rect.w == 1280.0f);
+    CHECK(layout.panel_rect.w >= 340.0f && layout.panel_rect.w <= 380.0f);
+    CHECK(layout.hit_test(100.0f, 400.0f) == GamepadOverlayLayout::kHitScrim);
+    CHECK(layout.hit_test(layout.panel_rect.x + 8.0f, 10.0f) == GamepadOverlayLayout::kHitPanel);
+    for (int i = 0; i < GamepadOverlayController::kItemCount; ++i) {
+      const auto &r = layout.item_rects[static_cast<size_t>(i)];
+      CHECK(layout.hit_test(r.x + r.w * 0.5f, r.y + r.h * 0.5f) == i);
+    }
 
-    // Gamepad mouse mode: deadzone, accumulation, and RT/LT click hysteresis.
+    // Bilingual formatting helpers + glyph atlas completeness check (zero missing glyphs).
+    const auto check_all_glyphs_present = [](const std::string &utf8) {
+      const char *ptr = utf8.data();
+      const char *end = ptr + utf8.size();
+      while (ptr < end) {
+        const uint32_t cp = sidebar_font::next_utf8_codepoint(ptr, end);
+        CHECK(sidebar_font::find_glyph(cp) != nullptr);
+      }
+    };
+
+    GamepadOverlaySnapshot snap_zh;
+    snap_zh.language = OverlayLanguage::ZhCN;
+    snap_zh.stats_hud_enabled = true;
+    snap_zh.mic_supported = true;
+    snap_zh.mic_muted = true;
+    snap_zh.gamepad_mouse_enabled = true;
+    snap_zh.width = 1280;
+    snap_zh.height = 800;
+    snap_zh.fps = 90.0;
+    snap_zh.rtt_ms = 12;
+    snap_zh.codec_label = "HEVC";
+    snap_zh.hardware_decode = true;
+
+    CHECK(GamepadOverlayController::format_title(OverlayLanguage::ZhCN) == "串流设置");
+    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleStatsHud, snap_zh) == "性能监控");
+    CHECK(GamepadOverlayController::format_item_badge(GamepadOverlayItem::ToggleStatsHud, snap_zh) == "开");
+    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleMic, snap_zh) == "麦克风转发");
+    CHECK(GamepadOverlayController::format_item_badge(GamepadOverlayItem::ToggleMic, snap_zh) == "已静音");
+    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleGamepadMouse, snap_zh) == "手柄模拟鼠标");
+    CHECK(GamepadOverlayController::format_item_badge(GamepadOverlayItem::ToggleGamepadMouse, snap_zh) == "开");
+    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::QuitStream, snap_zh) == "退出串流");
+    CHECK(GamepadOverlayController::format_status_footer(snap_zh) == "1280x800 · 90FPS · HEVC HW · 12ms");
+
+    check_all_glyphs_present(GamepadOverlayController::format_title(OverlayLanguage::ZhCN));
+    check_all_glyphs_present(GamepadOverlayController::format_footer_hint(OverlayLanguage::ZhCN));
+    check_all_glyphs_present(GamepadOverlayController::format_status_footer(snap_zh));
+    for (int i = 0; i < GamepadOverlayController::kItemCount; ++i) {
+      const auto item = static_cast<GamepadOverlayItem>(i);
+      check_all_glyphs_present(GamepadOverlayController::format_item_label(item, snap_zh));
+      check_all_glyphs_present(GamepadOverlayController::format_item_subtitle(item, OverlayLanguage::ZhCN));
+      check_all_glyphs_present(GamepadOverlayController::format_item_badge(item, snap_zh));
+    }
+    // Also verify off / unsupported / auto Chinese badges exist in the atlas.
+    GamepadOverlaySnapshot snap_variants = snap_zh;
+    snap_variants.stats_hud_enabled = false;
+    snap_variants.mic_supported = false;
+    check_all_glyphs_present(GamepadOverlayController::format_item_badge(GamepadOverlayItem::ToggleStatsHud, snap_variants));
+    check_all_glyphs_present(GamepadOverlayController::format_item_badge(GamepadOverlayItem::ToggleMic, snap_variants));
+    snap_variants.mic_supported = true;
+    snap_variants.mic_muted = false;
+    snap_variants.mic_active = false;
+    check_all_glyphs_present(GamepadOverlayController::format_item_badge(GamepadOverlayItem::ToggleMic, snap_variants));
+
+    GamepadOverlaySnapshot snap_en = snap_zh;
+    snap_en.language = OverlayLanguage::En;
+    CHECK(GamepadOverlayController::format_title(OverlayLanguage::En) == "Stream Menu");
+    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleStatsHud, snap_en) == "Performance HUD");
+    CHECK(GamepadOverlayController::format_item_badge(GamepadOverlayItem::ToggleStatsHud, snap_en) == "ON");
+    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleMic, snap_en) == "Microphone");
+    CHECK(GamepadOverlayController::format_item_badge(GamepadOverlayItem::ToggleMic, snap_en) == "MUTED");
+    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleGamepadMouse, snap_en) == "Gamepad Mouse");
+    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::QuitStream, snap_en) == "Quit Stream");
+
+    // Gamepad mouse mode: LS move, RS scroll, A/R2 left click, B/L2 right click, X middle click.
     GamepadMouseState pad_mouse;
     CHECK(!pad_mouse.is_enabled());
-    int dx = 0, dy = 0, lc = 0, rc = 0;
-    pad_mouse.set_stick(32767, 0);
+    int dx = 0, dy = 0, sv = 0, sh = 0, lc = 0, rc = 0;
+    pad_mouse.set_move_stick(32767, 0);
     CHECK(!pad_mouse.step_cursor(0.016f, dx, dy));
+    CHECK(!pad_mouse.update_button(SDL_GAMEPAD_BUTTON_SOUTH, true).consumed);
+
     pad_mouse.set_enabled(true);
-    pad_mouse.set_stick(3000, -3000);  // inside deadzone
+    pad_mouse.set_move_stick(3000, -3000);  // inside deadzone
     CHECK(!pad_mouse.step_cursor(0.05f, dx, dy));
-    pad_mouse.set_stick(32767, -32767);
+    pad_mouse.set_move_stick(32767, -32767);
     CHECK(pad_mouse.step_cursor(0.016f, dx, dy));
     CHECK(dx > 0 && dy < 0);
 
-    pad_mouse.update_triggers(0, 120, lc, rc);
-    CHECK(lc == 1 && rc == 0 && pad_mouse.left_button_down());
-    pad_mouse.update_triggers(0, 90, lc, rc);  // inside hysteresis band -> stays held
+    // Right stick scrolls: up (-ry) -> positive vertical, right (+rx) -> positive horizontal.
+    pad_mouse.set_scroll_stick(32767, -32767);
+    CHECK(pad_mouse.step_scroll(0.05f, sv, sh));
+    CHECK(sv > 0 && sh > 0);
+    pad_mouse.set_scroll_stick(0, 0);
+
+    // A + R2 share left click cleanly (releasing one keeps left button held).
+    auto btn_a_down = pad_mouse.update_button(SDL_GAMEPAD_BUTTON_SOUTH, true);
+    CHECK(btn_a_down.consumed && btn_a_down.li_button == BUTTON_LEFT && btn_a_down.action == 1);
+    CHECK(pad_mouse.left_button_down());
+    pad_mouse.update_triggers(0, 120, lc, rc);  // R2 also pressed -> no duplicate press edge
+    CHECK(lc == 0 && rc == 0 && pad_mouse.left_button_down());
+    auto btn_a_up = pad_mouse.update_button(SDL_GAMEPAD_BUTTON_SOUTH, false);
+    CHECK(btn_a_up.consumed && btn_a_up.action == 0 && pad_mouse.left_button_down());
+    pad_mouse.update_triggers(0, 70, lc, rc);  // inside hysteresis band -> stays held
     CHECK(lc == 0 && pad_mouse.left_button_down());
-    pad_mouse.update_triggers(0, 50, lc, rc);
+    pad_mouse.update_triggers(0, 40, lc, rc);  // released -> emits -1 release
     CHECK(lc == -1 && !pad_mouse.left_button_down());
 
+    // B + L2 share right click cleanly.
+    auto btn_b_down = pad_mouse.update_button(SDL_GAMEPAD_BUTTON_EAST, true);
+    CHECK(btn_b_down.consumed && btn_b_down.li_button == BUTTON_RIGHT && btn_b_down.action == 1);
     pad_mouse.update_triggers(130, 0, lc, rc);
-    CHECK(rc == 1 && pad_mouse.right_button_down());
+    CHECK(rc == 0 && pad_mouse.right_button_down());
+    pad_mouse.update_button(SDL_GAMEPAD_BUTTON_EAST, false);
+    CHECK(pad_mouse.right_button_down());
+    pad_mouse.update_triggers(20, 0, lc, rc);
+    CHECK(rc == -1 && !pad_mouse.right_button_down());
+
+    // X maps to middle click; disabling clears held states.
+    auto btn_x_down = pad_mouse.update_button(SDL_GAMEPAD_BUTTON_WEST, true);
+    CHECK(btn_x_down.consumed && btn_x_down.li_button == BUTTON_MIDDLE && btn_x_down.action == 1);
+    CHECK(pad_mouse.middle_button_down());
     pad_mouse.set_enabled(false);
-    CHECK(!pad_mouse.right_button_down() && !pad_mouse.left_button_down());
+    CHECK(!pad_mouse.right_button_down() && !pad_mouse.left_button_down() && !pad_mouse.middle_button_down());
+
+    // Steam Deck / DualSense touchpad-to-mouse state machine.
+    GamepadTouchpadMouse tp;
+    CHECK(!tp.has_active_touch());
+
+    // 1. Single-finger quick tap -> left click.
+    tp.on_touch_down(0, 0, 0.50f, 0.50f, 100000000ULL);
+    CHECK(tp.has_active_touch() && tp.max_active_fingers_on_pad() == 1);
+    auto tap_up = tp.on_touch_up(0, 0, 0.505f, 0.504f, 180000000ULL);
+    CHECK(tap_up.left_click && !tap_up.right_click && !tp.has_active_touch());
+
+    // 2. Single-finger drag -> relative mouse motion, NOT a tap.
+    tp.on_touch_down(1, 0, 0.40f, 0.40f, 200000000ULL);
+    auto drag = tp.on_touch_motion(1, 0, 0.50f, 0.45f, 250000000ULL);
+    CHECK(drag.move_dx > 0 && drag.move_dy > 0);
+    auto drag_up = tp.on_touch_up(1, 0, 0.50f, 0.45f, 260000000ULL);
+    CHECK(!drag_up.left_click && !drag_up.right_click);
+
+    // 3. Long press (>260ms) -> NOT a tap.
+    tp.on_touch_down(0, 0, 0.50f, 0.50f, 300000000ULL);
+    auto hold_up = tp.on_touch_up(0, 0, 0.50f, 0.50f, 700000000ULL);
+    CHECK(!hold_up.left_click && !hold_up.right_click);
+
+    // 4. Two-finger drag -> smooth high-res scroll.
+    tp.on_touch_down(0, 0, 0.40f, 0.50f, 800000000ULL);
+    tp.on_touch_down(0, 1, 0.60f, 0.50f, 805000000ULL);
+    CHECK(tp.max_active_fingers_on_pad() == 2);
+    auto sc = tp.on_touch_motion(0, 0, 0.40f, 0.60f, 850000000ULL);
+    CHECK(sc.scroll_v > 0 && sc.move_dx == 0 && sc.move_dy == 0);
+    auto sc_up0 = tp.on_touch_up(0, 0, 0.40f, 0.60f, 880000000ULL);
+    auto sc_up1 = tp.on_touch_up(0, 1, 0.60f, 0.50f, 890000000ULL);
+    CHECK(!sc_up0.left_click && !sc_up0.right_click && !sc_up1.left_click && !sc_up1.right_click);
+
+    // 5. Two-finger quick tap -> right click.
+    tp.on_touch_down(0, 0, 0.40f, 0.50f, 1000000000ULL);
+    tp.on_touch_down(0, 1, 0.60f, 0.50f, 1010000000ULL);
+    auto two_up0 = tp.on_touch_up(0, 0, 0.40f, 0.50f, 1080000000ULL);
+    CHECK(!two_up0.right_click);  // waits until both fingers lift
+    auto two_up1 = tp.on_touch_up(0, 1, 0.60f, 0.50f, 1090000000ULL);
+    CHECK(two_up1.right_click && !two_up1.left_click && !tp.has_active_touch());
+
+    // 6. Reset clears active touches safely.
+    tp.on_touch_down(1, 0, 0.50f, 0.50f, 1200000000ULL);
+    CHECK(tp.has_active_touch());
+    tp.reset();
+    CHECK(!tp.has_active_touch() && tp.max_active_fingers_on_pad() == 0);
   }
 
 }  // namespace

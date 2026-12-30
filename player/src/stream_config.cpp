@@ -134,7 +134,57 @@ namespace sidelantern::player {
       return false;
     }
 
+    /**
+     * @brief Normalize a language tag to lowercase and check whether it starts with `prefix`.
+     *
+     * @param raw Input language tag (may be empty or contain encoding suffixes like `.UTF-8`).
+     * @param prefix Lowercase prefix such as `"zh"` or `"en"`.
+     * @return `true` when the trimmed lowercase tag starts with `prefix`.
+     */
+    bool lang_starts_with(const std::string &raw, const char *prefix) {
+      size_t start = 0;
+      while (start < raw.size() && std::isspace(static_cast<unsigned char>(raw[start])) != 0) {
+        ++start;
+      }
+      const size_t prefix_len = std::strlen(prefix);
+      if (raw.size() - start < prefix_len) {
+        return false;
+      }
+      for (size_t i = 0; i < prefix_len; ++i) {
+        if (static_cast<char>(std::tolower(static_cast<unsigned char>(raw[start + i]))) != prefix[i]) {
+          return false;
+        }
+      }
+      return true;
+    }
+
   }  // namespace
+
+  OverlayLanguage resolve_overlay_language(
+    const std::string &cli_lang,
+    const char *env_lc_all,
+    const char *env_lc_messages,
+    const char *env_lang
+  ) {
+    if (!cli_lang.empty()) {
+      if (lang_starts_with(cli_lang, "zh")) {
+        return OverlayLanguage::ZhCN;
+      }
+      if (lang_starts_with(cli_lang, "en")) {
+        return OverlayLanguage::En;
+      }
+    }
+    for (const char *candidate : {env_lc_all, env_lc_messages, env_lang}) {
+      if (candidate != nullptr && candidate[0] != '\0') {
+        if (lang_starts_with(candidate, "zh")) {
+          return OverlayLanguage::ZhCN;
+        }
+        // First non-empty locale wins (POSIX precedence: LC_ALL > LC_MESSAGES > LANG).
+        return OverlayLanguage::En;
+      }
+    }
+    return OverlayLanguage::En;
+  }
 
   bool parse_player_cli_options(int argc, const char *const *argv, PlayerCliOptions &options) {
     options = PlayerCliOptions {};
@@ -144,6 +194,24 @@ namespace sidelantern::player {
         options.ipc_stdio = true;
       } else if (arg == "--vsync") {
         options.vsync = true;
+      } else if (arg == "--lang") {
+        if (i + 1 >= argc || argv[i + 1] == nullptr) {
+          options.error_message = "Missing value for --lang (expected zh-CN or en).";
+          return false;
+        }
+        const std::string val = argv[++i];
+        if (!lang_starts_with(val, "zh") && !lang_starts_with(val, "en")) {
+          options.error_message = "Unsupported --lang value: " + val + " (expected zh-CN or en).";
+          return false;
+        }
+        options.lang = lang_starts_with(val, "zh") ? "zh-CN" : "en";
+      } else if (arg.rfind("--lang=", 0) == 0) {
+        const std::string val = arg.substr(7);
+        if (!lang_starts_with(val, "zh") && !lang_starts_with(val, "en")) {
+          options.error_message = "Unsupported --lang value: " + val + " (expected zh-CN or en).";
+          return false;
+        }
+        options.lang = lang_starts_with(val, "zh") ? "zh-CN" : "en";
       } else if (arg == "-h" || arg == "--help") {
         options.show_help = true;
       } else {

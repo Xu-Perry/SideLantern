@@ -9,6 +9,7 @@
 #if !defined(_WIN32)
   #include <csignal>
 #endif
+#include <cstdlib>
 #include <iostream>
 #include <string>
 
@@ -18,9 +19,10 @@
  * @param program Executable name (`argv[0]`).
  */
 static void print_usage(const char *program) {
-  std::cerr << "Usage: " << program << " --ipc-stdio [--vsync]\n"
+  std::cerr << "Usage: " << program << " --ipc-stdio [--vsync] [--lang <zh-CN|en>]\n"
             << "Reads NDJSON control commands from stdin and writes NDJSON events to stdout.\n"
-            << "  --vsync  Enable presentation VSync (disabled by default for lower input latency).\n";
+            << "  --vsync            Enable presentation VSync (disabled by default for lower input latency).\n"
+            << "  --lang <zh-CN|en>  Override in-stream sidebar UI language (default: auto from LC_ALL/LANG).\n";
 }
 
 /**
@@ -51,6 +53,12 @@ int main(int argc, char **argv) {
     return 2;
   }
 
-  sidelantern::player::PlayerApp app(std::cin, std::cout, options.vsync);
+  const auto language = sidelantern::player::resolve_overlay_language(
+    options.lang,
+    std::getenv("LC_ALL"),
+    std::getenv("LC_MESSAGES"),
+    std::getenv("LANG")
+  );
+  sidelantern::player::PlayerApp app(std::cin, std::cout, options.vsync, language);
   return app.run();
 }

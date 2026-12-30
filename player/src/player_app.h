@@ -12,6 +12,7 @@
 #include "macos_key_capture_logic.h"
 #include "mic_forwarder.h"
 #include "stats_overlay.h"
+#include "stream_config.h"
 #include "video_decoder.h"
 
 #if defined(__APPLE__)
@@ -104,6 +105,25 @@ namespace sidelantern::player {
   );
 
   /**
+   * @brief Resolve the effective SDL3 presentation VSync interval for the renderer.
+   *
+   * Low-latency streaming defaults to `SDL_RENDERER_VSYNC_DISABLED` (`0`) across all platforms
+   * (including SteamOS Gamescope, where the compositor is already tear-free and blocking
+   * `SDL_RenderPresent()` stalls the render thread for a full refresh period — e.g. 20.0 ms at
+   * 50 Hz). Explicit `--vsync` requests interval `1`.
+   *
+   * @param vsync_requested `true` when `--vsync` was explicitly passed on the CLI.
+   * @param linux_platform `true` when running on Linux/SteamOS.
+   * @param gamescope_wayland_display Value of `GAMESCOPE_WAYLAND_DISPLAY` (may be `nullptr`).
+   * @return SDL3 VSync interval (`SDL_RENDERER_VSYNC_DISABLED` or `1`).
+   */
+  int resolve_present_vsync_mode(
+    bool vsync_requested,
+    bool linux_platform,
+    const char *gamescope_wayland_display
+  );
+
+  /**
    * @brief Coordinates stdin NDJSON IPC, moonlight-common-c streaming, and main-thread SDL3 UI.
    */
   class PlayerApp {
@@ -114,8 +134,14 @@ namespace sidelantern::player {
      * @param input Stdin stream for NDJSON commands (defaults to `std::cin`).
      * @param output Stdout stream for NDJSON events (defaults to `std::cout`).
      * @param vsync Enable renderer presentation VSync (defaults to `false` for lower latency).
+     * @param overlay_language UI language for the in-stream glass slide-over sidebar.
      */
-    explicit PlayerApp(std::istream &input = std::cin, std::ostream &output = std::cout, bool vsync = false);
+    explicit PlayerApp(
+      std::istream &input = std::cin,
+      std::ostream &output = std::cout,
+      bool vsync = false,
+      OverlayLanguage overlay_language = OverlayLanguage::ZhCN
+    );
 
     /**
      * @brief Destroy the player application and release any remaining resources.
@@ -354,9 +380,29 @@ namespace sidelantern::player {
     void tick_gamepad_overlay_and_mouse();
 
     /**
-     * @brief Release any held emulated mouse buttons (RT/LT) when disabling pad mouse mode.
+     * @brief Open the right-edge in-stream settings sidebar and unlock relative mouse mode for clicks/touch.
+     */
+    void open_gamepad_overlay();
+
+    /**
+     * @brief Close the right-edge sidebar and restore prior relative mouse capture when appropriate.
+     */
+    void close_gamepad_overlay();
+
+    /**
+     * @brief Release any held emulated mouse buttons (`A`/`R2`, `B`/`L2`, `X`) when leaving pad mouse mode.
      */
     void release_gamepad_mouse_buttons();
+
+    /**
+     * @brief Release any mouse button held via physical controller touchpad click.
+     */
+    void release_touchpad_click_buttons();
+
+    /**
+     * @brief Convert window-space mouse coordinates into renderer output pixel coordinates.
+     */
+    bool window_to_render_coords(float win_x, float win_y, float &out_x, float &out_y) const;
 
     // moonlight-common-c static callback trampolines
     static void cb_stage_starting(int stage);
@@ -437,10 +483,17 @@ namespace sidelantern::player {
     bool capture_system_keys_ = false;  ///< Current `captureSystemKeys` setting.
     bool show_stats_overlay_ = false;  ///< Current `showStatsOverlay` HUD visibility flag.
     StatsOverlayCache stats_overlay_cache_;  ///< Cached RGBA32 sRGB texture for the 6-line performance HUD.
+    OverlayLanguage overlay_language_ = OverlayLanguage::ZhCN;  ///< UI language for the in-stream glass sidebar.
     GamepadChordDetector gamepad_chord_;  ///< Detects `LB + RB + Back + Start` overlay toggle chord.
-    GamepadOverlayController gamepad_overlay_;  ///< Pure state machine for in-window gamepad settings menu.
-    GamepadOverlayCache gamepad_overlay_cache_;  ///< Cached RGBA32 sRGB dark-glass menu renderer.
-    GamepadMouseState gamepad_mouse_;  ///< Optional right-stick mouse cursor + RT/LT click emulator.
+    GamepadOverlayController gamepad_overlay_;  ///< Pure state machine for in-stream right-edge sidebar.
+    GamepadOverlayCache gamepad_overlay_cache_;  ///< Cached RGBA32 sRGB translucent glass sidebar renderer.
+    GamepadOverlayLayout overlay_layout_ {};  ///< Last rendered sidebar geometry for mouse/touch hit-testing.
+    GamepadMouseState gamepad_mouse_;  ///< Gamepad-as-mouse emulation (LS move, RS scroll, A/R2 LMB, B/L2 RMB, X MMB).
+    GamepadTouchpadMouse touchpad_mouse_;  ///< Translates Steam Deck / DualSense touchpad events into mouse input.
+    bool touchpad_click_left_down_ = false;  ///< `true` when physical touchpad click holds host left mouse button.
+    bool touchpad_click_right_down_ = false;  ///< `true` when 2-finger physical touchpad click holds host right mouse button.
+    bool restore_mouse_capture_after_overlay_ = false;  ///< Restores relative mouse capture when sidebar closes.
+    bool swallow_next_mouse_up_ = false;  ///< Swallows mouse-up after clicking the dim scrim to close the sidebar.
     std::chrono::steady_clock::time_point last_gamepad_tick_time_ {};  ///< Last timestamp for pad mouse `dt`.
     bool absolute_mouse_mode_ = false;  ///< `true` when configured for absolute mouse mode.
     bool mouse_captured_ = false;  ///< Current relative mouse capture toggle.

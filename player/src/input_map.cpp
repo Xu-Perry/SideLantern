@@ -298,13 +298,13 @@ namespace sidelantern::player {
   uint32_t GamepadChordDetector::chord_bit(SDL_GamepadButton button) {
     switch (button) {
       case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
-        return (1U << 0);
+        return kBitLB;
       case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
-        return (1U << 1);
+        return kBitRB;
       case SDL_GAMEPAD_BUTTON_BACK:
-        return (1U << 2);
+        return kBitBack;
       case SDL_GAMEPAD_BUTTON_START:
-        return (1U << 3);
+        return kBitStart;
       default:
         return 0;
     }
@@ -317,6 +317,10 @@ namespace sidelantern::player {
   GamepadChordAction GamepadChordDetector::on_button(SDL_GamepadButton button, bool is_down) {
     const uint32_t bit = chord_bit(button);
     if (bit == 0) {
+      // Never leak Guide/Share while any chord or Back+Start suppression is active.
+      if (is_suppressing() && (button == SDL_GAMEPAD_BUTTON_GUIDE || button == SDL_GAMEPAD_BUTTON_MISC1)) {
+        return GamepadChordAction::SwallowSuppressed;
+      }
       return GamepadChordAction::Forward;
     }
 
@@ -326,6 +330,22 @@ namespace sidelantern::player {
         latched_ = true;
         suppressed_mask_ |= held_mask_;
         return GamepadChordAction::TriggeredOpenOrToggle;
+      }
+      // Suppress Back/Start whenever both shoulders are already held so staggered
+      // LB+RB+View+Menu entry never starts Sunshine's BACK->HOME/Guide timer on the host.
+      if ((bit & kMenuPairMask) != 0 && (held_mask_ & kShoulderMask) == kShoulderMask) {
+        suppressed_mask_ |= bit;
+        return GamepadChordAction::SwallowSuppressed;
+      }
+      // Suppress simultaneous Back+Start (View+Menu / Option+Start) regardless of shoulder order.
+      if ((held_mask_ & kMenuPairMask) == kMenuPairMask) {
+        suppressed_mask_ |= (held_mask_ & (kMenuPairMask | kShoulderMask));
+        return GamepadChordAction::SwallowSuppressed;
+      }
+      // Suppress shoulder press when either menu button is already held alongside the other shoulder.
+      if ((bit & kShoulderMask) != 0 && (held_mask_ & kShoulderMask) == kShoulderMask && (held_mask_ & kMenuPairMask) != 0) {
+        suppressed_mask_ |= (held_mask_ & kMenuPairMask);
+        return GamepadChordAction::SwallowSuppressed;
       }
       if ((suppressed_mask_ & bit) != 0) {
         return GamepadChordAction::SwallowSuppressed;
@@ -352,6 +372,24 @@ namespace sidelantern::player {
     held_mask_ = 0;
     suppressed_mask_ = 0;
     latched_ = false;
+  }
+
+  bool GamepadChordDetector::is_suppressing() const {
+    return latched_ || suppressed_mask_ != 0 || (held_mask_ & kMenuPairMask) == kMenuPairMask;
+  }
+
+  int GamepadChordDetector::suppressed_li_button_mask() const {
+    if (!is_suppressing()) {
+      return 0;
+    }
+    int mask = BACK_FLAG | PLAY_FLAG | SPECIAL_FLAG | MISC_FLAG;
+    if ((suppressed_mask_ & kBitLB) != 0) {
+      mask |= LB_FLAG;
+    }
+    if ((suppressed_mask_ & kBitRB) != 0) {
+      mask |= RB_FLAG;
+    }
+    return mask;
   }
 
 }  // namespace sidelantern::player

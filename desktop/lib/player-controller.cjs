@@ -314,7 +314,11 @@ function createPlayerController({
         `fullscreen=${Boolean(options.fullscreen)} captureKeys=${Boolean(options.captureSystemKeys)} ` +
         `statsOverlay=${Boolean(options.showStatsOverlay)}`
       );
-      const proc = spawn(binaryPath, ['--ipc-stdio'], {
+      const rawLang = typeof options.language === 'string' && options.language.trim()
+        ? options.language.trim()
+        : String(getLanguage() || 'zh-CN');
+      const playerLang = /^en/i.test(rawLang) ? 'en' : 'zh-CN';
+      const proc = spawn(binaryPath, ['--ipc-stdio', '--lang', playerLang], {
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true
       });

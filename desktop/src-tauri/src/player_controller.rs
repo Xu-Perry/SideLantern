@@ -267,14 +267,26 @@ struct ActivePlayer {
     exited_rx: watch::Receiver<bool>,
 }
 
-/// Builds the `sidelantern-player --ipc-stdio` command with `CREATE_NO_WINDOW` on Windows.
+/// Normalizes a UI language tag to the `--lang` value accepted by `sidelantern-player`.
+pub(crate) fn normalize_player_lang(raw: &str) -> &'static str {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.starts_with("en") {
+        "en"
+    } else {
+        "zh-CN"
+    }
+}
+
+/// Builds the `sidelantern-player --ipc-stdio --lang <zh-CN|en>` command with `CREATE_NO_WINDOW` on Windows.
 ///
 /// Suppresses the console host window for the console-subsystem player binary while preserving
 /// stdin/stdout/stderr pipes and leaving the SDL3 streaming window unaffected.
-pub(crate) fn build_player_command(binary_path: &Path) -> Command {
+pub(crate) fn build_player_command(binary_path: &Path, lang: &str) -> Command {
     let mut cmd = Command::new(binary_path);
     crate::platform_windows::hide_tokio_window(&mut cmd);
     cmd.arg("--ipc-stdio")
+        .arg("--lang")
+        .arg(normalize_player_lang(lang))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -438,8 +450,12 @@ impl PlayerController {
         if registry.is_shutting_down() {
             return Err("应用正在退出，已取消启动播放器。".to_owned());
         }
+        let lang = options
+            .get("language")
+            .and_then(Value::as_str)
+            .unwrap_or("zh-CN");
         let player_bin = self.current_binary_path();
-        let mut child = build_player_command(&player_bin)
+        let mut child = build_player_command(&player_bin, lang)
             .spawn()
             .map_err(|e| format!("无法启动播放器：{e}"))?;
         let child_pid = child.id();
@@ -807,12 +823,30 @@ mod tests {
     }
 
     #[test]
-    fn build_player_command_configures_ipc_stdio() {
+    fn build_player_command_configures_ipc_stdio_and_lang() {
         let path = Path::new("/tmp/sidelantern-player");
-        let cmd = build_player_command(path);
-        assert_eq!(cmd.as_std().get_program(), path.as_os_str());
-        let args: Vec<_> = cmd.as_std().get_args().collect();
-        assert_eq!(args, [std::ffi::OsStr::new("--ipc-stdio")]);
+        let cmd_zh = build_player_command(path, "zh-CN");
+        assert_eq!(cmd_zh.as_std().get_program(), path.as_os_str());
+        let args_zh: Vec<_> = cmd_zh.as_std().get_args().collect();
+        assert_eq!(
+            args_zh,
+            [
+                std::ffi::OsStr::new("--ipc-stdio"),
+                std::ffi::OsStr::new("--lang"),
+                std::ffi::OsStr::new("zh-CN"),
+            ]
+        );
+
+        let cmd_en = build_player_command(path, "en-US");
+        let args_en: Vec<_> = cmd_en.as_std().get_args().collect();
+        assert_eq!(
+            args_en,
+            [
+                std::ffi::OsStr::new("--ipc-stdio"),
+                std::ffi::OsStr::new("--lang"),
+                std::ffi::OsStr::new("en"),
+            ]
+        );
     }
 
     #[test]

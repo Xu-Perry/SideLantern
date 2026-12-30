@@ -4626,6 +4626,7 @@ pub async fn start_remote_stream(
             "fullscreen": client_settings.window_mode == "fullscreen",
             "title": if started.app_title.is_empty() { device.name.clone() } else { format!("{} · {}", device.name, started.app_title) },
             "micMode": client_settings.mic_mode,
+            "language": language,
         }))
         .await;
     if let Err(err) = player_res {
