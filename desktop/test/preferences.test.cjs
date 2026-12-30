@@ -4,6 +4,7 @@ const {
   DEFAULT_HOST_PORT,
   COEXIST_HOST_PORT,
   validatePreferences,
+  resolveHandheldMode,
   resolvePairingPopupEnabled,
   resolveRemoteOnlyMode,
   resolveRemoteOnlyPreviousBindAddress,
@@ -93,4 +94,18 @@ test('validates and resolves remoteOnlyMode with false default', () => {
   assert.throws(() => validatePreferences({...base, remoteOnlyPreviousBindAddress: 123}, 'en'), /设置/);
   assert.equal(resolveRemoteOnlyPreviousBindAddress(null), '');
   assert.equal(resolveRemoteOnlyPreviousBindAddress({...base, remoteOnlyPreviousBindAddress: ' 10.0.0.5 '}), '10.0.0.5');
+});
+
+test('validates and resolves handheldMode with auto default', () => {
+  const base = {theme: 'system', launchAtLogin: false, language: 'en'};
+  assert.deepEqual(validatePreferences({...base, handheldMode: 'auto'}, 'en'), {...base, handheldMode: 'auto'});
+  assert.deepEqual(validatePreferences({...base, handheldMode: 'on'}, 'en'), {...base, handheldMode: 'on'});
+  assert.deepEqual(validatePreferences({...base, handheldMode: 'off'}, 'en'), {...base, handheldMode: 'off'});
+  assert.throws(() => validatePreferences({...base, handheldMode: 'invalid'}, 'en'), /设置/);
+  assert.throws(() => validatePreferences({...base, handheldMode: true}, 'en'), /设置/);
+  assert.equal(resolveHandheldMode(null), 'auto');
+  assert.equal(resolveHandheldMode(base), 'auto');
+  assert.equal(resolveHandheldMode({...base, handheldMode: 'on'}), 'on');
+  assert.equal(resolveHandheldMode({...base, handheldMode: 'off'}), 'off');
+  assert.equal(resolveHandheldMode({...base, handheldMode: 'unknown'}), 'auto');
 });

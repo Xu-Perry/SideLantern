@@ -11,7 +11,7 @@ const hostSubPanels = [...ui.querySelectorAll('[data-host-panel]')];
 const filterButtons = [...ui.querySelectorAll('[data-filter]')];
 const goButtons = [...ui.querySelectorAll('[data-go]')];
 const logSourceButtons = [...ui.querySelectorAll('[data-log-source]')];
-const PRESET_RESOLUTIONS = ['1280x720', '1920x1080', '2560x1440', '2560x1600', '3440x1440', '3840x2160'];
+const PRESET_RESOLUTIONS = ['1280x720', '1280x800', '1920x1080', '2560x1440', '2560x1600', '3440x1440', '3840x2160'];
 
 const VALID_PAGES = new Set(['devices', 'host', 'client-settings']);
 const VALID_HOST_TABS = new Set(['overview', 'apps', 'display', 'settings']);
@@ -167,6 +167,19 @@ function isRemoteOnlyEnabled(snapshot) {
   return snapshot?.remoteOnlyMode === true || snapshot?.preferences?.remoteOnlyMode === true;
 }
 
+function isClientOnlyMode(snapshot) {
+  return snapshot?.clientOnly === true;
+}
+
+function normalizeHandheldMode(value) {
+  return value === 'on' || value === 'off' ? value : 'auto';
+}
+
+function isHandheldModeActive(snapshot) {
+  const pref = normalizeHandheldMode(snapshot?.preferences?.handheldMode);
+  return pref === 'on' || (pref !== 'off' && snapshot?.handheldDetected === true);
+}
+
 function isAnyOverlayReady(snapshot) {
   const tsReady = snapshot?.remoteAccess?.enabled === true && snapshot?.remoteAccess?.phase === 'running';
   const etReady = snapshot?.easytier?.enabled === true && snapshot?.easytier?.phase === 'running';
@@ -237,6 +250,13 @@ function showNotice(message, { tone = 'error', key = '' } = {}) {
     notice.setAttribute('role', tone === 'info' ? 'status' : 'alert');
     notice.hidden = !message;
   }
+  setText('bp-notice-message', message);
+  const bpNotice = byId('bp-notice');
+  if (bpNotice) {
+    bpNotice.className = tone === 'info' ? 'bp-notice notice-info' : 'bp-notice';
+    bpNotice.setAttribute('role', tone === 'info' ? 'status' : 'alert');
+    bpNotice.hidden = !message;
+  }
 }
 
 function showError(message) {
@@ -248,14 +268,76 @@ function errorText(error) {
   return message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
 }
 
+let gamepadNavigator = null;
+
+function applyClientOnlyAndHandheldMode(snapshot) {
+  const clientOnly = isClientOnlyMode(snapshot);
+  const handheldActive = isHandheldModeActive(snapshot);
+  if (ui.documentElement?.dataset) {
+    ui.documentElement.dataset.clientOnly = clientOnly ? 'true' : 'false';
+    ui.documentElement.dataset.handheld = handheldActive ? 'true' : 'false';
+  }
+  for (const button of navButtons) {
+    if (button.dataset.page === 'host') button.hidden = clientOnly;
+  }
+  setHidden('summary-host-card', clientOnly);
+  setHidden('pref-row-launch-login', clientOnly);
+  setHidden('pref-row-prevent-sleep', clientOnly);
+  setHidden('pref-row-pairing-popup', clientOnly);
+  for (const button of logSourceButtons) {
+    if (button.dataset.logSource === 'sunshine') button.hidden = clientOnly;
+  }
+  if (clientOnly && currentLogSource === 'sunshine') {
+    currentLogSource = 'all';
+    renderLogFilterButtons();
+  }
+  if (clientOnly && currentPage === 'host') {
+    showPage('devices');
+  }
+  for (const panel of panels) {
+    if (panel.dataset.panel === 'host') {
+      panel.hidden = clientOnly || currentPage !== 'host';
+    }
+  }
+  gamepadNavigator?.updateState({
+    handheldActive,
+    clientOnly,
+    playerPhase: snapshot?.player?.phase || 'idle'
+  });
+  renderHandheldModeSwitch(handheldActive);
+}
+
+function renderHandheldModeSwitch(handheldActive) {
+  const button = byId('toggle-handheld-mode');
+  if (!button) return;
+  const key = handheldActive ? 'switchToDesktopMode' : 'switchToBigPicture';
+  const labelText = t(key);
+  button.disabled = busy;
+  button.setAttribute('aria-pressed', String(handheldActive));
+  button.setAttribute('aria-label', labelText);
+  button.dataset.i18nLabel = key;
+  const label = byId('toggle-handheld-label');
+  if (label) {
+    label.dataset.i18n = key;
+    label.textContent = labelText;
+  }
+  const icon = byId('toggle-handheld-icon');
+  if (icon) {
+    icon.setAttribute('href', handheldActive ? '#i-monitor' : '#i-gamepad');
+  }
+}
+
 function showPage(page) {
-  if (!VALID_PAGES.has(page) || page === currentPage) return;
-  currentPage = page;
+  const nextPage = (isClientOnlyMode(state) && page === 'host') ? 'devices' : page;
+  if (!VALID_PAGES.has(nextPage) || nextPage === currentPage) return;
+  currentPage = nextPage;
   for (const other of navButtons) {
-    if (other.dataset.page === page) other.setAttribute('aria-current', 'page');
+    if (other.dataset.page === nextPage) other.setAttribute('aria-current', 'page');
     else other.removeAttribute('aria-current');
   }
-  for (const panel of panels) panel.hidden = panel.dataset.panel !== page;
+  for (const panel of panels) {
+    panel.hidden = (isClientOnlyMode(state) && panel.dataset.panel === 'host') || panel.dataset.panel !== nextPage;
+  }
   if (currentPage === 'devices') void api?.warmupRemoteDevices?.()?.catch?.(() => {});
   if (currentPage === 'host' && currentHostTab === 'apps') void refreshApplications();
 }
@@ -1750,11 +1832,13 @@ function renderDisplay(snapshot) {
 function renderPreferences(snapshot) {
   const preferences = snapshot.preferences;
   const preventSleepToggle = byId('prevent-sleep');
+  const handheldSelect = byId('handheld-mode');
   if (preferences) {
     const theme = preferences.theme || 'system';
     ui.documentElement.dataset.theme = theme;
     byId('theme').value = theme;
     byId('language').value = language;
+    if (handheldSelect) handheldSelect.value = normalizeHandheldMode(preferences.handheldMode);
     byId('launch-login').checked = preferences.launchAtLogin === true;
     if (preventSleepToggle) {
       preventSleepToggle.checked = snapshot.preventSleep === true || preferences.preventSleep === true;
@@ -1763,6 +1847,7 @@ function renderPreferences(snapshot) {
   }
   byId('theme').disabled = busy || !preferences;
   byId('language').disabled = busy || !preferences;
+  if (handheldSelect) handheldSelect.disabled = busy || !preferences;
   byId('launch-login').disabled = busy || !preferences;
   if (preventSleepToggle) preventSleepToggle.disabled = busy || !preferences;
   byId('pairing-popup-enabled').disabled = busy || !preferences;
@@ -1937,6 +2022,7 @@ function render() {
   updateLanguage();
   if (byId('refresh')) byId('refresh').disabled = busy;
   if (byId('refresh-devices')) byId('refresh-devices').disabled = busy;
+  applyClientOnlyAndHandheldMode(state);
   if (!state) {
     renderUpdate(updateState);
     return;
@@ -1951,6 +2037,78 @@ function render() {
   renderUpdate(updateState);
   renderPairing();
   renderConfirmation();
+  renderBigPictureShell(state);
+}
+
+function renderBigPictureShell(snapshot) {
+  if (!window.sideLanternBigPicture?.render) return;
+  window.sideLanternBigPicture.render(snapshot, {
+    api,
+    language,
+    onShowPage: (page) => showPage(page),
+    onToggleDesktop: () => void toggleHandheldMode(),
+    onQuickStream: (device, mode) => {
+      if (busy || !api?.startRemoteStream) return;
+      void run(() => api.startRemoteStream({
+        hostId: device.id,
+        displayMode: mode || snapshot?.clientSettings?.displayMode || 'secondary'
+      }));
+    },
+    onStartAppStream: (payload) => {
+      if (busy || !api?.startRemoteStream) return;
+      void run(() => api.startRemoteStream(payload));
+    },
+    onStopStream: () => void run(() => api.stopRemoteStream({ cancelRemote: false })),
+    onPairDevice: (device) => void startClientPairing(device),
+    onOpenLaunchDialog: (device) => void openLaunchDialog(device),
+    onAddDevice: () => byId('add-device')?.click(),
+    onViewLogs: () => byId('view-logs')?.click(),
+    onSaveClientSettings: (patch) => {
+      if (busy || !api?.setClientStreamSettings || !snapshot?.clientSettings) return;
+      void run(() => api.setClientStreamSettings({ ...snapshot.clientSettings, ...patch }));
+    },
+    onSavePreferences: (patch) => {
+      if (busy || !api?.setPreferences) return;
+      if (patch.language) pendingLanguage = patch.language;
+      void run(() => api.setPreferences(patch)).finally(() => {
+        pendingLanguage = undefined;
+        render();
+      });
+    },
+    onToggleTailscale: (enabled) => {
+      if (busy || snapshot?.remoteAccess?.available !== true || !api?.setRemoteAccessEnabled) return;
+      void run(() => api.setRemoteAccessEnabled(Boolean(enabled)));
+    },
+    onToggleEasyTier: (enabled) => {
+      if (busy || snapshot?.easytier?.available !== true || !api?.setEasyTierEnabled) return;
+      void run(() => api.setEasyTierEnabled(Boolean(enabled)));
+    },
+    onToggleAllowRemote: (next) => {
+      if (!state || busy || !api?.setAllowRemoteControl) return;
+      const currentlyOn = state.allowRemoteControl === true || state.phase === 'running';
+      const target = typeof next === 'boolean' ? next : !currentlyOn;
+      if (target === currentlyOn) return;
+      const execute = () => run(() => api.setAllowRemoteControl(target));
+      if (!target && state.phase === 'running' && state.sessions?.length) {
+        ask({
+          title: 'stopServiceTitle',
+          detail: 'stopServiceDetail',
+          label: 'stopService',
+          command: execute
+        });
+        return;
+      }
+      void execute();
+    },
+    onToggleRemoteOnly: (next) => {
+      if (!state || busy || !api?.setRemoteOnlyMode) return;
+      const currentlyOn = isRemoteOnlyEnabled(state);
+      const target = typeof next === 'boolean' ? next : !currentlyOn;
+      if (target === currentlyOn) return;
+      void run(() => api.setRemoteOnlyMode(target));
+    },
+    onDismissNotice: () => showNotice('')
+  });
 }
 
 function receiveState(next) {
@@ -2047,6 +2205,16 @@ async function startQuickStream(device) {
   }));
 }
 
+function syncStreamModePickerSelection(selectedMode) {
+  const picker = byId('launch-stream-mode-picker');
+  if (!picker) return;
+  for (const child of picker.children || []) {
+    if (child?.dataset?.streamMode !== undefined) {
+      child.setAttribute?.('aria-pressed', String(child.dataset.streamMode === selectedMode));
+    }
+  }
+}
+
 async function openLaunchDialog(device) {
   if (busy || !api?.getRemoteHostDetails || !launchStreamDialog) return;
   activeLaunchDevice = device;
@@ -2056,9 +2224,11 @@ async function openLaunchDialog(device) {
   setStatusMessage('launch-stream-error', '');
   const appSelect = byId('launch-stream-app');
   const modeSelect = byId('launch-stream-mode');
+  const modePicker = byId('launch-stream-mode-picker');
   const submitBtn = byId('launch-stream-submit');
   appSelect.replaceChildren();
   modeSelect.replaceChildren();
+  modePicker?.replaceChildren?.();
   appSelect.disabled = true;
   modeSelect.disabled = true;
   submitBtn.disabled = true;
@@ -2093,6 +2263,22 @@ async function openLaunchDialog(device) {
       modeSelect.value = availableModes[0].id;
     } else {
       modeSelect.value = '';
+    }
+    if (modePicker) {
+      const pickerButtons = availableModes.map((mode) => {
+        const btn = ui.createElement('button');
+        btn.type = 'button';
+        btn.className = 'stream-mode-option';
+        btn.dataset.streamMode = mode.id;
+        btn.textContent = t(DISPLAY_MODE_LABELS[mode.id] ?? mode.id);
+        btn.setAttribute('aria-pressed', String(mode.id === modeSelect.value));
+        btn.addEventListener('click', () => {
+          modeSelect.value = mode.id;
+          syncStreamModePickerSelection(mode.id);
+        });
+        return btn;
+      });
+      modePicker.replaceChildren(...pickerButtons);
     }
     if (unsupportedStreamModes) {
       setStatusMessage('launch-stream-mode-note', t('displayModeFallbackNote'));
@@ -2339,6 +2525,10 @@ clientPairDialog?.addEventListener('close', () => {
     activeClientPair = null;
     void api?.cancelRemotePairing?.();
   }
+});
+
+byId('launch-stream-mode')?.addEventListener('change', () => {
+  syncStreamModePickerSelection(byId('launch-stream-mode')?.value || '');
 });
 
 byId('launch-stream-form')?.addEventListener('submit', async (event) => {
@@ -3047,6 +3237,34 @@ async function updatePreferences() {
 }
 byId('theme').addEventListener('change', updatePreferences);
 byId('language').addEventListener('change', updatePreferences);
+async function toggleHandheldMode() {
+  if (busy) return;
+  const nextMode = isHandheldModeActive(state) ? 'off' : 'on';
+  const hadHandheldMode = Boolean(state?.preferences && Object.prototype.hasOwnProperty.call(state.preferences, 'handheldMode'));
+  const prevHandheldMode = state?.preferences?.handheldMode;
+  if (state) {
+    state = {
+      ...state,
+      preferences: { ...(state.preferences || {}), handheldMode: nextMode }
+    };
+  }
+  render();
+  if (!api?.setPreferences) return;
+  const ok = await run(() => api.setPreferences({ handheldMode: nextMode }));
+  if (!ok && state) {
+    const nextPrefs = { ...(state.preferences || {}) };
+    if (hadHandheldMode) nextPrefs.handheldMode = prevHandheldMode;
+    else delete nextPrefs.handheldMode;
+    state = { ...state, preferences: nextPrefs };
+    render();
+  }
+}
+byId('toggle-handheld-mode')?.addEventListener('click', toggleHandheldMode);
+byId('handheld-mode')?.addEventListener('change', () => {
+  if (busy || !state?.preferences) return;
+  const handheldMode = normalizeHandheldMode(byId('handheld-mode').value);
+  return run(() => api.setPreferences({ handheldMode }), (message) => setStatusMessage('preferences-feedback', message));
+});
 byId('launch-login').addEventListener('change', () => {
   if (busy || !state?.preferences || !api?.setLaunchAtLogin) return;
   const enabled = Boolean(byId('launch-login').checked);
@@ -3288,6 +3506,24 @@ byId('reveal-app-finder')?.addEventListener('click', () => {
 });
 
 byId('restart-engine-permissions')?.addEventListener('click', restartPermissionEngine);
+
+if (window.sideLanternHandheld?.createGamepadNavigator) {
+  gamepadNavigator = window.sideLanternHandheld.createGamepadNavigator({
+    window,
+    document: ui,
+    navigator: window.navigator,
+    onShowPage: (page) => showPage(page),
+    onOpenPreferences: () => byId('open-preferences')?.click(),
+    onClosePreferences: () => preferencesDialog?.close?.(),
+    onAddDevice: () => byId('add-device')?.click(),
+    onRefreshDevices: () => byId('refresh-devices')?.click(),
+    onBpTab: (tab) => window.sideLanternBigPicture?.setActiveTab?.(tab),
+    getBpActiveTab: () => window.sideLanternBigPicture?.getActiveTab?.() || 'home',
+    onBpApps: () => window.sideLanternBigPicture?.openAppsForFocused?.(),
+    onBpCloseOverlay: () => window.sideLanternBigPicture?.closeOverlays?.() || false
+  });
+  gamepadNavigator.attach();
+}
 
 if (api) {
   const unsubscribe = api.onState(receiveState);

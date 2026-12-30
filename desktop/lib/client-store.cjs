@@ -5,6 +5,7 @@ const path = require('node:path');
 const DEFAULT_HOST_PORT = 47989;
 const PRESET_RESOLUTIONS = Object.freeze([
   '1280x720',
+  '1280x800',
   '1920x1080',
   '2560x1440',
   '2560x1600',
@@ -15,7 +16,7 @@ const MIN_RESOLUTION_WIDTH = 640;
 const MAX_RESOLUTION_WIDTH = 7680;
 const MIN_RESOLUTION_HEIGHT = 360;
 const MAX_RESOLUTION_HEIGHT = 4320;
-const VALID_FPS = [30, 60, 120];
+const VALID_FPS = [30, 60, 90, 120];
 const VALID_CODECS = ['auto', 'h264', 'hevc', 'av1'];
 const VALID_DISPLAY_MODES = ['primary', 'secondary', 'extend'];
 const VALID_MOUSE_MODES = ['relative', 'absolute'];

@@ -1,24 +1,25 @@
 :root {
   color-scheme: light dark;
-  --canvas: light-dark(#f4f6f2, #101412);
-  --nav: light-dark(#eaf0e9, #171e19);
-  --surface: light-dark(#fcfdfb, #1a221d);
-  --surface-raised: light-dark(#ffffff, #202a23);
-  --stroke: light-dark(#d9e2d9, #323e35);
-  --ink: light-dark(#17241d, #e9f0e9);
-  --muted: light-dark(#536558, #a6b9aa);
-  --green: light-dark(#206247, #9bd5ad);
-  --accent: light-dark(#245f45, #a3d8b2);
-  --on-accent: light-dark(#ffffff, #102717);
+  /* Static fallbacks for older WebKitGTK builds lacking light-dark(). */
+  --canvas: #f4f6f2;
+  --nav: #eaf0e9;
+  --surface: #fcfdfb;
+  --surface-raised: #ffffff;
+  --stroke: #d9e2d9;
+  --ink: #17241d;
+  --muted: #536558;
+  --green: #206247;
+  --accent: #245f45;
+  --on-accent: #ffffff;
   --lantern: #f5d894;
-  --selection: light-dark(#dbeadf, #26382c);
-  --hero: light-dark(#e3efe5, #23382a);
-  --hero-end: light-dark(#f1f5e9, #253322);
-  --focus: light-dark(#008554, #b4df72);
-  --caution: light-dark(#825929, #edc77f);
-  --caution-surface: light-dark(#f8efdb, #352b1b);
-  --error: light-dark(#962e2e, #ffb5a9);
-  --error-surface: light-dark(#fff2ec, #32231e);
+  --selection: #dbeadf;
+  --hero: #e3efe5;
+  --hero-end: #f1f5e9;
+  --focus: #008554;
+  --caution: #825929;
+  --caution-surface: #f8efdb;
+  --error: #962e2e;
+  --error-surface: #fff2ec;
   font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", sans-serif;
   font-size: 14px;
   line-height: 1.5;
@@ -26,8 +27,74 @@
   color: var(--ink);
 }
 
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --canvas: #101412;
+    --nav: #171e19;
+    --surface: #1a221d;
+    --surface-raised: #202a23;
+    --stroke: #323e35;
+    --ink: #e9f0e9;
+    --muted: #a6b9aa;
+    --green: #9bd5ad;
+    --accent: #a3d8b2;
+    --on-accent: #102717;
+    --selection: #26382c;
+    --hero: #23382a;
+    --hero-end: #253322;
+    --focus: #b4df72;
+    --caution: #edc77f;
+    --caution-surface: #352b1b;
+    --error: #ffb5a9;
+    --error-surface: #32231e;
+  }
+}
+
 :root[data-theme="light"] { color-scheme: light; }
-:root[data-theme="dark"] { color-scheme: dark; }
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --canvas: #101412;
+  --nav: #171e19;
+  --surface: #1a221d;
+  --surface-raised: #202a23;
+  --stroke: #323e35;
+  --ink: #e9f0e9;
+  --muted: #a6b9aa;
+  --green: #9bd5ad;
+  --accent: #a3d8b2;
+  --on-accent: #102717;
+  --selection: #26382c;
+  --hero: #23382a;
+  --hero-end: #253322;
+  --focus: #b4df72;
+  --caution: #edc77f;
+  --caution-surface: #352b1b;
+  --error: #ffb5a9;
+  --error-surface: #32231e;
+}
+
+@supports (color: light-dark(#000, #fff)) {
+  :root {
+    --canvas: light-dark(#f4f6f2, #101412);
+    --nav: light-dark(#eaf0e9, #171e19);
+    --surface: light-dark(#fcfdfb, #1a221d);
+    --surface-raised: light-dark(#ffffff, #202a23);
+    --stroke: light-dark(#d9e2d9, #323e35);
+    --ink: light-dark(#17241d, #e9f0e9);
+    --muted: light-dark(#536558, #a6b9aa);
+    --green: light-dark(#206247, #9bd5ad);
+    --accent: light-dark(#245f45, #a3d8b2);
+    --on-accent: light-dark(#ffffff, #102717);
+    --selection: light-dark(#dbeadf, #26382c);
+    --hero: light-dark(#e3efe5, #23382a);
+    --hero-end: light-dark(#f1f5e9, #253322);
+    --focus: light-dark(#008554, #b4df72);
+    --caution: light-dark(#825929, #edc77f);
+    --caution-surface: light-dark(#f8efdb, #352b1b);
+    --error: light-dark(#962e2e, #ffb5a9);
+    --error-surface: light-dark(#fff2ec, #32231e);
+  }
+}
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 body, p, h1, h2, h3 { margin: 0; }
@@ -174,7 +241,9 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   color: var(--green);
 }
 .pair-source-badge[data-source="tailscale"] {
+  background: #e5eefb;
   background: light-dark(#e5eefb, #1d2d44);
+  color: #1d55a0;
   color: light-dark(#1d55a0, #9bc2ff);
 }
 .pair-countdown {
@@ -198,8 +267,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   color: var(--green);
 }
 .avatar { width: 32px; height: 32px; }
-.device-icon.mac { background: light-dark(#f2efe5, #2f2c22); color: light-dark(#675c44, #d9c89f); }
-.device-icon.offline { background: light-dark(#edf0ed, #232a25); color: var(--muted); }
+.device-icon.mac { background: #f2efe5; background: light-dark(#f2efe5, #2f2c22); color: #675c44; color: light-dark(#675c44, #d9c89f); }
+.device-icon.offline { background: #edf0ed; background: light-dark(#edf0ed, #232a25); color: var(--muted); }
 .nav-icon { display: grid; place-items: center; flex: 0 0 16px; width: 16px; min-height: 16px; }
 .nav-icon.gear { font-size: 17px; line-height: 1; }
 
@@ -292,6 +361,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   border-radius: 999px;
   padding: 2px 8px;
   white-space: nowrap;
+  background: #edf1ed;
   background: light-dark(#edf1ed, #242d27);
   color: var(--muted);
   font-size: 11px;
@@ -315,7 +385,9 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   flex: none;
   width: 38px;
   height: 22px;
+  background: #cbd6ce;
   background: light-dark(#cbd6ce, #3b473e);
+  border: 1px solid #adbeb0;
   border: 1px solid light-dark(#adbeb0, #4e5e52);
   border-radius: 18px;
 }

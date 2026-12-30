@@ -95,11 +95,22 @@ function validatePreferences(value, defaultLanguage) {
       result.remoteOnlyPreviousBindAddress = trimmed;
     }
   }
+  if (value.handheldMode !== undefined) {
+    if (!['auto', 'on', 'off'].includes(value.handheldMode)) {
+      throw new Error('无效的应用设置。');
+    }
+    result.handheldMode = value.handheldMode;
+  }
   return result;
 }
 
 function resolvePairingPopupEnabled(preferences = null) {
   return preferences?.pairingPopupEnabled !== false;
+}
+
+function resolveHandheldMode(preferences = null) {
+  const mode = preferences?.handheldMode;
+  return mode === 'on' || mode === 'off' ? mode : 'auto';
 }
 
 function resolveRemoteOnlyMode(preferences = null) {
@@ -126,6 +137,7 @@ module.exports = {
   languageFromSystem: languageFromWindows,
   languageFromWindows,
   validatePreferences,
+  resolveHandheldMode,
   resolvePairingPopupEnabled,
   resolveRemoteOnlyMode,
   resolveRemoteOnlyPreviousBindAddress
