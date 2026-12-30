@@ -547,21 +547,28 @@ pub fn setup_tray_best_effort(app: &AppHandle) -> bool {
 /// Shows and focuses the main window, recreating it if previously destroyed on minimize/close.
 pub fn show_main_window(app: &AppHandle) -> tauri::Result<()> {
     apply_activation_policy(app, true);
+    let in_gamescope = crate::platform_linux::is_gamescope_session();
     let shown = if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = window.unminimize();
         window.show()?;
+        if in_gamescope {
+            let _ = window.set_fullscreen(true);
+        }
         window.set_focus()?;
         Ok(())
     } else {
-        WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
-            .title("SideLantern")
-            .inner_size(1120.0, 800.0)
-            .min_inner_size(680.0, 560.0)
-            .resizable(true)
-            .visible(true)
-            .focused(true)
-            .build()
-            .map(|_| ())
+        let mut builder =
+            WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App("index.html".into()))
+                .title("SideLantern")
+                .inner_size(1120.0, 800.0)
+                .min_inner_size(680.0, 560.0)
+                .resizable(true)
+                .visible(true)
+                .focused(true);
+        if in_gamescope {
+            builder = builder.fullscreen(true);
+        }
+        builder.build().map(|_| ())
     };
     if shown.is_ok() {
         schedule_tray_recovery(app, "show_main_window", 0);

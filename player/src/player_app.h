@@ -40,6 +40,41 @@
 namespace sidelantern::player {
 
   /**
+   * @brief Initial window dimensions computed from stream resolution, fullscreen mode, and display bounds.
+   */
+  struct WindowSize {
+    int width = 0;  ///< Target initial window width in pixels/points.
+    int height = 0;  ///< Target initial window height in pixels/points.
+  };
+
+  /**
+   * @brief Compute the initial SDL window dimensions for `cmd_w x cmd_h`.
+   *
+   * When `fullscreen` is `true`, uses full display bounds (`display_w x display_h`) when available
+   * and falls back to `cmd_w x cmd_h` — never shrinking to 90% of usable bounds (which caused
+   * 4-sided black borders on 1280x800 Steam Deck Gamescope screens). When `fullscreen` is `false`,
+   * scales down to at most 90% of `usable_w x usable_h` (clamped at 640x360) for windowed desktops.
+   *
+   * @param cmd_w Requested stream width.
+   * @param cmd_h Requested stream height.
+   * @param fullscreen `true` when launching fullscreen.
+   * @param display_w Primary display bounds width (0 if unknown).
+   * @param display_h Primary display bounds height (0 if unknown).
+   * @param usable_w Primary display usable bounds width (0 if unknown).
+   * @param usable_h Primary display usable bounds height (0 if unknown).
+   * @return Target initial window dimensions.
+   */
+  WindowSize compute_initial_window_size(
+    int cmd_w,
+    int cmd_h,
+    bool fullscreen,
+    int display_w,
+    int display_h,
+    int usable_w,
+    int usable_h
+  );
+
+  /**
    * @brief Compute an aspect-ratio-preserving letterbox/pillarbox destination rectangle.
    *
    * @param output_w Render target width in pixels.

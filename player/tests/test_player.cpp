@@ -596,6 +596,20 @@ namespace {
 
     auto pillarbox = compute_video_dst_rect(2560, 1080, 1920, 1080);
     CHECK(pillarbox.x == 320 && pillarbox.y == 0 && pillarbox.w == 1920 && pillarbox.h == 1080);
+
+    // Fullscreen keeps full display bounds (never shrunk to 90% usable -> no 4-sided black borders on Deck).
+    auto deck_fs = compute_initial_window_size(1280, 800, true, 1280, 800, 1280, 800);
+    CHECK(deck_fs.width == 1280 && deck_fs.height == 800);
+    auto deck_fs_1080 = compute_initial_window_size(1920, 1080, true, 1280, 800, 1280, 800);
+    CHECK(deck_fs_1080.width == 1280 && deck_fs_1080.height == 800);
+    auto fs_fallback = compute_initial_window_size(1280, 800, true, 0, 0, 1280, 800);
+    CHECK(fs_fallback.width == 1280 && fs_fallback.height == 800);
+
+    // Windowed keeps the desktop 90% usable-bounds clamp.
+    auto deck_win = compute_initial_window_size(1280, 800, false, 1280, 800, 1280, 800);
+    CHECK(deck_win.width == 1152 && deck_win.height == 720);
+    auto desk_win = compute_initial_window_size(2560, 1440, false, 1920, 1080, 1920, 1080);
+    CHECK(desk_win.width == 1728 && desk_win.height == 972);
   }
 
   /**

@@ -85,6 +85,36 @@ namespace sidelantern::player {
 
   }  // namespace
 
+  WindowSize compute_initial_window_size(
+    int cmd_w,
+    int cmd_h,
+    bool fullscreen,
+    int display_w,
+    int display_h,
+    int usable_w,
+    int usable_h
+  ) {
+    if (fullscreen) {
+      if (display_w > 0 && display_h > 0) {
+        return {display_w, display_h};
+      }
+      return {cmd_w, cmd_h};
+    }
+
+    int win_w = cmd_w;
+    int win_h = cmd_h;
+    if (usable_w > 0 && usable_h > 0 && win_w > 0 && win_h > 0) {
+      const double scale_w = static_cast<double>(usable_w * 9 / 10) / static_cast<double>(win_w);
+      const double scale_h = static_cast<double>(usable_h * 9 / 10) / static_cast<double>(win_h);
+      const double scale = std::min({1.0, scale_w, scale_h});
+      if (scale < 1.0) {
+        win_w = std::max(640, static_cast<int>(std::lround(static_cast<double>(win_w) * scale)));
+        win_h = std::max(360, static_cast<int>(std::lround(static_cast<double>(win_h) * scale)));
+      }
+    }
+    return {win_w, win_h};
+  }
+
   SDL_Rect compute_video_dst_rect(int output_w, int output_h, int video_w, int video_h) {
     if (output_w <= 0 || output_h <= 0) {
       return {0, 0, 0, 0};
@@ -436,19 +466,26 @@ namespace sidelantern::player {
       shared_->sdl_alive = true;
     }
 
-    int win_w = cmd.width;
-    int win_h = cmd.height;
+    SDL_Rect display_bounds {};
     SDL_Rect usable {};
     const SDL_DisplayID primary_display = SDL_GetPrimaryDisplay();
-    if (primary_display != 0 && SDL_GetDisplayUsableBounds(primary_display, &usable) && usable.w > 0 && usable.h > 0) {
-      const double scale_w = static_cast<double>(usable.w * 9 / 10) / static_cast<double>(win_w);
-      const double scale_h = static_cast<double>(usable.h * 9 / 10) / static_cast<double>(win_h);
-      const double scale = std::min({1.0, scale_w, scale_h});
-      if (scale < 1.0) {
-        win_w = std::max(640, static_cast<int>(std::lround(static_cast<double>(win_w) * scale)));
-        win_h = std::max(360, static_cast<int>(std::lround(static_cast<double>(win_h) * scale)));
+    if (primary_display != 0) {
+      SDL_GetDisplayBounds(primary_display, &display_bounds);
+      if (!cmd.fullscreen) {
+        SDL_GetDisplayUsableBounds(primary_display, &usable);
       }
     }
+    const WindowSize initial_size = compute_initial_window_size(
+      cmd.width,
+      cmd.height,
+      cmd.fullscreen,
+      display_bounds.w,
+      display_bounds.h,
+      usable.w,
+      usable.h
+    );
+    const int win_w = initial_size.width;
+    const int win_h = initial_size.height;
 
     SDL_WindowFlags flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
     if (cmd.fullscreen) {
@@ -462,7 +499,10 @@ namespace sidelantern::player {
       if (win == nullptr) {
         return nullptr;
       }
-      if (apply_position && (window_flags & SDL_WINDOW_FULLSCREEN) == 0) {
+      if ((window_flags & SDL_WINDOW_FULLSCREEN) != 0) {
+        // Request borderless desktop fullscreen so Gamescope fills the full 1280x800 panel edge-to-edge.
+        SDL_SetWindowFullscreenMode(win, nullptr);
+      } else if (apply_position) {
         SDL_SetWindowPosition(win, pos_x, pos_y);
       }
       // Disable SDL text-input/IME composition so Windows Chinese IME never intercepts
