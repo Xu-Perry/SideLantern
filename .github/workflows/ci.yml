@@ -30,8 +30,8 @@ jobs:
       macos_cpp: ${{ steps.filter.outputs.macos_cpp }}
       windows_cpp: ${{ steps.filter.outputs.windows_cpp }}
     steps:
-      - name: Checkout (PR Diff)
-        if: github.event_name == 'pull_request'
+      - name: Checkout (Diff)
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
@@ -42,6 +42,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
 
@@ -52,27 +54,52 @@ jobs:
             echo "Running all CI jobs (desktop=true tauri=true go=true rust=true android=true macos_cpp=true windows_cpp=true)"
           }
 
-          if [[ "${EVENT_NAME}" != "pull_request" ]]; then
+          if [[ "${EVENT_NAME}" == "pull_request" ]]; then
+            diff_base="${BASE_SHA}"
+            diff_head="${HEAD_SHA}"
+            diff_sep="..."
+          elif [[ "${EVENT_NAME}" == "push" ]]; then
+            diff_base="${PUSH_BEFORE}"
+            diff_head="${PUSH_SHA}"
+            diff_sep=".."
+            if [[ -z "${diff_base}" || "${diff_base}" =~ ^0+$ || -z "${diff_head}" ]]; then
+              echo "Push before/head SHA missing or all-zeros; falling back to running all CI areas."
+              emit_all_true
+              exit 0
+            fi
+          else
             echo "Event '${EVENT_NAME}' runs all CI areas."
             emit_all_true
             exit 0
           fi
 
-          if [[ -z "${BASE_SHA}" || -z "${HEAD_SHA}" ]]; then
-            echo "Missing PR base/head SHA; falling back to running all CI areas."
+          if [[ -z "${diff_base}" || -z "${diff_head}" ]]; then
+            echo "Missing base/head SHA for '${EVENT_NAME}'; falling back to running all CI areas."
             emit_all_true
             exit 0
           fi
 
-          if ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
-            git fetch --no-tags origin "${BASE_SHA}" || true
+          if ! git cat-file -e "${diff_base}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "${diff_base}" || true
           fi
-          if ! git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
-            git fetch --no-tags origin "${HEAD_SHA}" || true
+          if ! git cat-file -e "${diff_head}^{commit}" 2>/dev/null; then
+            git fetch --no-tags origin "${diff_head}" || true
           fi
 
-          if ! changed_files="$(git -c core.quotepath=false diff --name-only "${BASE_SHA}...${HEAD_SHA}")"; then
-            echo "git diff failed for ${BASE_SHA}...${HEAD_SHA}; falling back to running all CI areas."
+          if ! git cat-file -e "${diff_base}^{commit}" 2>/dev/null || ! git cat-file -e "${diff_head}^{commit}" 2>/dev/null; then
+            echo "Base or head commit unreachable (${diff_base} / ${diff_head}); falling back to running all CI areas."
+            emit_all_true
+            exit 0
+          fi
+
+          if [[ "${EVENT_NAME}" == "push" ]] && ! git merge-base --is-ancestor "${diff_base}" "${diff_head}"; then
+            echo "Push base ${diff_base} is not an ancestor of ${diff_head}; falling back to running all CI areas."
+            emit_all_true
+            exit 0
+          fi
+
+          if ! changed_files="$(git -c core.quotepath=false diff --name-only "${diff_base}${diff_sep}${diff_head}")"; then
+            echo "git diff failed for ${diff_base}${diff_sep}${diff_head}; falling back to running all CI areas."
             emit_all_true
             exit 0
           fi
@@ -192,6 +219,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -222,6 +253,7 @@ jobs:
         with:
           workspaces: desktop/src-tauri
           shared-key: macos-15-tauri-minos-15.0
+          save-if: ${{ github.ref == 'refs/heads/master' }}
           cache-on-failure: false
 
       - name: Cache Tauri v2 Cargo Dependencies (Windows)
@@ -229,6 +261,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri
+          shared-key: windows-tauri
+          save-if: ${{ github.ref == 'refs/heads/master' }}
           cache-on-failure: false
 
       - name: Test and Build Tauri v2 Desktop (macOS)
@@ -287,6 +321,10 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -329,6 +367,7 @@ jobs:
           workspaces: |
             desktop/native/easytier
             desktop/native/easytier-mobile
+          save-if: ${{ github.ref == 'refs/heads/master' }}
           cache-on-failure: false
 
       - name: Clippy and Test side-lantern-easytier (Linux)
@@ -400,7 +439,7 @@ jobs:
       contents: read
     env:
       MACOSX_DEPLOYMENT_TARGET: '15.0'
-      CCACHE_MAXSIZE: '2G'
+      CCACHE_MAXSIZE: '350M'
       CCACHE_COMPRESS: 'true'
       CCACHE_SLOPPINESS: 'time_macros'
     steps:
@@ -458,13 +497,21 @@ jobs:
             init_submodules false third-party/build-deps
           fi
 
-      - name: Cache Homebrew Downloads
-        uses: actions/cache@v4
+      - name: Restore Homebrew Downloads Cache
+        id: brew_cache
+        uses: actions/cache/restore@v4
         with:
           path: ~/Library/Caches/Homebrew/downloads
-          key: brew-downloads-v1-ci-macos-15-${{ runner.arch }}-${{ hashFiles('.github/workflows/ci.yml') }}
+          key: brew-downloads-v2-ci-macos-15-${{ runner.arch }}
           restore-keys: |
             brew-downloads-v1-ci-macos-15-${{ runner.arch }}-
+
+      - name: Save Homebrew Downloads Cache
+        if: github.ref == 'refs/heads/master' && steps.brew_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/Library/Caches/Homebrew/downloads
+          key: brew-downloads-v2-ci-macos-15-${{ runner.arch }}
 
       - name: Install Homebrew Dependencies
         timeout-minutes: 10
@@ -491,13 +538,24 @@ jobs:
             brew install meson
           fi
 
-      - name: Cache ccache
-        uses: actions/cache@v4
+      - name: Restore ccache
+        id: ccache_restore
+        uses: actions/cache/restore@v4
         with:
           path: ~/.ccache
-          key: ccache-v1-ci-macos-build-and-test-macos-15-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ github.sha }}
+          key: ccache-v2-ci-macos-build-and-test-macos-15-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ github.sha }}
           restore-keys: |
+            ccache-v2-ci-macos-build-and-test-macos-15-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-
             ccache-v1-ci-macos-build-and-test-macos-15-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-
+
+      - name: Check ccache Migration State
+        env:
+          CCACHE_MATCHED_KEY: ${{ steps.ccache_restore.outputs.cache-matched-key }}
+        run: |
+          set -euo pipefail
+          if [[ "${CCACHE_MATCHED_KEY}" != ccache-v2-* ]]; then
+            echo "CCACHE_DIRTY=true" >> "${GITHUB_ENV}"
+          fi
 
       - name: Build Trimmed Static FFmpeg Prefixes (arm64, macOS 15.0+)
         if: steps.trimmed_ffmpeg_cache.outputs.cache-hit != 'true'
@@ -557,6 +615,10 @@ jobs:
           cmake --build cmake-build-ci --target sunshine test_sunshine -j "$(sysctl -n hw.ncpu)"
           echo "::remove-matcher owner=gcc::"
           ccache --show-stats
+          writes="$(ccache --print-stats 2>/dev/null | awk '$1 == "local_storage_write" { print $2 }' || echo 0)"
+          if [[ "${writes:-0}" =~ ^[0-9]+$ ]] && (( writes > 0 )); then
+            echo "CCACHE_DIRTY=true" >> "${GITHUB_ENV}"
+          fi
 
           (cd cmake-build-ci/tests && ./test_sunshine --gtest_color=yes)
 
@@ -583,7 +645,24 @@ jobs:
 
           cmake --build cmake-build-player -j "$(sysctl -n hw.ncpu)"
           ccache --show-stats
+          writes="$(ccache --print-stats 2>/dev/null | awk '$1 == "local_storage_write" { print $2 }' || echo 0)"
+          if [[ "${writes:-0}" =~ ^[0-9]+$ ]] && (( writes > 0 )); then
+            echo "CCACHE_DIRTY=true" >> "${GITHUB_ENV}"
+          fi
           ctest --test-dir cmake-build-player --output-on-failure
+
+      - name: Enforce ccache Size Limit Before Save
+        if: github.ref == 'refs/heads/master' && steps.ccache_restore.outputs.cache-hit != 'true' && env.CCACHE_DIRTY == 'true'
+        run: |
+          set -euo pipefail
+          CCACHE_DIR="${HOME}/.ccache" ccache --cleanup
+
+      - name: Save ccache
+        if: github.ref == 'refs/heads/master' && steps.ccache_restore.outputs.cache-hit != 'true' && env.CCACHE_DIRTY == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: ccache-v2-ci-macos-build-and-test-macos-15-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ github.sha }}
 
   windows-build:
     name: Windows x64 Host & Player Build
@@ -593,7 +672,7 @@ jobs:
     permissions:
       contents: read
     env:
-      CCACHE_MAXSIZE: '2G'
+      CCACHE_MAXSIZE: '150M'
       CCACHE_COMPRESS: 'true'
       CCACHE_SLOPPINESS: 'time_macros'
     steps:
@@ -660,19 +739,32 @@ jobs:
             mingw-w64-ucrt-x86_64-miniupnpc
             mingw-w64-ucrt-x86_64-MinHook
             mingw-w64-ucrt-x86_64-nlohmann-json
+            mingw-w64-ucrt-x86_64-nsis
             mingw-w64-ucrt-x86_64-onevpl
             mingw-w64-ucrt-x86_64-openssl
             mingw-w64-ucrt-x86_64-opus
             mingw-w64-ucrt-x86_64-sdl3
             mingw-w64-ucrt-x86_64-toolchain
 
-      - name: Cache ccache
-        uses: actions/cache@v4
+      - name: Restore ccache
+        id: ccache_restore
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/ccache
-          key: ccache-v1-ci-windows-build-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          key: ccache-v2-ci-windows-build-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           restore-keys: |
+            ccache-v2-ci-windows-build-${{ runner.os }}-${{ runner.arch }}-
             ccache-v1-ci-windows-build-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Check ccache Migration State
+        shell: pwsh
+        env:
+          CCACHE_MATCHED_KEY: ${{ steps.ccache_restore.outputs.cache-matched-key }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not ("$env:CCACHE_MATCHED_KEY").StartsWith('ccache-v2-')) {
+            'CCACHE_DIRTY=true' | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
@@ -792,6 +884,10 @@ jobs:
           ninja -C cmake-build-ci sunshine
           echo "::remove-matcher owner=gcc::"
           ccache --show-stats
+          writes="$(ccache --print-stats 2>/dev/null | awk '$1 == "local_storage_write" { print $2 }' || echo 0)"
+          if [[ "${writes:-0}" =~ ^[0-9]+$ ]] && (( writes > 0 )); then
+            echo "CCACHE_DIRTY=true" >> "${GITHUB_ENV}"
+          fi
 
       - name: Build and Test Native Player (x64)
         shell: msys2 {0}
@@ -814,4 +910,119 @@ jobs:
 
           ninja -C cmake-build-player
           ccache --show-stats
+          writes="$(ccache --print-stats 2>/dev/null | awk '$1 == "local_storage_write" { print $2 }' || echo 0)"
+          if [[ "${writes:-0}" =~ ^[0-9]+$ ]] && (( writes > 0 )); then
+            echo "CCACHE_DIRTY=true" >> "${GITHUB_ENV}"
+          fi
           ctest --test-dir cmake-build-player --output-on-failure
+
+      - name: Enforce ccache Size Limit Before Save
+        if: github.ref == 'refs/heads/master' && steps.ccache_restore.outputs.cache-hit != 'true' && env.CCACHE_DIRTY == 'true'
+        shell: msys2 {0}
+        env:
+          CCACHE_WIN_DIR: ${{ runner.temp }}/ccache
+        run: |
+          set -euo pipefail
+          CCACHE_DIR="$(cygpath -m "${CCACHE_WIN_DIR}")" ccache --cleanup
+
+      - name: Save ccache
+        if: github.ref == 'refs/heads/master' && steps.ccache_restore.outputs.cache-hit != 'true' && env.CCACHE_DIRTY == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ccache
+          key: ccache-v2-ci-windows-build-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+
+  cache-cleanup:
+    name: Prune Superseded Caches
+    needs:
+      - desktop-tests
+      - tauri-tests
+      - go-tests
+      - easytier-tests
+      - android-unit-tests
+      - macos-build-and-test
+      - windows-build
+    if: always() && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Delete Superseded Branch Caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          caches_json="$(gh api --paginate "repos/${REPO}/actions/caches?per_page=100" --jq '.actions_caches[]' | jq -s '.')"
+
+          delete_ids() {
+            local label="$1"
+            shift
+            (( $# == 0 )) && return 0
+            local id
+            for id in "$@"; do
+              [[ -z "${id}" ]] && continue
+              echo "Deleting ${label} cache id=${id}"
+              gh api --method DELETE "repos/${REPO}/actions/caches/${id}" >/dev/null || echo "::warning::Failed to delete cache id=${id}"
+            done
+          }
+
+          keep_newest_one() {
+            local prefix="$1"
+            mapfile -t ids < <(
+              printf '%s' "${caches_json}" | jq -r --arg p "${prefix}" '
+                [ .[] | select(.ref == "refs/heads/master" and (.key | startswith($p))) ]
+                | sort_by(.created_at, .id)
+                | reverse
+                | .[1:]
+                | .[].id
+              '
+            )
+            if (( ${#ids[@]} > 0 )); then
+              delete_ids "${prefix} (superseded)" "${ids[@]}"
+            fi
+          }
+
+          delete_obsolete_if_replacement_exists() {
+            local old_prefix="$1"
+            local new_prefix="$2"
+            local has_new
+            has_new="$(printf '%s' "${caches_json}" | jq --arg p "${new_prefix}" '[ .[] | select(.ref == "refs/heads/master" and (.key | startswith($p))) ] | length')"
+            if (( has_new > 0 )); then
+              mapfile -t ids < <(
+                printf '%s' "${caches_json}" | jq -r --arg p "${old_prefix}" '
+                  [ .[] | select(.ref == "refs/heads/master" and (.key | startswith($p))) ]
+                  | .[].id
+                '
+              )
+              if (( ${#ids[@]} > 0 )); then
+                delete_ids "${old_prefix} (replaced by ${new_prefix})" "${ids[@]}"
+              fi
+            fi
+          }
+
+          # Keep newest 1 per mutable/versioned prefix on master.
+          for prefix in \
+            'ccache-v2-ci-macos-build-and-test-' \
+            'ccache-v2-ci-windows-build-' \
+            'v0-rust-easytier-tests-Windows_NT-x64-' \
+            'v0-rust-easytier-tests-Linux-x64-' \
+            'v0-rust-windows-tauri-Windows_NT-x64-' \
+            'v0-rust-macos-15-tauri-minos-15.0-Darwin-arm64-' \
+            'v0-rust-macos-15-minos-15.0-Darwin-arm64-' \
+            'brew-downloads-v2-ci-macos-15-' \
+            'msys2-pkgs-' \
+            'gradle-home-v1|' \
+            'gradle-groovy-dsl-v1-' \
+            'gradle-instrumented-jars-v1-'; do
+            keep_newest_one "${prefix}"
+          done
+
+          # Drop legacy prefixes only after their replacement exists on master.
+          delete_obsolete_if_replacement_exists 'ccache-v1-ci-macos-build-and-test-' 'ccache-v2-ci-macos-build-and-test-'
+          delete_obsolete_if_replacement_exists 'ccache-v1-build-macos-installer-' 'ccache-v2-ci-macos-build-and-test-'
+          delete_obsolete_if_replacement_exists 'ccache-v1-ci-windows-build-' 'ccache-v2-ci-windows-build-'
+          delete_obsolete_if_replacement_exists 'ccache-v1-build-windows-installer-' 'ccache-v2-ci-windows-build-'
+          delete_obsolete_if_replacement_exists 'v0-rust-tauri-tests-Windows_NT-x64-' 'v0-rust-windows-tauri-Windows_NT-x64-'
+          delete_obsolete_if_replacement_exists 'brew-downloads-v1-ci-macos-15-' 'brew-downloads-v2-ci-macos-15-'
+          delete_obsolete_if_replacement_exists 'brew-downloads-v1-build-macos-installer-' 'brew-downloads-v2-ci-macos-15-'

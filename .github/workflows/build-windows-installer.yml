@@ -47,8 +47,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: Cache WDK and SDK NuGet Packages
-        uses: actions/cache@v4
+      - name: Restore WDK and SDK NuGet Packages Cache
+        id: wdk_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: drivers/windows-vdd/packages
+          key: slvdd-wdk-nuget-v1-${{ runner.os }}-${{ hashFiles('drivers/windows-vdd/packages.config') }}
+
+      - name: Save WDK and SDK NuGet Packages Cache
+        if: github.ref == 'refs/heads/master' && steps.wdk_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
         with:
           path: drivers/windows-vdd/packages
           key: slvdd-wdk-nuget-v1-${{ runner.os }}-${{ hashFiles('drivers/windows-vdd/packages.config') }}
@@ -170,9 +178,12 @@ jobs:
     permissions:
       contents: read
     env:
-      CCACHE_MAXSIZE: '2G'
+      CCACHE_MAXSIZE: '150M'
       CCACHE_COMPRESS: 'true'
       CCACHE_SLOPPINESS: 'time_macros'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -339,14 +350,15 @@ jobs:
             mingw-w64-ucrt-x86_64-sdl3
             mingw-w64-ucrt-x86_64-toolchain
 
-      - name: Cache ccache
+      - name: Restore ccache
         if: ${{ !inputs.use_self_hosted_runner && (steps.sunshine_bin_cache.outputs.cache-hit != 'true' || steps.player_bin_cache.outputs.cache-hit != 'true') }}
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/ccache
-          key: ccache-v1-build-windows-installer-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          key: ccache-v2-ci-windows-build-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           restore-keys: |
-            ccache-v1-build-windows-installer-${{ runner.os }}-${{ runner.arch }}-
+            ccache-v2-ci-windows-build-${{ runner.os }}-${{ runner.arch }}-
+            ccache-v1-ci-windows-build-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
@@ -429,6 +441,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/native/easytier
+          save-if: false
           cache-on-failure: false
 
       - name: Test and Build Embedded EasyTier (side-lantern-easytier.exe)
@@ -636,6 +649,8 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri
+          shared-key: windows-tauri
+          save-if: false
           cache-on-failure: false
 
       - name: Build Tauri v2 Desktop Binary (x64)
