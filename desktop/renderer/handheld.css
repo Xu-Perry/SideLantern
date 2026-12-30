@@ -148,9 +148,9 @@ html[data-handheld="true"] .bp-shell .gamepad-focus {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 16px;
+  gap: 10px;
   height: 56px;
-  padding: 0 28px;
+  padding: 0 20px;
   background: linear-gradient(180deg, rgba(8, 12, 21, 0.56) 0%, transparent 100%);
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
@@ -161,20 +161,36 @@ html[data-handheld="true"][data-theme="light"] .bp-topbar {
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.62) 0%, transparent 100%);
 }
 
-.bp-topbar-left,
+.bp-topbar-left {
+  display: flex;
+  align-items: center;
+  flex: 1 1 auto;
+  gap: 10px;
+  min-width: 0;
+}
+
 .bp-topbar-right {
   display: flex;
   align-items: center;
-  gap: 12px;
-  min-width: 0;
+  flex: 0 0 auto;
+  flex-shrink: 0;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+}
+
+.bp-topbar-right > * {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .bp-brand {
   display: inline-flex;
   align-items: center;
+  flex: 0 0 auto;
   gap: 9px;
-  margin-right: 6px;
-  font-size: 16px;
+  margin-right: 2px;
+  font-size: 15px;
   font-weight: 700;
   letter-spacing: -0.02em;
   color: var(--bp-ink);
@@ -204,7 +220,9 @@ html[data-handheld="true"][data-theme="light"] .bp-topbar {
 .bp-nav-pills {
   display: inline-flex;
   align-items: center;
+  flex: 0 1 auto;
   gap: 4px;
+  min-width: 0;
   padding: 4px;
   border-radius: 999px;
   background: var(--bp-glass-soft);
@@ -212,13 +230,14 @@ html[data-handheld="true"][data-theme="light"] .bp-topbar {
 }
 
 .bp-nav-pill {
+  flex: 0 0 auto;
   min-height: 36px;
-  padding: 0 18px;
+  padding: 0 14px;
   border: 0;
   border-radius: 999px;
   background: transparent;
   color: var(--bp-muted);
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 620;
   white-space: nowrap;
   transition: background 180ms ease, color 180ms ease, transform 180ms ease;
@@ -237,9 +256,10 @@ html[data-handheld="true"][data-theme="light"] .bp-topbar {
 .bp-net-pill {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  flex: 0 0 auto;
+  gap: 7px;
   min-height: 36px;
-  padding: 0 14px;
+  padding: 0 12px;
   border-radius: 999px;
   border: 1px solid var(--bp-border);
   background: var(--bp-glass);
@@ -274,7 +294,8 @@ html[data-handheld="true"][data-theme="light"] .bp-topbar {
 }
 
 .bp-clock {
-  min-width: 46px;
+  flex: 0 0 auto;
+  min-width: 42px;
   text-align: right;
   font-size: 14px;
   font-weight: 600;
@@ -286,9 +307,10 @@ html[data-handheld="true"][data-theme="light"] .bp-topbar {
 .bp-desktop-btn {
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  flex: 0 0 auto;
+  gap: 6px;
   min-height: 36px;
-  padding: 0 14px;
+  padding: 0 13px;
   border-radius: 999px;
   border: 1px solid var(--bp-border);
   background: var(--bp-glass-soft);
@@ -627,11 +649,11 @@ html[data-handheld="true"][data-theme="light"] .bp-hero-title {
 .bp-card {
   position: relative;
   flex: 0 0 282px;
-  height: 162px;
+  height: 172px;
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  padding: 16px 18px;
+  padding: 18px 18px 16px;
   border-radius: 18px;
   border: 1.5px solid var(--bp-border);
   background: var(--bp-glass);
@@ -740,14 +762,17 @@ html[data-handheld="true"][data-theme="light"] .bp-card-badge {
 .bp-card-bottom {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
+  min-width: 0;
+  padding-top: 2px;
 }
 
 .bp-card-name {
   font-size: 19px;
-  font-weight: 720;
+  font-weight: 700;
   letter-spacing: -0.02em;
-  line-height: 1.2;
+  line-height: 1.4;
+  padding: 3px 0 2px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -755,6 +780,8 @@ html[data-handheld="true"][data-theme="light"] .bp-card-badge {
 
 .bp-card-sub {
   font-size: 12.5px;
+  line-height: 1.35;
+  padding-bottom: 1px;
   color: var(--bp-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1584,7 +1611,31 @@ html[data-handheld="true"] .bp-shell .bp-range.gamepad-focus {
   }
 
   .bp-topbar {
-    padding: 0 18px;
+    gap: 8px;
+    padding: 0 14px;
+  }
+
+  .bp-topbar-left {
+    gap: 8px;
+  }
+
+  .bp-brand {
+    gap: 7px;
+    font-size: 14px;
+  }
+
+  .bp-brand-mark {
+    width: 26px;
+    height: 26px;
+  }
+
+  .bp-nav-pill {
+    padding: 0 11px;
+    font-size: 13px;
+  }
+
+  .bp-desktop-btn {
+    padding: 0 11px;
   }
 
   .bp-main {
@@ -1600,6 +1651,7 @@ html[data-handheld="true"] .bp-shell .bp-range.gamepad-focus {
   .bp-topbar {
     flex-basis: 48px;
     height: 48px;
+    padding: 0 14px;
   }
 
   .bp-prompt-bar {

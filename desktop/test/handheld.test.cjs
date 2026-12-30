@@ -555,6 +555,21 @@ test('WebKitGTK 4.1 CSS guards cover light-dark, color-mix fallbacks, unsupporte
   assert.match(handheldCss, /\.bp-net-panel/);
   assert.match(handheldCss, /html\[data-handheld="true"\] \.bp-shell input:focus/);
   assert.match(handheldCss, /height:\s*100vh;[\s\S]*?min-height:\s*100vh;[\s\S]*?max-height:\s*100vh;/);
+  // Big Picture topbar right cluster must never shrink or clip at 1280px+.
+  assert.match(handheldCss, /\.bp-topbar\s*\{[^}]*gap:\s*10px;[^}]*padding:\s*0 20px;/);
+  assert.match(handheldCss, /\.bp-topbar-right\s*\{[^}]*flex:\s*0 0 auto;[^}]*flex-shrink:\s*0;[^}]*margin-left:\s*auto;/);
+  assert.match(handheldCss, /\.bp-topbar-right > \*\s*\{[^}]*flex:\s*0 0 auto;[^}]*white-space:\s*nowrap;/);
+  assert.match(handheldCss, /\.bp-net-pill\s*\{[^}]*flex:\s*0 0 auto;[^}]*white-space:\s*nowrap;/);
+  assert.match(handheldCss, /\.bp-desktop-btn\s*\{[^}]*flex:\s*0 0 auto;[^}]*white-space:\s*nowrap;/);
+  // Host card titles need vertical breathing room so WebKitGTK never clips ascenders/CJK glyphs.
+  assert.match(handheldCss, /\.bp-card\s*\{[^}]*height:\s*172px;[^}]*padding:\s*18px 18px 16px;/);
+  assert.match(handheldCss, /\.bp-card-name\s*\{[^}]*font-weight:\s*700;[^}]*line-height:\s*1\.4;[^}]*padding:\s*3px 0 2px;/);
+  // Desktop compact 720p rules keep the EasyTier card fully above the fold.
+  assert.match(stylesCss, /\.card\.side-card\s*\{\s*margin-top:\s*0;/);
+  assert.match(stylesCss, /\.network-controls > \.switch\s*\{\s*margin-left:\s*auto;\s*\}/);
+  assert.match(stylesCss, /@media\s*\(max-height:\s*760px\)\s*\{[\s\S]*?\.page-content\s*\{\s*padding-top:\s*12px;/);
+  assert.match(stylesCss, /@media\s*\(max-height:\s*760px\)\s*\{[\s\S]*?\.easytier-details\s*\{\s*margin-top:\s*4px;\s*padding-top:\s*4px;/);
+  assert.match(stylesCss, /@media\s*\(max-height:\s*760px\)\s*\{[\s\S]*?\.easytier-peers-form textarea\s*\{\s*min-height:\s*40px;/);
 });
 
 test('Big-Picture shell traps focus in #bigpicture-shell / #bp-network-sheet and routes LB/RB/B/X cleanly', () => {

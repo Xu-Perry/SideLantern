@@ -378,7 +378,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .dashboard { display: grid; grid-template-columns: minmax(0, 1fr) minmax(268px, 316px); align-items: start; gap: 18px; }
 .dashboard-main { min-width: 0; }
 .side-stack { display: grid; gap: 14px; min-width: 0; }
-.side-card { margin-top: 0; min-width: 0; }
+.card.side-card { margin-top: 0; min-width: 0; }
 .hero {
   position: relative;
   display: flex;
@@ -471,6 +471,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .network-title h2 { font-size: 14px; line-height: 1.3; }
 .network-title .icon { color: var(--green); }
 .network-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 10px; }
+.network-controls > .switch { margin-left: auto; }
 .network-actions { margin-top: 8px; }
 .secondary-network-card { opacity: 0.94; }
 .secondary-network-card .network-title .icon { color: var(--muted); }
@@ -973,12 +974,34 @@ dialog h2 { font-size: 21px; font-weight: 680; }
 
 @media (max-height: 760px) {
   .sidebar { gap: 18px; padding: 18px 16px 14px; }
-  .page-content { padding-top: 18px; padding-bottom: 24px; }
-  .page-heading { margin-bottom: 14px; }
+  .page-content { padding-top: 12px; padding-bottom: 18px; }
+  .page-heading { margin-bottom: 8px; }
+  .page-heading h1 { font-size: 24px; }
+  .page-subtitle { margin-top: 2px; font-size: 12.5px; line-height: 1.35; }
   .hero { min-height: 156px; padding: 18px 20px; }
   .host-status { min-height: 112px; padding: 16px; }
-  .card { padding: 13px 14px; }
+  .card { padding: 10px 12px; }
+  .card-heading { gap: 6px 10px; }
+  .aside-note { margin-top: 2px; font-size: 11.5px; line-height: 1.35; }
+  .network-controls { margin-top: 4px; gap: 6px; }
+  .network-actions { margin-top: 4px; }
+  .network-meta, .easytier-meta { gap: 3px 8px; }
+  .small-text { font-size: 11px; line-height: 1.35; }
+  .network-card .button.small, .easytier-details .button.small { min-height: 27px; padding: 3px 8px; font-size: 11.5px; }
+  .inline-controls { gap: 6px; }
+  .side-stack { gap: 10px; }
+  .easytier-details { margin-top: 4px; padding-top: 4px; }
+  .easytier-details > summary { font-size: 11.5px; line-height: 1.3; }
+  .easytier-section { gap: 5px; margin-top: 5px; }
+  .easytier-block { gap: 4px; }
+  .easytier-label { font-size: 11.5px; }
+  .easytier-peers-form { gap: 4px; }
+  .easytier-peers-form textarea { min-height: 40px; padding: 4px 7px; font-size: 11.5px; line-height: 1.35; }
+  .easytier-input-row { gap: 5px; }
+  .easytier-input-row input { min-height: 27px; padding: 3px 7px; font-size: 11.5px; }
+  .easytier-feedback { font-size: 11px; }
   .device-section { margin-top: 16px; }
+  .footnote { margin-top: 10px; }
 }
 
 @media (max-width: 680px) {
