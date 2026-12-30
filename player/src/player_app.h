@@ -5,8 +5,10 @@
 #pragma once
 
 #include "audio_player.h"
+#include "gamepad_overlay.h"
 #include "input_map.h"
 #include "ipc.h"
+#include "linux_vaapi_presenter.h"
 #include "macos_key_capture_logic.h"
 #include "mic_forwarder.h"
 #include "stats_overlay.h"
@@ -287,6 +289,33 @@ namespace sidelantern::player {
      */
     void send_gamepad_state(int slot_index);
 
+    /**
+     * @brief Clear local state and transmit all-zero release for all connected gamepads.
+     */
+    void release_all_gamepads_to_host();
+
+    /**
+     * @brief Execute an action emitted by the in-window gamepad settings overlay.
+     *
+     * @param action Action returned by `GamepadOverlayController::on_button_event()`.
+     */
+    void handle_gamepad_overlay_action(GamepadOverlayAction action);
+
+    /**
+     * @brief Build a live display snapshot for the in-window gamepad settings overlay.
+     */
+    GamepadOverlaySnapshot build_gamepad_overlay_snapshot() const;
+
+    /**
+     * @brief Advance overlay stick-repeat and optional gamepad mouse emulation cursor movement.
+     */
+    void tick_gamepad_overlay_and_mouse();
+
+    /**
+     * @brief Release any held emulated mouse buttons (RT/LT) when disabling pad mouse mode.
+     */
+    void release_gamepad_mouse_buttons();
+
     // moonlight-common-c static callback trampolines
     static void cb_stage_starting(int stage);
     static void cb_stage_complete(int stage);
@@ -347,6 +376,13 @@ namespace sidelantern::player {
     FramePixelFormat logged_zero_copy_format_ = FramePixelFormat::None;  ///< Last logged zero-copy pixel format.
     SDL_Colorspace logged_zero_copy_colorspace_ = SDL_COLORSPACE_UNKNOWN;  ///< Last logged zero-copy colorspace.
     bool logged_zero_copy_hdr_ = false;  ///< Last logged zero-copy HDR state.
+#elif defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI) && defined(SIDELANTERN_HAVE_LINUX_EGL_DMABUF)
+    std::unique_ptr<LinuxVaapiPresenter> linux_vaapi_presenter_;  ///< EGL DMA-BUF -> opengles2 zero-copy presenter.
+    bool linux_vaapi_zero_copy_enabled_ = false;  ///< `true` when Linux VA-API zero-copy presentation is active.
+    bool logged_zero_copy_active_ = false;  ///< Tracks whether the active zero-copy config was logged.
+    FramePixelFormat logged_zero_copy_format_ = FramePixelFormat::None;  ///< Last logged zero-copy pixel format.
+    SDL_Colorspace logged_zero_copy_colorspace_ = SDL_COLORSPACE_UNKNOWN;  ///< Last logged zero-copy colorspace.
+    bool logged_zero_copy_hdr_ = false;  ///< Last logged zero-copy HDR state.
 #endif
     DecodedFrame render_frame_;  ///< Main-thread currently displayed frame buffer.
     DecodedFrame pending_frame_;  ///< Main-thread reusable staging buffer for newly decoded frames.
@@ -358,6 +394,11 @@ namespace sidelantern::player {
     bool capture_system_keys_ = false;  ///< Current `captureSystemKeys` setting.
     bool show_stats_overlay_ = false;  ///< Current `showStatsOverlay` HUD visibility flag.
     StatsOverlayCache stats_overlay_cache_;  ///< Cached RGBA32 sRGB texture for the 6-line performance HUD.
+    GamepadChordDetector gamepad_chord_;  ///< Detects `LB + RB + Back + Start` overlay toggle chord.
+    GamepadOverlayController gamepad_overlay_;  ///< Pure state machine for in-window gamepad settings menu.
+    GamepadOverlayCache gamepad_overlay_cache_;  ///< Cached RGBA32 sRGB dark-glass menu renderer.
+    GamepadMouseState gamepad_mouse_;  ///< Optional right-stick mouse cursor + RT/LT click emulator.
+    std::chrono::steady_clock::time_point last_gamepad_tick_time_ {};  ///< Last timestamp for pad mouse `dt`.
     bool absolute_mouse_mode_ = false;  ///< `true` when configured for absolute mouse mode.
     bool mouse_captured_ = false;  ///< Current relative mouse capture toggle.
     bool window_focused_ = false;  ///< `true` while the SDL player window holds input focus.

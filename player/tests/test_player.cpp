@@ -3,8 +3,10 @@
  * @brief Unit tests for sidelantern-player IPC, stream config, input mapping, and lifecycle.
  */
 #include "audio_player.h"
+#include "gamepad_overlay.h"
 #include "input_map.h"
 #include "ipc.h"
+#include "linux_vaapi_presenter.h"
 #include "macos_key_capture_logic.h"
 #include "mic_forwarder.h"
 #include "player_app.h"
@@ -2874,6 +2876,260 @@ namespace {
 #endif
   }
 
+  /**
+   * @brief Verify Linux VA-API DMA-BUF helpers, FD RAII wrapper, EGL attrib builder, and 3-slot ring.
+   */
+  void test_linux_vaapi_zero_copy_helpers() {
+    CHECK(classify_drm_fourcc(kDrmFormatNV12) == LinuxVaapiFormatKind::NV12);
+    CHECK(classify_drm_fourcc(kDrmFormatP010) == LinuxVaapiFormatKind::P010);
+    CHECK(classify_drm_fourcc(kDrmFormatR8) == LinuxVaapiFormatKind::Unsupported);
+    CHECK(classify_drm_fourcc(0) == LinuxVaapiFormatKind::Unsupported);
+
+    // Crop rect helper.
+    const auto exact_crop = compute_vaapi_crop_rect(1280, 800, 1280, 800);
+    CHECK(!exact_crop.needs_crop && exact_crop.w == 1280 && exact_crop.h == 800);
+    const auto padded_crop = compute_vaapi_crop_rect(1280, 720, 1280, 736);
+    CHECK(padded_crop.needs_crop && padded_crop.x == 0 && padded_crop.y == 0 && padded_crop.w == 1280 && padded_crop.h == 720);
+    const auto empty_crop = compute_vaapi_crop_rect(0, 720, 1280, 720);
+    CHECK(!empty_crop.needs_crop && empty_crop.w == 0 && empty_crop.h == 0);
+
+    // VA-API profile matching (H.264, HEVC 8/10-bit, AV1).
+    CHECK(vaapi_profile_matches_codec(LinuxVaapiCodecKind::H264, 6));
+    CHECK(vaapi_profile_matches_codec(LinuxVaapiCodecKind::H264, 7));
+    CHECK(vaapi_profile_matches_codec(LinuxVaapiCodecKind::H264, 13));
+    CHECK(!vaapi_profile_matches_codec(LinuxVaapiCodecKind::H264, 17));
+    CHECK(vaapi_profile_matches_codec(LinuxVaapiCodecKind::HEVC, 17));
+    CHECK(vaapi_profile_matches_codec(LinuxVaapiCodecKind::HEVC, 18));
+    CHECK(!vaapi_profile_matches_codec(LinuxVaapiCodecKind::HEVC10, 17));
+    CHECK(vaapi_profile_matches_codec(LinuxVaapiCodecKind::HEVC10, 18));
+    CHECK(vaapi_profile_matches_codec(LinuxVaapiCodecKind::AV1, 32));
+    CHECK(!vaapi_profile_matches_codec(LinuxVaapiCodecKind::AV1, 18));
+    CHECK(!vaapi_profile_matches_codec(LinuxVaapiCodecKind::Unknown, 7));
+
+    // BasicScopedFd RAII close semantics.
+    struct RecordingCloser {
+      std::vector<int> *closed = nullptr;
+      void operator()(int fd) const {
+        if (closed != nullptr) {
+          closed->push_back(fd);
+        }
+      }
+    };
+    std::vector<int> closed_fds;
+    RecordingCloser recorder {&closed_fds};
+    {
+      BasicScopedFd<RecordingCloser> empty(-1, recorder);
+      CHECK(!empty.valid());
+      CHECK(empty.get() == -1);
+      BasicScopedFd<RecordingCloser> fd1(42, recorder);
+      CHECK(fd1.valid() && fd1.get() == 42);
+      BasicScopedFd<RecordingCloser> fd2(std::move(fd1));
+      CHECK(!fd1.valid() && fd2.valid() && fd2.get() == 42);
+      BasicScopedFd<RecordingCloser> fd3(99, recorder);
+      fd3 = std::move(fd2);
+      CHECK(closed_fds.size() == 1 && closed_fds[0] == 99);
+      fd3.reset(77);
+      CHECK(closed_fds.size() == 2 && closed_fds[1] == 42);
+      const int leaked_by_release = fd3.release();
+      CHECK(leaked_by_release == 77 && !fd3.valid());
+    }
+    CHECK(closed_fds.size() == 2);
+
+    // DRM PRIME plane validation.
+    LinuxVaapiDrmPlane y_nv12 {10, 0, 1280, 1280, 800, kDrmFormatR8, kDrmFormatModInvalid};
+    LinuxVaapiDrmPlane uv_nv12 {11, 1024000, 1280, 640, 400, kDrmFormatGR88, kDrmFormatModInvalid};
+    std::string err;
+    CHECK(validate_drm_prime_planes(y_nv12, uv_nv12, kDrmFormatNV12, 1280, 800, &err));
+
+    LinuxVaapiDrmPlane y_p010 {12, 0, 2560, 1280, 800, kDrmFormatR16, 0x0200000000001803ULL};
+    LinuxVaapiDrmPlane uv_p010 {13, 2048000, 2560, 640, 400, kDrmFormatGR1616, 0x0200000000001803ULL};
+    CHECK(validate_drm_prime_planes(y_p010, uv_p010, kDrmFormatP010, 1280, 800, &err));
+
+    // Rejection cases.
+    CHECK(!validate_drm_prime_planes(y_nv12, uv_nv12, kDrmFormatR8, 1280, 800, &err));
+    CHECK(!validate_drm_prime_planes(y_nv12, uv_nv12, kDrmFormatNV12, 1279, 800, &err));
+    CHECK(!validate_drm_prime_planes(y_nv12, uv_p010, kDrmFormatNV12, 1280, 800, &err));
+    LinuxVaapiDrmPlane bad_fd = y_nv12;
+    bad_fd.fd = -1;
+    CHECK(!validate_drm_prime_planes(bad_fd, uv_nv12, kDrmFormatNV12, 1280, 800, &err));
+    LinuxVaapiDrmPlane bad_pitch = y_nv12;
+    bad_pitch.pitch = 0;
+    CHECK(!validate_drm_prime_planes(bad_pitch, uv_nv12, kDrmFormatNV12, 1280, 800, &err));
+    LinuxVaapiDrmPlane small_uv = uv_nv12;
+    small_uv.width = 320;
+    CHECK(!validate_drm_prime_planes(y_nv12, small_uv, kDrmFormatNV12, 1280, 800, &err));
+
+    // EGL DMA-BUF attribute builder (without & with DRM format modifier).
+    std::vector<intptr_t> attrs;
+    build_egl_dmabuf_attribs(y_nv12, true, attrs);
+    CHECK(!attrs.empty() && attrs.back() == kEglNone);
+    CHECK(attrs.size() == 13);  // 6 key/value pairs + EGL_NONE
+
+    build_egl_dmabuf_attribs(y_p010, false, attrs);
+    CHECK(attrs.size() == 13 && attrs.back() == kEglNone);
+
+    build_egl_dmabuf_attribs(y_p010, true, attrs);
+    CHECK(attrs.size() == 17 && attrs.back() == kEglNone);
+    CHECK(attrs[12] == kEglDmaBufPlane0ModifierLoExt);
+    CHECK(static_cast<uint64_t>(attrs[13]) == 0x00001803ULL);
+    CHECK(attrs[14] == kEglDmaBufPlane0ModifierHiExt);
+    CHECK(static_cast<uint64_t>(attrs[15]) == 0x02000000ULL);
+
+    // 3-slot retention ring lifecycle.
+    LinuxVaapiSlotRing ring;
+    uint64_t g0 = 0, g1 = 0, g2 = 0, g3 = 0;
+    const int s0 = ring.acquire_write_slot(g0);
+    CHECK(s0 == 0 && g0 == 1);
+    CHECK(ring.publish_write_slot(s0, g0));
+    CHECK(ring.consume_slot(s0, g0));
+    CHECK(ring.presented_slot() == 0 && ring.previous_slot() == -1);
+
+    const int s1 = ring.acquire_write_slot(g1);
+    CHECK(s1 == 1 && ring.publish_write_slot(s1, g1));
+    CHECK(ring.consume_slot(s1, g1));
+    CHECK(ring.presented_slot() == 1 && ring.previous_slot() == 0);
+
+    // With slots 1 (presented) and 0 (previous) pinned, next write MUST pick slot 2.
+    const int s2 = ring.acquire_write_slot(g2);
+    CHECK(s2 == 2 && ring.publish_write_slot(s2, g2));
+    // Overwriting unconsumed pending slot must keep slots 0 and 1 intact (latest-wins).
+    const int s3 = ring.acquire_write_slot(g3);
+    CHECK(s3 == 2 && g3 > g2);
+    CHECK(!ring.publish_write_slot(s2, g2));  // stale rejected
+    CHECK(!ring.consume_slot(s2, g2));  // stale rejected
+    CHECK(ring.publish_write_slot(s3, g3));
+    CHECK(ring.consume_slot(s3, g3));
+    CHECK(ring.presented_slot() == 2 && ring.previous_slot() == 1);
+
+    // Reset keeps generation tokens monotonic.
+    ring.reset();
+    CHECK(ring.presented_slot() == -1 && ring.previous_slot() == -1 && ring.pending_slot() == -1);
+    uint64_t g_after = 0;
+    (void) ring.acquire_write_slot(g_after);
+    CHECK(g_after > g3);
+  }
+
+  /**
+   * @brief Verify gamepad overlay toggle chord, menu navigation, actions, and pad mouse mode.
+   */
+  void test_gamepad_overlay_and_chords() {
+    // Chord detector: LB + RB + Back + Start (never Guide).
+    GamepadChordDetector chord;
+    CHECK(!GamepadChordDetector::is_chord_button(SDL_GAMEPAD_BUTTON_GUIDE));
+    CHECK(GamepadChordDetector::is_chord_button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER));
+    CHECK(GamepadChordDetector::is_chord_button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER));
+    CHECK(GamepadChordDetector::is_chord_button(SDL_GAMEPAD_BUTTON_BACK));
+    CHECK(GamepadChordDetector::is_chord_button(SDL_GAMEPAD_BUTTON_START));
+
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, true) == GamepadChordAction::Forward);
+    // Guide never fires the chord.
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_GUIDE, true) == GamepadChordAction::Forward);
+    // 4th button triggers chord once and latches.
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, true) == GamepadChordAction::TriggeredOpenOrToggle);
+    // Holding/repeating suppressed button is swallowed.
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, true) == GamepadChordAction::SwallowSuppressed);
+    // Releasing all 4 chord buttons swallows every release so nothing sticks on host.
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, false) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, false) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, false) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, false) == GamepadChordAction::SwallowSuppressed);
+    // After release, normal forwarding resumes.
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, false) == GamepadChordAction::Forward);
+
+    // Overlay state machine: open defaults to QuitStream (index 0).
+    GamepadOverlayController overlay;
+    CHECK(!overlay.is_open());
+    overlay.open();
+    CHECK(overlay.is_open());
+    CHECK(overlay.selected_index() == 0);
+    CHECK(overlay.selected_item() == GamepadOverlayItem::QuitStream);
+
+    // D-Pad wrap up -> Resume (last item).
+    CHECK(overlay.on_button_event(SDL_GAMEPAD_BUTTON_DPAD_UP, true) == GamepadOverlayAction::None);
+    CHECK(overlay.selected_item() == GamepadOverlayItem::Resume);
+    // D-Pad down -> QuitStream.
+    CHECK(overlay.on_button_event(SDL_GAMEPAD_BUTTON_DPAD_DOWN, true) == GamepadOverlayAction::None);
+    CHECK(overlay.selected_item() == GamepadOverlayItem::QuitStream);
+
+    // Left-stick navigation with deadzone, initial delay (360ms), and repeat (140ms).
+    const auto t0 = GamepadOverlayController::Clock::now();
+    CHECK(!overlay.on_axis_event(SDL_GAMEPAD_AXIS_LEFTY, 5000, t0));
+    CHECK(overlay.on_axis_event(SDL_GAMEPAD_AXIS_LEFTY, 25000, t0));
+    CHECK(overlay.selected_item() == GamepadOverlayItem::ToggleStatsHud);
+    CHECK(!overlay.tick(t0 + std::chrono::milliseconds(200)));
+    CHECK(overlay.tick(t0 + std::chrono::milliseconds(370)));
+    CHECK(overlay.selected_item() == GamepadOverlayItem::ToggleMic);
+    CHECK(!overlay.tick(t0 + std::chrono::milliseconds(450)));
+    CHECK(overlay.tick(t0 + std::chrono::milliseconds(520)));
+    CHECK(overlay.selected_item() == GamepadOverlayItem::ToggleGamepadMouse);
+    // Returning stick inside deadzone clears repeat.
+    CHECK(!overlay.on_axis_event(SDL_GAMEPAD_AXIS_LEFTY, 0, t0 + std::chrono::milliseconds(530)));
+    CHECK(!overlay.tick(t0 + std::chrono::milliseconds(1000)));
+
+    // Activate toggles with A (stays open for toggles, closes for Resume & QuitStream).
+    CHECK(overlay.on_button_event(SDL_GAMEPAD_BUTTON_SOUTH, true) == GamepadOverlayAction::ToggleGamepadMouse);
+    CHECK(overlay.is_open());
+    overlay.on_button_event(SDL_GAMEPAD_BUTTON_DPAD_UP, true);
+    CHECK(overlay.on_button_event(SDL_GAMEPAD_BUTTON_SOUTH, true) == GamepadOverlayAction::ToggleMic);
+    CHECK(overlay.is_open());
+    overlay.on_button_event(SDL_GAMEPAD_BUTTON_DPAD_UP, true);
+    CHECK(overlay.on_button_event(SDL_GAMEPAD_BUTTON_SOUTH, true) == GamepadOverlayAction::ToggleStatsHud);
+    CHECK(overlay.is_open());
+    // B closes overlay.
+    CHECK(overlay.on_button_event(SDL_GAMEPAD_BUTTON_EAST, true) == GamepadOverlayAction::Close);
+    CHECK(!overlay.is_open());
+    // QuitStream closes and returns QuitStream.
+    overlay.open();
+    CHECK(overlay.on_button_event(SDL_GAMEPAD_BUTTON_SOUTH, true) == GamepadOverlayAction::QuitStream);
+    CHECK(!overlay.is_open());
+
+    // Formatting helpers.
+    GamepadOverlaySnapshot snap;
+    snap.stats_hud_enabled = true;
+    snap.mic_supported = true;
+    snap.mic_muted = true;
+    snap.gamepad_mouse_enabled = true;
+    snap.width = 1280;
+    snap.height = 800;
+    snap.fps = 90.0;
+    snap.rtt_ms = 12;
+    snap.codec_label = "HEVC";
+    snap.hardware_decode = true;
+    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::QuitStream, snap) == "QUIT STREAM");
+    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleStatsHud, snap) == "PERF HUD: ON");
+    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleMic, snap) == "MICROPHONE: MUTED");
+    CHECK(GamepadOverlayController::format_item_label(GamepadOverlayItem::ToggleGamepadMouse, snap) == "PAD MOUSE: ON");
+    CHECK(GamepadOverlayController::format_status_footer(snap) == "1280x800 90FPS  HEVC HW  RTT 12MS");
+
+    // Gamepad mouse mode: deadzone, accumulation, and RT/LT click hysteresis.
+    GamepadMouseState pad_mouse;
+    CHECK(!pad_mouse.is_enabled());
+    int dx = 0, dy = 0, lc = 0, rc = 0;
+    pad_mouse.set_stick(32767, 0);
+    CHECK(!pad_mouse.step_cursor(0.016f, dx, dy));
+    pad_mouse.set_enabled(true);
+    pad_mouse.set_stick(3000, -3000);  // inside deadzone
+    CHECK(!pad_mouse.step_cursor(0.05f, dx, dy));
+    pad_mouse.set_stick(32767, -32767);
+    CHECK(pad_mouse.step_cursor(0.016f, dx, dy));
+    CHECK(dx > 0 && dy < 0);
+
+    pad_mouse.update_triggers(0, 120, lc, rc);
+    CHECK(lc == 1 && rc == 0 && pad_mouse.left_button_down());
+    pad_mouse.update_triggers(0, 90, lc, rc);  // inside hysteresis band -> stays held
+    CHECK(lc == 0 && pad_mouse.left_button_down());
+    pad_mouse.update_triggers(0, 50, lc, rc);
+    CHECK(lc == -1 && !pad_mouse.left_button_down());
+
+    pad_mouse.update_triggers(130, 0, lc, rc);
+    CHECK(rc == 1 && pad_mouse.right_button_down());
+    pad_mouse.set_enabled(false);
+    CHECK(!pad_mouse.right_button_down() && !pad_mouse.left_button_down());
+  }
+
 }  // namespace
 
 /**
@@ -2899,6 +3155,8 @@ int main() {
   test_macos_present_gate();
   test_windows_d3d11_zero_copy_helpers();
   test_windows_d3d11_teardown_order();
+  test_linux_vaapi_zero_copy_helpers();
+  test_gamepad_overlay_and_chords();
 
   if (g_failures == 0) {
     std::cout << "All sidelantern-player unit tests passed.\n";

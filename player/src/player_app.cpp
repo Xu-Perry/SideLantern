@@ -320,6 +320,7 @@ namespace sidelantern::player {
       }
 
       drain_ipc_commands();
+      tick_gamepad_overlay_and_mouse();
       render_if_needed(force_redraw);
       maybe_emit_stats();
     }
@@ -411,13 +412,16 @@ namespace sidelantern::player {
     SDL_SetHint(SDL_HINT_RENDER_DIRECT3D_THREADSAFE, "1");
 #endif
 
-    const auto create_renderer = [&](std::optional<SDL_Colorspace> output_colorspace) -> SDL_Renderer * {
+    const auto create_renderer = [&](std::optional<SDL_Colorspace> output_colorspace, const char *driver_name = nullptr) -> SDL_Renderer * {
       const SDL_PropertiesID props = SDL_CreateProperties();
       if (props == 0) {
         return nullptr;
       }
       SDL_SetPointerProperty(props, SDL_PROP_RENDERER_CREATE_WINDOW_POINTER, window_);
       SDL_SetNumberProperty(props, SDL_PROP_RENDERER_CREATE_PRESENT_VSYNC_NUMBER, vsync_ ? 1 : 0);
+      if (driver_name != nullptr && driver_name[0] != '\0') {
+        SDL_SetStringProperty(props, SDL_PROP_RENDERER_CREATE_NAME_STRING, driver_name);
+      }
       if (output_colorspace.has_value()) {
         SDL_SetNumberProperty(
           props,
@@ -456,7 +460,16 @@ namespace sidelantern::player {
       }
     }
     if (renderer_ == nullptr) {
-      renderer_ = create_renderer(std::nullopt);
+#if defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI) && defined(SIDELANTERN_HAVE_LINUX_EGL_DMABUF)
+      // Prefer SDL3's opengles2 renderer on Linux SDR builds when EGL DMA-BUF zero-copy is enabled.
+      const char *user_driver = SDL_GetHint(SDL_HINT_RENDER_DRIVER);
+      if (user_driver == nullptr || user_driver[0] == '\0') {
+        renderer_ = create_renderer(std::nullopt, "opengles2");
+      }
+#endif
+      if (renderer_ == nullptr) {
+        renderer_ = create_renderer(std::nullopt);
+      }
       renderer_colorspace_label = "sdr";
     }
     if (renderer_ == nullptr) {
@@ -543,6 +556,36 @@ namespace sidelantern::player {
     }
     video_decoder_.set_d3d11_presenter(d3d11_presenter_);
     video_decoder_.set_zero_copy_enabled(d3d11_zero_copy_enabled_);
+#elif defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI) && defined(SIDELANTERN_HAVE_LINUX_EGL_DMABUF)
+    linux_vaapi_zero_copy_enabled_ = false;
+    logged_zero_copy_active_ = false;
+    logged_zero_copy_format_ = FramePixelFormat::None;
+    logged_zero_copy_colorspace_ = SDL_COLORSPACE_UNKNOWN;
+    logged_zero_copy_hdr_ = false;
+    linux_vaapi_presenter_.reset();
+    if (renderer_name != nullptr && std::strcmp(renderer_name, "opengles2") == 0) {
+      auto presenter = std::make_unique<LinuxVaapiPresenter>();
+      std::string vaapi_err;
+      if (presenter->initialize(renderer_, vaapi_err)) {
+        linux_vaapi_presenter_ = std::move(presenter);
+        linux_vaapi_zero_copy_enabled_ = true;
+      } else {
+        std::fprintf(
+          stderr,
+          "[player] vaapi egl zero-copy unavailable (%s); falling back to CPU transfer\n",
+          vaapi_err.c_str()
+        );
+        std::fflush(stderr);
+      }
+    } else {
+      std::fprintf(
+        stderr,
+        "[player] SDL3 renderer '%s' is not opengles2; using VA-API CPU transfer fallback\n",
+        renderer_name != nullptr ? renderer_name : "unknown"
+      );
+      std::fflush(stderr);
+    }
+    video_decoder_.set_zero_copy_enabled(linux_vaapi_zero_copy_enabled_);
 #else
     video_decoder_.set_zero_copy_enabled(false);
 #endif
@@ -569,6 +612,11 @@ namespace sidelantern::player {
     capture_system_keys_ = cmd.capture_system_keys;
     show_stats_overlay_ = cmd.show_stats_overlay;
     stats_overlay_cache_.reset();
+    gamepad_chord_.reset();
+    gamepad_overlay_.close();
+    gamepad_overlay_cache_.reset();
+    gamepad_mouse_.set_enabled(false);
+    last_gamepad_tick_time_ = std::chrono::steady_clock::now();
     absolute_mouse_mode_ = (cmd.mouse_mode == "absolute");
     fullscreen_ = cmd.fullscreen;
     mouse_captured_ = false;
@@ -647,7 +695,7 @@ namespace sidelantern::player {
       SDL_SetWindowKeyboardGrab(window_, false);
     }
     if (texture_ != nullptr) {
-#if defined(_WIN32)
+#if defined(_WIN32) || (defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI) && defined(SIDELANTERN_HAVE_LINUX_EGL_DMABUF))
       if (!texture_is_zero_copy_) {
         SDL_DestroyTexture(texture_);
       }
@@ -671,8 +719,21 @@ namespace sidelantern::player {
       // Destroy cached D3D11 SDL_Textures strictly before shutdown() and SDL_DestroyRenderer().
       d3d11_presenter_->destroy_sdl_textures();
     }
+#elif defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI) && defined(SIDELANTERN_HAVE_LINUX_EGL_DMABUF)
+    video_decoder_.cleanup();
+    if (linux_vaapi_presenter_) {
+      linux_vaapi_presenter_->destroy_sdl_textures();
+      linux_vaapi_presenter_->shutdown();
+      linux_vaapi_presenter_.reset();
+    }
+    linux_vaapi_zero_copy_enabled_ = false;
+    logged_zero_copy_active_ = false;
 #endif
     stats_overlay_cache_.reset();
+    gamepad_overlay_cache_.reset();
+    gamepad_overlay_.close();
+    gamepad_chord_.reset();
+    gamepad_mouse_.set_enabled(false);
 #if defined(_WIN32)
     // Release FFmpeg D3D11VA hw_device_ctx and all COM refs strictly BEFORE SDL_DestroyRenderer():
     // SDL3's D3D11_ReleaseAll() calls SDL_UnloadObject() on d3d11.dll/dxgi.dll, and this binary
@@ -1131,6 +1192,7 @@ namespace sidelantern::player {
         }
 #endif
         release_pressed_keys();
+        release_gamepad_mouse_buttons();
         if (mouse_captured_) {
           mouse_captured_ = false;
         }
@@ -1275,15 +1337,52 @@ namespace sidelantern::player {
       case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
       case SDL_EVENT_GAMEPAD_BUTTON_UP:
         {
+          const bool is_down = (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
+          const auto btn = static_cast<SDL_GamepadButton>(ev.gbutton.button);
+          const GamepadChordAction chord_action = gamepad_chord_.on_button(btn, is_down);
+          if (chord_action == GamepadChordAction::TriggeredOpenOrToggle) {
+            if (gamepad_overlay_.is_open()) {
+              gamepad_overlay_.close();
+              gamepad_chord_.suppress_held_chord_buttons();
+            } else {
+              release_all_gamepads_to_host();
+              if (gamepad_mouse_.is_enabled()) {
+                if (streaming_.load(std::memory_order_acquire)) {
+                  if (gamepad_mouse_.left_button_down()) {
+                    LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+                  }
+                  if (gamepad_mouse_.right_button_down()) {
+                    LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+                  }
+                }
+                gamepad_mouse_.reset_motion();
+              }
+              gamepad_overlay_.open();
+            }
+            render_if_needed(true);
+            return;
+          }
+          if (gamepad_overlay_.is_open()) {
+            const GamepadOverlayAction overlay_action = gamepad_overlay_.on_button_event(btn, is_down);
+            handle_gamepad_overlay_action(overlay_action);
+            if (is_down) {
+              render_if_needed(true);
+            }
+            return;
+          }
+          if (chord_action == GamepadChordAction::SwallowSuppressed) {
+            return;
+          }
+
           const int slot = find_gamepad_slot(ev.gbutton.which);
           if (slot < 0) {
             return;
           }
-          const int flag = sdl_controller_button_to_li_flag(static_cast<SDL_GamepadButton>(ev.gbutton.button));
+          const int flag = sdl_controller_button_to_li_flag(btn);
           if (flag == 0) {
             return;
           }
-          if (ev.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) {
+          if (is_down) {
             gamepads_[slot].buttons |= flag;
           } else {
             gamepads_[slot].buttons &= ~flag;
@@ -1294,12 +1393,20 @@ namespace sidelantern::player {
 
       case SDL_EVENT_GAMEPAD_AXIS_MOTION:
         {
+          const auto axis = static_cast<SDL_GamepadAxis>(ev.gaxis.axis);
+          if (gamepad_overlay_.is_open()) {
+            if (gamepad_overlay_.on_axis_event(axis, ev.gaxis.value, std::chrono::steady_clock::now())) {
+              render_if_needed(true);
+            }
+            return;
+          }
+
           const int slot = find_gamepad_slot(ev.gaxis.which);
           if (slot < 0) {
             return;
           }
           auto &gp = gamepads_[slot];
-          switch (ev.gaxis.axis) {
+          switch (axis) {
             case SDL_GAMEPAD_AXIS_LEFTX:
               gp.lx = ev.gaxis.value;
               break;
@@ -1308,15 +1415,41 @@ namespace sidelantern::player {
               break;
             case SDL_GAMEPAD_AXIS_RIGHTX:
               gp.rx = ev.gaxis.value;
+              if (gamepad_mouse_.is_enabled()) {
+                gamepad_mouse_.set_stick_x(ev.gaxis.value);
+                return;
+              }
               break;
             case SDL_GAMEPAD_AXIS_RIGHTY:
               gp.ry = invert_stick_y(ev.gaxis.value);
+              if (gamepad_mouse_.is_enabled()) {
+                gamepad_mouse_.set_stick_y(ev.gaxis.value);
+                return;
+              }
               break;
             case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:
               gp.left_trigger = sdl_trigger_to_byte(ev.gaxis.value);
+              if (gamepad_mouse_.is_enabled()) {
+                int lc = 0;
+                int rc = 0;
+                gamepad_mouse_.update_triggers(gp.left_trigger, gp.right_trigger, lc, rc);
+                if (rc != 0 && streaming_.load(std::memory_order_acquire)) {
+                  LiSendMouseButtonEvent(rc > 0 ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+                }
+                return;
+              }
               break;
             case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER:
               gp.right_trigger = sdl_trigger_to_byte(ev.gaxis.value);
+              if (gamepad_mouse_.is_enabled()) {
+                int lc = 0;
+                int rc = 0;
+                gamepad_mouse_.update_triggers(gp.left_trigger, gp.right_trigger, lc, rc);
+                if (lc != 0 && streaming_.load(std::memory_order_acquire)) {
+                  LiSendMouseButtonEvent(lc > 0 ? BUTTON_ACTION_PRESS : BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+                }
+                return;
+              }
               break;
             default:
               return;
@@ -1517,6 +1650,72 @@ namespace sidelantern::player {
         std::swap(render_frame_, pending_frame_);
         pending_frame_.clear_d3d11_slot();
       }
+#elif defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI) && defined(SIDELANTERN_HAVE_LINUX_EGL_DMABUF)
+      if (pending_frame_.has_vaapi_frame()) {
+        if (linux_vaapi_zero_copy_enabled_ && linux_vaapi_presenter_ && pending_frame_.width > 0 && pending_frame_.height > 0 && pending_frame_.format != FramePixelFormat::None) {
+          const SDL_Colorspace desired_colorspace = select_video_colorspace(pending_frame_, current_hdr);
+          const int coded_w = pending_frame_.coded_width > 0 ? pending_frame_.coded_width : pending_frame_.width;
+          const int coded_h = pending_frame_.coded_height > 0 ? pending_frame_.coded_height : pending_frame_.height;
+          const LinuxVaapiAcquireResult acquired = linux_vaapi_presenter_->acquire_sdl_texture(
+            renderer_,
+            pending_frame_.vaapi_frame(),
+            coded_w,
+            coded_h,
+            pending_frame_.format,
+            desired_colorspace
+          );
+          if (acquired.texture != nullptr) {
+            if (texture_ != nullptr && !texture_is_zero_copy_) {
+              SDL_DestroyTexture(texture_);
+            }
+            updated_frame_slot = true;
+            texture_ = acquired.texture;
+            render_frame_ = std::move(pending_frame_);
+            texture_width_ = render_frame_.width;
+            texture_height_ = render_frame_.height;
+            texture_coded_width_ = coded_w;
+            texture_coded_height_ = coded_h;
+            texture_format_ = render_frame_.format;
+            texture_colorspace_ = desired_colorspace;
+            texture_hdr_ = current_hdr;
+            texture_is_zero_copy_ = true;
+            if (!logged_zero_copy_active_ || logged_zero_copy_format_ != render_frame_.format || logged_zero_copy_colorspace_ != desired_colorspace || logged_zero_copy_hdr_ != current_hdr) {
+              logged_zero_copy_active_ = true;
+              logged_zero_copy_format_ = render_frame_.format;
+              logged_zero_copy_colorspace_ = desired_colorspace;
+              logged_zero_copy_hdr_ = current_hdr;
+              std::fprintf(
+                stderr,
+                "[player] vaapi egl dma-buf zero-copy active (format=%s, hdr=%s)\n",
+                frame_pixel_format_label(render_frame_.format),
+                current_hdr ? "true" : "false"
+              );
+              std::fflush(stderr);
+            }
+          } else {
+            std::fprintf(
+              stderr,
+              "[player] vaapi egl zero-copy import failed (%dx%d fmt=%s: %s); disabling zero-copy and falling back to CPU transfer\n",
+              coded_w,
+              coded_h,
+              frame_pixel_format_label(pending_frame_.format),
+              acquired.error.c_str()
+            );
+            std::fflush(stderr);
+            linux_vaapi_zero_copy_enabled_ = false;
+            video_decoder_.set_zero_copy_enabled(false);
+            pending_frame_.release_vaapi_frame();
+            pending_frame_.format = FramePixelFormat::None;
+          }
+        } else {
+          pending_frame_.release_vaapi_frame();
+          pending_frame_.format = FramePixelFormat::None;
+        }
+      } else {
+        updated_frame_slot = true;
+        std::swap(render_frame_, pending_frame_);
+        pending_frame_.release_vaapi_frame();
+      }
 #else
       updated_frame_slot = true;
       std::swap(render_frame_, pending_frame_);
@@ -1583,7 +1782,7 @@ namespace sidelantern::player {
       {
         if (texture_ == nullptr || texture_is_zero_copy_ || texture_width_ != render_frame_.width || texture_height_ != render_frame_.height || texture_format_ != render_frame_.format || texture_colorspace_ != desired_colorspace || texture_hdr_ != current_hdr) {
           if (texture_ != nullptr) {
-#if defined(_WIN32)
+#if defined(_WIN32) || (defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI) && defined(SIDELANTERN_HAVE_LINUX_EGL_DMABUF))
             if (!texture_is_zero_copy_) {
               SDL_DestroyTexture(texture_);
             }
@@ -1725,6 +1924,15 @@ namespace sidelantern::player {
       stats_overlay_cache_.render(renderer_, out_w, out_h, metrics);
     }
     mic_hud_rect_ = render_mic_hud_pill(renderer_, out_w, out_h, mic_forwarder_.status());
+    if (gamepad_overlay_.is_open()) {
+      gamepad_overlay_cache_.render(
+        renderer_,
+        out_w,
+        out_h,
+        gamepad_overlay_.selected_index(),
+        build_gamepad_overlay_snapshot()
+      );
+    }
 #if defined(__APPLE__)
     const auto present_start = MacosPresentGate::Clock::now();
     SDL_RenderPresent(renderer_);
@@ -1949,6 +2157,124 @@ namespace sidelantern::player {
       gp.rx,
       gp.ry
     );
+  }
+
+  void PlayerApp::release_all_gamepads_to_host() {
+    std::array<bool, 16> present {};
+    uint16_t mask = 0;
+    {
+      std::lock_guard<std::mutex> lock(gamepads_mutex_);
+      mask = active_gamepad_mask();
+      for (int i = 0; i < static_cast<int>(gamepads_.size()); ++i) {
+        if (gamepads_[i].controller != nullptr) {
+          gamepads_[i].buttons = 0;
+          gamepads_[i].left_trigger = 0;
+          gamepads_[i].right_trigger = 0;
+          gamepads_[i].lx = 0;
+          gamepads_[i].ly = 0;
+          gamepads_[i].rx = 0;
+          gamepads_[i].ry = 0;
+          present[i] = true;
+        }
+      }
+    }
+    if (!streaming_.load(std::memory_order_acquire)) {
+      return;
+    }
+    for (int i = 0; i < static_cast<int>(present.size()); ++i) {
+      if (present[i]) {
+        LiSendMultiControllerEvent(static_cast<uint8_t>(i), mask, 0, 0, 0, 0, 0, 0, 0);
+      }
+    }
+  }
+
+  void PlayerApp::release_gamepad_mouse_buttons() {
+    if (!streaming_.load(std::memory_order_acquire)) {
+      gamepad_mouse_.reset_motion();
+      return;
+    }
+    if (gamepad_mouse_.left_button_down()) {
+      LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+    }
+    if (gamepad_mouse_.right_button_down()) {
+      LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+    }
+    gamepad_mouse_.reset_motion();
+  }
+
+  void PlayerApp::handle_gamepad_overlay_action(GamepadOverlayAction action) {
+    switch (action) {
+      case GamepadOverlayAction::None:
+        return;
+      case GamepadOverlayAction::Close:
+        gamepad_chord_.suppress_held_chord_buttons();
+        return;
+      case GamepadOverlayAction::QuitStream:
+        release_pressed_keys();
+        release_gamepad_mouse_buttons();
+        running_ = false;
+        return;
+      case GamepadOverlayAction::ToggleStatsHud:
+        show_stats_overlay_ = !show_stats_overlay_;
+        if (!show_stats_overlay_) {
+          stats_overlay_cache_.reset();
+        }
+        return;
+      case GamepadOverlayAction::ToggleMic:
+        mic_forwarder_.toggle_mute_or_manual();
+        mic_hud_dirty_.store(true, std::memory_order_release);
+        return;
+      case GamepadOverlayAction::ToggleGamepadMouse:
+        {
+          const bool next_enabled = !gamepad_mouse_.is_enabled();
+          if (!next_enabled) {
+            release_gamepad_mouse_buttons();
+          }
+          gamepad_mouse_.set_enabled(next_enabled);
+          return;
+        }
+    }
+  }
+
+  GamepadOverlaySnapshot PlayerApp::build_gamepad_overlay_snapshot() const {
+    const MicStatusSnapshot mic = mic_forwarder_.status();
+    GamepadOverlaySnapshot snap;
+    snap.stats_hud_enabled = show_stats_overlay_;
+    snap.mic_supported = mic.supported;
+    snap.mic_active = mic.capturing;
+    snap.mic_muted = mic.muted;
+    snap.gamepad_mouse_enabled = gamepad_mouse_.is_enabled();
+    snap.width = last_stats_.width > 0 ? last_stats_.width : (texture_width_ > 0 ? texture_width_ : active_start_.width);
+    snap.height = last_stats_.height > 0 ? last_stats_.height : (texture_height_ > 0 ? texture_height_ : active_start_.height);
+    snap.fps = last_stats_.decoded_fps > 0.0 ? last_stats_.decoded_fps : last_stats_.fps;
+    snap.rtt_ms = last_stats_.rtt_ms;
+    snap.codec_label = video_format_label(active_video_format_.load(std::memory_order_acquire));
+    snap.hardware_decode = video_decoder_.using_hardware();
+    return snap;
+  }
+
+  void PlayerApp::tick_gamepad_overlay_and_mouse() {
+    const auto now = std::chrono::steady_clock::now();
+    float dt_sec = 0.0f;
+    if (last_gamepad_tick_time_ != std::chrono::steady_clock::time_point {}) {
+      dt_sec = std::chrono::duration<float>(now - last_gamepad_tick_time_).count();
+    }
+    last_gamepad_tick_time_ = now;
+
+    if (gamepad_overlay_.is_open()) {
+      if (gamepad_overlay_.tick(now)) {
+        render_if_needed(true);
+      }
+      return;
+    }
+
+    if (gamepad_mouse_.is_enabled() && streaming_.load(std::memory_order_acquire)) {
+      int dx = 0;
+      int dy = 0;
+      if (gamepad_mouse_.step_cursor(dt_sec, dx, dy)) {
+        LiSendMouseMoveEvent(clamp_short(dx), clamp_short(dy));
+      }
+    }
   }
 
   void PlayerApp::cb_stage_starting(int stage) {

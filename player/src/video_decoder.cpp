@@ -24,6 +24,8 @@ extern "C" {
   #include <VideoToolbox/VideoToolbox.h>
 #elif defined(_WIN32)
   #include "windows_d3d11_presenter.h"
+#elif defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI)
+  #include "linux_vaapi_presenter.h"
 #endif
 
 namespace sidelantern::player {
@@ -82,6 +84,8 @@ namespace sidelantern::player {
       return AV_HWDEVICE_TYPE_VIDEOTOOLBOX;
 #elif defined(_WIN32)
       return AV_HWDEVICE_TYPE_D3D11VA;
+#elif defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI)
+      return AV_HWDEVICE_TYPE_VAAPI;
 #else
       return AV_HWDEVICE_TYPE_NONE;
 #endif
@@ -154,6 +158,17 @@ namespace sidelantern::player {
       }
 #elif defined(_WIN32)
       return codec_id == AV_CODEC_ID_H264 || codec_id == AV_CODEC_ID_HEVC || codec_id == AV_CODEC_ID_AV1;
+#elif defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI)
+      switch (codec_id) {
+        case AV_CODEC_ID_H264:
+          return linux_vaapi_probe_codec_support(LinuxVaapiCodecKind::H264);
+        case AV_CODEC_ID_HEVC:
+          return linux_vaapi_probe_codec_support(LinuxVaapiCodecKind::HEVC);
+        case AV_CODEC_ID_AV1:
+          return linux_vaapi_probe_codec_support(LinuxVaapiCodecKind::AV1);
+        default:
+          return false;
+      }
 #else
       (void) codec_id;
       return false;
@@ -237,6 +252,7 @@ namespace sidelantern::player {
 
   DecodedFrame::~DecodedFrame() {
     release_pixel_buffer();
+    release_vaapi_frame();
   }
 
   DecodedFrame::DecodedFrame(DecodedFrame &&other) noexcept:
@@ -255,6 +271,7 @@ namespace sidelantern::player {
       v_plane(std::move(other.v_plane)),
       frame_index(other.frame_index),
       pixel_buffer_(std::exchange(other.pixel_buffer_, nullptr)),
+      vaapi_frame_(std::exchange(other.vaapi_frame_, nullptr)),
       d3d11_slot_index_(std::exchange(other.d3d11_slot_index_, -1)),
       d3d11_slot_generation_(std::exchange(other.d3d11_slot_generation_, 0)) {
     other.format = FramePixelFormat::None;
@@ -269,6 +286,7 @@ namespace sidelantern::player {
       return *this;
     }
     release_pixel_buffer();
+    release_vaapi_frame();
     format = other.format;
     color_matrix = other.color_matrix;
     full_range = other.full_range;
@@ -284,6 +302,7 @@ namespace sidelantern::player {
     v_plane = std::move(other.v_plane);
     frame_index = other.frame_index;
     pixel_buffer_ = std::exchange(other.pixel_buffer_, nullptr);
+    vaapi_frame_ = std::exchange(other.vaapi_frame_, nullptr);
     d3d11_slot_index_ = std::exchange(other.d3d11_slot_index_, -1);
     d3d11_slot_generation_ = std::exchange(other.d3d11_slot_generation_, 0);
     other.format = FramePixelFormat::None;
@@ -313,6 +332,24 @@ namespace sidelantern::player {
 #endif
   }
 
+  void DecodedFrame::set_vaapi_frame(const AVFrame *src) {
+#if defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI)
+    AVFrame *cloned = (src != nullptr) ? av_frame_clone(src) : nullptr;
+    release_vaapi_frame();
+    vaapi_frame_ = cloned;
+#else
+    (void) src;
+#endif
+  }
+
+  void DecodedFrame::release_vaapi_frame() {
+#if defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI)
+    if (vaapi_frame_ != nullptr) {
+      av_frame_free(&vaapi_frame_);
+    }
+#endif
+  }
+
   VideoDecoder::VideoDecoder() = default;
 
   VideoDecoder::~VideoDecoder() {
@@ -325,7 +362,7 @@ namespace sidelantern::player {
   }
 
   void VideoDecoder::set_zero_copy_enabled(bool enabled) {
-#if defined(__APPLE__) || defined(_WIN32)
+#if defined(__APPLE__) || defined(_WIN32) || (defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI) && defined(SIDELANTERN_HAVE_LINUX_EGL_DMABUF))
     zero_copy_enabled_.store(enabled, std::memory_order_release);
 #else
     (void) enabled;
@@ -616,6 +653,7 @@ namespace sidelantern::player {
     {
       std::lock_guard<std::mutex> lock(frame_mutex_);
       latest_frame_.release_pixel_buffer();
+      latest_frame_.release_vaapi_frame();
       latest_frame_.clear_d3d11_slot();
       latest_frame_.color_matrix = color_matrix;
       latest_frame_.full_range = full_range;
@@ -809,6 +847,77 @@ namespace sidelantern::player {
       std::lock_guard<std::mutex> lock(frame_mutex_);
       latest_frame_.release_pixel_buffer();
       latest_frame_.set_d3d11_slot(slot_index, generation);
+      latest_frame_.format = fmt;
+      latest_frame_.color_matrix = color_matrix;
+      latest_frame_.full_range = full_range;
+      latest_frame_.is_pq_hdr = is_pq_hdr;
+      latest_frame_.width = display_w;
+      latest_frame_.height = display_h;
+      latest_frame_.coded_width = coded_w;
+      latest_frame_.coded_height = coded_h;
+      latest_frame_.y_pitch = 0;
+      latest_frame_.uv_pitch = 0;
+      latest_frame_.y_plane.clear();
+      latest_frame_.u_or_uv_plane.clear();
+      latest_frame_.v_plane.clear();
+      latest_frame_.frame_index = next_frame_index_++;
+      has_new_frame_ = true;
+      callback = on_frame_ready_;
+    }
+
+    is_10bit_.store(frame_is_10bit, std::memory_order_release);
+    active_width_.store(display_w);
+    active_height_.store(display_h);
+    if (callback) {
+      callback();
+    }
+    return true;
+  }
+#elif defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI) && defined(SIDELANTERN_HAVE_LINUX_EGL_DMABUF)
+  bool VideoDecoder::publish_linux_vaapi_frame(const AVFrame *vaapi_frame) {
+    if (vaapi_frame == nullptr || vaapi_frame->format != AV_PIX_FMT_VAAPI || vaapi_frame->data[3] == nullptr || vaapi_frame->hw_frames_ctx == nullptr) {
+      return false;
+    }
+
+    const auto *hw_frames = reinterpret_cast<const AVHWFramesContext *>(vaapi_frame->hw_frames_ctx->data);
+    if (hw_frames == nullptr) {
+      return false;
+    }
+    const bool frame_is_10bit = (hw_frames->sw_format == AV_PIX_FMT_P010LE);
+    const FramePixelFormat fmt = frame_is_10bit ? FramePixelFormat::P010 : FramePixelFormat::NV12;
+    const int coded_w = hw_frames->width > 0 ? hw_frames->width : vaapi_frame->width;
+    const int coded_h = hw_frames->height > 0 ? hw_frames->height : vaapi_frame->height;
+    const int display_w = (vaapi_frame->width > 0 && vaapi_frame->width <= coded_w) ? vaapi_frame->width : coded_w;
+    const int display_h = (vaapi_frame->height > 0 && vaapi_frame->height <= coded_h) ? vaapi_frame->height : coded_h;
+
+    FrameColorMatrix color_matrix = FrameColorMatrix::Unspecified;
+    switch (vaapi_frame->colorspace) {
+      case AVCOL_SPC_BT2020_NCL:
+      case AVCOL_SPC_BT2020_CL:
+        color_matrix = FrameColorMatrix::BT2020;
+        break;
+      case AVCOL_SPC_BT709:
+        color_matrix = FrameColorMatrix::BT709;
+        break;
+      case AVCOL_SPC_SMPTE170M:
+      case AVCOL_SPC_BT470BG:
+        color_matrix = FrameColorMatrix::BT601;
+        break;
+      default:
+        break;
+    }
+    const bool full_range = (vaapi_frame->color_range == AVCOL_RANGE_JPEG);
+    const bool is_pq_hdr = (vaapi_frame->color_trc == AVCOL_TRC_SMPTE2084);
+
+    std::function<void()> callback;
+    {
+      std::lock_guard<std::mutex> lock(frame_mutex_);
+      latest_frame_.release_pixel_buffer();
+      latest_frame_.clear_d3d11_slot();
+      latest_frame_.set_vaapi_frame(vaapi_frame);
+      if (!latest_frame_.has_vaapi_frame()) {
+        return false;
+      }
       latest_frame_.format = fmt;
       latest_frame_.color_matrix = color_matrix;
       latest_frame_.full_range = full_range;
@@ -1051,6 +1160,13 @@ namespace sidelantern::player {
             published_frame = true;
           }
         }
+#elif defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI) && defined(SIDELANTERN_HAVE_LINUX_EGL_DMABUF)
+        if (frame_->format == AV_PIX_FMT_VAAPI && zero_copy_enabled_.load(std::memory_order_acquire)) {
+          if (publish_linux_vaapi_frame(frame_)) {
+            has_decoded_hw_frame_ = true;
+            published_frame = true;
+          }
+        }
 #endif
         if (!published_frame) {
           av_frame_unref(sw_frame_);
@@ -1183,6 +1299,7 @@ namespace sidelantern::player {
     // Immediately release the previously displayed CVPixelBufferRef instead of pinning it
     // in the handoff slot until the next decoded frame arrives.
     latest_frame_.release_pixel_buffer();
+    latest_frame_.release_vaapi_frame();
     latest_frame_.clear_d3d11_slot();
     latest_frame_.format = FramePixelFormat::None;
     latest_frame_.width = 0;
