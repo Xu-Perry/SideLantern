@@ -588,7 +588,7 @@ echo "SteamOS portability gate PASSED."
 echo "-------------------------------------------------------------------"
 echo "Uncompressed AppDir size: $(du -sh "${APPDIR}" | awk '{print $1}')"
 echo "Top 20 largest files in AppDir:"
-find "${APPDIR}" -type f -exec du -h {} + | sort -hr | head -n 20
+find "${APPDIR}" -type f -exec du -h {} + | sort -hr | awk 'NR<=20'
 echo "-------------------------------------------------------------------"
 
 if [[ "${SKIP_PACK}" -eq 1 ]]; then

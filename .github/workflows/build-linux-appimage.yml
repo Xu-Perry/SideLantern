@@ -11,7 +11,7 @@ on:
         default: false
         type: boolean
       force_rebuild:
-        description: 'Bypass cached SDL3 prefix and rebuild dependencies cleanly'
+        description: 'Bypass cached SDL3 and FFmpeg prefixes and rebuild dependencies cleanly'
         required: false
         default: false
         type: boolean
@@ -209,7 +209,7 @@ jobs:
             CONFIG_AVUTIL \
             CONFIG_SWSCALE \
             CONFIG_VAAPI \
-            CONFIG_VAAPI_DRM \
+            HAVE_VAAPI_DRM \
             CONFIG_LIBDRM \
             CONFIG_LIBDAV1D_DECODER \
             CONFIG_H264_DECODER \
