@@ -2,9 +2,19 @@
 
 English | [简体中文](README.zh-CN.md) | [Website & Downloads](https://sidelantern.com/)
 
-Open-source remote desktop, game streaming, and wireless secondary display software for **Windows**, **macOS**, **iOS / iPadOS**, and **Android / Android TV**.
+Open-source remote desktop, game streaming, and wireless secondary display software for **Windows**, **macOS**, **Steam Deck / Linux**, **iOS / iPadOS**, and **Android / Android TV**.
 
-SideLantern builds on [Sunshine](https://github.com/LizardByte/Sunshine) and [Moonlight](https://moonlight-stream.org), and remains compatible with standard Moonlight clients. It exists to package the pieces people usually install and wire up separately: a single Windows/macOS app that acts as both host and client, bundled virtual display setup, optional built-in Tailscale and EasyTier, cross-platform mic forwarding, clipboard sync, file transfer, and updated mobile trackpad gestures.
+SideLantern builds on [Sunshine](https://github.com/LizardByte/Sunshine) and [Moonlight](https://moonlight-stream.org), and remains compatible with standard Moonlight clients. It exists to package the pieces people usually install and wire up separately: a single Windows/macOS app that acts as both host and client, a portable Steam Deck / Linux client with Big-Picture gamepad mode, bundled virtual display setup, optional built-in Tailscale and EasyTier, cross-platform mic forwarding, clipboard sync, file transfer, and updated mobile trackpad gestures.
+
+## Supported Platforms
+
+| Platform | Role | Distribution | Highlights |
+| --- | --- | --- | --- |
+| **Windows (x64)** | Host + Client | Installer (`.exe`) | Built-in SideLanternVDD virtual display, D3D11VA HDR10 decode, file transfer server |
+| **macOS (Apple Silicon, 15.0+)** | Host + Client | Notarized `.dmg` | Native `CGVirtualDisplay` (HiDPI / Virtual Only), VideoToolbox AV1/HDR10 decode |
+| **Steam Deck / Linux (`x86_64`)** | Client-only | Portable AppImage (`.zip`) | Zero-install, Big-Picture gamepad UI, VA-API hardware decode, built-in Tailscale & EasyTier |
+| **iOS / iPadOS (15.0+)** | Client-only | TestFlight / unsigned `.ipa` | Velocity trackpad gestures, 3-mode switcher, built-in Tailscale & EasyTier |
+| **Android / Android TV (5.0+)** | Client-only | Signed `.apk` | Single APK for phone, tablet & Leanback TV, built-in Tailscale & EasyTier |
 
 ## Downloads
 
@@ -15,6 +25,7 @@ Pre-built installers are hosted at [sidelantern.com](https://sidelantern.com/) (
 ## Features
 
 - **Dual-role desktop app (Windows & macOS)**: One installer runs both the Sunshine-based host engine and a lightweight C++ **SDL3** player (`sidelantern-player`, no Qt). Supports VideoToolbox (including M3/M4 AV1) and D3D11VA hardware decoding, native 10-bit `P010` HDR10, custom even resolutions, separate **LAN vs. Remote** bitrates, and a 6-line live HUD (`Ctrl+Alt+Shift+S`).
+- **Steam Deck / Linux handheld & desktop client (`x86_64` AppImage)**: Client-only portable AppImage bundling the Tauri v2 control plane, native **SDL3** player with VA-API + EGL DMA-BUF hardware decode, built-in Tailscale/EasyTier, and Big-Picture gamepad mode. Extract the `.zip` in Desktop Mode to run with zero install, or add it to Steam Game Mode via right-click "Add to Steam" / `./add-to-steam.sh --register-steam`.
 - **Virtual displays**:
   - **Windows**: Built-in **SideLanternVDD** dynamic virtual display driver (optional installer component) with on-demand per-client virtual displays and dynamic resolution, refresh rate, and HDR matching.
   - **macOS**: Native **`CGVirtualDisplay`** support for Wireless Display and Virtual Only modes (mirrors windows and Spaces onto the virtual display and dims the built-in MacBook backlight to 0, with brightness recovery after sleep or a crash), plus native Retina HiDPI scaling.

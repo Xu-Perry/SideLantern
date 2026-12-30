@@ -15,7 +15,7 @@
       heroTitlePrefix: "远程桌面、游戏串流与",
       heroTitleAccent: "无线副屏",
       heroSubtitle:
-        "基于 Sunshine 与 Moonlight 构建，覆盖桌面、移动与 TV，自带动态多虚拟屏、同屏协作、P2P 组网与麦克风透传。",
+        "基于 Sunshine 与 Moonlight 构建，覆盖桌面、Steam Deck 掌机、移动与 TV，自带动态多虚拟屏、一键大屏手柄模式、内置远程组网与麦克风透传。",
       heroPrimaryFallback: "下载 SideLantern",
       heroPrimaryDetected: "下载 {platform} 版",
       heroSecondary: "全部平台",
@@ -26,7 +26,7 @@
       topoHostSub: "硬件编码 · 多虚拟屏 · 虚拟麦",
       topoBadge: "LAN / P2P 加密直连",
       topoClientTitle: "跨端客户端",
-      topoClientSub: "macOS · Windows · iOS · Android\u00a0/\u00a0TV",
+      topoClientSub: "macOS · Windows · Steam\u00a0Deck\u00a0/\u00a0Linux · iOS · Android\u00a0/\u00a0TV",
       eyebrowFeatures: "功能",
       featuresTitle: "把常用组件整合在一处",
       featuresDesc:
@@ -39,19 +39,28 @@
       f3Desc: "无 Qt 依赖的 C++ 客户端，支持 10-bit HDR10、AV1 硬解与实时浮层。",
       f4Title: "跨端麦克风透传",
       f4Desc: "复用 mTLS 按需传输 Opus 语音，闲置时保留 AirPods 立体声。",
-      f5Title: "移动端三模式、手势与 TV",
-      f5Desc: "统一「进入桌面」与右上角三模式切换（按主机记忆，快启跟随），支持多指手势与同包 TV。",
+      f5Title: "掌机大屏、触控手势与 TV",
+      f5Desc: "支持 Steam Deck / Linux 一键大屏手柄模式；移动端统一「进入桌面」与三模式切换、多指手势及同包 TV。",
       f6Title: "开放兼容，同机共存",
       f6Desc: "兼容原版 Moonlight 客户端，可自定义端口与原版 Sunshine 共存。",
       eyebrowDownload: "下载",
       downloadTitle: "选择你的平台",
       downloadDesc: "当前预发布版 {version}（{date}）· GPLv3 开源免费，Android 与 TV 共用同一 APK。",
       dlAndroidName: "Android / TV",
+      dlLinuxName: "Steam Deck / Linux",
       dlNoteWindows: "双角色桌面端，内置动态虚拟屏",
+      dlNoteLinux: "免安装掌机与桌面客户端，一键大屏手柄模式",
+      linuxInstallTip:
+        "<strong>Steam Deck / Linux 安装提示：</strong>在桌面模式解压 <code>.zip</code> 后，双击 <code>.AppImage</code> 即可免安装开箱即用；如需加入游戏模式，右键选择「添加到 Steam」，或先关闭 Steam 后在解压目录运行 <code>./add-to-steam.sh --register-steam</code>。",
       recTag: "当前平台",
       btnDownload: "下载安装包",
       btnTestflight: "通过 TestFlight 安装",
       matrixColFeature: "平台能力一览",
+      matrixColMac: "macOS",
+      matrixColWin: "Windows",
+      matrixColLinux: "Steam Deck / Linux",
+      matrixColIos: "iOS / iPadOS",
+      matrixColAndroid: "Android / TV",
       matrixHost: "被控主机端",
       matrixClient: "主控客户端",
       matrixTailscale: "内置 Tailscale / EasyTier",
@@ -62,6 +71,7 @@
       matrixFiles: "双向文件传输",
       matrixMoonlight: "兼容原版 Moonlight",
       mYes: "支持",
+      mClientBigPicture: "大屏手柄模式 · 免安装",
       mVddMac: "CGVirtualDisplay · 多屏 / 只看副屏 / HiDPI",
       mVddWin: "内置 SideLanternVDD（可选）· 多屏 / HDR",
       mMultiHost: "多虚拟屏 / 同屏共享（1P/2P 手柄）",
@@ -95,7 +105,7 @@
       q4: "画面会经过第三方服务器中转吗？",
       a4: "不会。局域网与 P2P 直连均在你的设备间端到端加密传输；仅在双方防火墙均拦截直连时，才回退到 Tailscale DERP 加密中继。",
       q5: "目前有哪些已知限制？",
-      a5: "当前为 <code>-rc</code> 预发布阶段：macOS 仅支持 <strong>Apple Silicon + macOS 15.0+</strong>；Windows 虚拟麦复用 <code>Steam Streaming Microphone</code>（主机需装 Steam）；文件传输目前仅限 <strong>iOS / Android 连接 Windows 主机</strong>；iOS 通过 TestFlight 与未签名 IPA 分发。",
+      a5: "当前为 <code>-rc</code> 预发布阶段：macOS 仅支持 <strong>Apple Silicon + macOS 15.0+</strong>；Steam Deck / Linux 当前为客户端版本（含大屏手柄模式与免安装 AppImage，暂不提供被控主机端）；Windows 虚拟麦复用 <code>Steam Streaming Microphone</code>（主机需装 Steam）；文件传输目前仅限 <strong>iOS / Android 连接 Windows 主机</strong>；iOS 通过 TestFlight 与未签名 IPA 分发。",
       q6: "多台设备能同时连接吗？Windows 还需要额外配置虚拟屏吗？",
       a6: "Windows 安装包已内置可选的 <code>SideLanternVDD</code> 动态虚拟显示驱动，无需手动配置第三方虚拟屏；macOS 使用原生 <code>CGVirtualDisplay</code>，支持 HiDPI 与「只看副屏」熄屏自动恢复。多台设备可各自创建独立分辨率的无线副屏（断开自动移除），也可同屏共享主屏或「只看副屏」（提供独立 1P/2P 虚拟手柄），且「只看副屏」与「无线副屏」任意顺序共存。仅「主屏 ↔ 只看副屏」因物理熄屏冲突，后接入的设备会自动引导改用无线副屏。",
       eyebrowSponsor: "赞赏支持",
@@ -122,7 +132,7 @@
       heroTitlePrefix: "Low-latency remote desktop and ",
       heroTitleAccent: "wireless displays",
       heroSubtitle:
-        "Built on Sunshine and Moonlight for desktop, mobile, and TV, with dynamic multi-virtual displays, shared-screen co-op, built-in P2P, and mic forwarding.",
+        "Built on Sunshine and Moonlight for desktop, Steam Deck handhelds, mobile, and TV—with dynamic virtual displays, Big-Picture gamepad mode, built-in P2P, and mic forwarding.",
       heroPrimaryFallback: "Download SideLantern",
       heroPrimaryDetected: "Download for {platform}",
       heroSecondary: "All Platforms",
@@ -133,7 +143,7 @@
       topoHostSub: "HW Encode · Multi-Display & Mic",
       topoBadge: "Encrypted LAN / P2P",
       topoClientTitle: "Cross-Platform Clients",
-      topoClientSub: "macOS · Windows · iOS · Android\u00a0/\u00a0TV",
+      topoClientSub: "macOS · Windows · Steam\u00a0Deck\u00a0/\u00a0Linux · iOS · Android\u00a0/\u00a0TV",
       eyebrowFeatures: "Features",
       featuresTitle: "Everything needed in one package",
       featuresDesc:
@@ -146,19 +156,28 @@
       f3Desc: "Qt-free C++ player with 10-bit HDR10, AV1/HEVC hardware decode, and live HUD.",
       f4Title: "Mic Forwarding",
       f4Desc: "On-demand Opus voice input over mTLS. Preserves AirPods A2DP stereo when idle.",
-      f5Title: "Mobile Modes, Trackpad & TV",
-      f5Desc: "Unified Enter Desktop with a per-host 3-mode switcher (Quick Launch follows), gestures & Android TV.",
+      f5Title: "Handheld, Touch & TV",
+      f5Desc: "One-tap Big-Picture gamepad mode on Steam Deck / Linux, plus mobile 3-mode switching, trackpad gestures & Android TV.",
       f6Title: "Open & Coexistent",
       f6Desc: "Works with standard Moonlight clients. Custom host port coexists with Sunshine.",
       eyebrowDownload: "Download",
       downloadTitle: "Download for your platform",
       downloadDesc: "Latest pre-release {version} ({date}) · Open source under GPLv3. One APK covers Android & TV.",
       dlAndroidName: "Android / TV",
+      dlLinuxName: "Steam Deck / Linux",
       dlNoteWindows: "Host & client, built-in dynamic virtual display",
+      dlNoteLinux: "Zero-install handheld & desktop client with Big-Picture mode",
+      linuxInstallTip:
+        "<strong>Steam Deck / Linux install tip:</strong> Extract the <code>.zip</code> in Desktop Mode and double-click the <code>.AppImage</code> to run with zero setup. For Game Mode, right-click it and choose “Add to Steam”, or close Steam and run <code>./add-to-steam.sh --register-steam</code> inside the extracted folder.",
       recTag: "Detected",
       btnDownload: "Download",
       btnTestflight: "Install via TestFlight",
       matrixColFeature: "Platform Capability Matrix",
+      matrixColMac: "macOS",
+      matrixColWin: "Windows",
+      matrixColLinux: "Steam Deck / Linux",
+      matrixColIos: "iOS / iPadOS",
+      matrixColAndroid: "Android / TV",
       matrixHost: "Streaming Host",
       matrixClient: "Streaming Client",
       matrixTailscale: "Built-in Tailscale / EasyTier",
@@ -169,6 +188,7 @@
       matrixFiles: "File Transfer",
       matrixMoonlight: "Moonlight Compatibility",
       mYes: "Yes",
+      mClientBigPicture: "Big-Picture · AppImage",
       mVddMac: "CGVirtualDisplay · Multi / Virtual Only / HiDPI",
       mVddWin: "Built-in SideLanternVDD (optional) · Multi / HDR",
       mMultiHost: "Multi-VDD / Shared (1P/2P gamepads)",
@@ -202,7 +222,7 @@
       q4: "Does my stream pass through a third-party server?",
       a4: "No. LAN and P2P streams stay encrypted end-to-end between your devices; encrypted Tailscale DERP relays are used only when strict firewalls block direct UDP on both sides.",
       q5: "What are the current limitations?",
-      a5: "Pre-release (<code>-rc</code>) notes: macOS requires <strong>Apple Silicon + macOS 15.0+</strong>; Windows virtual mic reuses <code>Steam Streaming Microphone</code> (Steam must be installed); file transfer currently works only between <strong>iOS / Android clients and a Windows host</strong>; iOS ships via TestFlight and an unsigned IPA.",
+      a5: "Pre-release (<code>-rc</code>) notes: macOS requires <strong>Apple Silicon + macOS 15.0+</strong>; Steam Deck / Linux currently ships as a client-only portable AppImage with Big-Picture gamepad mode (no host mode yet); Windows virtual mic reuses <code>Steam Streaming Microphone</code> (Steam must be installed); file transfer currently works only between <strong>iOS / Android clients and a Windows host</strong>; iOS ships via TestFlight and an unsigned IPA.",
       q6: "Can multiple devices stream at once? Does Windows need manual virtual display setup?",
       a6: "No manual third-party virtual display setup is required. The Windows installer bundles the optional <code>SideLanternVDD</code> dynamic virtual display driver, and macOS uses native <code>CGVirtualDisplay</code> with Retina HiDPI and auto-restoring Virtual Only dimming. Multiple devices can each spin up an independent Wireless Display matched to their resolution (auto-removed on disconnect), share the Primary or Virtual Only screen together (with separate 1P/2P virtual gamepads), or combine Virtual Only with Wireless Displays in any order. Only Primary ↔ Virtual Only conflict physically, and the second device is automatically guided to a Wireless Display.",
       eyebrowSponsor: "Sponsor",
@@ -226,6 +246,9 @@
     if (/iphone|ipad|ipod/i.test(ua) || (/mac/i.test(platform) && navigator.maxTouchPoints > 1)) return "ios";
     if (/win/i.test(platform) || /windows/i.test(ua)) return "windows";
     if (/mac/i.test(platform) || /macintosh|mac os x/i.test(ua)) return "macos";
+    if (/steamdeck|steamos/i.test(ua) || ((/linux/i.test(platform) || /linux/i.test(ua)) && !/cros/i.test(ua))) {
+      return "linux";
+    }
     return null;
   }
 
@@ -279,18 +302,26 @@
 
   function platformLabel(key) {
     if (key === "android") return t("dlAndroidName");
+    if (key === "linux") return t("dlLinuxName");
     return (release.platforms[key] && release.platforms[key].name) || key;
   }
 
+  function getActivePlatforms() {
+    return ["macos", "windows", "linux", "ios", "android"].filter((key) => Boolean(release.platforms[key]));
+  }
+
   function renderDownloads() {
-    const order = ["macos", "windows", "ios", "android"];
+    const order = getActivePlatforms();
     const iconMap = {
       macos: "#i-apple",
       windows: "#i-windows",
+      linux: "#i-linux",
       ios: "#i-phone",
       android: "#i-android"
     };
     const grid = document.getElementById("download-grid");
+    grid.classList.toggle("count-5", order.length >= 5);
+    grid.dataset.count = String(order.length);
     grid.innerHTML = order
       .map((key) => {
         const p = release.platforms[key];
@@ -298,7 +329,14 @@
         const displayName = platformLabel(key);
         const badge = currentLang === "zh" ? p.badgeZh : p.badgeEn;
         const req = currentLang === "zh" ? p.requirementZh : p.requirementEn;
-        const note = key === "windows" ? t("dlNoteWindows") : currentLang === "zh" ? p.noteZh : p.noteEn;
+        const note =
+          key === "windows"
+            ? t("dlNoteWindows")
+            : key === "linux"
+              ? (currentLang === "zh" ? p.noteZh : p.noteEn) || t("dlNoteLinux")
+              : currentLang === "zh"
+                ? p.noteZh
+                : p.noteEn;
         const btnLabel = key === "ios" ? t("btnTestflight") : t("btnDownload");
         const secondary = p.secondaryUrl
           ? `<a class="dl-secondary-link" href="${p.secondaryUrl}" target="_blank" rel="noopener">${
@@ -330,49 +368,91 @@
       </article>`;
       })
       .join("");
+
+    const linuxTip = document.getElementById("linux-install-tip");
+    if (linuxTip) {
+      linuxTip.hidden = !order.includes("linux");
+    }
   }
 
   function renderMatrix() {
+    const active = getActivePlatforms();
     const yes = `<span class="m-yes"><span class="m-mark">✓</span> ${t("mYes")}</span>`;
     const dash = `<span class="m-no">${t("mDash")}</span>`;
     const none = `<span class="m-no">${t("mNone")}</span>`;
+    const colTitles = {
+      macos: t("matrixColMac"),
+      windows: t("matrixColWin"),
+      linux: t("matrixColLinux"),
+      ios: t("matrixColIos"),
+      android: t("matrixColAndroid")
+    };
+    const headRow = document.getElementById("matrix-head-row");
+    if (headRow) {
+      headRow.innerHTML = [`<th>${t("matrixColFeature")}</th>`, ...active.map((key) => `<th>${colTitles[key]}</th>`)].join("");
+    }
+    const table = document.getElementById("matrix-table");
+    if (table) {
+      table.classList.toggle("cols-5", active.length >= 5);
+    }
     const rows = [
-      [t("matrixHost"), yes, yes, dash, dash],
-      [t("matrixClient"), yes, yes, yes, yes],
-      [t("matrixTailscale"), yes, yes, yes, yes],
-      [
-        t("matrixVdd"),
-        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mVddMac")}</span>`,
-        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mVddWin")}</span>`,
-        dash,
-        dash
-      ],
-      [
-        t("matrixMulti"),
-        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMultiHost")}</span>`,
-        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMultiHost")}</span>`,
-        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMultiClient")}</span>`,
-        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMultiClient")}</span>`
-      ],
-      [
-        t("matrixMic"),
-        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMicMac")}</span>`,
-        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMicWin")}</span>`,
-        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMicClient")}</span>`,
-        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMicClient")}</span>`
-      ],
-      [t("matrixClipboard"), yes, yes, yes, yes],
-      [
-        t("matrixFiles"),
-        none,
-        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mFilesWin")}</span>`,
-        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mFilesMobile")}</span>`,
-        `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mFilesMobile")}</span>`
-      ],
-      [t("matrixMoonlight"), yes, yes, yes, yes]
+      { label: t("matrixHost"), cells: { macos: yes, windows: yes, linux: dash, ios: dash, android: dash } },
+      {
+        label: t("matrixClient"),
+        cells: {
+          macos: yes,
+          windows: yes,
+          linux: `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mClientBigPicture")}</span>`,
+          ios: yes,
+          android: yes
+        }
+      },
+      { label: t("matrixTailscale"), cells: { macos: yes, windows: yes, linux: yes, ios: yes, android: yes } },
+      {
+        label: t("matrixVdd"),
+        cells: {
+          macos: `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mVddMac")}</span>`,
+          windows: `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mVddWin")}</span>`,
+          linux: dash,
+          ios: dash,
+          android: dash
+        }
+      },
+      {
+        label: t("matrixMulti"),
+        cells: {
+          macos: `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMultiHost")}</span>`,
+          windows: `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMultiHost")}</span>`,
+          linux: `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMultiClient")}</span>`,
+          ios: `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMultiClient")}</span>`,
+          android: `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMultiClient")}</span>`
+        }
+      },
+      {
+        label: t("matrixMic"),
+        cells: {
+          macos: `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMicMac")}</span>`,
+          windows: `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMicWin")}</span>`,
+          linux: `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMicClient")}</span>`,
+          ios: `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMicClient")}</span>`,
+          android: `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mMicClient")}</span>`
+        }
+      },
+      { label: t("matrixClipboard"), cells: { macos: yes, windows: yes, linux: yes, ios: yes, android: yes } },
+      {
+        label: t("matrixFiles"),
+        cells: {
+          macos: none,
+          windows: `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mFilesWin")}</span>`,
+          linux: none,
+          ios: `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mFilesMobile")}</span>`,
+          android: `<span class="m-yes"><span class="m-mark">✓</span></span> <span class="m-note">${t("mFilesMobile")}</span>`
+        }
+      },
+      { label: t("matrixMoonlight"), cells: { macos: yes, windows: yes, linux: yes, ios: yes, android: yes } }
     ];
     document.getElementById("matrix-body").innerHTML = rows
-      .map((r) => `<tr>${r.map((cell) => `<td>${cell}</td>`).join("")}</tr>`)
+      .map((r) => `<tr><td>${r.label}</td>${active.map((key) => `<td>${r.cells[key]}</td>`).join("")}</tr>`)
       .join("");
   }
 
