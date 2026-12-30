@@ -337,3 +337,23 @@ test('styles.css guards light-dark() custom properties for older WebKitGTK and h
   assert.match(handheldCss, /outline:\s*3px solid var\(--focus\)/);
   assert.match(handheldCss, /@media\s*\(min-width:\s*1440px\)/);
 });
+
+test('sidebar mode switch button is focusable and activatable via gamepad A when no modal is open', () => {
+  const clicked = [];
+  const modeBtn = makeEl('BUTTON', 'toggle-handheld-mode', rect(1080, 12, 140, 44), {
+    onClick: () => clicked.push('toggle')
+  });
+  const doc = {
+    querySelectorAll: (sel) => {
+      if (sel === 'dialog[open]') return [];
+      if (sel === 'section[data-panel]') return [{ hidden: false, querySelectorAll: () => [] }];
+      return [];
+    },
+    querySelector: (sel) => (sel === '.sidebar' ? { hidden: false, querySelectorAll: () => [modeBtn] } : null),
+    getElementById: () => null
+  };
+  const candidates = handheld.collectFocusableCandidates(doc, {});
+  assert.deepEqual(candidates.map((c) => c.el.id), ['toggle-handheld-mode']);
+  assert.equal(handheld.activateElement(candidates[0].el), true);
+  assert.deepEqual(clicked, ['toggle']);
+});

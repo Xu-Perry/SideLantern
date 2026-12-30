@@ -3070,3 +3070,73 @@ test('Steam Deck 1280x800 resolution preset, 90 FPS option, and stream-mode pick
   assert.equal(picker.children[1].attributes.get('aria-pressed'), 'false');
   assert.equal(picker.children[2].attributes.get('aria-pressed'), 'true');
 });
+
+test('one-click Big-Picture / Desktop Mode chrome switcher toggles data-handheld, localizes labels, persists, and reverts on failure', async () => {
+  const prefCalls = [];
+  let shouldFail = false;
+  let currentLang = 'zh-CN';
+  const renderer = mount(
+    getState({
+      clientOnly: true,
+      handheldDetected: false,
+      preferences: { theme: 'system', launchAtLogin: false, language: currentLang, handheldMode: 'auto' }
+    }),
+    undefined,
+    async (patch) => {
+      prefCalls.push(patch);
+      if (shouldFail) throw new Error('write failed');
+      return getState({
+        clientOnly: true,
+        handheldDetected: false,
+        preferences: { theme: 'system', launchAtLogin: false, language: currentLang, ...patch }
+      });
+    }
+  );
+  await nextTurn();
+
+  const btn = renderer.element('toggle-handheld-mode');
+  const label = renderer.element('toggle-handheld-label');
+  const icon = renderer.element('toggle-handheld-icon');
+
+  // Starts in Desktop Mode (zh-CN)
+  assert.equal(renderer.document.documentElement.dataset.handheld, 'false');
+  assert.equal(btn.attributes.get('aria-pressed'), 'false');
+  assert.equal(label.textContent, '大屏模式');
+  assert.equal(icon.attributes.get('href'), '#i-gamepad');
+
+  // One click -> switches immediately to Big-Picture Mode and persists handheldMode: 'on'
+  const clickOn = btn.handlers.get('click')();
+  assert.equal(renderer.document.documentElement.dataset.handheld, 'true');
+  assert.equal(label.textContent, '桌面模式');
+  assert.equal(icon.attributes.get('href'), '#i-monitor');
+  await clickOn;
+  assert.equal(renderer.document.documentElement.dataset.handheld, 'true');
+  assert.equal(btn.attributes.get('aria-pressed'), 'true');
+  assert.deepEqual(JSON.parse(JSON.stringify(prefCalls)), [{ handheldMode: 'on' }]);
+
+  // English localization updates the label cleanly
+  currentLang = 'en';
+  renderer.publish(getState({
+    clientOnly: true,
+    handheldDetected: false,
+    preferences: { theme: 'system', launchAtLogin: false, language: currentLang, handheldMode: 'on' }
+  }));
+  await nextTurn();
+  assert.equal(label.textContent, 'Desktop Mode');
+
+  // One click -> switches back to Desktop Mode and persists handheldMode: 'off'
+  await btn.handlers.get('click')();
+  assert.equal(renderer.document.documentElement.dataset.handheld, 'false');
+  assert.equal(btn.attributes.get('aria-pressed'), 'false');
+  assert.equal(label.textContent, 'Big Picture');
+  assert.equal(icon.attributes.get('href'), '#i-gamepad');
+  assert.deepEqual(JSON.parse(JSON.stringify(prefCalls)), [{ handheldMode: 'on' }, { handheldMode: 'off' }]);
+
+  // If setPreferences fails, UI reverts cleanly to previous mode
+  shouldFail = true;
+  await btn.handlers.get('click')();
+  assert.equal(renderer.document.documentElement.dataset.handheld, 'false');
+  assert.equal(btn.attributes.get('aria-pressed'), 'false');
+  assert.equal(label.textContent, 'Big Picture');
+  assert.equal(renderer.element('action-notice').hidden, false);
+});

@@ -2438,5 +2438,13 @@
   "gamepadHintAddDevice": [
     "Add device",
     "添加设备"
+  ],
+  "switchToBigPicture": [
+    "Big Picture",
+    "大屏模式"
+  ],
+  "switchToDesktopMode": [
+    "Desktop Mode",
+    "桌面模式"
   ]
 }

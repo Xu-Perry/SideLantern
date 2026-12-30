@@ -661,7 +661,9 @@
     gamepadHintBack: ['Back', '返回'],
     gamepadHintTabs: ['Switch tab', '切页'],
     gamepadHintRefresh: ['Refresh', '刷新'],
-    gamepadHintAddDevice: ['Add device', '添加设备']
+    gamepadHintAddDevice: ['Add device', '添加设备'],
+    switchToBigPicture: ['Big Picture', '大屏模式'],
+    switchToDesktopMode: ['Desktop Mode', '桌面模式']
   };
 
   function normalizeLanguage(language) {

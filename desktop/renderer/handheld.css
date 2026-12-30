@@ -76,6 +76,19 @@ html[data-handheld="true"] .nav-button {
   border-radius: 10px;
 }
 
+html[data-handheld="true"] .mode-switch-button {
+  border-color: var(--stroke);
+  background: var(--surface-raised);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+html[data-handheld="true"] .mode-switch-button:hover {
+  border-color: var(--accent);
+  background: var(--selection);
+  color: var(--green);
+}
+
 html[data-handheld="true"] .nav-button[aria-current="page"] {
   background: var(--accent);
   color: var(--on-accent);

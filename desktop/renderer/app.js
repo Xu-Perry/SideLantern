@@ -296,6 +296,27 @@ function applyClientOnlyAndHandheldMode(snapshot) {
     handheldActive,
     playerPhase: snapshot?.player?.phase || 'idle'
   });
+  renderHandheldModeSwitch(handheldActive);
+}
+
+function renderHandheldModeSwitch(handheldActive) {
+  const button = byId('toggle-handheld-mode');
+  if (!button) return;
+  const key = handheldActive ? 'switchToDesktopMode' : 'switchToBigPicture';
+  const labelText = t(key);
+  button.disabled = busy;
+  button.setAttribute('aria-pressed', String(handheldActive));
+  button.setAttribute('aria-label', labelText);
+  button.dataset.i18nLabel = key;
+  const label = byId('toggle-handheld-label');
+  if (label) {
+    label.dataset.i18n = key;
+    label.textContent = labelText;
+  }
+  const icon = byId('toggle-handheld-icon');
+  if (icon) {
+    icon.setAttribute('href', handheldActive ? '#i-monitor' : '#i-gamepad');
+  }
 }
 
 function showPage(page) {
@@ -3136,6 +3157,24 @@ async function updatePreferences() {
 }
 byId('theme').addEventListener('change', updatePreferences);
 byId('language').addEventListener('change', updatePreferences);
+byId('toggle-handheld-mode')?.addEventListener('click', async () => {
+  if (busy) return;
+  const nextMode = isHandheldModeActive(state) ? 'off' : 'on';
+  const prevState = state;
+  if (state) {
+    state = {
+      ...state,
+      preferences: { ...(state.preferences || {}), handheldMode: nextMode }
+    };
+  }
+  render();
+  if (!api?.setPreferences) return;
+  const ok = await run(() => api.setPreferences({ handheldMode: nextMode }));
+  if (!ok && prevState) {
+    state = prevState;
+    render();
+  }
+});
 byId('handheld-mode')?.addEventListener('change', () => {
   if (busy || !state?.preferences) return;
   const handheldMode = normalizeHandheldMode(byId('handheld-mode').value);
