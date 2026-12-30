@@ -96,7 +96,7 @@ jobs:
         id: tauri_bin_cache
         uses: actions/cache@v4
         with:
-          path: desktop/src-tauri/target/aarch64-apple-darwin/release/side-lantern
+          path: desktop/src-tauri/bin/side-lantern
           key: tauri-bin-v1-macos-15-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('desktop/src-tauri/Cargo.toml', 'desktop/src-tauri/Cargo.lock', 'desktop/src-tauri/build.rs', 'desktop/src-tauri/tauri.conf.json', 'desktop/src-tauri/capabilities/**', 'desktop/src-tauri/src/**', 'desktop/renderer/**', 'desktop/assets/**', 'desktop/package.json') }}${{ steps.cache_keys.outputs.cache_bust }}
 
       # Note: Sunshine.app includes Contents/Resources/drivers/SideLanternMic.driver (cmake/targets/macos.cmake).
@@ -247,14 +247,17 @@ jobs:
           set -euo pipefail
           export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET}"
           cargo build --locked --release --manifest-path desktop/src-tauri/Cargo.toml --target aarch64-apple-darwin
-          ls -lh desktop/src-tauri/target/aarch64-apple-darwin/release/side-lantern
+          mkdir -p desktop/src-tauri/bin
+          cp desktop/src-tauri/target/aarch64-apple-darwin/release/side-lantern desktop/src-tauri/bin/side-lantern
+          chmod +x desktop/src-tauri/bin/side-lantern
+          ls -lh desktop/src-tauri/bin/side-lantern
 
       - name: Verify Tauri v2 Desktop Binary
         env:
           TAURI_CACHE_HIT: ${{ steps.tauri_bin_cache.outputs.cache-hit }}
         run: |
           set -euo pipefail
-          bin="desktop/src-tauri/target/aarch64-apple-darwin/release/side-lantern"
+          bin="desktop/src-tauri/bin/side-lantern"
           if [[ ! -s "${bin}" ]]; then
             echo "Error: Expected Tauri v2 binary missing or empty: ${bin}" >&2
             exit 1
@@ -528,7 +531,7 @@ jobs:
         run: |
           set -euo pipefail
           build_args=(
-            --tauri-bin desktop/src-tauri/target/aarch64-apple-darwin/release/side-lantern
+            --tauri-bin desktop/src-tauri/bin/side-lantern
             --engine-app cmake-build-sidelantern/Sunshine.app
             --tsnet-bin desktop/native/tsnet/bin/side-lantern-tsnet
             --easytier-bin desktop/native/easytier/bin/side-lantern-easytier

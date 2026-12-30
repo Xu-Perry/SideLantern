@@ -71,6 +71,7 @@ desktop/native/easytier/bin/
 desktop/native/easytier-mobile/target/
 desktop/native/easytier-mobile/build/
 desktop/src-tauri/target/
+desktop/src-tauri/bin/
 desktop/src-tauri/gen/
 clients/ios/Frameworks/EasytierMobile.xcframework/
 clients/android/app/src/main/jniLibs/*/libeasytier_mobile.so
