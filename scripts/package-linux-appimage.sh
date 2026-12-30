@@ -413,7 +413,7 @@ APPIMAGE_NAME="SideLantern-${VERSION}-linux-x86_64.AppImage"
 APPIMAGE_OUT="${OUTPUT_DIR}/${APPIMAGE_NAME}"
 rm -f "${APPIMAGE_OUT}"
 
-ARCH=x86_64 "${APPIMAGETOOL}" --appimage-extract-and-run "${APPDIR}" "${APPIMAGE_OUT}"
+ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "${APPIMAGETOOL}" --appimage-extract-and-run "${APPDIR}" "${APPIMAGE_OUT}"
 chmod 0755 "${APPIMAGE_OUT}"
 
 (
