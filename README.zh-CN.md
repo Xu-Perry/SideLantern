@@ -2,9 +2,19 @@
 
 [English](README.md) | 简体中文 | [官网与下载](https://sidelantern.com/)
 
-面向 **Windows**、**macOS**、**iOS / iPadOS** 与 **Android / Android TV** 的开源远程桌面、游戏串流与无线副屏工具。
+面向 **Windows**、**macOS**、**Steam Deck / Linux**、**iOS / iPadOS** 与 **Android / Android TV** 的开源远程桌面、游戏串流与无线副屏工具。
 
-SideLantern 基于 [Sunshine](https://github.com/LizardByte/Sunshine) 与 [Moonlight](https://moonlight-stream.org) 构建，完整兼容原版 Moonlight 客户端。项目做这件事的原因很直接：把平时需要分别折腾的组件整合到一起，包括 Windows / macOS 单应用双角色（同时做主机和客户端）、自带虚拟显示器配置、可选内置 Tailscale 与 EasyTier、跨端麦克风透传、剪贴板同步、文件传输以及改进后的移动端触控板手势。
+SideLantern 基于 [Sunshine](https://github.com/LizardByte/Sunshine) 与 [Moonlight](https://moonlight-stream.org) 构建，完整兼容原版 Moonlight 客户端。项目做这件事的原因很直接：把平时需要分别折腾的组件整合到一起，包括 Windows / macOS 单应用双角色（同时做主机和客户端）、免安装的 Steam Deck / Linux 大屏手柄客户端、自带虚拟显示器配置、可选内置 Tailscale 与 EasyTier、跨端麦克风透传、剪贴板同步、文件传输以及改进后的移动端触控板手势。
+
+## 支持平台
+
+| 平台 | 角色 | 分发形式 | 亮点 |
+| --- | --- | --- | --- |
+| **Windows（x64）** | 主机 + 客户端 | 安装包（`.exe`） | 内置 SideLanternVDD 虚拟屏、D3D11VA HDR10 硬解、文件传输服务端 |
+| **macOS（Apple Silicon，15.0+）** | 主机 + 客户端 | 已公证 `.dmg` | 原生 `CGVirtualDisplay`（HiDPI / 只看副屏）、VideoToolbox AV1/HDR10 硬解 |
+| **Steam Deck / Linux（`x86_64`）** | 仅客户端 | 免安装 AppImage（`.zip`） | 开箱即用、大屏手柄模式、VA-API 硬件解码、内置 Tailscale 与 EasyTier |
+| **iOS / iPadOS（15.0+）** | 仅客户端 | TestFlight / 未签名 `.ipa` | 速度加速触控板、三模式切换、内置 Tailscale 与 EasyTier |
+| **Android / Android TV（5.0+）** | 仅客户端 | 官方签名 `.apk` | 手机、平板与 TV 共用同一 APK，内置 Tailscale 与 EasyTier |
 
 ## 下载
 
@@ -15,6 +25,7 @@ SideLantern 基于 [Sunshine](https://github.com/LizardByte/Sunshine) 与 [Moonl
 ## 功能说明
 
 - **桌面端双角色应用（Windows & macOS）**：一个安装包同时包含基于 Sunshine 的主机引擎与轻量纯 C++ **SDL3** 原生播放器（`sidelantern-player`，无 Qt 依赖）。支持 VideoToolbox（含 M3/M4 AV1）与 D3D11VA 硬件解码、原生 10-bit `P010` HDR10 输出、自定义偶数分辨率、**局域网与远程双码率独立配置**，以及 6 行实时性能 HUD（`Ctrl+Alt+Shift+S`）。
+- **Steam Deck / Linux 掌机与桌面客户端（`x86_64` AppImage）**：仅客户端模式，单个免安装 AppImage 内置 Tauri v2 控制面、支持 VA-API + EGL DMA-BUF 硬解的原生 **SDL3** 播放器、Tailscale / EasyTier 与大屏手柄模式。在桌面模式解压 `.zip` 即可开箱即用，也可右键「添加到 Steam」或运行 `./add-to-steam.sh --register-steam` 加入游戏模式。
 - **虚拟显示器（macOS & Windows）**：
   - **Windows**：内置 **SideLanternVDD** 动态虚拟显示驱动（安装时可选组件），按需为每个客户端创建虚拟显示器，并动态匹配分辨率、刷新率与 HDR。
   - **macOS**：原生 **`CGVirtualDisplay`** 虚拟显示器，支持无线副屏与「只看副屏」模式（将现有窗口与 Spaces 同步到虚拟屏，并把 MacBook 内置屏幕背光调至 0，休眠或异常退出后自动恢复亮度），同时支持原生 Retina HiDPI 缩放。

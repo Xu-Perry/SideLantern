@@ -58,9 +58,98 @@ test('generated website/releases.js preserves full window.SIDELANTERN_RELEASE co
       assert.ok(typeof p[field] === 'string' && p[field].length > 0, `missing ${platformKey}.${field}`);
     }
   }
+  assert.equal('linux' in generated.platforms, false);
   assert.ok(generated.platforms.ios.secondaryUrl.startsWith('https://dl.sidelantern.com/'));
   assert.ok(generated.platforms.ios.secondaryLabelZh.length > 0);
   assert.ok(generated.platforms.ios.secondaryLabelEn.length > 0);
+});
+
+function makeLinuxPlatformEntry(overrides = {}) {
+  const filename = overrides.filename ?? 'SideLantern-0.0.6-rc.7-linux-x86_64-AppImage.zip';
+  const tag = overrides.tag ?? 'v0.0.6-rc.7';
+  const version = overrides.version ?? '0.0.6-rc.7';
+  return {
+    version,
+    channel: 'prerelease',
+    tag,
+    publishedAt: '2026-12-31T00:00:00Z',
+    filename,
+    url: `https://dl.sidelantern.com/${tag}/${filename}`,
+    fallbackUrl: `https://github.com/Xu-Perry/SideLantern/releases/download/${tag}/${filename}`,
+    sha256: 'a'.repeat(64),
+    sizeBytes: 62000000,
+    minOs: 'SteamOS 3.5+ / glibc 2.35+',
+    notes: {
+      zh: ['新增 Steam Deck / Linux 掌机与桌面客户端（AppImage），支持大屏手柄模式。'],
+      en: ['Added Steam Deck / Linux client (AppImage) with Big-Picture gamepad mode.']
+    },
+    website: {
+      key: 'linux',
+      name: 'Steam Deck / Linux',
+      badgeZh: '免安装 AppImage · x64',
+      badgeEn: 'Portable AppImage · x64',
+      requirementZh: 'SteamOS 3.5+ / glibc 2.35+',
+      requirementEn: 'SteamOS 3.5+ / glibc 2.35+',
+      size: '59 MB',
+      noteZh: '客户端，含大屏手柄模式与硬解',
+      noteEn: 'Client with Big-Picture mode & VA-API'
+    },
+    ...overrides
+  };
+}
+
+test('optional 5th platform linux-x64 validates and renders platforms.linux for .zip, .AppImage.zip, and .AppImage', async () => {
+  const { validateReleasesMetadata, renderReleasesJs, syncWebsiteReleases } = await loadSyncModule();
+
+  const filenames = [
+    'SideLantern-0.0.6-rc.7-linux-x86_64-AppImage.zip',
+    'SideLantern-0.0.6-rc.7-linux-x86_64.AppImage.zip',
+    'SideLantern-0.0.6-rc.7-linux-x86_64.AppImage'
+  ];
+
+  for (const filename of filenames) {
+    const sample = readJsonClone();
+    sample.platforms['linux-x64'] = makeLinuxPlatformEntry({ filename });
+    assert.deepEqual(validateReleasesMetadata(sample), [], `expected valid linux-x64 for ${filename}`);
+
+    const rendered = evaluateReleasesJs(renderReleasesJs(sample));
+    assert.deepEqual(Object.keys(rendered.platforms), ['macos', 'windows', 'linux', 'ios', 'android']);
+    assert.equal(rendered.platforms.linux.id, 'linux');
+    assert.equal(rendered.platforms.linux.name, 'Steam Deck / Linux');
+    assert.equal(rendered.platforms.linux.filename, filename);
+    assert.equal(rendered.platforms.linux.url, `https://dl.sidelantern.com/v0.0.6-rc.7/${filename}`);
+    assert.equal(rendered.platforms.linux.size, '59 MB');
+    for (const field of ['id', 'name', 'badgeZh', 'badgeEn', 'requirementZh', 'requirementEn', 'filename', 'size', 'url', 'noteZh', 'noteEn']) {
+      assert.ok(typeof rendered.platforms.linux[field] === 'string' && rendered.platforms.linux[field].length > 0, `missing linux.${field}`);
+    }
+  }
+
+  // minOs is optional on linux-x64.
+  const withoutMinOs = readJsonClone();
+  const linuxNoMinOs = makeLinuxPlatformEntry();
+  delete linuxNoMinOs.minOs;
+  withoutMinOs.platforms['linux-x64'] = linuxNoMinOs;
+  assert.deepEqual(validateReleasesMetadata(withoutMinOs), []);
+
+  // End-to-end sync check with 5-platform metadata in temp directory.
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'sl-releases-linux-'));
+  try {
+    const tmpJson = path.join(tmpDir, 'releases.json');
+    const tmpJs = path.join(tmpDir, 'releases.js');
+    const sample5 = readJsonClone();
+    sample5.platforms['linux-x64'] = makeLinuxPlatformEntry();
+    fs.writeFileSync(tmpJson, JSON.stringify(sample5, null, 2), 'utf8');
+
+    const wrote = syncWebsiteReleases({ jsonPath: tmpJson, jsPath: tmpJs, check: false });
+    assert.equal(wrote.ok, true);
+    assert.equal(wrote.wrote, true);
+    const verified = syncWebsiteReleases({ jsonPath: tmpJson, jsPath: tmpJs, check: true });
+    assert.equal(verified.ok, true);
+    assert.equal(verified.inSync, true);
+    assert.equal(evaluateReleasesJs(fs.readFileSync(tmpJs, 'utf8')).platforms.linux.id, 'linux');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('validator rejects insecure or non-allowlisted URLs and path traversal', async () => {
@@ -114,7 +203,22 @@ test('validator rejects malformed hashes, sizes, version numbers, channels, and 
     (d) => { d.platforms['macos-arm64'].tag = 'v0.0.5-rc.10'; },
     (d) => { d.platforms['ios-testflight'].channel = 'stable'; },
     (d) => { d.platforms['ios-testflight'].tag = 'v0.0.5-rc.10'; },
+    (d) => { d.platforms['freebsd-x64'] = { ...d.platforms['macos-arm64'] }; },
+    (d) => { d.platforms['linux-x64'] = null; },
     (d) => { d.platforms['linux-x64'] = { ...d.platforms['macos-arm64'] }; },
+    (d) => { d.platforms['linux-x64'] = makeLinuxPlatformEntry({ filename: 'SideLantern-0.0.6-rc.7-linux-x86_64.tar.gz' }); },
+    (d) => { d.platforms['linux-x64'] = makeLinuxPlatformEntry({ filename: 'SideLantern-0.0.6-rc.7-linux-x86_64.dmg' }); },
+    (d) => { d.platforms['linux-x64'] = makeLinuxPlatformEntry({ filename: '../SideLantern-0.0.6-rc.7-linux-x86_64.zip' }); },
+    (d) => { d.platforms['linux-x64'] = makeLinuxPlatformEntry({ minOs: '' }); },
+    (d) => { d.platforms['linux-x64'] = makeLinuxPlatformEntry({ minOs: null }); },
+    (d) => { d.platforms['linux-x64'] = makeLinuxPlatformEntry({ sha256: 'bad' }); },
+    (d) => { d.platforms['linux-x64'] = makeLinuxPlatformEntry({ url: 'https://evil.example.com/v0.0.6-rc.7/SideLantern-0.0.6-rc.7-linux-x86_64-AppImage.zip' }); },
+    (d) => { d.platforms['linux-x64'] = makeLinuxPlatformEntry({ channel: 'stable' }); },
+    (d) => {
+      const entry = makeLinuxPlatformEntry();
+      entry.website.key = 'steamdeck';
+      d.platforms['linux-x64'] = entry;
+    },
     (d) => { d.platforms['macos-arm64'].notes.zh = []; },
     (d) => { d.platforms['windows-x64'].notes.en = ['']; },
     (d) => { d.releaseDate = '2026-02-30'; }

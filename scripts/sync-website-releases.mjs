@@ -11,10 +11,13 @@ const TESTFLIGHT_HOST = 'testflight.apple.com';
 const PLATFORM_ORDER = [
   ['macos-arm64', 'macos'],
   ['windows-x64', 'windows'],
+  ['linux-x64', 'linux'],
   ['ios-testflight', 'ios'],
   ['android-apk', 'android']
 ];
 const ALLOWED_PLATFORM_IDS = new Set(PLATFORM_ORDER.map(([platformId]) => platformId));
+const OPTIONAL_PLATFORM_IDS = new Set(['linux-x64']);
+const ALLOWED_LINUX_EXTENSIONS = ['.AppImage.zip', '.zip', '.AppImage'];
 
 const CHANNELS = new Set(['prerelease', 'stable']);
 const SHA256_RE = /^[0-9a-f]{64}$/;
@@ -244,6 +247,9 @@ export function validateReleasesMetadata(data) {
 
   for (const [platformId, websiteKey] of PLATFORM_ORDER) {
     const entry = data.platforms[platformId];
+    if (entry === undefined && OPTIONAL_PLATFORM_IDS.has(platformId)) {
+      continue;
+    }
     if (!validateCommonPlatform(entry, platformId, websiteKey, errors)) {
       continue;
     }
@@ -354,6 +360,13 @@ export function validateReleasesMetadata(data) {
       if (!isPositiveInteger(entry.versionCode)) {
         errors.push(`${prefix}.versionCode must be a positive integer`);
       }
+    } else if (platformId === 'linux-x64') {
+      if (validFilename && !ALLOWED_LINUX_EXTENSIONS.some((ext) => validFilename.endsWith(ext))) {
+        errors.push(`${prefix}.filename must end with .AppImage.zip, .zip, or .AppImage`);
+      }
+      if (entry.minOs !== undefined && !isNonEmptyString(entry.minOs)) {
+        errors.push(`${prefix}.minOs must be a non-empty string when provided`);
+      }
     } else if (!isNonEmptyString(entry.minOs)) {
       errors.push(`${prefix}.minOs must be a non-empty string`);
     }
@@ -373,12 +386,47 @@ function formatEntry(key, value, indent) {
  * @returns {string} JavaScript file content for `website/releases.js`.
  */
 export function renderReleasesJs(data) {
-  const mac = data.platforms['macos-arm64'];
-  const win = data.platforms['windows-x64'];
-  const ios = data.platforms['ios-testflight'];
-  const android = data.platforms['android-apk'];
-
   const renderPlatformBlock = (entries) => entries.map(([k, v]) => formatEntry(k, v, '      ')).join(',\n');
+
+  const platformSections = [];
+  for (const [platformId, websiteKey] of PLATFORM_ORDER) {
+    const entry = data.platforms[platformId];
+    if (!entry) {
+      continue;
+    }
+    const entries =
+      platformId === 'ios-testflight'
+        ? [
+            ['id', entry.website.key],
+            ['name', entry.website.name],
+            ['badgeZh', entry.website.badgeZh],
+            ['badgeEn', entry.website.badgeEn],
+            ['requirementZh', entry.website.requirementZh],
+            ['requirementEn', entry.website.requirementEn],
+            ['filename', entry.website.filename],
+            ['size', entry.website.size],
+            ['url', entry.testflightUrl],
+            ['secondaryUrl', entry.unsignedIpaUrl],
+            ['secondaryLabelZh', entry.website.secondaryLabelZh],
+            ['secondaryLabelEn', entry.website.secondaryLabelEn],
+            ['noteZh', entry.website.noteZh],
+            ['noteEn', entry.website.noteEn]
+          ]
+        : [
+            ['id', entry.website.key],
+            ['name', entry.website.name],
+            ['badgeZh', entry.website.badgeZh],
+            ['badgeEn', entry.website.badgeEn],
+            ['requirementZh', entry.website.requirementZh],
+            ['requirementEn', entry.website.requirementEn],
+            ['filename', entry.filename],
+            ['size', entry.website.size],
+            ['url', entry.url],
+            ['noteZh', entry.website.noteZh],
+            ['noteEn', entry.website.noteEn]
+          ];
+    platformSections.push(`    ${websiteKey}: {\n${renderPlatformBlock(entries)}\n    }`);
+  }
 
   const lines = [
     '// SideLantern release metadata.',
@@ -392,69 +440,7 @@ export function renderReleasesJs(data) {
     formatEntry('allReleasesUrl', `${data.repoUrl}/releases`, '  ') + ',',
     formatEntry('checksumsUrl', data.checksumsUrl, '  ') + ',',
     '  platforms: {',
-    '    macos: {',
-    renderPlatformBlock([
-      ['id', mac.website.key],
-      ['name', mac.website.name],
-      ['badgeZh', mac.website.badgeZh],
-      ['badgeEn', mac.website.badgeEn],
-      ['requirementZh', mac.website.requirementZh],
-      ['requirementEn', mac.website.requirementEn],
-      ['filename', mac.filename],
-      ['size', mac.website.size],
-      ['url', mac.url],
-      ['noteZh', mac.website.noteZh],
-      ['noteEn', mac.website.noteEn]
-    ]),
-    '    },',
-    '    windows: {',
-    renderPlatformBlock([
-      ['id', win.website.key],
-      ['name', win.website.name],
-      ['badgeZh', win.website.badgeZh],
-      ['badgeEn', win.website.badgeEn],
-      ['requirementZh', win.website.requirementZh],
-      ['requirementEn', win.website.requirementEn],
-      ['filename', win.filename],
-      ['size', win.website.size],
-      ['url', win.url],
-      ['noteZh', win.website.noteZh],
-      ['noteEn', win.website.noteEn]
-    ]),
-    '    },',
-    '    ios: {',
-    renderPlatformBlock([
-      ['id', ios.website.key],
-      ['name', ios.website.name],
-      ['badgeZh', ios.website.badgeZh],
-      ['badgeEn', ios.website.badgeEn],
-      ['requirementZh', ios.website.requirementZh],
-      ['requirementEn', ios.website.requirementEn],
-      ['filename', ios.website.filename],
-      ['size', ios.website.size],
-      ['url', ios.testflightUrl],
-      ['secondaryUrl', ios.unsignedIpaUrl],
-      ['secondaryLabelZh', ios.website.secondaryLabelZh],
-      ['secondaryLabelEn', ios.website.secondaryLabelEn],
-      ['noteZh', ios.website.noteZh],
-      ['noteEn', ios.website.noteEn]
-    ]),
-    '    },',
-    '    android: {',
-    renderPlatformBlock([
-      ['id', android.website.key],
-      ['name', android.website.name],
-      ['badgeZh', android.website.badgeZh],
-      ['badgeEn', android.website.badgeEn],
-      ['requirementZh', android.website.requirementZh],
-      ['requirementEn', android.website.requirementEn],
-      ['filename', android.filename],
-      ['size', android.website.size],
-      ['url', android.url],
-      ['noteZh', android.website.noteZh],
-      ['noteEn', android.website.noteEn]
-    ]),
-    '    }',
+    platformSections.join(',\n'),
     '  }',
     '};'
   ];

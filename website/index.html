@@ -4,16 +4,16 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SideLantern | 低延迟远程桌面、游戏串流与无线副屏</title>
-  <meta name="description" content="SideLantern 基于 Sunshine 与 Moonlight 构建，支持 Windows、macOS、iOS / iPadOS 与 Android / Android TV，自带多块动态虚拟屏、多设备同屏协作、可选内置 Tailscale / EasyTier 与麦克风透传。">
+  <meta name="description" content="SideLantern 基于 Sunshine 与 Moonlight 构建，支持 Windows、macOS、Steam Deck / Linux、iOS / iPadOS 与 Android / Android TV，自带多块动态虚拟屏、大屏手柄模式、内置远程组网与麦克风透传。">
   <meta property="og:title" content="SideLantern | 低延迟远程桌面、游戏串流与无线副屏">
-  <meta property="og:description" content="基于 Sunshine 与 Moonlight 构建，单应用覆盖桌面主机与客户端，支持按设备动态创建多块无线副屏、同屏协作、远程 P2P 组网与麦克风透传。">
+  <meta property="og:description" content="基于 Sunshine 与 Moonlight 构建，覆盖桌面、Steam Deck 掌机、移动与 TV，支持多块动态虚拟屏、一键大屏手柄模式、远程 P2P 组网与麦克风透传。">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://sidelantern.com/">
   <link rel="canonical" href="https://sidelantern.com/">
   <link rel="icon" type="image/svg+xml" href="./favicon.svg">
-  <link rel="stylesheet" href="./styles.css?v=7">
+  <link rel="stylesheet" href="./styles.css?v=8">
   <script src="./releases.js?v=23" defer></script>
-  <script src="./app.js?v=6" defer></script>
+  <script src="./app.js?v=7" defer></script>
 </head>
 <body>
   <svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" class="svg-defs" aria-hidden="true">
@@ -27,6 +27,7 @@
     <symbol id="i-plug" viewBox="0 0 24 24"><path d="M9 3v5m6-5v5M7 8h10v3a5 5 0 0 1-10 0V8Zm5 8v5"/></symbol>
     <symbol id="i-apple" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M16.37 12.63c-.02-2.2 1.8-3.26 1.88-3.31-1.03-1.5-2.62-1.7-3.18-1.72-1.35-.14-2.64.8-3.32.8-.69 0-1.74-.78-2.87-.76-1.47.02-2.83.86-3.59 2.18-1.54 2.67-.39 6.62 1.1 8.78.73 1.06 1.6 2.25 2.75 2.2 1.1-.04 1.52-.71 2.86-.71 1.33 0 1.71.71 2.87.69 1.19-.02 1.94-1.08 2.66-2.14.84-1.23 1.18-2.42 1.2-2.48-.03-.01-2.34-.9-2.36-3.53ZM14.2 6.13c.61-.74 1.02-1.77.91-2.8-.88.04-1.95.59-2.58 1.33-.56.65-1.06 1.7-.92 2.7.98.08 1.98-.5 2.59-1.23Z"/></symbol>
     <symbol id="i-windows" viewBox="0 0 24 24"><path fill="currentColor" stroke="none" d="M3 5.5 10.6 4.4v7.1H3V5.5Zm8.8-1.3L21 3v8.5h-9.2V4.2ZM3 12.6h7.6v7.1L3 18.6v-6Zm8.8 0H21V21l-9.2-1.3v-7.1Z"/></symbol>
+    <symbol id="i-linux" viewBox="0 0 24 24"><rect x="2" y="6.5" width="20" height="11" rx="3.8"/><rect x="7.4" y="8.8" width="9.2" height="6.4" rx="1"/><path d="M4.7 10.6v2.8M3.3 12h2.8"/><circle cx="19.3" cy="12" r="1.1"/></symbol>
     <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 18h3"/></symbol>
     <symbol id="i-android" viewBox="0 0 24 24"><path d="M5 11a7 7 0 0 1 14 0v5a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-5ZM8.5 5.2 7 3m8.5 2.2L17 3"/><circle cx="9.5" cy="10" r="0.8" fill="currentColor"/><circle cx="14.5" cy="10" r="0.8" fill="currentColor"/></symbol>
     <symbol id="i-tv" viewBox="0 0 24 24"><rect x="2.5" y="5" width="19" height="12.5" rx="2"/><path d="M8 20.5h8"/></symbol>
@@ -337,11 +338,15 @@
           <p class="section-desc" data-i18n="downloadDesc"></p>
         </div>
         <div class="download-grid" id="download-grid"></div>
+        <div class="dl-linux-tip" id="linux-install-tip" hidden>
+          <svg class="icon" aria-hidden="true"><use href="#i-linux"/></svg>
+          <div data-i18n-html="linuxInstallTip"></div>
+        </div>
 
         <div class="matrix-wrap">
-          <table class="matrix-table">
+          <table class="matrix-table" id="matrix-table">
             <thead>
-              <tr>
+              <tr id="matrix-head-row">
                 <th data-i18n="matrixColFeature">平台能力一览</th>
                 <th>macOS</th>
                 <th>Windows</th>
