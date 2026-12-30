@@ -3584,3 +3584,140 @@ TEST(DisplayDeviceDynamicVdd, DeferredRemovalRunsOnlyAfterSecondaryPhysicalRecov
   EXPECT_FALSE(display_device::test_has_deferred_vdd_removal());
   EXPECT_EQ(events, (std::vector<std::string> {"revert_settings", "remove_virtual_display"}));
 }
+
+TEST(DisplayDeviceWindowsApiAvailability, ReturnsTrueOnDatabaseCurrentSuccessWithoutFallback) {
+  int fallback_calls = 0;
+  const bool available = display_device::evaluate_windows_display_api_availability(
+    []() {
+      return 0L;
+    },
+    [&]() {
+      ++fallback_calls;
+      return display_device::active_display_config_probe_t {};
+    }
+  );
+  EXPECT_TRUE(available);
+  EXPECT_EQ(fallback_calls, 0);
+}
+
+TEST(DisplayDeviceWindowsApiAvailability, ReturnsFalseImmediatelyOnAccessDeniedWithoutFallback) {
+  int fallback_calls = 0;
+  const bool available = display_device::evaluate_windows_display_api_availability(
+    []() {
+      return 5L;
+    },
+    [&]() {
+      ++fallback_calls;
+      return display_device::active_display_config_probe_t {
+        .query_status = 0L,
+        .validate_status = 0L,
+        .has_active_paths = true,
+      };
+    }
+  );
+  EXPECT_FALSE(available);
+  EXPECT_EQ(fallback_calls, 0);
+}
+
+TEST(DisplayDeviceWindowsApiAvailability, ReturnsTrueWhenGenFailureFallsBackToValidActiveTopology) {
+  int fallback_calls = 0;
+  const bool available = display_device::evaluate_windows_display_api_availability(
+    []() {
+      return 31L;
+    },
+    [&]() {
+      ++fallback_calls;
+      return display_device::active_display_config_probe_t {
+        .query_status = 0L,
+        .validate_status = 0L,
+        .has_active_paths = true,
+      };
+    }
+  );
+  EXPECT_TRUE(available);
+  EXPECT_EQ(fallback_calls, 1);
+}
+
+TEST(DisplayDeviceWindowsApiAvailability, ReturnsFalseWhenGenFailureFallbackIsAccessDenied) {
+  int fallback_calls = 0;
+  const bool available = display_device::evaluate_windows_display_api_availability(
+    []() {
+      return 31L;
+    },
+    [&]() {
+      ++fallback_calls;
+      return display_device::active_display_config_probe_t {
+        .query_status = 0L,
+        .validate_status = 5L,
+        .has_active_paths = true,
+      };
+    }
+  );
+  EXPECT_FALSE(available);
+  EXPECT_EQ(fallback_calls, 1);
+}
+
+TEST(DisplayDeviceWindowsApiAvailability, ReturnsFalseWhenFallbackQueryFailsOrHasNoActivePaths) {
+  int fallback_calls = 0;
+  EXPECT_FALSE(display_device::evaluate_windows_display_api_availability(
+    []() {
+      return 31L;
+    },
+    [&]() {
+      ++fallback_calls;
+      return display_device::active_display_config_probe_t {
+        .query_status = 31L,
+        .validate_status = 0L,
+        .has_active_paths = true,
+      };
+    }
+  ));
+  EXPECT_FALSE(display_device::evaluate_windows_display_api_availability(
+    []() {
+      return 31L;
+    },
+    [&]() {
+      ++fallback_calls;
+      return display_device::active_display_config_probe_t {
+        .query_status = 0L,
+        .validate_status = 0L,
+        .has_active_paths = false,
+      };
+    }
+  ));
+  EXPECT_EQ(fallback_calls, 2);
+}
+
+TEST(DisplayDeviceWindowsApiAvailability, FallsBackForOtherNonSuccessCodesAndHandlesNullCallbacks) {
+  EXPECT_TRUE(display_device::evaluate_windows_display_api_availability(
+    []() {
+      return 50L;  // ERROR_NOT_SUPPORTED
+    },
+    []() {
+      return display_device::active_display_config_probe_t {
+        .query_status = 0L,
+        .validate_status = 0L,
+        .has_active_paths = true,
+      };
+    }
+  ));
+  EXPECT_TRUE(display_device::evaluate_windows_display_api_availability(
+    []() {
+      return 87L;  // ERROR_INVALID_PARAMETER
+    },
+    []() {
+      return display_device::active_display_config_probe_t {
+        .query_status = 0L,
+        .validate_status = 0L,
+        .has_active_paths = true,
+      };
+    }
+  ));
+  EXPECT_FALSE(display_device::evaluate_windows_display_api_availability(nullptr, nullptr));
+  EXPECT_FALSE(display_device::evaluate_windows_display_api_availability(
+    []() {
+      return 31L;
+    },
+    nullptr
+  ));
+}

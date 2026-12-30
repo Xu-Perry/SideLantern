@@ -82,11 +82,37 @@
 namespace display_device {
   namespace {
     constexpr std::chrono::milliseconds DEFAULT_RETRY_INTERVAL {5000};
+    constexpr std::chrono::milliseconds SLOW_DISPLAY_API_THRESHOLD {2000};
     constexpr std::array<std::chrono::milliseconds, 3> REVERT_BACKOFF_INTERVALS {
       std::chrono::milliseconds {2000},
       std::chrono::milliseconds {5000},
       std::chrono::milliseconds {10000},
     };
+
+    /**
+     * @brief Log a warning when a display device API call is slow or failed.
+     * @param operation Short operation label for diagnostics.
+     * @param elapsed Elapsed wall-clock duration of the call.
+     * @param failed True when the call failed regardless of elapsed time.
+     * @param detail Optional extra diagnostic detail such as `ApplyResult` name.
+     */
+    void log_slow_or_failed_display_api(
+      const std::string_view operation,
+      const std::chrono::milliseconds elapsed,
+      const bool failed,
+      const std::string_view detail = {}
+    ) {
+      if (!failed && elapsed <= SLOW_DISPLAY_API_THRESHOLD) {
+        return;
+      }
+      if (detail.empty()) {
+        BOOST_LOG(warning) << "Display API " << operation << " took " << elapsed.count()
+                           << "ms" << (failed ? " (failed)." : ".");
+      } else {
+        BOOST_LOG(warning) << "Display API " << operation << " took " << elapsed.count()
+                           << "ms (" << detail << ").";
+      }
+    }
 
     using topology_groups_t = std::vector<std::vector<std::string>>;
 
@@ -859,6 +885,25 @@ namespace display_device {
     }
 
     /**
+     * @brief Call `SettingsManagerInterface::applySettings()` and warn if it is slow or fails.
+     * @param settings_iface Settings manager executing the apply request.
+     * @param config Display configuration to apply.
+     * @param label Short caller label included in diagnostic warnings.
+     * @return Result returned by `SettingsManagerInterface::applySettings()`.
+     */
+    SettingsManagerInterface::ApplyResult apply_settings_timed(
+      SettingsManagerInterface &settings_iface,
+      const SingleDisplayConfiguration &config,
+      const std::string_view label
+    ) {
+      const auto started = std::chrono::steady_clock::now();
+      const auto result = settings_iface.applySettings(config);
+      const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
+      log_slow_or_failed_display_api(label, elapsed, result != SettingsManagerInterface::ApplyResult::Ok, apply_result_name(result));
+      return result;
+    }
+
+    /**
      * @brief Parse resolution value from the string.
      * @param input String to be parsed.
      * @param output Reference to output variable to fill in.
@@ -1423,11 +1468,69 @@ namespace display_device {
       }
 
       [[nodiscard]] bool isApiAccessAvailable() const override {
-        return inner->isApiAccessAvailable();
+        return evaluate_windows_display_api_availability(
+          []() -> long {
+            return ::SetDisplayConfig(0, nullptr, 0, nullptr, SDC_VALIDATE | SDC_USE_DATABASE_CURRENT);
+          },
+          []() -> active_display_config_probe_t {
+            constexpr UINT32 qdc_flags = QDC_ONLY_ACTIVE_PATHS;
+            constexpr int max_qdc_attempts = 5;
+            std::vector<DISPLAYCONFIG_PATH_INFO> paths;
+            std::vector<DISPLAYCONFIG_MODE_INFO> modes;
+            LONG qdc_rc = ERROR_INSUFFICIENT_BUFFER;
+
+            for (int attempt = 0; attempt < max_qdc_attempts; ++attempt) {
+              UINT32 path_count = 0;
+              UINT32 mode_count = 0;
+              qdc_rc = ::GetDisplayConfigBufferSizes(qdc_flags, &path_count, &mode_count);
+              if (qdc_rc != ERROR_SUCCESS) {
+                return {.query_status = qdc_rc};
+              }
+              if (path_count == 0) {
+                return {.query_status = ERROR_SUCCESS, .has_active_paths = false};
+              }
+              paths.resize(path_count);
+              modes.resize(mode_count);
+              qdc_rc = ::QueryDisplayConfig(qdc_flags, &path_count, paths.data(), &mode_count, modes.data(), nullptr);
+              if (qdc_rc == ERROR_SUCCESS) {
+                paths.resize(path_count);
+                modes.resize(mode_count);
+                break;
+              }
+              if (qdc_rc != ERROR_INSUFFICIENT_BUFFER) {
+                return {.query_status = qdc_rc};
+              }
+            }
+
+            if (qdc_rc != ERROR_SUCCESS) {
+              return {.query_status = qdc_rc};
+            }
+            if (paths.empty()) {
+              return {.query_status = ERROR_SUCCESS, .has_active_paths = false};
+            }
+
+            const LONG supplied_rc = ::SetDisplayConfig(
+              static_cast<UINT32>(paths.size()),
+              paths.data(),
+              static_cast<UINT32>(modes.size()),
+              modes.empty() ? nullptr : modes.data(),
+              SDC_VALIDATE | SDC_USE_SUPPLIED_DISPLAY_CONFIG
+            );
+            return {
+              .query_status = ERROR_SUCCESS,
+              .validate_status = supplied_rc,
+              .has_active_paths = true,
+            };
+          }
+        );
       }
 
       [[nodiscard]] EnumeratedDeviceList enumAvailableDevices() const override {
-        return inner->enumAvailableDevices();
+        const auto started = std::chrono::steady_clock::now();
+        auto devices = inner->enumAvailableDevices();
+        const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
+        log_slow_or_failed_display_api("enumAvailableDevices", elapsed, devices.empty());
+        return devices;
       }
 
       [[nodiscard]] std::string getDisplayName(const std::string &device_id) const override {
@@ -3532,7 +3635,7 @@ namespace display_device {
 
       // We only want to keep retrying in case of a transient errors.
       // In other cases, when we either fail or succeed we just want to stop...
-      const auto result {settings_iface.applySettings(config)};
+      const auto result {apply_settings_timed(settings_iface, config, "applySettings(configure)")};
       if (result == Ok) {
         BOOST_LOG(info) << "Display device configuration applied successfully.";
       } else if (result == ApiTemporarilyUnavailable) {
@@ -4674,7 +4777,7 @@ namespace display_device {
       if (refresh_rate && *refresh_rate > 1) {
         config.m_refresh_rate = FloatingPoint {Rational {*refresh_rate, 1}};
       }
-      return settings_iface.applySettings(config) == SettingsManagerInterface::ApplyResult::Ok;
+      return apply_settings_timed(settings_iface, config, "applySettings(direct_mode)") == SettingsManagerInterface::ApplyResult::Ok;
     }
   }  // namespace
 
@@ -5647,7 +5750,7 @@ namespace display_device {
               DD_DATA.set_pending_single_display_mode(std::pair {real_device_id, *hint_res});
               clear_hint_guard.active = true;
             }
-            return settings_iface.applySettings(config) == SettingsManagerInterface::ApplyResult::Ok;
+            return apply_settings_timed(settings_iface, config, "applySettings(sidelantern_vdd)") == SettingsManagerInterface::ApplyResult::Ok;
           };
           if (mode == stream_mode_e::secondary) {
             return apply_secondary_topology_preserving_siblings(
@@ -5832,7 +5935,7 @@ namespace display_device {
           DD_DATA.set_pending_single_display_mode(std::pair {target.device_id, *hint_res});
           clear_hint_guard.active = true;
         }
-        return settings_iface.applySettings(config) == SettingsManagerInterface::ApplyResult::Ok;
+        return apply_settings_timed(settings_iface, config, "applySettings(stream)") == SettingsManagerInterface::ApplyResult::Ok;
       };
 
       if (mode == stream_mode_e::extend && !current.needs_activation) {
@@ -6228,6 +6331,44 @@ namespace display_device {
                       << (target_fps ? std::format("@{}Hz", *target_fps) : std::string {}) << '.';
       return true;
     });
+  }
+
+  bool evaluate_windows_display_api_availability(
+    const std::function<long()> &probe_database_current,
+    const std::function<active_display_config_probe_t()> &probe_active_supplied
+  ) {
+#ifdef _WIN32
+    static_assert(ERROR_SUCCESS == 0L && ERROR_ACCESS_DENIED == 5L);
+    constexpr long status_success = ERROR_SUCCESS;
+    constexpr long status_access_denied = ERROR_ACCESS_DENIED;
+#else
+    constexpr long status_success = 0L;
+    constexpr long status_access_denied = 5L;
+#endif
+    const long db_rc = probe_database_current ? probe_database_current() : status_access_denied;
+    if (db_rc == status_success) {
+      return true;
+    }
+    if (db_rc == status_access_denied) {
+      BOOST_LOG(warning) << "Windows display config API unavailable (SDC_USE_DATABASE_CURRENT returned ERROR_ACCESS_DENIED="
+                         << db_rc << "; likely lock screen / secure desktop).";
+      return false;
+    }
+
+    const auto fallback = probe_active_supplied ?
+                            probe_active_supplied() :
+                            active_display_config_probe_t {.query_status = status_access_denied};
+    if (fallback.query_status == status_success && fallback.has_active_paths && fallback.validate_status == status_success) {
+      BOOST_LOG(info) << "Windows display config API available via supplied active topology fallback (SDC_USE_DATABASE_CURRENT returned "
+                      << db_rc << ").";
+      return true;
+    }
+
+    BOOST_LOG(warning) << "Windows display config API unavailable (SDC_USE_DATABASE_CURRENT=" << db_rc
+                       << ", query_active=" << fallback.query_status
+                       << ", has_active_paths=" << fallback.has_active_paths
+                       << ", SDC_USE_SUPPLIED_DISPLAY_CONFIG=" << fallback.validate_status << ").";
+    return false;
   }
 
   std::variant<failed_to_parse_tag_t, configuration_disabled_tag_t, SingleDisplayConfiguration> parse_configuration(const config::video_t &video_config, const rtsp_stream::launch_session_t &session) {

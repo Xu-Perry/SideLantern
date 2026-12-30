@@ -711,6 +711,32 @@ namespace display_device {
     std::string_view active_capture_output = {}
   );
 
+  /** @brief Result of probing the live active Windows display topology with `SDC_VALIDATE`. */
+  struct active_display_config_probe_t {
+    long query_status {0};  ///< Win32 status from `GetDisplayConfigBufferSizes` / `QueryDisplayConfig`.
+    long validate_status {0};  ///< Win32 status from `SetDisplayConfig(..., SDC_VALIDATE | SDC_USE_SUPPLIED_DISPLAY_CONFIG)`.
+    bool has_active_paths {false};  ///< True when at least one active display path was retrieved for validation.
+  };
+
+  /**
+   * @brief Evaluate whether the Windows display configuration API is accessible.
+   *
+   * Checks `SDC_VALIDATE | SDC_USE_DATABASE_CURRENT` first. Returns `true` on
+   * `ERROR_SUCCESS` (`0`) and `false` immediately on `ERROR_ACCESS_DENIED` (`5`)
+   * without invoking the fallback (for example on the `Winlogon` secure desktop).
+   * For other non-success codes such as `ERROR_GEN_FAILURE` (`31`) when an unsaved
+   * dynamic SideLanternVDD topology is active, falls back to validating the currently
+   * active display configuration via `SDC_VALIDATE | SDC_USE_SUPPLIED_DISPLAY_CONFIG`.
+   *
+   * @param probe_database_current Callback returning the Win32 status of `SDC_VALIDATE | SDC_USE_DATABASE_CURRENT`.
+   * @param probe_active_supplied Callback querying and validating active paths via `SDC_VALIDATE | SDC_USE_SUPPLIED_DISPLAY_CONFIG`.
+   * @return True when display configuration API calls are permitted in the current desktop context.
+   */
+  [[nodiscard]] bool evaluate_windows_display_api_availability(
+    const std::function<long()> &probe_database_current,
+    const std::function<active_display_config_probe_t()> &probe_active_supplied
+  );
+
   /**
    * @brief A tag structure indicating that configuration parsing has failed.
    */
