@@ -11,7 +11,7 @@ on:
         default: false
         type: boolean
       force_rebuild:
-        description: 'Bypass cached SDL3 prefix and rebuild dependencies cleanly'
+        description: 'Bypass cached SDL3 and FFmpeg prefixes and rebuild dependencies cleanly'
         required: false
         default: false
         type: boolean
@@ -31,6 +31,8 @@ jobs:
       CCACHE_SLOPPINESS: 'time_macros'
       SDL3_VERSION: '3.2.10'
       SDL3_SHA256: 'f87be7b4dec66db4098e9c167b2aa34e2ca10aeb5443bdde95ae03185ed513e0'
+      FFMPEG_VERSION: '7.1.1'
+      FFMPEG_SHA256: '733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1'
       PROTOC_VERSION: '29.3'
       PROTOC_SHA256: '3e866620c5be27664f3d2fa2d656b5f3e09b5152b42f1bedbf427b333e90021a'
     steps:
@@ -83,9 +85,8 @@ jobs:
             desktop-file-utils \
             file \
             libasound2-dev \
-            libavcodec-dev \
-            libavutil-dev \
             libayatana-appindicator3-dev \
+            libdav1d-dev \
             libdbus-1-dev \
             libdecor-0-dev \
             libdrm-dev \
@@ -98,7 +99,6 @@ jobs:
             libpulse-dev \
             librsvg2-dev \
             libssl-dev \
-            libswscale-dev \
             libudev-dev \
             libva-dev \
             libwayland-dev \
@@ -112,6 +112,7 @@ jobs:
             libxkbcommon-dev \
             libxrandr-dev \
             libxss-dev \
+            nasm \
             ninja-build \
             nlohmann-json3-dev \
             pkg-config \
@@ -159,6 +160,83 @@ jobs:
           cmake --install "${work_dir}/build"
           rm -rf "${work_dir}"
 
+      - name: Restore Slim FFmpeg Prefix Cache
+        id: ffmpeg_cache
+        if: inputs.force_rebuild != true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/ffmpeg-slim-prefix
+          key: ffmpeg-slim-v1-ubuntu-22.04-${{ runner.arch }}-${{ env.FFMPEG_VERSION }}
+
+      - name: Build Minimal Decode-Only FFmpeg from Source (Ubuntu 22.04)
+        if: inputs.force_rebuild == true || steps.ffmpeg_cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          work_dir="${RUNNER_TEMP}/ffmpeg-slim-src"
+          prefix="${RUNNER_TEMP}/ffmpeg-slim-prefix"
+          rm -rf "${work_dir}" "${prefix}"
+          mkdir -p "${work_dir}" "${prefix}"
+          curl -fsSL "https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz" \
+            -o "${work_dir}/ffmpeg.tar.xz"
+          echo "${FFMPEG_SHA256}  ${work_dir}/ffmpeg.tar.xz" | sha256sum -c -
+          tar -xJf "${work_dir}/ffmpeg.tar.xz" -C "${work_dir}"
+          cd "${work_dir}/ffmpeg-${FFMPEG_VERSION}"
+          ./configure \
+            --prefix="${prefix}" \
+            --enable-pic \
+            --enable-static \
+            --disable-shared \
+            --disable-all \
+            --disable-autodetect \
+            --disable-iconv \
+            --disable-network \
+            --disable-doc \
+            --disable-programs \
+            --disable-debug \
+            --enable-pthreads \
+            --enable-avcodec \
+            --enable-avutil \
+            --enable-swscale \
+            --enable-vaapi \
+            --enable-libdav1d \
+            --enable-libdrm \
+            --enable-decoder=h264,hevc,av1,libdav1d \
+            --enable-parser=h264,hevc,av1 \
+            --enable-hwaccel=h264_vaapi,hevc_vaapi,av1_vaapi \
+            --extra-cflags="-O3 -ffunction-sections -fdata-sections"
+          for sym in \
+            CONFIG_AVCODEC \
+            CONFIG_AVUTIL \
+            CONFIG_SWSCALE \
+            CONFIG_VAAPI \
+            HAVE_VAAPI_DRM \
+            CONFIG_LIBDRM \
+            CONFIG_LIBDAV1D_DECODER \
+            CONFIG_H264_DECODER \
+            CONFIG_HEVC_DECODER \
+            CONFIG_AV1_DECODER \
+            CONFIG_H264_VAAPI_HWACCEL \
+            CONFIG_HEVC_VAAPI_HWACCEL \
+            CONFIG_AV1_VAAPI_HWACCEL \
+            CONFIG_H264_PARSER \
+            CONFIG_HEVC_PARSER \
+            CONFIG_AV1_PARSER; do
+            if ! grep -Eq "^${sym}=yes$|^#define ${sym} 1$" ffbuild/config.mak config.h config_components.h 2>/dev/null; then
+              echo "::error::Expected ${sym} to be enabled in slim FFmpeg build" >&2
+              exit 1
+            fi
+          done
+          make -j "$(nproc)"
+          make install
+          rm -rf "${work_dir}"
+
+      - name: Save Slim FFmpeg Prefix Cache
+        if: github.ref == 'refs/heads/master' && steps.ffmpeg_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/ffmpeg-slim-prefix
+          key: ffmpeg-slim-v1-ubuntu-22.04-${{ runner.arch }}-${{ env.FFMPEG_VERSION }}
+
       - name: Restore Player ccache
         if: inputs.force_rebuild != true
         uses: actions/cache/restore@v4
@@ -179,6 +257,8 @@ jobs:
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/sdl3-prefix" \
+            -DSUNSHINE_FFMPEG_DIR="${RUNNER_TEMP}/ffmpeg-slim-prefix" \
+            -DCMAKE_EXE_LINKER_FLAGS="-Wl,--gc-sections" \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache \
             -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DSIDELANTERN_PLAYER_BUILD_TESTS=OFF | tee "${RUNNER_TEMP}/player-cmake.log"

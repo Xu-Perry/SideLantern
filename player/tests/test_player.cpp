@@ -3195,6 +3195,43 @@ namespace {
     CHECK(vaapi_zerocopy_disabled_by_env("on"));
     CHECK(vaapi_zerocopy_disabled_by_env(" 1 "));
 
+    // Default Linux VA-API EGL hint behavior (preserves explicit user env override).
+    {
+      SDL_Environment *sdl_env = SDL_GetEnvironment();
+      const char *orig_env_raw = SDL_GetEnvironmentVariable(sdl_env, SDL_HINT_VIDEO_FORCE_EGL);
+      const bool had_orig_env = (orig_env_raw != nullptr);
+      const std::string orig_env = had_orig_env ? orig_env_raw : "";
+      const auto restore_env = [&]() {
+        if (had_orig_env) {
+          SDL_SetEnvironmentVariable(sdl_env, SDL_HINT_VIDEO_FORCE_EGL, orig_env.c_str(), true);
+        } else {
+          SDL_UnsetEnvironmentVariable(sdl_env, SDL_HINT_VIDEO_FORCE_EGL);
+        }
+        SDL_ResetHint(SDL_HINT_VIDEO_FORCE_EGL);
+      };
+
+      // (a) Default (no disable env, no user override) sets SDL_HINT_VIDEO_FORCE_EGL=1.
+      SDL_UnsetEnvironmentVariable(sdl_env, SDL_HINT_VIDEO_FORCE_EGL);
+      SDL_ResetHint(SDL_HINT_VIDEO_FORCE_EGL);
+      CHECK(apply_linux_vaapi_egl_hint(nullptr));
+      const char *egl_hint = SDL_GetHint(SDL_HINT_VIDEO_FORCE_EGL);
+      CHECK(egl_hint != nullptr && std::strcmp(egl_hint, "1") == 0);
+
+      // (b) SIDELANTERN_DISABLE_VAAPI_ZEROCOPY=1 skips forcing EGL.
+      SDL_ResetHint(SDL_HINT_VIDEO_FORCE_EGL);
+      CHECK(!apply_linux_vaapi_egl_hint("1"));
+      CHECK(SDL_GetHint(SDL_HINT_VIDEO_FORCE_EGL) == nullptr);
+
+      // (c) Explicit user SDL_VIDEO_FORCE_EGL=0 environment override is preserved.
+      SDL_SetEnvironmentVariable(sdl_env, SDL_HINT_VIDEO_FORCE_EGL, "0", true);
+      SDL_ResetHint(SDL_HINT_VIDEO_FORCE_EGL);
+      CHECK(!apply_linux_vaapi_egl_hint(nullptr));
+      const char *override_hint = SDL_GetHint(SDL_HINT_VIDEO_FORCE_EGL);
+      CHECK(override_hint != nullptr && std::strcmp(override_hint, "0") == 0);
+
+      restore_env();
+    }
+
     const SDL_PixelFormat format_list[] = {
       SDL_PIXELFORMAT_BGRA32,
       SDL_PIXELFORMAT_NV12,

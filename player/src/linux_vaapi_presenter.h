@@ -476,6 +476,18 @@ namespace sidelantern::player {
   bool vaapi_zerocopy_disabled_by_env(const char *env_value);
 
   /**
+   * @brief Configure `SDL_HINT_VIDEO_FORCE_EGL=1` at default priority when VA-API zero-copy is enabled.
+   *
+   * Steam Deck Game Mode runs under XWayland/Gamescope where SDL3 otherwise defaults to GLX,
+   * preventing EGL DMA-BUF zero-copy import. Using `SDL_HINT_DEFAULT` preserves any explicit
+   * user `SDL_VIDEO_FORCE_EGL` environment override (for example `SDL_VIDEO_FORCE_EGL=0`).
+   *
+   * @param disable_vaapi_zerocopy_env Raw `SIDELANTERN_DISABLE_VAAPI_ZEROCOPY` value, or `nullptr`.
+   * @return `true` if `SDL_SetHintWithPriority(SDL_HINT_VIDEO_FORCE_EGL, "1", SDL_HINT_DEFAULT)` applied.
+   */
+  bool apply_linux_vaapi_egl_hint(const char *disable_vaapi_zerocopy_env);
+
+  /**
    * @brief Report whether a null-terminated SDL renderer texture-format list contains `target`.
    *
    * @param formats Null-terminated list from `SDL_PROP_RENDERER_TEXTURE_FORMATS_POINTER`.

@@ -443,6 +443,8 @@ namespace sidelantern::player {
   bool PlayerApp::init_sdl_session(const StartCommand &cmd, std::string &error_out) {
 #if defined(__APPLE__)
     SDL_SetHint(SDL_HINT_MAC_CTRL_CLICK_EMULATE_RIGHT_CLICK, "0");
+#elif defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI) && defined(SIDELANTERN_HAVE_LINUX_EGL_DMABUF)
+    apply_linux_vaapi_egl_hint(std::getenv("SIDELANTERN_DISABLE_VAAPI_ZEROCOPY"));
 #endif
 
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD)) {

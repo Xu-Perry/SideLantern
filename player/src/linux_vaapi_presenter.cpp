@@ -369,6 +369,13 @@ namespace sidelantern::player {
            ascii_equals_ignore_case(normalized.c_str(), "on");
   }
 
+  bool apply_linux_vaapi_egl_hint(const char *disable_vaapi_zerocopy_env) {
+    if (vaapi_zerocopy_disabled_by_env(disable_vaapi_zerocopy_env)) {
+      return false;
+    }
+    return SDL_SetHintWithPriority(SDL_HINT_VIDEO_FORCE_EGL, "1", SDL_HINT_DEFAULT);
+  }
+
   bool pixel_format_list_contains(const SDL_PixelFormat *formats, SDL_PixelFormat target) {
     if (formats == nullptr) {
       return false;

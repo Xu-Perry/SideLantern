@@ -175,9 +175,10 @@ export APPDIR
 export SIDELANTERN_ORIG_PWD="${PWD}"
 cd "${APPDIR}/usr"
 
-# Prepend bundled non-host-ABI libraries (libSDL3, FFmpeg codecs, WebKitGTK 4.1,
+# Prepend bundled non-host-ABI libraries (libSDL3, libdav1d, libopus, WebKitGTK 4.1,
 # Ayatana AppIndicator3) without overriding host GPU / Mesa / VA-API / PipeWire /
-# Wayland / image / system base libraries.
+# Wayland / image / system base libraries. FFmpeg (decode-only) is statically linked
+# into sidelantern-player so no apt FFmpeg or encoder/OpenCL libraries are bundled.
 if [[ -d "${APPDIR}/usr/lib" ]]; then
   export LD_LIBRARY_PATH="${APPDIR}/usr/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 fi
@@ -202,9 +203,10 @@ chmod 0755 "${APPDIR}/AppRun"
 # Includes SteamOS/Arch-shared image, GPU ICD, GCC runtime, and core base libs
 # whose matching SONAMEs would hijack host libraries via LD_LIBRARY_PATH.
 # Note: WebKitGTK 4.1, JavaScriptCoreGTK 4.1, libsoup 3.0, Ayatana AppIndicator3,
-# DBusMenu, libxml2.so.2, libicu*.so.70, FFmpeg 58/56/5/3, libSDL3.so.0,
-# libOpenCL.so.1 (ocl-icd pure dispatcher required by libavutil.so.56; omitted on
-# stock SteamOS), and the libgnutls.so.30 TLS stack are intentionally NOT excluded.
+# DBusMenu, libxml2.so.2, libicu*.so.70, libdav1d.so.5, libopus.so.0, libSDL3.so.0,
+# and the libgnutls.so.30 TLS stack are intentionally NOT excluded.
+# FFmpeg is built minimal decode-only and statically linked into sidelantern-player,
+# so bloated apt FFmpeg / encoder / OpenCL libraries are never pulled in.
 is_excluded_host_lib() {
   local base="$1"
   case "${base}" in
@@ -330,6 +332,40 @@ while (( idx < ${#queue[@]} )); do
     queue+=("${dest}")
   done <<< "${ldd_out}"
 done
+
+# Strip unneeded symbols from sidelantern-player, WebKitGTK helpers, and bundled
+# shared libraries BEFORE the WebKitGTK 40-byte binary patch and integrity gate.
+# Do NOT strip Go side-lantern-tsnet (already built with -ldflags='-s -w') or Rust
+# side-lantern / side-lantern-easytier (already built with Cargo strip = true).
+if command -v strip >/dev/null 2>&1; then
+  strip_targets=()
+  if [[ -f "${APPDIR}/usr/lib/SideLantern/player/sidelantern-player" ]]; then
+    strip_targets+=("${APPDIR}/usr/lib/SideLantern/player/sidelantern-player")
+  fi
+  for helper in WebKitWebProcess WebKitNetworkProcess WebKitGPUProcess; do
+    if [[ -f "${WEBKIT_HELPER_DST}/${helper}" ]]; then
+      strip_targets+=("${WEBKIT_HELPER_DST}/${helper}")
+    fi
+  done
+  while IFS= read -r -d '' so_file; do
+    strip_targets+=("${so_file}")
+  done < <(find "${APPDIR}/usr/lib" -type f \( -name '*.so' -o -name '*.so.*' \) -print0)
+
+  if (( ${#strip_targets[@]} > 0 )); then
+    before_bytes=0
+    after_bytes=0
+    for f in "${strip_targets[@]}"; do
+      sz="$(stat -c '%s' "${f}" 2>/dev/null || stat -f '%z' "${f}")"
+      before_bytes=$((before_bytes + sz))
+      strip --strip-unneeded "${f}"
+      sz_after="$(stat -c '%s' "${f}" 2>/dev/null || stat -f '%z' "${f}")"
+      after_bytes=$((after_bytes + sz_after))
+    done
+    saved_bytes=$((before_bytes - after_bytes))
+    saved_mib="$(awk -v b="${saved_bytes}" 'BEGIN { printf "%.2f", b / 1048576 }')"
+    echo "Stripped ${#strip_targets[@]} ELF target(s): saved ${saved_mib} MiB (${saved_bytes} bytes)"
+  fi
+fi
 
 # Production Ubuntu libwebkit2gtk-4.1.so.0 ignores WEBKIT_EXEC_PATH and uses
 # its compile-time hardcoded 40-byte PKGLIBEXECDIR path. Rewrite it in-place to
@@ -460,6 +496,31 @@ forbidden_patterns=(
   'libseccomp.so*'
   '*_dri.so'
   'libgallium*.so*'
+  'libavcodec.so*'
+  'libavutil.so*'
+  'libswscale.so*'
+  'libswresample.so*'
+  'libx265.so*'
+  'libx264.so*'
+  'libaom.so*'
+  'libvpx.so*'
+  'libxvidcore.so*'
+  'libmfx.so*'
+  'libOpenCL.so*'
+  'libmp3lame.so*'
+  'libopenjp2.so*'
+  'libvorbisenc.so*'
+  'libtheoraenc.so*'
+  'libtwolame.so*'
+  'libshine.so*'
+  'libspeex.so*'
+  'libcodec2.so*'
+  'libgsm.so*'
+  'libzvbi.so*'
+  'libsnappy.so*'
+  'libsoxr.so*'
+  'libnuma.so*'
+  'librsvg-2.so*'
 )
 
 for pat in "${forbidden_patterns[@]}"; do
@@ -524,6 +585,12 @@ fi
 
 echo "SteamOS portability gate PASSED."
 
+echo "-------------------------------------------------------------------"
+echo "Uncompressed AppDir size: $(du -sh "${APPDIR}" | awk '{print $1}')"
+echo "Top 20 largest files in AppDir:"
+find "${APPDIR}" -type f -exec du -h {} + | sort -hr | awk 'NR<=20'
+echo "-------------------------------------------------------------------"
+
 if [[ "${SKIP_PACK}" -eq 1 ]]; then
   echo "Skipping appimagetool packing (--skip-pack). Staged AppDir: ${APPDIR}"
   exit 0
@@ -544,8 +611,23 @@ APPIMAGE_NAME="SideLantern-${VERSION}-linux-x86_64.AppImage"
 APPIMAGE_OUT="${OUTPUT_DIR}/${APPIMAGE_NAME}"
 rm -f "${APPIMAGE_OUT}"
 
-ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "${APPIMAGETOOL}" --appimage-extract-and-run "${APPDIR}" "${APPIMAGE_OUT}"
+# Note: upstream appimagetool continuous builds mksquashfs with XZ_SUPPORT=0,
+# and AppImage/type2-runtime continuous builds squashfuse with zlib/zstd only
+# (no xz support). Use max-ratio zstd (-22) with 1M blocks for near-xz size
+# and fast Steam Deck decompression / startup.
+ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "${APPIMAGETOOL}" \
+  --appimage-extract-and-run \
+  --comp zstd \
+  --mksquashfs-opt=-Xcompression-level \
+  --mksquashfs-opt=22 \
+  --mksquashfs-opt=-b \
+  --mksquashfs-opt=1M \
+  "${APPDIR}" "${APPIMAGE_OUT}"
 chmod 0755 "${APPIMAGE_OUT}"
+
+appimage_bytes="$(stat -c '%s' "${APPIMAGE_OUT}" 2>/dev/null || stat -f '%z' "${APPIMAGE_OUT}")"
+appimage_mib="$(awk -v b="${appimage_bytes}" 'BEGIN { printf "%.2f", b / 1048576 }')"
+echo "Final AppImage size: ${appimage_mib} MiB (${appimage_bytes} bytes)"
 
 (
   cd "${OUTPUT_DIR}"
