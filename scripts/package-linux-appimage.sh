@@ -202,14 +202,15 @@ chmod 0755 "${APPDIR}/AppRun"
 # Includes SteamOS/Arch-shared image, GPU ICD, GCC runtime, and core base libs
 # whose matching SONAMEs would hijack host libraries via LD_LIBRARY_PATH.
 # Note: WebKitGTK 4.1, JavaScriptCoreGTK 4.1, libsoup 3.0, Ayatana AppIndicator3,
-# DBusMenu, libxml2.so.2, libicu*.so.70, FFmpeg 58/56/5/3, libSDL3.so.0, and
-# the libgnutls.so.30 TLS stack are intentionally NOT excluded.
+# DBusMenu, libxml2.so.2, libicu*.so.70, FFmpeg 58/56/5/3, libSDL3.so.0,
+# libOpenCL.so.1 (ocl-icd pure dispatcher required by libavutil.so.56; omitted on
+# stock SteamOS), and the libgnutls.so.30 TLS stack are intentionally NOT excluded.
 is_excluded_host_lib() {
   local base="$1"
   case "${base}" in
     libc.so*|libstdc++.so*|libm.so*|libgcc_s.so*|libatomic.so*|libgomp.so*|libpthread.so*|libdl.so*|librt.so*|libresolv.so*|libnsl.so*|libcrypt.so*|libutil.so*|libanl.so*|libmvec.so*|libnss_*.so*|ld-linux*.so*)
       return 0 ;;
-    libEGL.so*|libEGL_mesa.so*|libGLESv2.so*|libGLESv1_CM.so*|libGL.so*|libGLX*.so*|libGLdispatch.so*|libOpenGL.so*|libglapi.so*|libgbm.so*|libOpenCL.so*)
+    libEGL.so*|libEGL_mesa.so*|libGLESv2.so*|libGLESv1_CM.so*|libGL.so*|libGLX*.so*|libGLdispatch.so*|libOpenGL.so*|libglapi.so*|libgbm.so*)
       return 0 ;;
     libvulkan.so*|libdrm.so*|libdrm_*.so*|libva*.so*|libvdpau.so*)
       return 0 ;;
@@ -437,7 +438,6 @@ forbidden_patterns=(
   'libOpenGL.so*'
   'libglapi.so*'
   'libgbm.so*'
-  'libOpenCL.so*'
   'libvulkan.so*'
   'libdrm.so*'
   'libdrm_*.so*'
