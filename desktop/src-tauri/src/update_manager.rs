@@ -2091,6 +2091,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[tokio::test]
     async fn resume_trigger_runs_when_expired_and_skips_when_guarded() {
         let dir = std::env::temp_dir().join(format!("sl-upd-resume-{}", now_ms()));
@@ -2201,6 +2202,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn periodic_check_and_banner_persistence_behave_cleanly() {
         let dir = std::env::temp_dir().join(format!("sl-upd-persist-{}", now_ms()));
@@ -2271,6 +2273,18 @@ mod tests {
         );
         assert!(encoded.get("state").is_some());
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_skips_periodic_and_resume_checks_without_platform_key() {
+        let dir = std::env::temp_dir().join(format!("sl-upd-linux-{}", now_ms()));
+        fs::create_dir_all(&dir).unwrap();
+        let mgr = UpdateManager::new(&dir, true, Arc::new(|_| {}), Arc::new(|_| {}));
+        assert!(resolve_platform_key().is_none());
+        assert!(!mgr.try_begin_periodic_check());
+        assert!(!mgr.try_begin_resume_check());
         let _ = fs::remove_dir_all(&dir);
     }
 }
