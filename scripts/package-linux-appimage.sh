@@ -169,32 +169,47 @@ SELF="$(readlink -f "$0")"
 APPDIR="$(dirname "${SELF}")"
 export APPDIR
 
+# Save original working directory before switching to $APPDIR/usr so patched
+# relative WebKitGTK PKGLIBEXECDIR paths (././/lib/x86_64-linux-gnu/webkit2gtk-4.1)
+# resolve cleanly inside the AppImage mount.
+export SIDELANTERN_ORIG_PWD="${PWD}"
+cd "${APPDIR}/usr"
+
 # Prepend bundled non-host-ABI libraries (libSDL3, FFmpeg codecs, WebKitGTK 4.1,
 # Ayatana AppIndicator3) without overriding host GPU / Mesa / VA-API / PipeWire /
-# Wayland drivers.
+# Wayland / image / system base libraries.
 if [[ -d "${APPDIR}/usr/lib" ]]; then
   export LD_LIBRARY_PATH="${APPDIR}/usr/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 fi
 if [[ -d "${APPDIR}/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1" ]]; then
   export WEBKIT_EXEC_PATH="${APPDIR}/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1"
 fi
+if [[ -d "${APPDIR}/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/injected-bundle" ]]; then
+  export WEBKIT_INJECTED_BUNDLE_PATH="${APPDIR}/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1/injected-bundle"
+fi
 if [[ -d "${APPDIR}/usr/lib/x86_64-linux-gnu/gio/modules" ]]; then
   export GIO_EXTRA_MODULES="${APPDIR}/usr/lib/x86_64-linux-gnu/gio/modules${GIO_EXTRA_MODULES:+:${GIO_EXTRA_MODULES}}"
 fi
+# Prevent bubblewrap (bwrap) inside SteamOS / Gamescope from blocking bundled
+# WebKitWebProcess from reading /tmp/.mount_*.
+export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS="${WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS:-1}"
 
 exec "${APPDIR}/usr/bin/side-lantern" "$@"
 EOF
 chmod 0755 "${APPDIR}/AppRun"
 
 # Host-ABI libraries that MUST NEVER be bundled inside the AppImage.
+# Includes SteamOS/Arch-shared image, GPU ICD, GCC runtime, and core base libs
+# whose matching SONAMEs would hijack host libraries via LD_LIBRARY_PATH.
 # Note: WebKitGTK 4.1, JavaScriptCoreGTK 4.1, libsoup 3.0, Ayatana AppIndicator3,
-# and DBusMenu are intentionally NOT excluded because stock SteamOS omits them.
+# DBusMenu, libxml2.so.2, libicu*.so.70, FFmpeg 58/56/5/3, libSDL3.so.0, and
+# the libgnutls.so.30 TLS stack are intentionally NOT excluded.
 is_excluded_host_lib() {
   local base="$1"
   case "${base}" in
-    libc.so*|libstdc++.so*|libm.so*|libgcc_s.so*|libpthread.so*|libdl.so*|librt.so*|libresolv.so*|libnsl.so*|libcrypt.so*|libutil.so*|libanl.so*|libmvec.so*|libnss_*.so*|ld-linux*.so*)
+    libc.so*|libstdc++.so*|libm.so*|libgcc_s.so*|libatomic.so*|libgomp.so*|libpthread.so*|libdl.so*|librt.so*|libresolv.so*|libnsl.so*|libcrypt.so*|libutil.so*|libanl.so*|libmvec.so*|libnss_*.so*|ld-linux*.so*)
       return 0 ;;
-    libEGL.so*|libEGL_mesa.so*|libGLESv2.so*|libGLESv1_CM.so*|libGL.so*|libGLX*.so*|libGLdispatch.so*|libOpenGL.so*|libglapi.so*|libgbm.so*)
+    libEGL.so*|libEGL_mesa.so*|libGLESv2.so*|libGLESv1_CM.so*|libGL.so*|libGLX*.so*|libGLdispatch.so*|libOpenGL.so*|libglapi.so*|libgbm.so*|libOpenCL.so*)
       return 0 ;;
     libvulkan.so*|libdrm.so*|libdrm_*.so*|libva*.so*|libvdpau.so*)
       return 0 ;;
@@ -204,9 +219,11 @@ is_excluded_host_lib() {
       return 0 ;;
     libX11.so*|libX11-*.so*|libxcb.so*|libxcb-*.so*|libXext.so*|libXrandr.so*|libXi.so*|libXcursor.so*|libXfixes.so*|libXinerama.so*|libXss.so*|libXrender.so*|libXdamage.so*|libXcomposite.so*|libXtst.so*|libXau.so*|libXdmcp.so*|libxshmfence.so*)
       return 0 ;;
-    libdbus-1.so*|libsystemd.so*|libudev.so*|libexpat.so*|libz.so*|libffi.so*|libfontconfig.so*|libfreetype.so*|libharfbuzz.so*|libfribidi.so*|libpango*.so*|libcairo*.so*|libpixman-1.so*|libgdk_pixbuf*.so*|libatk*.so*|libatspi.so*|libepoxy.so*)
+    libdbus-1.so*|libsystemd.so*|libudev.so*|libgudev-1.0.so*|libevdev.so*|libcap.so*|libseccomp.so*|libexpat.so*|libz.so*|libffi.so*|libfontconfig.so*|libfreetype.so*|libharfbuzz.so*|libgraphite2.so*|libfribidi.so*|libthai.so*|libdatrie.so*|libpango*.so*|libcairo*.so*|libpixman-1.so*|libgdk_pixbuf*.so*|libatk*.so*|libatspi.so*|libepoxy.so*)
       return 0 ;;
-    libglib-2.0.so*|libgobject-2.0.so*|libgio-2.0.so*|libgmodule-2.0.so*|libgthread-2.0.so*|libgtk-3.so*|libgdk-3.so*|libssl.so*|libcrypto.so*|libgpg-error.so*|libgcrypt.so*|liblzma.so*|libbz2.so*|libzstd.so*|libpcre*.so*|libmount.so*|libblkid.so*|libselinux.so*|libuuid.so*)
+    libjpeg.so*|libpng16.so*|libtiff.so*|libwebp*.so*|libsqlite3.so*)
+      return 0 ;;
+    libglib-2.0.so*|libgobject-2.0.so*|libgio-2.0.so*|libgmodule-2.0.so*|libgthread-2.0.so*|libgtk-3.so*|libgdk-3.so*|libssl.so*|libcrypto.so*|libgpg-error.so*|libgcrypt.so*|liblzma.so*|liblz4.so*|libbz2.so*|libzstd.so*|libpcre*.so*|libmount.so*|libblkid.so*|libselinux.so*|libuuid.so*)
       return 0 ;;
     *_dri.so|libgallium*.so*|libLLVM*.so*|libz3.so*|libelf.so*|libedit.so*|libsensors.so*|libpciaccess.so*)
       return 0 ;;
@@ -239,7 +256,7 @@ WEBKIT_HELPER_SRC="/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1"
 WEBKIT_HELPER_DST="${APPDIR}/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1"
 if [[ -d "${WEBKIT_HELPER_SRC}" ]]; then
   mkdir -p "${WEBKIT_HELPER_DST}"
-  for helper in WebKitWebProcess WebKitNetworkProcess; do
+  for helper in WebKitWebProcess WebKitNetworkProcess WebKitGPUProcess; do
     if [[ -f "${WEBKIT_HELPER_SRC}/${helper}" ]]; then
       install -m 0755 "${WEBKIT_HELPER_SRC}/${helper}" "${WEBKIT_HELPER_DST}/${helper}"
       queue+=("${WEBKIT_HELPER_DST}/${helper}")
@@ -313,6 +330,73 @@ while (( idx < ${#queue[@]} )); do
   done <<< "${ldd_out}"
 done
 
+# Production Ubuntu libwebkit2gtk-4.1.so.0 ignores WEBKIT_EXEC_PATH and uses
+# its compile-time hardcoded 40-byte PKGLIBEXECDIR path. Rewrite it in-place to
+# an exact 40-byte relative path resolved from $APPDIR/usr (AppRun cd's there).
+WEBKIT_OLD_PATH="/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1"
+WEBKIT_NEW_PATH="././/lib/x86_64-linux-gnu/webkit2gtk-4.1"
+WEBKIT_LIB_FILE="${APPDIR}/usr/lib/libwebkit2gtk-4.1.so.0"
+WEBKIT_PATCH_TARGETS=(
+  "${WEBKIT_LIB_FILE}"
+  "${WEBKIT_HELPER_DST}/WebKitWebProcess"
+  "${WEBKIT_HELPER_DST}/WebKitNetworkProcess"
+  "${WEBKIT_HELPER_DST}/WebKitGPUProcess"
+  "${WEBKIT_HELPER_DST}/injected-bundle/libwebkit2gtkinjectedbundle.so"
+)
+
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "Error: python3 is required to patch WebKitGTK PKGLIBEXECDIR paths." >&2
+  exit 1
+fi
+
+python3 - "${WEBKIT_OLD_PATH}" "${WEBKIT_NEW_PATH}" "${WEBKIT_LIB_FILE}" "${WEBKIT_PATCH_TARGETS[@]}" <<'PY'
+import os
+import sys
+import tempfile
+
+old_b = sys.argv[1].encode("ascii")
+new_b = sys.argv[2].encode("ascii")
+required_lib = sys.argv[3]
+targets = sys.argv[4:]
+
+if len(old_b) != len(new_b):
+    raise SystemExit(
+        f"Error: WebKit patch length mismatch ({len(old_b)} vs {len(new_b)} bytes)"
+    )
+
+if not os.path.isfile(required_lib):
+    raise SystemExit(f"Error: Expected bundled WebKitGTK library missing: {required_lib}")
+
+for path in targets:
+    if not os.path.isfile(path):
+        continue
+    with open(path, "rb") as f:
+        data = f.read()
+    count = data.count(old_b)
+    if path == required_lib and count < 1:
+        raise SystemExit(
+            f"Error: Expected hardcoded PKGLIBEXECDIR ({old_b!r}) not found in {path}"
+        )
+    if count == 0:
+        continue
+    patched = data.replace(old_b, new_b)
+    if len(patched) != len(data):
+        raise SystemExit(f"Error: Patched binary size changed for {path}")
+    mode = os.stat(path).st_mode & 0o7777
+    dir_name = os.path.dirname(path)
+    fd, tmp_path = tempfile.mkstemp(prefix=".webkit-patch.", dir=dir_name)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(patched)
+        os.chmod(tmp_path, mode)
+        os.replace(tmp_path, path)
+    except Exception:
+        if os.path.exists(tmp_path):
+            os.unlink(tmp_path)
+        raise
+    print(f"Patched {count} hardcoded WebKitGTK path(s) in {path}")
+PY
+
 # ---------------------------------------------------------------------------
 # SteamOS Portability & Integrity Gate
 # ---------------------------------------------------------------------------
@@ -337,6 +421,8 @@ forbidden_patterns=(
   'libstdc++.so*'
   'libm.so*'
   'libgcc_s.so*'
+  'libatomic.so*'
+  'libgomp.so*'
   'libpthread.so*'
   'libdl.so*'
   'librt.so*'
@@ -351,6 +437,7 @@ forbidden_patterns=(
   'libOpenGL.so*'
   'libglapi.so*'
   'libgbm.so*'
+  'libOpenCL.so*'
   'libvulkan.so*'
   'libdrm.so*'
   'libdrm_*.so*'
@@ -358,6 +445,19 @@ forbidden_patterns=(
   'libpipewire*.so*'
   'libspa-*.so*'
   'libwayland*.so*'
+  'libjpeg.so*'
+  'libpng16.so*'
+  'libtiff.so*'
+  'libwebp*.so*'
+  'libcap.so*'
+  'liblz4.so*'
+  'libgraphite2.so*'
+  'libsqlite3.so*'
+  'libthai.so*'
+  'libdatrie.so*'
+  'libgudev-1.0.so*'
+  'libevdev.so*'
+  'libseccomp.so*'
   '*_dri.so'
   'libgallium*.so*'
 )
@@ -377,6 +477,37 @@ if [[ -n "${dri_dirs}" ]]; then
   echo "${dri_dirs}" >&2
   exit 1
 fi
+
+python3 - "${WEBKIT_OLD_PATH}" "${WEBKIT_NEW_PATH}" "${WEBKIT_LIB_FILE}" "${WEBKIT_PATCH_TARGETS[@]}" <<'PY'
+import os
+import sys
+
+old_b = sys.argv[1].encode("ascii")
+new_b = sys.argv[2].encode("ascii")
+required_lib = sys.argv[3]
+targets = sys.argv[4:]
+
+if not os.path.isfile(required_lib):
+    raise SystemExit(f"Error: Required WebKitGTK library missing: {required_lib}")
+
+for path in targets:
+    if not os.path.isfile(path):
+        continue
+    with open(path, "rb") as f:
+        data = f.read()
+    old_count = data.count(old_b)
+    if old_count != 0:
+        raise SystemExit(
+            f"Error: Unpatched hardcoded WebKitGTK path ({old_b!r}) remains in {path} ({old_count} occurrence(s))"
+        )
+    if path == required_lib:
+        new_count = data.count(new_b)
+        if new_count < 1:
+            raise SystemExit(
+                f"Error: Expected patched WebKitGTK path ({new_b!r}) missing in {path}"
+            )
+        print(f"Verified WebKitGTK PKGLIBEXECDIR patch in {path} ({new_count} occurrence(s), 0 hardcoded remaining)")
+PY
 
 for bin in "${check_bins[@]}"; do
   ldd_check="$(LD_LIBRARY_PATH="${APPDIR}/usr/lib" ldd "${bin}" 2>&1 || true)"
