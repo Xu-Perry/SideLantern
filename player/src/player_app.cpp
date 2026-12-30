@@ -1778,6 +1778,34 @@ namespace sidelantern::player {
           }
         }
       } else
+#elif defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI) && defined(SIDELANTERN_HAVE_LINUX_EGL_DMABUF)
+      if (render_frame_.has_vaapi_frame()) {
+        if (hdr_changed && linux_vaapi_zero_copy_enabled_ && linux_vaapi_presenter_ && texture_colorspace_ != desired_colorspace) {
+          const int coded_w = render_frame_.coded_width > 0 ? render_frame_.coded_width : render_frame_.width;
+          const int coded_h = render_frame_.coded_height > 0 ? render_frame_.coded_height : render_frame_.height;
+          const LinuxVaapiAcquireResult rebound = linux_vaapi_presenter_->acquire_sdl_texture(
+            renderer_,
+            render_frame_.vaapi_frame(),
+            coded_w,
+            coded_h,
+            render_frame_.format,
+            desired_colorspace
+          );
+          if (rebound.texture != nullptr) {
+            texture_ = rebound.texture;
+            texture_colorspace_ = desired_colorspace;
+            texture_hdr_ = current_hdr;
+            texture_is_zero_copy_ = true;
+          } else if (!rebound.error.empty()) {
+            std::fprintf(
+              stderr,
+              "[player] vaapi HDR colorspace rebind failed (%s); keeping prior texture\n",
+              rebound.error.c_str()
+            );
+            std::fflush(stderr);
+          }
+        }
+      } else
 #endif
       {
         if (texture_ == nullptr || texture_is_zero_copy_ || texture_width_ != render_frame_.width || texture_height_ != render_frame_.height || texture_format_ != render_frame_.format || texture_colorspace_ != desired_colorspace || texture_hdr_ != current_hdr) {
@@ -2105,6 +2133,10 @@ namespace sidelantern::player {
       SDL_CloseGamepad(gamepads_[slot].controller);
       gamepads_[slot] = GamepadSlot {};
       mask = active_gamepad_mask();
+    }
+
+    if (gamepad_mouse_.is_enabled()) {
+      release_gamepad_mouse_buttons();
     }
 
     if (streaming_.load(std::memory_order_acquire)) {

@@ -31,7 +31,13 @@ extern "C" {
   #include <EGL/eglext.h>
   #include <GLES2/gl2.h>
   #include <GLES2/gl2ext.h>
-  #include <libdrm/drm_fourcc.h>
+  #if __has_include(<drm_fourcc.h>)
+    #include <drm_fourcc.h>
+  #elif __has_include(<libdrm/drm_fourcc.h>)
+    #include <libdrm/drm_fourcc.h>
+  #else
+    #error "Missing drm_fourcc.h header for Linux EGL DMA-BUF support"
+  #endif
   #include <SDL3/SDL.h>
 #endif
 
@@ -268,6 +274,23 @@ namespace sidelantern::player {
    * @return Computed crop rectangle and `needs_crop` flag.
    */
   LinuxVaapiCropRect compute_vaapi_crop_rect(int display_w, int display_h, int coded_w, int coded_h);
+
+  /**
+   * @brief Report whether an exported DRM PRIME surface descriptor has exactly two single-plane layers.
+   *
+   * Multi-plane layers (e.g. compressed auxiliary planes) cannot be bound as plain Y/UV GL textures
+   * and must fall back cleanly to CPU transfer.
+   *
+   * @param num_layers `VADRMPRIMESurfaceDescriptor::num_layers`.
+   * @param layer0_num_planes `VADRMPRIMESurfaceDescriptor::layers[0].num_planes`.
+   * @param layer1_num_planes `VADRMPRIMESurfaceDescriptor::layers[1].num_planes`.
+   * @return `true` only when `num_layers == 2` and both layers contain exactly 1 plane.
+   */
+  bool is_valid_drm_prime_layer_layout(
+    uint32_t num_layers,
+    uint32_t layer0_num_planes,
+    uint32_t layer1_num_planes
+  );
 
   /**
    * @brief Validate separate Y and UV DRM PRIME planes for NV12 or P010 EGL import.

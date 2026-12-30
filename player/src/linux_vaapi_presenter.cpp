@@ -49,6 +49,14 @@ namespace sidelantern::player {
     return rect;
   }
 
+  bool is_valid_drm_prime_layer_layout(
+    uint32_t num_layers,
+    uint32_t layer0_num_planes,
+    uint32_t layer1_num_planes
+  ) {
+    return num_layers == 2 && layer0_num_planes == 1 && layer1_num_planes == 1;
+  }
+
   bool validate_drm_prime_planes(
     const LinuxVaapiDrmPlane &y_plane,
     const LinuxVaapiDrmPlane &uv_plane,
@@ -207,7 +215,7 @@ namespace sidelantern::player {
   static_assert(static_cast<int>(VAProfileH264ConstrainedBaseline) == 13, "VAProfileH264ConstrainedBaseline mismatch");
   static_assert(static_cast<int>(VAProfileHEVCMain) == 17, "VAProfileHEVCMain mismatch");
   static_assert(static_cast<int>(VAProfileHEVCMain10) == 18, "VAProfileHEVCMain10 mismatch");
-  #ifdef VAProfileAV1Profile0
+  #if VA_CHECK_VERSION(1, 8, 0)
   static_assert(static_cast<int>(VAProfileAV1Profile0) == 32, "VAProfileAV1Profile0 mismatch");
   #endif
 
@@ -231,24 +239,32 @@ namespace sidelantern::player {
           "/dev/dri/renderD129",
         };
         ScopedDrmFd drm_fd;
-        for (const char *node : kRenderNodes) {
-          const int fd = ::open(node, O_RDWR | O_CLOEXEC);
-          if (fd >= 0) {
-            drm_fd.reset(fd);
-            break;
-          }
-        }
-        if (!drm_fd.valid()) {
-          return;
-        }
-
-        VADisplay dpy = vaGetDisplayDRM(drm_fd.get());
-        if (dpy == nullptr) {
-          return;
-        }
+        VADisplay dpy = nullptr;
         int major = 0;
         int minor = 0;
-        if (vaInitialize(dpy, &major, &minor) != VA_STATUS_SUCCESS) {
+        for (const char *node : kRenderNodes) {
+          const int fd = ::open(node, O_RDWR | O_CLOEXEC);
+          if (fd < 0) {
+            continue;
+          }
+          ScopedDrmFd candidate_fd(fd);
+          VADisplay candidate_dpy = vaGetDisplayDRM(candidate_fd.get());
+          if (candidate_dpy == nullptr) {
+            continue;
+          }
+          int cand_major = 0;
+          int cand_minor = 0;
+          if (vaInitialize(candidate_dpy, &cand_major, &cand_minor) != VA_STATUS_SUCCESS) {
+            vaTerminate(candidate_dpy);
+            continue;
+          }
+          drm_fd = std::move(candidate_fd);
+          dpy = candidate_dpy;
+          major = cand_major;
+          minor = cand_minor;
+          break;
+        }
+        if (dpy == nullptr) {
           return;
         }
 
@@ -468,8 +484,8 @@ namespace sidelantern::player {
       owned_fds[i].reset(prime.objects[i].fd);
     }
 
-    if (prime.num_layers != 2 || prime.layers[0].num_planes < 1 || prime.layers[1].num_planes < 1) {
-      result.error = "expected 2 separate layers from vaExportSurfaceHandle";
+    if (!is_valid_drm_prime_layer_layout(prime.num_layers, prime.layers[0].num_planes, prime.layers[1].num_planes)) {
+      result.error = "expected 2 single-plane layers from vaExportSurfaceHandle";
       return result;
     }
 
@@ -539,6 +555,12 @@ namespace sidelantern::player {
     TextureSlot &slot = slots_[static_cast<size_t>(slot_idx)];
     release_slot_resources(slot);
 
+    // Clear any stale GL error before importing DMA-BUF EGL images into GLES2 textures.
+    while (glGetError() != GL_NO_ERROR) {}
+
+    slot.y_image = y_img;
+    slot.uv_image = uv_img;
+
     glGenTextures(1, &slot.y_tex);
     glBindTexture(GL_TEXTURE_2D, slot.y_tex);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
@@ -546,6 +568,13 @@ namespace sidelantern::player {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     image_target_tex_2d_(GL_TEXTURE_2D, y_img);
+    const GLenum y_gl_err = glGetError();
+    if (y_gl_err != GL_NO_ERROR) {
+      glBindTexture(GL_TEXTURE_2D, 0);
+      release_slot_resources(slot);
+      result.error = "glEGLImageTargetTexture2DOES failed for Y plane (glError=" + std::to_string(y_gl_err) + ")";
+      return result;
+    }
 
     glGenTextures(1, &slot.uv_tex);
     glBindTexture(GL_TEXTURE_2D, slot.uv_tex);
@@ -554,10 +583,13 @@ namespace sidelantern::player {
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     image_target_tex_2d_(GL_TEXTURE_2D, uv_img);
+    const GLenum uv_gl_err = glGetError();
     glBindTexture(GL_TEXTURE_2D, 0);
-
-    slot.y_image = y_img;
-    slot.uv_image = uv_img;
+    if (uv_gl_err != GL_NO_ERROR) {
+      release_slot_resources(slot);
+      result.error = "glEGLImageTargetTexture2DOES failed for UV plane (glError=" + std::to_string(uv_gl_err) + ")";
+      return result;
+    }
 
     const SDL_PixelFormat sdl_fmt = (format == FramePixelFormat::P010) ? SDL_PIXELFORMAT_P010 : SDL_PIXELFORMAT_NV12;
     const SDL_PropertiesID props = SDL_CreateProperties();
@@ -579,8 +611,15 @@ namespace sidelantern::player {
       return result;
     }
 
+    AVFrame *cloned_frame = av_frame_clone(vaapi_frame);
+    if (cloned_frame == nullptr) {
+      result.error = "av_frame_clone failed while retaining VA-API frame";
+      release_slot_resources(slot);
+      return result;
+    }
+
     SDL_SetTextureScaleMode(slot.sdl_texture, SDL_SCALEMODE_LINEAR);
-    slot.retained_frame = av_frame_clone(vaapi_frame);
+    slot.retained_frame = cloned_frame;
     slot.tex_w = eff_w;
     slot.tex_h = eff_h;
     slot.tex_format = format;

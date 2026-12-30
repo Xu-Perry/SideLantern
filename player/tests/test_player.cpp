@@ -2935,6 +2935,14 @@ namespace {
     }
     CHECK(closed_fds.size() == 2);
 
+    // DRM PRIME layer layout (must reject multi-plane / aux layers).
+    CHECK(is_valid_drm_prime_layer_layout(2, 1, 1));
+    CHECK(!is_valid_drm_prime_layer_layout(1, 2, 0));
+    CHECK(!is_valid_drm_prime_layer_layout(2, 2, 1));
+    CHECK(!is_valid_drm_prime_layer_layout(2, 1, 2));
+    CHECK(!is_valid_drm_prime_layer_layout(2, 0, 1));
+    CHECK(!is_valid_drm_prime_layer_layout(3, 1, 1));
+
     // DRM PRIME plane validation.
     LinuxVaapiDrmPlane y_nv12 {10, 0, 1280, 1280, 800, kDrmFormatR8, kDrmFormatModInvalid};
     LinuxVaapiDrmPlane uv_nv12 {11, 1024000, 1280, 640, 400, kDrmFormatGR88, kDrmFormatModInvalid};
