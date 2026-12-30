@@ -796,27 +796,52 @@ namespace display_device {
 
       /**
        * @brief Signal cancellation and join the watcher thread outside caller locks.
+       *
+       * Concurrent callers wait until the single joining caller finishes `join()` so no caller
+       * returns while the worker body is still executing.
        */
       void stop() {
         std::thread to_join;
         {
-          std::lock_guard lock {mutex};
+          std::unique_lock lock {mutex};
           stop_requested = true;
           cv.notify_all();
+          if (joining) {
+            if (join_owner == std::this_thread::get_id()) {
+              return;
+            }
+            join_cv.wait(lock, [this] {
+              return !joining;
+            });
+            return;
+          }
           to_join = std::move(worker);
+          if (to_join.joinable() && to_join.get_id() != std::this_thread::get_id()) {
+            joining = true;
+            join_owner = std::this_thread::get_id();
+          } else {
+            running = false;
+            return;
+          }
         }
-        if (to_join.joinable() && to_join.get_id() != std::this_thread::get_id()) {
-          to_join.join();
+        to_join.join();
+        {
+          std::lock_guard lock {mutex};
+          joining = false;
+          join_owner = {};
+          running = false;
         }
-        std::lock_guard lock {mutex};
-        running = false;
+        join_cv.notify_all();
       }
 
     private:
-      mutable std::mutex mutex {};  ///< Leaf mutex guarding `stop_requested` and `running`.
+      mutable std::mutex mutex {};  ///< Leaf mutex guarding `stop_requested`, `running`, `joining`, and `join_owner`.
       std::condition_variable cv {};  ///< Wakes the watcher immediately on disconnect or shutdown.
+      std::condition_variable join_cv {};  ///< Wakes concurrent `stop()` callers after `join()` completes.
       bool stop_requested {false};  ///< True once cancellation is requested.
       bool running {false};  ///< True while the worker body is executing.
+      bool joining {false};  ///< True while one caller is actively joining `worker`.
+      std::thread::id join_owner {};  ///< Thread currently executing `to_join.join()`.
       std::thread worker {};  ///< Background unlock watcher thread.
     };
 
@@ -5889,15 +5914,18 @@ namespace display_device {
     }
 
     /**
+     * @brief Poll, settle, and retry timing values for deferred lock-screen watchers.
+     */
+    struct deferred_timing_values_t {
+      std::chrono::milliseconds poll_interval {250};  ///< Delay between availability polls.
+      std::chrono::milliseconds settle_duration {500};  ///< Sustained available window before promotion.
+      std::chrono::milliseconds retry_backoff {250};  ///< Delay before retrying after `ApiTemporarilyUnavailable`.
+    };
+
+    /**
      * @brief Return active poll, settle, and retry timing for deferred lock-screen watchers.
      * @return Timing parameters (defaults in production, overridable in unit tests).
      */
-    struct deferred_timing_values_t {
-      std::chrono::milliseconds poll_interval {250};
-      std::chrono::milliseconds settle_duration {500};
-      std::chrono::milliseconds retry_backoff {250};
-    };
-
     deferred_timing_values_t current_deferred_timing_unlocked() {
 #ifdef SUNSHINE_TESTS
       if (DD_DATA.test_deferred_secondary_timing.poll_interval.count() > 0) {
@@ -5948,6 +5976,9 @@ namespace display_device {
       };
 
       auto current_sibling_vdd_ids = current_siblings();
+      if (fields.restore_layout && fields.restore_windows_virtual_display_hdr && fields.restore_hdr_before_revert) {
+        restore_virtual_hdr_state(*fields.restore_windows_virtual_display_hdr, DD_DATA.get_virtual_hdr_state, DD_DATA.set_virtual_hdr_state);
+      }
       if (fields.restore_layout && mode == stream_mode_e::secondary) {
         for (int attempt = 0; attempt < 3; ++attempt) {
           current_sibling_vdd_ids = current_siblings();
@@ -6183,11 +6214,16 @@ namespace display_device {
         fields.is_sidelantern_vdd = true;
         fields.destroy_sidelantern_vdd = true;
         if (mode == stream_mode_e::secondary) {
-#ifdef _WIN32
-          DD_DATA.active_secondary_vdd_key = map_key;
-#elif defined(SUNSHINE_TESTS)
-          DD_DATA.test_active_secondary_vdd_key = map_key;
+#ifdef SUNSHINE_TESTS
+          if (use_test_dynamic_vdd) {
+            DD_DATA.test_active_secondary_vdd_key = map_key;
+          } else
 #endif
+          {
+#ifdef _WIN32
+            DD_DATA.active_secondary_vdd_key = map_key;
+#endif
+          }
         }
 
         const bool extend_while_secondary = mode == stream_mode_e::extend && is_secondary_display_claimed();
@@ -6816,6 +6852,9 @@ namespace display_device {
       const std::shared_ptr<deferred_secondary_watcher_t> &watcher
     ) {
       const auto timing = current_deferred_timing_unlocked();
+      std::erase_if(DD_DATA.active_deferred_watchers, [](const auto &weak) {
+        return weak.expired();
+      });
       DD_DATA.active_deferred_watchers.push_back(watcher);
       watcher->start([state, timing](deferred_secondary_watcher_t &self) {
         std::optional<std::chrono::steady_clock::time_point> available_since;
@@ -6856,6 +6895,7 @@ namespace display_device {
 
           secondary_claim_fields_t staged {};
           secondary_promote_result_e promo_result = secondary_promote_result_e::failed;
+          std::string promoted_device_id;
           {
             std::unique_lock lock {DD_DATA.mutex};
             if (self.is_cancelled() || !DD_DATA.sm_instance) {
@@ -6877,8 +6917,7 @@ namespace display_device {
               if (self.is_cancelled()) {
                 // Cancelled between execute() return and commit: roll back without publishing promoted state.
                 if (staged.is_sidelantern_vdd) {
-                  const bool has_real_id = !staged.device_id.empty();
-                  if (has_real_id) {
+                  if (!staged.device_id.empty()) {
                     rollback_dynamic_vdd_unlocked(
                       lock,
                       stream_mode_e::secondary,
@@ -6890,21 +6929,54 @@ namespace display_device {
                       staged
                     );
                   }
+                } else if (staged.restore_layout || staged.restore_windows_virtual_display_mode || staged.restore_windows_virtual_display_hdr) {
+                  std::optional<windows_virtual_hdr_restore_t> post_revert_hdr_restore;
+                  if (staged.restore_windows_virtual_display_hdr) {
+                    if (staged.restore_hdr_before_revert) {
+                      restore_virtual_hdr_state(*staged.restore_windows_virtual_display_hdr, DD_DATA.get_virtual_hdr_state, DD_DATA.set_virtual_hdr_state);
+                    } else {
+                      post_revert_hdr_restore = staged.restore_windows_virtual_display_hdr;
+                    }
+                  }
+                  if (staged.restore_layout) {
+                    if (DD_DATA.pending_virtual_restores_state) {
+                      static_cast<void>(DD_DATA.pending_virtual_restores_state->merge(
+                        staged.restore_windows_virtual_display_mode,
+                        post_revert_hdr_restore,
+                        std::nullopt
+                      ));
+                    }
+                    flush_pending_revert_unlocked(true);
+                  } else {
+                    if (staged.restore_windows_virtual_display_mode && (DD_DATA.apply_virtual_mode || DD_DATA.apply_virtual_resolution)) {
+                      const auto &restore = *staged.restore_windows_virtual_display_mode;
+                      if (DD_DATA.apply_virtual_mode) {
+                        static_cast<void>(DD_DATA.apply_virtual_mode(restore.device_id, restore.resolution, restore.refresh_rate));
+                      } else {
+                        static_cast<void>(DD_DATA.apply_virtual_resolution(restore.device_id, restore.resolution));
+                      }
+                    }
+                    if (post_revert_hdr_restore) {
+                      restore_virtual_hdr_state(*post_revert_hdr_restore, DD_DATA.get_virtual_hdr_state, DD_DATA.set_virtual_hdr_state);
+                    }
+                  }
                 }
+                state->promotion_state.store(secondary_promotion_state_e::fallback_primary, std::memory_order_release);
                 return;
               }
+              promoted_device_id = staged.device_id;
               state->committed = std::move(staged);
               state->promotion_state.store(secondary_promotion_state_e::promoted, std::memory_order_release);
             } else if (promo_result == secondary_promote_result_e::transient_unavailable) {
               state->promotion_state.store(secondary_promotion_state_e::deferred_primary, std::memory_order_release);
-            } else if (promo_result == secondary_promote_result_e::failed) {
+            } else if (promo_result == secondary_promote_result_e::cancelled || promo_result == secondary_promote_result_e::failed) {
               state->promotion_state.store(secondary_promotion_state_e::fallback_primary, std::memory_order_release);
             }
           }
 
           if (promo_result == secondary_promote_result_e::ok) {
             BOOST_LOG(info) << "Deferred secondary display promoted after unlock for " << state->claim_key
-                            << " -> " << state->committed.device_id << '.';
+                            << " -> " << promoted_device_id << '.';
             fire_capture_reinit_callbacks(state->claim_key);
             return;
           }
@@ -7596,6 +7668,50 @@ namespace display_device {
       return {};
     }
     return std::string {secondary_promotion_state_name(claim->deferred_state->promotion_state.load(std::memory_order_acquire))};
+  }
+
+  bool test_verify_concurrent_watcher_stop() {
+    deferred_secondary_watcher_t watcher;
+    std::atomic_bool worker_started {false};
+    std::atomic_bool worker_exited {false};
+    std::atomic_bool stop1_saw_exited {false};
+    std::atomic_bool stop2_saw_exited {false};
+    std::mutex gate_mutex;
+    std::condition_variable gate_cv;
+    bool release_worker = false;
+
+    watcher.start([&](deferred_secondary_watcher_t &) {
+      worker_started.store(true, std::memory_order_release);
+      std::unique_lock lock {gate_mutex};
+      gate_cv.wait(lock, [&] {
+        return release_worker;
+      });
+      std::this_thread::sleep_for(std::chrono::milliseconds {40});
+      worker_exited.store(true, std::memory_order_release);
+    });
+
+    while (!worker_started.load(std::memory_order_acquire)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds {1});
+    }
+
+    std::thread stopper1 {[&] {
+      watcher.stop();
+      stop1_saw_exited.store(worker_exited.load(std::memory_order_acquire), std::memory_order_release);
+    }};
+    std::thread stopper2 {[&] {
+      watcher.stop();
+      stop2_saw_exited.store(worker_exited.load(std::memory_order_acquire), std::memory_order_release);
+    }};
+
+    std::this_thread::sleep_for(std::chrono::milliseconds {30});
+    {
+      std::lock_guard lock {gate_mutex};
+      release_worker = true;
+    }
+    gate_cv.notify_all();
+    stopper1.join();
+    stopper2.join();
+    return stop1_saw_exited.load(std::memory_order_acquire) && stop2_saw_exited.load(std::memory_order_acquire);
   }
 
   void test_reset_display_device() {

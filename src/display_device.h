@@ -983,6 +983,12 @@ namespace display_device {
   [[nodiscard]] std::string test_claim_promotion_state(std::string_view device_id);
 
   /**
+   * @brief Verify that concurrent calls to `deferred_secondary_watcher_t::stop()` all wait for worker exit.
+   * @return True when both concurrent callers observe the worker finished before returning.
+   */
+  [[nodiscard]] bool test_verify_concurrent_watcher_stop();
+
+  /**
    * @brief Stop the revert scheduler and drop the test settings manager.
    */
   void test_reset_display_device();

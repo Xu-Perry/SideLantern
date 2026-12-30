@@ -3735,6 +3735,8 @@ namespace {
     std::atomic_int revert_calls {0};
     display_device::EnumeratedDeviceList devices {};
     std::vector<ApplyResult> apply_sequence {};
+    std::function<void(const std::string &)> on_get_display_name {};
+    std::function<void()> on_revert {};
 
     [[nodiscard]] bool is_api_available() {
       ++api_check_count;
@@ -3747,13 +3749,22 @@ namespace {
     }
 
     [[nodiscard]] std::string getDisplayName(const std::string &device_id) const override {
-      std::lock_guard lock {mutex};
-      for (const auto &device : devices) {
-        if (device.m_device_id == device_id) {
-          return device.m_display_name;
+      std::function<void(const std::string &)> callback;
+      std::string name;
+      {
+        std::lock_guard lock {mutex};
+        callback = on_get_display_name;
+        for (const auto &device : devices) {
+          if (device.m_device_id == device_id) {
+            name = device.m_display_name;
+            break;
+          }
         }
       }
-      return {};
+      if (callback) {
+        callback(device_id);
+      }
+      return name;
     }
 
     [[nodiscard]] ApplyResult applySettings(const display_device::SingleDisplayConfiguration &config) override {
@@ -3782,6 +3793,14 @@ namespace {
 
     [[nodiscard]] RevertResult revertSettings() override {
       ++revert_calls;
+      std::function<void()> callback;
+      {
+        std::lock_guard lock {mutex};
+        callback = on_revert;
+      }
+      if (callback) {
+        callback();
+      }
       return RevertResult::Ok;
     }
 
@@ -4361,4 +4380,103 @@ TEST_F(DisplayDeviceDeferredSecondaryTest, ImmediatePathUsedWhenApiIsAlreadyAvai
   EXPECT_EQ(attach_calls.load(), 1);
   EXPECT_FALSE(display_device::is_deferred_secondary_target(target_id));
   EXPECT_EQ(display_device::test_claim_promotion_state(target_id), "");
+}
+
+TEST_F(DisplayDeviceDeferredSecondaryTest, LegacyMttVddCancelAfterExecuteRevertsAndClearsRecovery) {
+  auto manager_owned = std::make_unique<deferred_secondary_manager_t>();
+  auto *manager = manager_owned.get();
+  manager->devices = {
+    make_named_display("PHYS1", R"(\\.\DISPLAY1)", true, true),
+    make_named_display("MTT1", R"(\\.\DISPLAY7)", false, false),
+  };
+  manager->api_available.store(false);
+
+  std::mutex sync_mutex;
+  std::condition_variable sync_cv;
+  bool in_get_display_name = false;
+  bool release_get_display_name = false;
+  std::atomic_int reinit_calls {0};
+
+  manager->on_get_display_name = [&](const std::string &device_id) {
+    if (device_id != "MTT1" || manager->apply_calls.load() == 0) {
+      return;
+    }
+    {
+      std::lock_guard lock {sync_mutex};
+      in_get_display_name = true;
+    }
+    sync_cv.notify_all();
+    std::unique_lock lock {sync_mutex};
+    sync_cv.wait(lock, [&] {
+      return release_get_display_name;
+    });
+  };
+  manager->on_revert = [&] {
+    std::lock_guard lock {manager->mutex};
+    manager->devices = {
+      make_named_display("PHYS1", R"(\\.\DISPLAY1)", true, true),
+      make_named_display("MTT1", R"(\\.\DISPLAY7)", false, false),
+    };
+  };
+
+  install_deferred_manager(std::move(manager_owned));
+  display_device::test_set_revert_hooks(
+    [&](const std::vector<std::vector<std::string>> &) {
+      std::lock_guard lock {manager->mutex};
+      manager->devices = {
+        make_named_display("PHYS1", R"(\\.\DISPLAY1)", true, true),
+        make_named_display("MTT1", R"(\\.\DISPLAY7)", false, false),
+      };
+      return true;
+    },
+    [&](const std::string &id) {
+      manager->set_as_primary(id);
+      return true;
+    }
+  );
+  auto reinit_guard = display_device::register_capture_reinit_callback("MTT1", [&] {
+    ++reinit_calls;
+  });
+
+  display_device::stream_display_t target {
+    .device_id = "MTT1",
+    .display_name = R"(\\.\DISPLAY7)",
+    .needs_activation = true,
+    .is_mttvdd = true,
+  };
+  auto claim = display_device::prepare_stream_display(display_device::stream_mode_e::secondary, target);
+  ASSERT_TRUE(claim);
+
+  manager->api_available.store(true);
+  {
+    std::unique_lock lock {sync_mutex};
+    ASSERT_TRUE(sync_cv.wait_for(lock, std::chrono::milliseconds {2000}, [&] {
+      return in_get_display_name;
+    }));
+  }
+
+  std::atomic_bool dropper_done {false};
+  std::thread dropper {[&] {
+    claim.reset();
+    dropper_done.store(true, std::memory_order_release);
+  }};
+  // Wait long enough for claim.reset() to enter watcher->stop() and set stop_requested=true.
+  std::this_thread::sleep_for(std::chrono::milliseconds {30});
+  EXPECT_FALSE(dropper_done.load(std::memory_order_acquire));
+  {
+    std::lock_guard lock {sync_mutex};
+    release_get_display_name = true;
+  }
+  sync_cv.notify_all();
+  dropper.join();
+
+  EXPECT_GE(manager->revert_calls.load(), 1);
+  EXPECT_EQ(reinit_calls.load(), 0);
+  EXPECT_FALSE(display_device::test_has_secondary_recovery());
+  EXPECT_FALSE(display_device::is_display_target_promoting("MTT1"));
+  EXPECT_FALSE(display_device::is_secondary_display_claimed());
+}
+
+TEST_F(DisplayDeviceDeferredSecondaryTest, WatcherConcurrentStopWaitsForWorkerExit) {
+  EXPECT_TRUE(display_device::test_verify_concurrent_watcher_stop());
 }
