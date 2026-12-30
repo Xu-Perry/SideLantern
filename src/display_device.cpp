@@ -891,6 +891,7 @@ namespace display_device {
       }
     }
 
+#ifdef SUNSHINE_TESTS
     /**
      * @brief Convert a promotion state enum value to a stable string label.
      * @param state Promotion lifecycle state.
@@ -911,6 +912,7 @@ namespace display_device {
       }
       return {};
     }
+#endif
 
     /**
      * @brief A global for the settings manager interface and other settings whose lifetime is managed by `display_device::init(...)`.
@@ -5954,9 +5956,9 @@ namespace display_device {
     void rollback_dynamic_vdd_unlocked(
       std::unique_lock<std::mutex> &lock,
       const stream_mode_e mode,
-      const std::string &map_key,
-      const std::string &real_device_id,
-      const bool extend_while_secondary,
+      [[maybe_unused]] const std::string &map_key,
+      [[maybe_unused]] const std::string &real_device_id,
+      [[maybe_unused]] const bool extend_while_secondary,
       const bool created_recovery_snapshot,
       const std::string &saved_original_primary_id,
       secondary_claim_fields_t &fields
@@ -6009,7 +6011,6 @@ namespace display_device {
       }
 
       current_sibling_vdd_ids = current_siblings();
-      const bool has_sibling_vdd = !current_sibling_vdd_ids.empty();
       if (created_recovery_snapshot && DD_DATA.secondary_recovery_state && DD_DATA.sm_instance) {
         const auto after_revert = DD_DATA.sm_instance->execute([](auto &settings_iface) {
           return settings_iface.enumAvailableDevices();
@@ -6019,7 +6020,10 @@ namespace display_device {
         }
       }
 
+#if defined(_WIN32) || defined(SUNSHINE_TESTS)
+      const bool has_sibling_vdd = !current_sibling_vdd_ids.empty();
       const bool allow_with_secondary_recovery = extend_while_secondary && has_sibling_vdd;
+#endif
 #ifdef _WIN32
       if (mode == stream_mode_e::secondary && DD_DATA.active_secondary_vdd_key == map_key) {
         DD_DATA.active_secondary_vdd_key.clear();
@@ -6168,7 +6172,9 @@ namespace display_device {
         const std::string_view client_id = !parsed_vdd_key->empty() ?
                                              std::string_view {*parsed_vdd_key} :
                                              (requested_mode ? std::string_view {requested_mode->client_id} : std::string_view {});
+#if defined(_WIN32) || defined(SUNSHINE_TESTS)
         const std::string_view client_name = requested_mode ? std::string_view {requested_mode->client_name} : std::string_view {};
+#endif
         const std::string map_key = normalize_vdd_map_key(client_id);
 
         if (check_cancelled()) {
