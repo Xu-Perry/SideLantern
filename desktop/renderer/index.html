@@ -6,8 +6,10 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self' ipc: http://ipc.localhost; base-uri 'none'; form-action 'none'">
   <title>SideLantern</title>
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./handheld.css">
   <script src="./i18n.js" defer></script>
   <script src="./tauri-bridge.js" defer></script>
+  <script src="./handheld.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -146,7 +148,7 @@
             </div>
 
             <aside class="side-stack" aria-label="本机与网络状态">
-              <section class="card side-card" aria-labelledby="summary-host-heading">
+              <section class="card side-card" id="summary-host-card" aria-labelledby="summary-host-heading">
                 <div class="card-heading">
                   <h2 id="summary-host-heading" data-i18n="thisHostCardTitle">本机被控</h2>
                   <span class="status-pill" id="summary-host-status" data-i18n="hostStatusOff">已关闭</span>
@@ -615,6 +617,7 @@
                 <div class="resolution-controls">
                   <select id="client-resolution" name="resolution">
                     <option value="1280x720">1280 × 720</option>
+                    <option value="1280x800">1280 × 800</option>
                     <option value="1920x1080">1920 × 1080</option>
                     <option value="2560x1440" selected>2560 × 1440</option>
                     <option value="2560x1600">2560 × 1600</option>
@@ -640,6 +643,7 @@
                 <select id="client-fps" name="fps">
                   <option value="30">30 FPS</option>
                   <option value="60" selected>60 FPS</option>
+                  <option value="90">90 FPS</option>
                   <option value="120">120 FPS</option>
                 </select>
               </div>
@@ -718,6 +722,14 @@
     </main>
   </div>
 
+  <footer id="gamepad-legend" class="gamepad-legend" role="region" aria-label="手柄快捷键" data-i18n-label="gamepadLegendLabel">
+    <span class="legend-item"><kbd>A</kbd><span data-i18n="gamepadHintConfirm">确认</span></span>
+    <span class="legend-item"><kbd>B</kbd><span data-i18n="gamepadHintBack">返回</span></span>
+    <span class="legend-item"><kbd>LB</kbd><kbd>RB</kbd><span data-i18n="gamepadHintTabs">切页</span></span>
+    <span class="legend-item"><kbd>Y</kbd><span data-i18n="gamepadHintRefresh">刷新</span></span>
+    <span class="legend-item"><kbd>X</kbd><span data-i18n="gamepadHintAddDevice">添加设备</span></span>
+  </footer>
+
   <dialog id="add-device-dialog" aria-labelledby="add-device-heading">
     <header class="dialog-heading">
       <h2 id="add-device-heading" data-i18n="addDeviceTitle">添加远程设备</h2>
@@ -770,10 +782,11 @@
         <span data-i18n="launchStreamAppLabel">串流应用</span>
         <select id="launch-stream-app"></select>
       </label>
-      <label class="field-label">
-        <span data-i18n="launchStreamModeLabel">显示模式</span>
+      <div class="field-label">
+        <label for="launch-stream-mode" data-i18n="launchStreamModeLabel">显示模式</label>
         <select id="launch-stream-mode"></select>
-      </label>
+        <div class="stream-mode-picker" id="launch-stream-mode-picker" role="group" aria-label="显示模式" data-i18n-label="launchStreamModeLabel"></div>
+      </div>
       <p class="inline-message" id="launch-stream-mode-note" hidden></p>
       <p class="inline-message error" id="launch-stream-error" role="alert" hidden></p>
       <div class="dialog-actions">
@@ -793,15 +806,23 @@
       <div><label for="theme" data-i18n="theme">主题</label><p data-i18n="appliesImmediately">切换立即生效。</p></div>
       <select id="theme" disabled><option value="system" data-i18n="systemTheme">跟随系统</option><option value="light" data-i18n="lightTheme">浅色</option><option value="dark" data-i18n="darkTheme">深色</option></select>
     </div>
-    <div class="setting-row">
+    <div class="setting-row" id="pref-row-handheld-mode">
+      <div><label for="handheld-mode" data-i18n="handheldModeTitle">掌机 / 手柄模式</label><p data-i18n="handheldModeHelp">启用 1280×800 大卡片布局与十字键/摇杆导航；自动模式会在 Steam Deck 等掌机上自动开启。</p></div>
+      <select id="handheld-mode" disabled>
+        <option value="auto" data-i18n="handheldModeAuto">自动（检测掌机）</option>
+        <option value="on" data-i18n="handheldModeOn">始终开启</option>
+        <option value="off" data-i18n="handheldModeOff">关闭</option>
+      </select>
+    </div>
+    <div class="setting-row" id="pref-row-launch-login">
       <div><label for="launch-login" id="launch-login-label" data-i18n="launchAtLogin">开机自启</label><p id="launch-login-help" data-i18n="launchAtLoginWinHelp">开机即在后台启动服务（锁屏未登录时也可连接），登录后自动显示托盘图标</p></div>
       <label class="switch-label"><input type="checkbox" id="launch-login" disabled><span data-i18n="enabled">启用</span></label>
     </div>
-    <div class="setting-row">
+    <div class="setting-row" id="pref-row-prevent-sleep">
       <div><label for="prevent-sleep" id="prevent-sleep-label" data-i18n="preventSleepTitle">防止系统自动睡眠（仅息屏）</label><p id="prevent-sleep-help" data-i18n="preventSleepHelp">允许远程控制时保持电脑唤醒，屏幕仍可自动熄灭；避免进入深度睡眠导致无法远程连接</p></div>
       <label class="switch-label"><input type="checkbox" id="prevent-sleep" disabled><span data-i18n="enabled">启用</span></label>
     </div>
-    <div class="setting-row">
+    <div class="setting-row" id="pref-row-pairing-popup">
       <div>
         <div class="setting-title"><label for="pairing-popup-enabled" data-i18n="pairingPopupSettingTitle">配对请求弹窗</label><span class="info-tip" tabindex="0" role="note" data-i18n-tip="pairingPopupSettingTip">?</span></div>
         <p data-i18n="pairingPopupSettingHelp">作为主机收到配对请求时弹出置顶小窗。</p>

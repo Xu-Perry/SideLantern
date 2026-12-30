@@ -1,0 +1,339 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+
+const handheld = require('../renderer/handheld.js');
+const rendererDir = path.resolve(__dirname, '../renderer');
+
+function rect(left, top, width = 160, height = 60) {
+  return { left, top, right: left + width, bottom: top + height, width, height };
+}
+
+function makeEl(tagName, id, box, opts = {}) {
+  const attrs = new Map(Object.entries(opts.attrs || {}));
+  const classes = new Set();
+  const events = [];
+  let scrolled = null;
+  let focused = 0;
+  let clicked = 0;
+  return {
+    tagName,
+    id,
+    type: opts.type || '',
+    disabled: Boolean(opts.disabled),
+    hidden: Boolean(opts.hidden),
+    open: Boolean(opts.open),
+    parentElement: opts.parentElement || null,
+    dataset: { ...(opts.dataset || {}) },
+    options: opts.options || undefined,
+    selectedIndex: opts.selectedIndex ?? 0,
+    value: opts.value ?? '',
+    classList: {
+      add: (name) => classes.add(name),
+      remove: (name) => classes.delete(name),
+      has: (name) => classes.has(name)
+    },
+    getAttribute: (name) => (attrs.has(name) ? attrs.get(name) : null),
+    setAttribute: (name, value) => attrs.set(name, String(value)),
+    getBoundingClientRect: () => box,
+    focus: () => { focused += 1; opts.onFocus?.(); },
+    click: () => { clicked += 1; opts.onClick?.(); },
+    close: () => { opts.onClose?.(); },
+    dispatchEvent: (ev) => events.push(ev),
+    scrollIntoView: (arg) => { scrolled = arg; },
+    getStats: () => ({ focused, clicked, scrolled, events, classes: [...classes] })
+  };
+}
+
+function makePad({ buttons = [], axes = [0, 0] } = {}) {
+  const fullButtons = Array.from({ length: 16 }, (_, idx) => {
+    const val = buttons.includes(idx);
+    return { pressed: val, value: val ? 1 : 0 };
+  });
+  return { connected: true, buttons: fullButtons, axes };
+}
+
+test('readGamepadDirection handles D-Pad buttons 12-15, left-stick deadzone 0.55, and D-Pad precedence', () => {
+  assert.equal(handheld.readGamepadDirection(makePad({ buttons: [12] })), 'up');
+  assert.equal(handheld.readGamepadDirection(makePad({ buttons: [13] })), 'down');
+  assert.equal(handheld.readGamepadDirection(makePad({ buttons: [14] })), 'left');
+  assert.equal(handheld.readGamepadDirection(makePad({ buttons: [15] })), 'right');
+
+  // Inside deadzone -> null
+  assert.equal(handheld.readGamepadDirection(makePad({ axes: [0.54, -0.54] })), null);
+  assert.equal(handheld.readGamepadDirection(makePad({ axes: [-0.3, 0.2] })), null);
+
+  // Outside deadzone -> dominant axis wins
+  assert.equal(handheld.readGamepadDirection(makePad({ axes: [0.6, 0.2] })), 'right');
+  assert.equal(handheld.readGamepadDirection(makePad({ axes: [-0.8, 0.1] })), 'left');
+  assert.equal(handheld.readGamepadDirection(makePad({ axes: [0.2, -0.75] })), 'up');
+  assert.equal(handheld.readGamepadDirection(makePad({ axes: [0.55, 0.9] })), 'down');
+
+  // D-Pad takes precedence over stick
+  assert.equal(handheld.readGamepadDirection(makePad({ buttons: [14], axes: [1, 0] })), 'left');
+});
+
+test('stepDirectionRepeat enforces 360ms initial delay and 140ms repeat interval', () => {
+  const rs = handheld.createRepeatState();
+  assert.equal(handheld.stepDirectionRepeat(rs, 'right', 1000), 'right');
+  assert.equal(handheld.stepDirectionRepeat(rs, 'right', 1200), null);
+  assert.equal(handheld.stepDirectionRepeat(rs, 'right', 1359), null);
+  assert.equal(handheld.stepDirectionRepeat(rs, 'right', 1360), 'right');
+  assert.equal(handheld.stepDirectionRepeat(rs, 'right', 1499), null);
+  assert.equal(handheld.stepDirectionRepeat(rs, 'right', 1500), 'right');
+
+  // Direction change emits immediately and resets initial delay
+  assert.equal(handheld.stepDirectionRepeat(rs, 'down', 1520), 'down');
+  assert.equal(handheld.stepDirectionRepeat(rs, 'down', 1800), null);
+  assert.equal(handheld.stepDirectionRepeat(rs, 'down', 1880), 'down');
+
+  // Release resets state so next press emits immediately
+  assert.equal(handheld.stepDirectionRepeat(rs, null, 1900), null);
+  assert.equal(handheld.stepDirectionRepeat(rs, 'down', 1910), 'down');
+});
+
+test('isPollingAllowed pauses polling during streaming, hidden tab, blur, or disabled handheld mode', () => {
+  assert.equal(handheld.isPollingAllowed({ handheldActive: true, visibilityState: 'visible', windowFocused: true, playerPhase: 'idle' }), true);
+  assert.equal(handheld.isPollingAllowed({ handheldActive: false, visibilityState: 'visible', windowFocused: true, playerPhase: 'idle' }), false);
+  assert.equal(handheld.isPollingAllowed({ handheldActive: true, visibilityState: 'hidden', windowFocused: true, playerPhase: 'idle' }), false);
+  assert.equal(handheld.isPollingAllowed({ handheldActive: true, visibilityState: 'visible', windowFocused: false, playerPhase: 'idle' }), false);
+  assert.equal(handheld.isPollingAllowed({ handheldActive: true, visibilityState: 'visible', windowFocused: true, playerPhase: 'connecting' }), false);
+  assert.equal(handheld.isPollingAllowed({ handheldActive: true, visibilityState: 'visible', windowFocused: true, playerPhase: 'streaming' }), false);
+  assert.equal(handheld.isPollingAllowed({ handheldActive: true, visibilityState: 'visible', windowFocused: true, playerPhase: 'error' }), true);
+});
+
+test('findNextFocusTarget selects 2D nearest aligned neighbor across all directions', () => {
+  const topLeft = { el: 'topLeft', rect: rect(20, 20, 160, 112) };
+  const topRight = { el: 'topRight', rect: rect(200, 20, 160, 112) };
+  const bottomLeft = { el: 'bottomLeft', rect: rect(20, 160, 160, 112) };
+  const bottomRight = { el: 'bottomRight', rect: rect(200, 160, 160, 112) };
+  const farRightDiag = { el: 'farRightDiag', rect: rect(420, 120, 160, 112) };
+  const all = [topLeft, topRight, bottomLeft, bottomRight, farRightDiag];
+
+  assert.equal(handheld.findNextFocusTarget(all, null, 'right'), 'topLeft');
+  assert.equal(handheld.findNextFocusTarget(all, topLeft, 'right'), 'topRight');
+  assert.equal(handheld.findNextFocusTarget(all, topRight, 'left'), 'topLeft');
+  assert.equal(handheld.findNextFocusTarget(all, topLeft, 'down'), 'bottomLeft');
+  assert.equal(handheld.findNextFocusTarget(all, bottomRight, 'up'), 'topRight');
+  assert.equal(handheld.findNextFocusTarget(all, topLeft, 'up'), null);
+  assert.equal(handheld.findNextFocusTarget(all, topLeft, 'left'), null);
+});
+
+test('collectFocusableCandidates enforces strict modal focus trap and skips hidden/disabled controls', () => {
+  const bgBtn = makeEl('BUTTON', 'bg-btn', rect(10, 10));
+  const modalOk = makeEl('BUTTON', 'modal-ok', rect(100, 200));
+  const modalDisabled = makeEl('BUTTON', 'modal-dis', rect(200, 200), { disabled: true });
+  const modalHidden = makeEl('BUTTON', 'modal-hid', rect(300, 200), { hidden: true });
+  const modalNegTab = makeEl('DIV', 'modal-neg', rect(400, 200), { attrs: { tabindex: '-1' } });
+  const modalZeroSize = makeEl('BUTTON', 'modal-zero', rect(500, 200, 0, 0));
+
+  const hiddenParent = { hidden: true, parentElement: null };
+  const modalHiddenParent = makeEl('BUTTON', 'modal-hp', rect(600, 200), { parentElement: hiddenParent });
+
+  const openDialog = {
+    open: true,
+    querySelectorAll: () => [modalOk, modalDisabled, modalHidden, modalNegTab, modalZeroSize, modalHiddenParent]
+  };
+  const doc = {
+    querySelectorAll: (sel) => {
+      if (sel === 'dialog[open]') return [openDialog];
+      if (sel === 'section[data-panel]') return [{ hidden: false, querySelectorAll: () => [bgBtn] }];
+      return [];
+    },
+    querySelector: (sel) => (sel === '.sidebar' ? { hidden: false, querySelectorAll: () => [bgBtn] } : null),
+    getElementById: () => null
+  };
+
+  const candidates = handheld.collectFocusableCandidates(doc, {});
+  assert.deepEqual(candidates.map((c) => c.el.id), ['modal-ok']);
+});
+
+test('createGamepadNavigator drives A/B/X/Y/LB/RB, focus scrolling, rAF pause on streaming, and graceful degradation', () => {
+  let activeEl = null;
+  let currentTab = 'devices';
+  const calls = [];
+  const rafQueue = [];
+  let nextRafId = 1;
+  let nowMs = 1000;
+  let currentPad = null;
+
+  const btn1 = makeEl('BUTTON', 'b1', rect(20, 120, 160, 60), { onFocus: () => { activeEl = btn1; }, onClick: () => calls.push('click:b1') });
+  const btn2 = makeEl('BUTTON', 'b2', rect(220, 120, 160, 60), { onFocus: () => { activeEl = btn2; }, onClick: () => calls.push('click:b2') });
+  const selectEl = makeEl('SELECT', 's1', rect(420, 120, 160, 60), {
+    options: [{ value: 'auto' }, { value: 'on' }, { value: 'off' }],
+    selectedIndex: 0,
+    value: 'auto',
+    onFocus: () => { activeEl = selectEl; }
+  });
+
+  const prefsDialog = {
+    id: 'preferences-dialog',
+    open: false,
+    close: () => { prefsDialog.open = false; calls.push('close:prefs'); },
+    querySelectorAll: () => [selectEl]
+  };
+  const otherDialog = {
+    id: 'add-device-dialog',
+    open: false,
+    close: () => { otherDialog.open = false; calls.push('close:add'); },
+    querySelectorAll: () => [btn1]
+  };
+
+  const listeners = new Map();
+  const doc = {
+    visibilityState: 'visible',
+    get activeElement() { return activeEl; },
+    addEventListener: (k, fn) => listeners.set(`doc:${k}`, fn),
+    removeEventListener: (k) => listeners.delete(`doc:${k}`),
+    querySelectorAll: (sel) => {
+      if (sel === 'dialog[open]') {
+        const open = [];
+        if (prefsDialog.open) open.push(prefsDialog);
+        if (otherDialog.open) open.push(otherDialog);
+        return open;
+      }
+      if (sel === 'section[data-panel]') {
+        return [
+          { hidden: currentTab !== 'devices', dataset: { panel: 'devices' }, querySelectorAll: () => [btn1, btn2, selectEl] },
+          { hidden: currentTab !== 'client-settings', dataset: { panel: 'client-settings' }, querySelectorAll: () => [btn1] }
+        ];
+      }
+      return [];
+    },
+    querySelector: () => null,
+    getElementById: (id) => (id === 'preferences-dialog' ? prefsDialog : null)
+  };
+  const win = {
+    document: doc,
+    addEventListener: (k, fn) => listeners.set(`win:${k}`, fn),
+    removeEventListener: (k) => listeners.delete(`win:${k}`),
+    requestAnimationFrame: (cb) => { const id = nextRafId++; rafQueue.push({ id, cb }); return id; },
+    cancelAnimationFrame: (id) => {
+      const idx = rafQueue.findIndex((item) => item.id === id);
+      if (idx >= 0) rafQueue.splice(idx, 1);
+    }
+  };
+  const navObj = { getGamepads: () => (currentPad ? [currentPad] : []) };
+
+  const controller = handheld.createGamepadNavigator({
+    window: win,
+    document: doc,
+    navigator: navObj,
+    now: () => nowMs,
+    onShowPage: (page) => { currentTab = page; calls.push(`page:${page}`); },
+    onOpenPreferences: () => { prefsDialog.open = true; calls.push('open:prefs'); },
+    onClosePreferences: () => { prefsDialog.open = false; calls.push('close:prefs'); },
+    onAddDevice: () => calls.push('addDevice'),
+    onRefreshDevices: () => calls.push('refreshDevices')
+  });
+
+  controller.attach();
+  assert.equal(controller.isRunning(), false, 'must stay stopped while handheld mode is off');
+
+  controller.updateState({ handheldActive: true, playerPhase: 'idle' });
+  assert.equal(controller.isRunning(), true, 'starts rAF loop when handheld mode activates');
+
+  // Pause immediately when streaming begins
+  controller.updateState({ playerPhase: 'streaming' });
+  assert.equal(controller.isRunning(), false, 'pauses rAF loop while streaming');
+  controller.updateState({ playerPhase: 'connecting' });
+  assert.equal(controller.isRunning(), false, 'pauses rAF loop while connecting');
+  controller.updateState({ playerPhase: 'idle' });
+  assert.equal(controller.isRunning(), true, 'resumes rAF loop once stream ends');
+
+  // D-pad right selects btn1 first, then btn2, then selectEl, and scrolls into view
+  currentPad = makePad({ buttons: [15] });
+  controller.pollOnce(nowMs);
+  assert.equal(activeEl, btn1);
+  assert.deepEqual(btn1.getStats().scrolled, { block: 'nearest', inline: 'nearest' });
+
+  nowMs += 360;
+  controller.pollOnce(nowMs);
+  assert.equal(activeEl, btn2);
+
+  // Press A -> clicks btn2
+  currentPad = makePad({ buttons: [0] });
+  controller.pollOnce(nowMs + 20);
+  assert.deepEqual(calls, ['click:b2']);
+
+  // Holding A does NOT re-trigger click
+  controller.pollOnce(nowMs + 40);
+  assert.deepEqual(calls, ['click:b2']);
+
+  // Move right to select and press A -> cycles select option and dispatches change
+  currentPad = makePad({ buttons: [15] });
+  controller.pollOnce(nowMs + 60);
+  assert.equal(activeEl, selectEl);
+  currentPad = makePad({ buttons: [0] });
+  controller.pollOnce(nowMs + 80);
+  assert.equal(selectEl.value, 'on');
+  assert.equal(selectEl.getStats().events.length, 1);
+
+  // X and Y on devices tab with no modal
+  currentPad = makePad({ buttons: [2] });
+  controller.pollOnce(nowMs + 100);
+  currentPad = makePad({ buttons: [3] });
+  controller.pollOnce(nowMs + 120);
+  assert.ok(calls.includes('addDevice'));
+  assert.ok(calls.includes('refreshDevices'));
+
+  // RB cycles devices -> client-settings -> preferences -> devices
+  currentPad = makePad({ buttons: [5] });
+  controller.pollOnce(nowMs + 140);
+  assert.equal(currentTab, 'client-settings');
+  currentPad = makePad({ buttons: [] });
+  controller.pollOnce(nowMs + 150);
+  currentPad = makePad({ buttons: [5] });
+  controller.pollOnce(nowMs + 160);
+  assert.equal(prefsDialog.open, true);
+
+  // LB from preferences closes preferences and stays on client-settings
+  currentPad = makePad({ buttons: [4] });
+  controller.pollOnce(nowMs + 180);
+  assert.equal(prefsDialog.open, false);
+  assert.equal(currentTab, 'client-settings');
+
+  // B from client-settings returns to devices
+  currentPad = makePad({ buttons: [1] });
+  controller.pollOnce(nowMs + 200);
+  assert.equal(currentTab, 'devices');
+
+  // B closes topmost dialog; X/Y/LB/RB suppressed while non-prefs dialog is open
+  otherDialog.open = true;
+  calls.length = 0;
+  currentPad = makePad({ buttons: [2, 3, 5] });
+  controller.pollOnce(nowMs + 220);
+  assert.deepEqual(calls, []);
+  currentPad = makePad({ buttons: [1] });
+  controller.pollOnce(nowMs + 240);
+  assert.equal(otherDialog.open, false);
+  assert.deepEqual(calls, ['close:add']);
+
+  // Graceful degradation when navigator.getGamepads is missing
+  const noGamepadController = handheld.createGamepadNavigator({
+    window: { ...win, requestAnimationFrame: win.requestAnimationFrame },
+    document: doc,
+    navigator: {}
+  });
+  noGamepadController.updateState({ handheldActive: true, playerPhase: 'idle' });
+  assert.equal(noGamepadController.isRunning(), false);
+  assert.doesNotThrow(() => noGamepadController.pollOnce(2000));
+});
+
+test('styles.css guards light-dark() custom properties for older WebKitGTK and handheld.css scopes rules to data-handheld', () => {
+  const stylesCss = fs.readFileSync(path.join(rendererDir, 'styles.css'), 'utf8');
+  const handheldCss = fs.readFileSync(path.join(rendererDir, 'handheld.css'), 'utf8');
+
+  // Ensure light-dark() custom properties live inside @supports (color: light-dark(...))
+  const supportsMatch = stylesCss.match(/@supports\s*\(color:\s*light-dark\(#000,\s*#fff\)\)\s*\{[\s\S]*?\n\}/);
+  assert.ok(supportsMatch, 'styles.css must wrap light-dark() custom properties inside @supports');
+  const outsideSupports = stylesCss.replace(supportsMatch[0], '');
+  assert.doesNotMatch(outsideSupports, /--[a-z-]+:\s*light-dark\(/, 'no unguarded light-dark() custom property declarations allowed');
+
+  // Ensure handheld layout stays strictly scoped to html[data-handheld="true"]
+  assert.match(handheldCss, /html\[data-handheld="true"\]\s+\.app-shell/);
+  assert.match(handheldCss, /html\[data-handheld="true"\]\s+\.device-list/);
+  assert.match(handheldCss, /outline:\s*3px solid var\(--focus\)/);
+  assert.match(handheldCss, /@media\s*\(min-width:\s*1440px\)/);
+});

@@ -650,7 +650,18 @@
     updateErrorSize: ['Download size mismatch. The incomplete file was deleted.', '文件大小校验失败，不完整文件已自动删除。'],
     updateErrorTimeout: ['Update request timed out. Please retry or open the download page.', '更新请求超时，请重试或前往官方下载页。'],
     updateErrorBlocked: ['Update URL was blocked by security checks.', '更新地址未通过安全校验，已阻止下载。'],
-    updateErrorGeneric: ['Update failed: {message}', '更新失败：{message}']
+    updateErrorGeneric: ['Update failed: {message}', '更新失败：{message}'],
+    handheldModeTitle: ['Handheld / Gamepad mode', '掌机 / 手柄模式'],
+    handheldModeHelp: ['Uses a 1280×800 card layout with D-Pad and left-stick navigation. Auto activates on Steam Deck or detected handhelds.', '启用 1280×800 大卡片布局与十字键/摇杆导航；自动模式会在 Steam Deck 等掌机上自动开启。'],
+    handheldModeAuto: ['Auto (detect handheld)', '自动（检测掌机）'],
+    handheldModeOn: ['Always on', '始终开启'],
+    handheldModeOff: ['Off', '关闭'],
+    gamepadLegendLabel: ['Gamepad controls', '手柄快捷键'],
+    gamepadHintConfirm: ['Confirm', '确认'],
+    gamepadHintBack: ['Back', '返回'],
+    gamepadHintTabs: ['Switch tab', '切页'],
+    gamepadHintRefresh: ['Refresh', '刷新'],
+    gamepadHintAddDevice: ['Add device', '添加设备']
   };
 
   function normalizeLanguage(language) {

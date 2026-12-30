@@ -1,0 +1,373 @@
+/* Steam Deck / Handheld 1280x800 Big-Picture Layout
+ * Activated exclusively when html[data-handheld="true"].
+ * Zero visual impact on desktop mode (data-handheld="false").
+ */
+
+.stream-mode-picker {
+  display: none;
+  gap: 10px;
+}
+
+.gamepad-legend {
+  display: none;
+}
+
+html[data-handheld="true"] {
+  font-size: 16px;
+}
+
+html[data-handheld="true"] body {
+  min-height: 100vh;
+}
+
+/* Collapse 214px left sidebar into a clean top tab bar */
+html[data-handheld="true"] .app-shell {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  min-height: 100vh;
+}
+
+html[data-handheld="true"] .sidebar {
+  position: sticky;
+  top: 0;
+  z-index: 25;
+  flex-direction: row;
+  align-items: center;
+  gap: 16px;
+  height: auto;
+  width: 100%;
+  padding: 10px 22px;
+  border-right: 0;
+  border-bottom: 1px solid var(--stroke);
+}
+
+html[data-handheld="true"] .nav-heading,
+html[data-handheld="true"] .sidebar-machine {
+  display: none;
+}
+
+html[data-handheld="true"] .nav-group {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
+
+html[data-handheld="true"] .navigation {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+html[data-handheld="true"] .sidebar-bottom {
+  margin-top: 0;
+  margin-left: auto;
+  padding-top: 0;
+  border-top: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+html[data-handheld="true"] .nav-button {
+  width: auto;
+  min-height: 44px;
+  padding: 8px 16px;
+  font-size: 15px;
+  border-radius: 10px;
+}
+
+html[data-handheld="true"] .nav-button[aria-current="page"] {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+html[data-handheld="true"] .nav-button[aria-current="page"]:hover {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* Workspace breathing room above compact bottom legend bar */
+html[data-handheld="true"] .page-content {
+  max-width: 1480px;
+  padding: 20px 24px 76px;
+}
+
+html[data-handheld="true"] .page-heading {
+  margin-bottom: 16px;
+}
+
+html[data-handheld="true"] .page-heading h1 {
+  font-size: 30px;
+}
+
+html[data-handheld="true"] .page-subtitle {
+  font-size: 15px;
+}
+
+/* High-visibility focus ring for D-Pad / stick navigation (works in WebKitGTK) */
+html[data-handheld="true"] :focus,
+html[data-handheld="true"] :focus-visible,
+html[data-handheld="true"] button:focus,
+html[data-handheld="true"] button:focus-visible,
+html[data-handheld="true"] input:focus,
+html[data-handheld="true"] input:focus-visible,
+html[data-handheld="true"] select:focus,
+html[data-handheld="true"] select:focus-visible,
+html[data-handheld="true"] summary:focus,
+html[data-handheld="true"] summary:focus-visible,
+html[data-handheld="true"] .gamepad-focus {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+
+/* Enlarged primary controls for 7-inch screens */
+html[data-handheld="true"] .button,
+html[data-handheld="true"] .text-button {
+  min-height: 44px;
+  padding: 9px 16px;
+  font-size: 15px;
+  border-radius: 10px;
+}
+
+html[data-handheld="true"] .button.small {
+  min-height: 40px;
+  padding: 7px 13px;
+  font-size: 14px;
+}
+
+html[data-handheld="true"] .filter {
+  min-height: 38px;
+  padding: 6px 14px;
+  font-size: 14px;
+  border-radius: 9px;
+}
+
+html[data-handheld="true"] input:not([type="checkbox"]):not([type="search"]),
+html[data-handheld="true"] select {
+  min-height: 44px;
+  font-size: 15px;
+  border-radius: 10px;
+}
+
+html[data-handheld="true"] .switch {
+  width: 46px;
+  height: 26px;
+}
+
+html[data-handheld="true"] .switch::after {
+  width: 20px;
+  height: 20px;
+}
+
+html[data-handheld="true"] .switch[aria-checked="true"]::after {
+  transform: translateX(20px);
+}
+
+/* Single-column dashboard main with network cards neatly tucked below/aside */
+html[data-handheld="true"] .dashboard {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+}
+
+html[data-handheld="true"] .side-stack {
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 16px;
+}
+
+html[data-handheld="true"] .hero {
+  min-height: 156px;
+  padding: 20px 24px;
+}
+
+html[data-handheld="true"] .search {
+  width: min(100%, 280px);
+  min-height: 42px;
+  border-radius: 10px;
+}
+
+/* 2-column (3-column at >=1440px) big-card device grid */
+html[data-handheld="true"] .device-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+@media (min-width: 1440px) {
+  html[data-handheld="true"] .device-list {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+html[data-handheld="true"] .device-empty {
+  grid-column: 1 / -1;
+  padding: 28px 20px;
+  border: 1px solid var(--stroke);
+  border-radius: 14px;
+  background: var(--surface);
+  font-size: 16px;
+}
+
+html[data-handheld="true"] .device-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-areas:
+    "icon info"
+    "route route"
+    "actions actions";
+  align-items: start;
+  align-content: space-between;
+  gap: 12px 14px;
+  min-height: 112px;
+  padding: 16px 18px;
+  border: 1px solid var(--stroke);
+  border-radius: 14px;
+  background: var(--surface);
+}
+
+html[data-handheld="true"] .device-row + .device-row {
+  border-top: 1px solid var(--stroke);
+}
+
+html[data-handheld="true"] .device-row .device-icon {
+  grid-area: icon;
+  width: 48px;
+  height: 48px;
+  border-radius: 12px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+html[data-handheld="true"] .device-row > div:not(.inline-controls) {
+  grid-area: info;
+  min-width: 0;
+}
+
+html[data-handheld="true"] .device-row strong {
+  font-size: 18px;
+  line-height: 1.25;
+  font-weight: 680;
+}
+
+html[data-handheld="true"] .device-row small {
+  margin-top: 4px;
+  font-size: 14px;
+}
+
+html[data-handheld="true"] .device-row .route-badge {
+  grid-area: route;
+  justify-self: start;
+  padding: 4px 11px;
+  font-size: 13px;
+}
+
+html[data-handheld="true"] .device-row .inline-controls {
+  grid-area: actions;
+  gap: 8px;
+}
+
+/* Stream mode picker buttons (primary / secondary / extend) */
+html[data-handheld="true"] #launch-stream-mode {
+  display: none;
+}
+
+html[data-handheld="true"] .stream-mode-picker {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+  margin-top: 4px;
+}
+
+html[data-handheld="true"] .stream-mode-option {
+  min-height: 52px;
+  padding: 12px 14px;
+  border: 1.5px solid var(--stroke);
+  border-radius: 12px;
+  background: var(--surface-raised);
+  color: var(--ink);
+  font-size: 15px;
+  font-weight: 620;
+  text-align: center;
+  line-height: 1.25;
+  white-space: normal;
+}
+
+html[data-handheld="true"] .stream-mode-option[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* Enlarged dialogs and settings for handheld legibility */
+html[data-handheld="true"] .settings-card {
+  max-width: none;
+}
+
+html[data-handheld="true"] dialog {
+  width: min(640px, calc(100% - 32px));
+  padding: 22px 24px;
+  border-radius: 16px;
+}
+
+html[data-handheld="true"] .logs-dialog {
+  width: min(920px, calc(100% - 32px));
+}
+
+html[data-handheld="true"] dialog h2 {
+  font-size: 24px;
+}
+
+html[data-handheld="true"] .dialog-actions {
+  gap: 10px;
+  margin-top: 18px;
+}
+
+html[data-handheld="true"] .dialog-actions .button {
+  min-height: 46px;
+  padding: 10px 20px;
+  font-size: 16px;
+}
+
+/* Compact fixed bottom gamepad legend bar */
+html[data-handheld="true"] .gamepad-legend {
+  position: fixed;
+  inset: auto 0 0 0;
+  z-index: 30;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px 22px;
+  min-height: 48px;
+  padding: 8px 20px;
+  background: var(--nav);
+  border-top: 1px solid var(--stroke);
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 560;
+}
+
+html[data-handheld="true"] .legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+html[data-handheld="true"] .legend-item kbd {
+  display: inline-grid;
+  place-items: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 7px;
+  border: 1px solid var(--stroke);
+  border-radius: 999px;
+  background: var(--surface-raised);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+}

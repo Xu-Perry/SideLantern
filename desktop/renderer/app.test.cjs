@@ -2885,3 +2885,188 @@ test('getState pendingPairingPrompt opens pair-dialog deterministically on recre
   assert.equal(renderer.element('pair-dialog').open, true);
   assert.equal(renderer.element('pair-name').value, 'Perry iPad');
 });
+
+test('clientOnly mode hides host-only controls, keeps network cards, and redirects host navigation to devices', async () => {
+  const renderer = mount(getState({
+    clientOnly: true,
+    platform: 'linux',
+    allowRemoteControl: false,
+    phase: 'stopped',
+    preferences: { theme: 'system', launchAtLogin: false, language: 'zh-CN', pairingPopupEnabled: true }
+  }));
+  await nextTurn();
+
+  assert.equal(renderer.document.documentElement.dataset.clientOnly, 'true');
+  const hostNav = renderer.nav.find((btn) => btn.dataset.page === 'host');
+  const hostPanel = renderer.sections.find((sec) => sec.dataset.panel === 'host');
+  const devicesPanel = renderer.sections.find((sec) => sec.dataset.panel === 'devices');
+  const sunshineLogBtn = renderer.logSourceButtons.find((btn) => btn.dataset.logSource === 'sunshine');
+  const allLogBtn = renderer.logSourceButtons.find((btn) => btn.dataset.logSource === 'all');
+
+  assert.equal(hostNav.hidden, true);
+  assert.equal(hostPanel.hidden, true);
+  assert.equal(devicesPanel.hidden, false);
+  assert.equal(renderer.element('summary-host-card').hidden, true);
+  assert.equal(Boolean(renderer.element('tailscale-summary-card').hidden), false);
+  assert.equal(Boolean(renderer.element('easytier-summary-card').hidden), false);
+  assert.equal(renderer.element('pref-row-launch-login').hidden, true);
+  assert.equal(renderer.element('pref-row-prevent-sleep').hidden, true);
+  assert.equal(renderer.element('pref-row-pairing-popup').hidden, true);
+  assert.equal(sunshineLogBtn.hidden, true);
+
+  // Attempting to navigate to host redirects to devices.
+  renderer.goButtons.find((btn) => btn.dataset.go === 'host').handlers.get('click')();
+  assert.equal(hostPanel.hidden, true);
+  assert.equal(devicesPanel.hidden, false);
+
+  // Switching back to desktop dual-role mode restores every host-only control.
+  renderer.publish(getState({
+    clientOnly: false,
+    platform: 'linux',
+    preferences: { theme: 'system', launchAtLogin: false, language: 'zh-CN', pairingPopupEnabled: true }
+  }));
+  await nextTurn();
+
+  assert.equal(renderer.document.documentElement.dataset.clientOnly, 'false');
+  assert.equal(hostNav.hidden, false);
+  assert.equal(renderer.element('summary-host-card').hidden, false);
+  assert.equal(renderer.element('pref-row-launch-login').hidden, false);
+  assert.equal(renderer.element('pref-row-prevent-sleep').hidden, false);
+  assert.equal(renderer.element('pref-row-pairing-popup').hidden, false);
+  assert.equal(sunshineLogBtn.hidden, false);
+
+  // If user selected sunshine logs and app becomes clientOnly, filter resets to all.
+  sunshineLogBtn.handlers.get('click')();
+  assert.equal(sunshineLogBtn.attributes.get('aria-pressed'), 'true');
+  renderer.publish(getState({ clientOnly: true, platform: 'linux' }));
+  await nextTurn();
+  assert.equal(allLogBtn.attributes.get('aria-pressed'), 'true');
+  assert.equal(sunshineLogBtn.attributes.get('aria-pressed'), 'false');
+});
+
+test('handheldMode resolves auto/on/off with handheldDetected and persists preference changes', async () => {
+  const prefCalls = [];
+  const renderer = mount(
+    getState({
+      clientOnly: true,
+      handheldDetected: true,
+      preferences: { theme: 'system', launchAtLogin: false, language: 'zh-CN', handheldMode: 'auto' }
+    }),
+    undefined,
+    async (patch) => {
+      prefCalls.push(patch);
+      return getState({
+        clientOnly: true,
+        handheldDetected: true,
+        preferences: { theme: 'system', launchAtLogin: false, language: 'zh-CN', ...patch }
+      });
+    }
+  );
+  await nextTurn();
+
+  // auto + handheldDetected=true -> handheld active
+  assert.equal(renderer.document.documentElement.dataset.handheld, 'true');
+  assert.equal(renderer.element('handheld-mode').value, 'auto');
+
+  // auto + handheldDetected=false -> handheld inactive
+  renderer.publish(getState({
+    clientOnly: true,
+    handheldDetected: false,
+    preferences: { theme: 'system', launchAtLogin: false, language: 'zh-CN', handheldMode: 'auto' }
+  }));
+  await nextTurn();
+  assert.equal(renderer.document.documentElement.dataset.handheld, 'false');
+
+  // on + handheldDetected=false -> handheld active
+  renderer.publish(getState({
+    clientOnly: true,
+    handheldDetected: false,
+    preferences: { theme: 'system', launchAtLogin: false, language: 'zh-CN', handheldMode: 'on' }
+  }));
+  await nextTurn();
+  assert.equal(renderer.document.documentElement.dataset.handheld, 'true');
+  assert.equal(renderer.element('handheld-mode').value, 'on');
+
+  // off + handheldDetected=true -> handheld inactive
+  renderer.publish(getState({
+    clientOnly: true,
+    handheldDetected: true,
+    preferences: { theme: 'system', launchAtLogin: false, language: 'zh-CN', handheldMode: 'off' }
+  }));
+  await nextTurn();
+  assert.equal(renderer.document.documentElement.dataset.handheld, 'false');
+
+  // Changing #handheld-mode sends { handheldMode } patch via setPreferences.
+  renderer.element('handheld-mode').value = 'on';
+  await renderer.element('handheld-mode').handlers.get('change')();
+  assert.deepEqual(JSON.parse(JSON.stringify(prefCalls)), [{ handheldMode: 'on' }]);
+  assert.equal(renderer.document.documentElement.dataset.handheld, 'true');
+});
+
+test('Steam Deck 1280x800 resolution preset, 90 FPS option, and stream-mode picker buttons are wired', async () => {
+  assert.match(markup, /<option value="1280x800">1280 × 800<\/option>/);
+  assert.match(markup, /<option value="90">90 FPS<\/option>/);
+  assert.match(markup, /id="handheld-mode"/);
+  assert.match(markup, /id="gamepad-legend"/);
+  assert.match(markup, /id="launch-stream-mode-picker"/);
+
+  const renderer = mount(
+    getState({
+      clientOnly: true,
+      handheldDetected: true,
+      remoteDevices: [{ id: 'dev-1', name: 'Deck Host', address: '192.168.1.20', port: 47989, platform: 'windows', route: 'lan', online: true, paired: true }],
+      clientSettings: {
+        resolution: '1280x800',
+        fps: 90,
+        bitrateKbps: 20000,
+        remoteBitrateKbps: 30000,
+        codec: 'auto',
+        hdr: false,
+        displayMode: 'secondary',
+        captureSystemKeys: false,
+        clipboardSync: true,
+        micMode: 'auto',
+        mouseMode: 'relative',
+        windowMode: 'fullscreen',
+        hostAudio: false
+      },
+      preferences: { theme: 'system', launchAtLogin: false, language: 'zh-CN', handheldMode: 'auto' }
+    }),
+    undefined,
+    undefined,
+    {
+      async getRemoteHostDetails() {
+        return {
+          apps: [{ id: 1, title: 'Desktop' }],
+          streamModes: {
+            supported: true,
+            modes: [
+              { id: 'primary', available: true },
+              { id: 'secondary', available: true },
+              { id: 'extend', available: true }
+            ]
+          }
+        };
+      }
+    }
+  );
+  await nextTurn();
+
+  // 1280x800 is treated as a preset (custom box stays hidden) and 90 FPS is reflected.
+  assert.equal(renderer.element('client-resolution').value, '1280x800');
+  assert.equal(renderer.element('client-resolution-custom').hidden, true);
+  assert.equal(renderer.element('client-fps').value, '90');
+
+  // Stream mode picker buttons sync bidirectionally with #launch-stream-mode.
+  renderer.element('recent-apps').handlers.get('click')();
+  await nextTurn();
+  await nextTurn();
+  const picker = renderer.element('launch-stream-mode-picker');
+  assert.equal(picker.children.length, 3);
+  assert.deepEqual(picker.children.map((btn) => btn.dataset.streamMode), ['primary', 'secondary', 'extend']);
+  assert.equal(picker.children[1].attributes.get('aria-pressed'), 'true');
+  picker.children[2].handlers.get('click')();
+  assert.equal(renderer.element('launch-stream-mode').value, 'extend');
+  assert.equal(picker.children[1].attributes.get('aria-pressed'), 'false');
+  assert.equal(picker.children[2].attributes.get('aria-pressed'), 'true');
+});
