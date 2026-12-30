@@ -32,9 +32,11 @@
   #include <chrono>
   #include <condition_variable>
   #include <cstdint>
+  #include <deque>
   #include <memory>
   #include <mutex>
   #include <optional>
+  #include <string>
   #include <string_view>
   #include <thread>
 
@@ -216,6 +218,112 @@ namespace platf::windows {
     }
 
     /**
+     * @brief Convert a UTF-16 desktop name to UTF-8 for diagnostics and comparison.
+     *
+     * @param wide UTF-16 string view.
+     * @return UTF-8 string, or empty on failure.
+     */
+    std::string wide_to_utf8(std::wstring_view wide) {
+      if (wide.empty()) {
+        return {};
+      }
+      const int needed = ::WideCharToMultiByte(
+        CP_UTF8,
+        0,
+        wide.data(),
+        static_cast<int>(wide.size()),
+        nullptr,
+        0,
+        nullptr,
+        nullptr
+      );
+      if (needed <= 0) {
+        return {};
+      }
+      std::string out(static_cast<std::size_t>(needed), '\0');
+      static_cast<void>(::WideCharToMultiByte(
+        CP_UTF8,
+        0,
+        wide.data(),
+        static_cast<int>(wide.size()),
+        out.data(),
+        needed,
+        nullptr,
+        nullptr
+      ));
+      return out;
+    }
+
+    /**
+     * @brief Query the name of a desktop handle via `GetUserObjectInformationW(UOI_NAME)`.
+     *
+     * @param desktop Desktop handle to inspect.
+     * @return Desktop name in UTF-8, or empty if unavailable.
+     */
+    std::string query_desktop_name(HDESK desktop) {
+      if (!desktop) {
+        return {};
+      }
+      DWORD needed = 0;
+      static_cast<void>(::GetUserObjectInformationW(desktop, UOI_NAME, nullptr, 0, &needed));
+      if (needed < sizeof(wchar_t)) {
+        return {};
+      }
+      std::wstring buffer(needed / sizeof(wchar_t), L'\0');
+      if (::GetUserObjectInformationW(desktop, UOI_NAME, buffer.data(), needed, &needed) == FALSE) {
+        return {};
+      }
+      while (!buffer.empty() && buffer.back() == L'\0') {
+        buffer.pop_back();
+      }
+      return wide_to_utf8(buffer);
+    }
+
+    /**
+     * @brief Synchronize the calling windowless worker thread to the active input desktop.
+     *
+     * Compares desktop names case-insensitively before invoking `SetThreadDesktop` and
+     * closes all opened handles cleanly without returning a dangling `HDESK`.
+     *
+     * @return Diagnostic summary of the desktop check/switch.
+     */
+    helpers::desktop_sync_result_t sync_thread_desktop_win32() {
+      helpers::desktop_sync_result_t result;
+      const HDESK current_desktop = ::GetThreadDesktop(::GetCurrentThreadId());
+      result.old_desktop = query_desktop_name(current_desktop);
+
+      HDESK input_desktop = ::OpenInputDesktop(DF_ALLOWOTHERACCOUNTHOOK, FALSE, GENERIC_ALL);
+      if (!input_desktop) {
+        input_desktop = ::OpenInputDesktop(
+          0,
+          FALSE,
+          DESKTOP_READOBJECTS | DESKTOP_WRITEOBJECTS | DESKTOP_SWITCHDESKTOP | DESKTOP_HOOKCONTROL
+        );
+      }
+      if (!input_desktop) {
+        result.error_code = ::GetLastError();
+        return result;
+      }
+
+      result.new_desktop = query_desktop_name(input_desktop);
+      if (!result.old_desktop.empty() && !result.new_desktop.empty() &&
+          helpers::desktop_names_equal(result.old_desktop, result.new_desktop)) {
+        ::CloseDesktop(input_desktop);
+        result.synced = true;
+        return result;
+      }
+
+      if (::SetThreadDesktop(input_desktop) != FALSE) {
+        result.synced = true;
+        result.switched = true;
+      } else {
+        result.error_code = ::GetLastError();
+      }
+      ::CloseDesktop(input_desktop);
+      return result;
+    }
+
+    /**
      * @brief Map a Moonlight LI_TOUCH_EVENT_* constant to the helper enum.
      *
      * @param event_type Moonlight touch event type.
@@ -245,39 +353,38 @@ namespace platf::windows {
   }  // namespace
 
   /**
-   * @brief Private implementation owning the Win32 handle and keepalive thread.
+   * @brief Private implementation owning the single windowless Win32 touch worker thread.
    */
   struct synthetic_touch_device_t::impl_t {
     /**
-     * @brief Initialize the implementation and start the 50ms keepalive thread.
+     * @brief Command dispatched synchronously to the owned worker thread.
+     */
+    struct worker_command_t {
+      enum class kind_e {
+        submit,  ///< Submit one touch sample.
+        cancel_all,  ///< Cancel all active contacts.
+      };
+
+      kind_e kind = kind_e::submit;  ///< Operation kind.
+      helpers::touch_sample_t sample {};  ///< Touch sample when `kind == submit`.
+      bool completed = false;  ///< Guarded by `impl_t::mutex`.
+      bool result = false;  ///< Injection outcome when `completed == true`.
+    };
+
+    /**
+     * @brief Start the dedicated worker thread that owns desktop sync, device handle, and keepalive.
      *
      * @param api_ref Resolved user32 synthetic pointer APIs.
-     * @param device_handle Created HSYNTHETICPOINTERDEVICE handle.
      */
-    impl_t(const synthetic_pointer_api_t &api_ref, HSYNTHETICPOINTERDEVICE device_handle):
-        api {api_ref},
-        device {device_handle} {
-      repeat_thread = std::jthread {[this]() {
-        std::unique_lock lock {mutex};
-        while (!stop_requested && open) {
-          wake_cv.wait_for(lock, helpers::keepalive_interval, [this] {
-            return stop_requested || !open;
-          });
-          if (stop_requested || !open) {
-            break;
-          }
-
-          const auto frame = state.build_keepalive_frame();
-          if (frame.empty()) {
-            continue;
-          }
-          static_cast<void>(inject_locked(frame, "refresh Windows synthetic touch contacts"));
-        }
+    explicit impl_t(const synthetic_pointer_api_t &api_ref):
+        api {api_ref} {
+      worker_thread = std::jthread {[this]() {
+        worker_loop();
       }};
     }
 
     /**
-     * @brief Wake and stop the keepalive thread, cancel active contacts, and destroy the device handle.
+     * @brief Signal the worker thread to exit, drain queued commands, and destroy the device handle.
      */
     ~impl_t() {
       {
@@ -285,72 +392,146 @@ namespace platf::windows {
         stop_requested = true;
       }
       wake_cv.notify_all();
-      if (repeat_thread.joinable()) {
-        repeat_thread.join();
-      }
-
-      std::lock_guard lock {mutex};
-      if (!open) {
-        return;
-      }
-      cancel_all_locked();
-      open = false;
-      if (device) {
-        api.destroy(device);
-        device = nullptr;
+      if (worker_thread.joinable()) {
+        worker_thread.join();
       }
     }
 
     /**
-     * @brief Inject a serialized frame while holding `mutex`, with rate-limited error logging.
+     * @brief Enqueue a command and wait for the worker thread to execute it.
      *
-     * @param frame Frame to inject.
-     * @param operation Human-readable operation description for warning logs.
-     * @return True when Win32 reports success.
+     * @param cmd Stack-allocated command whose lifetime spans this call.
+     * @return Result reported by the worker thread, or false if shutting down.
      */
-    bool inject_locked(const helpers::touch_frame_t &frame, std::string_view operation) {
-      if (!open || !device || frame.empty()) {
+    bool execute(worker_command_t &cmd) {
+      std::unique_lock lock {mutex};
+      if (stop_requested) {
         return false;
       }
-
-      std::array<POINTER_TYPE_INFO, helpers::max_contacts> native_inputs {};
-      serialize_frame(frame, native_inputs);
-      if (api.inject(device, native_inputs.data(), static_cast<UINT32>(frame.count)) != FALSE) {
-        return true;
-      }
-
-      const auto error_code = ::GetLastError();
-      const auto decision = log_limiter.record_failure(helpers::failure_log_limiter::clock_t::now());
-      if (decision.should_log) {
-        if (decision.suppressed_count > 0U) {
-          BOOST_LOG(warning) << operation << " failed with Win32 error " << error_code
-                             << " (" << decision.suppressed_count << " earlier failures suppressed)";
-        } else {
-          BOOST_LOG(warning) << operation << " failed with Win32 error " << error_code;
-        }
-      }
-      return false;
+      queue.push_back(&cmd);
+      wake_cv.notify_one();
+      done_cv.wait(lock, [&cmd] {
+        return cmd.completed;
+      });
+      return cmd.result;
     }
 
     /**
-     * @brief Cancel every active contact while holding `mutex` and reset state unconditionally.
+     * @brief Build Win32-backed callbacks for `touch_device_session`.
+     *
+     * @return Populated backend operations table.
      */
-    void cancel_all_locked() {
-      const auto frame = state.apply_event({.kind = helpers::touch_event_kind_e::cancel_all});
-      if (!frame.empty()) {
-        static_cast<void>(inject_locked(frame, "cancel Windows synthetic touch contacts"));
+    helpers::touch_backend_ops_t make_backend_ops() const {
+      return {
+        .sync_desktop = []() {
+          return sync_thread_desktop_win32();
+        },
+        .create_device = [this]() -> helpers::device_create_result_t {
+          const auto handle = api.create(
+            PT_TOUCH,
+            static_cast<ULONG>(helpers::max_contacts),
+            POINTER_FEEDBACK_DEFAULT
+          );
+          if (!handle) {
+            return {.handle = nullptr, .error_code = ::GetLastError()};
+          }
+          return {.handle = static_cast<void *>(handle), .error_code = 0U};
+        },
+        .destroy_device = [this](void *handle) {
+          if (handle) {
+            api.destroy(static_cast<HSYNTHETICPOINTERDEVICE>(handle));
+          }
+        },
+        .inject = [this](void *handle, const helpers::touch_frame_t &frame) -> helpers::inject_result_t {
+          std::array<POINTER_TYPE_INFO, helpers::max_contacts> native_inputs {};
+          serialize_frame(frame, native_inputs);
+          if (api.inject(
+                static_cast<HSYNTHETICPOINTERDEVICE>(handle),
+                native_inputs.data(),
+                static_cast<UINT32>(frame.count)
+              ) != FALSE) {
+            return {.ok = true, .error_code = 0U};
+          }
+          return {.ok = false, .error_code = ::GetLastError()};
+        },
+        .now = []() {
+          return helpers::touch_backend_ops_t::clock_t::now();
+        },
+        .log = [](bool is_warning, std::string_view message) {
+          if (is_warning) {
+            BOOST_LOG(warning) << message;
+          } else {
+            BOOST_LOG(info) << message;
+          }
+        },
+      };
+    }
+
+    /**
+     * @brief Dedicated windowless loop owning all Win32 synthetic pointer API calls.
+     */
+    void worker_loop() {
+      helpers::touch_device_session session {make_backend_ops()};
+      session.initialize();
+
+      std::unique_lock lock {mutex};
+      while (!stop_requested) {
+        if (queue.empty()) {
+          if (session.active_count() > 0U) {
+            wake_cv.wait_for(lock, helpers::keepalive_interval, [this] {
+              return stop_requested || !queue.empty();
+            });
+          } else {
+            wake_cv.wait(lock, [this] {
+              return stop_requested || !queue.empty();
+            });
+          }
+        }
+        if (stop_requested) {
+          break;
+        }
+        if (queue.empty()) {
+          lock.unlock();
+          static_cast<void>(session.keepalive());
+          lock.lock();
+          continue;
+        }
+
+        worker_command_t *cmd = queue.front();
+        queue.pop_front();
+        lock.unlock();
+
+        bool result = false;
+        if (cmd->kind == worker_command_t::kind_e::submit) {
+          result = session.submit(cmd->sample);
+        } else {
+          session.cancel_all();
+          result = true;
+        }
+
+        lock.lock();
+        cmd->result = result;
+        cmd->completed = true;
+        done_cv.notify_all();
       }
+
+      while (!queue.empty()) {
+        worker_command_t *cmd = queue.front();
+        queue.pop_front();
+        cmd->completed = true;
+        done_cv.notify_all();
+      }
+      lock.unlock();
+      session.shutdown();
     }
 
     const synthetic_pointer_api_t &api;  ///< Resolved user32 function table.
-    HSYNTHETICPOINTERDEVICE device = nullptr;  ///< Owned Win32 synthetic pointer device handle.
-    std::mutex mutex;  ///< Serializes state transitions, injections, and keepalive refreshes.
-    std::condition_variable wake_cv;  ///< Wakes the keepalive worker immediately during teardown.
-    helpers::touch_state_machine state;  ///< Active contact state and frame builder.
-    helpers::failure_log_limiter log_limiter;  ///< Rate limiter for injection failure warnings.
-    bool open = true;  ///< Whether `device` is still valid.
-    bool stop_requested = false;  ///< Signals the keepalive worker to exit promptly.
-    std::jthread repeat_thread;  ///< 50ms keepalive refresh worker.
+    std::mutex mutex;  ///< Protects `stop_requested` and `queue`.
+    std::condition_variable wake_cv;  ///< Wakes the worker thread on commands or shutdown.
+    std::condition_variable done_cv;  ///< Notifies callers when a synchronous command completes.
+    std::deque<worker_command_t *> queue;  ///< Pending synchronous commands (FIFO).
+    bool stop_requested = false;  ///< Signals the worker thread to exit promptly.
+    std::jthread worker_thread;  ///< Single windowless thread owning desktop and handle affinity.
   };
 
   synthetic_touch_device_t::synthetic_touch_device_t(std::unique_ptr<impl_t> impl):
@@ -369,38 +550,31 @@ namespace platf::windows {
       return nullptr;
     }
 
-    const auto device = api.create(PT_TOUCH, static_cast<ULONG>(helpers::max_contacts), POINTER_FEEDBACK_DEFAULT);
-    if (!device) {
-      BOOST_LOG(warning) << "CreateSyntheticPointerDevice(PT_TOUCH) failed with Win32 error " << ::GetLastError();
-      return nullptr;
-    }
-
+    // Keep the device wrapper alive even if initial CreateSyntheticPointerDevice fails on a
+    // locked desktop (e.g. Winlogon) so subsequent submit() calls lazily recreate it after unlock.
     return std::unique_ptr<synthetic_touch_device_t> {
-      new synthetic_touch_device_t {std::make_unique<impl_t>(api, device)}
+      new synthetic_touch_device_t {std::make_unique<impl_t>(api)}
     };
   }
 
-  void synthetic_touch_device_t::submit(const touch_port_t &touch_port, const touch_input_t &touch) {
+  bool synthetic_touch_device_t::submit(const touch_port_t &touch_port, const touch_input_t &touch) {
     if (!impl_) {
-      return;
+      return false;
     }
 
     const auto kind = map_event_kind(touch.eventType);
     if (!kind.has_value()) {
-      return;
+      return false;
     }
 
     if (*kind == helpers::touch_event_kind_e::cancel_all) {
       cancel_all();
-      return;
+      return true;
     }
 
-    std::lock_guard lock {impl_->mutex};
-    if (!impl_->open) {
-      return;
-    }
-
-    const helpers::touch_sample_t sample {
+    impl_t::worker_command_t cmd;
+    cmd.kind = impl_t::worker_command_t::kind_e::submit;
+    cmd.sample = {
       .kind = *kind,
       .pointer_id = static_cast<std::int32_t>(touch.pointerId),
       .viewport = resolve_viewport(touch_port),
@@ -411,20 +585,7 @@ namespace platf::windows {
       .contact_minor_px = touch.contactAreaMinor,
       .orientation_deg = touch_orientation_deg(touch.rotation),
     };
-
-    auto next_state = impl_->state;
-    const auto frame = next_state.apply_event(sample);
-    if (frame.empty()) {
-      return;
-    }
-
-    const bool is_release =
-      *kind == helpers::touch_event_kind_e::up ||
-      *kind == helpers::touch_event_kind_e::cancel ||
-      *kind == helpers::touch_event_kind_e::hover_leave;
-    if (impl_->inject_locked(frame, "submit Windows synthetic touch contact") || is_release) {
-      impl_->state = next_state;
-    }
+    return impl_->execute(cmd);
   }
 
   void synthetic_touch_device_t::cancel_all() {
@@ -432,11 +593,9 @@ namespace platf::windows {
       return;
     }
 
-    std::lock_guard lock {impl_->mutex};
-    if (!impl_->open) {
-      return;
-    }
-    impl_->cancel_all_locked();
+    impl_t::worker_command_t cmd;
+    cmd.kind = impl_t::worker_command_t::kind_e::cancel_all;
+    static_cast<void>(impl_->execute(cmd));
   }
 
 }  // namespace platf::windows

@@ -11,8 +11,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <numbers>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 
 namespace platf::windows::synthetic_touch_helpers {
@@ -34,8 +37,11 @@ namespace platf::windows::synthetic_touch_helpers {
 
   constexpr std::size_t max_contacts = 10U;  ///< Maximum simultaneous contacts for Windows synthetic touch.
   constexpr float max_contact_axis_px = 64.0F;  ///< Defensive upper bound on contact ellipse axes and box sides in pixels.
+  constexpr std::uint32_t win32_error_access_denied = 5U;  ///< Mirrors Win32 ERROR_ACCESS_DENIED.
+  constexpr std::uint32_t win32_error_invalid_handle = 6U;  ///< Mirrors Win32 ERROR_INVALID_HANDLE.
   constexpr auto keepalive_interval = std::chrono::milliseconds {50};  ///< Periodic refresh interval for active contacts.
   constexpr auto default_failure_log_interval = std::chrono::seconds {2};  ///< Minimum interval between repeated injection failure warnings.
+  constexpr auto default_recovery_cooldown = std::chrono::milliseconds {750};  ///< Minimum delay between desktop-sync/device-recreation attempts.
 
   /**
    * @brief Screen-space rectangle matching Win32 RECT bounds.
@@ -569,6 +575,433 @@ namespace platf::windows::synthetic_touch_helpers {
     clock_t::time_point last_log_time_ {};
     bool has_logged_ = false;
     std::uint64_t suppressed_count_ = 0U;
+  };
+
+  /**
+   * @brief Return whether a Win32 injection error warrants desktop sync and handle recreation.
+   *
+   * @param error_code Win32 error code returned by `GetLastError()`.
+   * @return True for `ERROR_ACCESS_DENIED` (5) and `ERROR_INVALID_HANDLE` (6).
+   */
+  [[nodiscard]] inline bool should_recover_injection_error(std::uint32_t error_code) noexcept {
+    return error_code == win32_error_access_denied || error_code == win32_error_invalid_handle;
+  }
+
+  /**
+   * @brief Compare two Windows desktop names ASCII case-insensitively.
+   *
+   * @param lhs First desktop name.
+   * @param rhs Second desktop name.
+   * @return True when both names match ignoring ASCII letter case.
+   */
+  [[nodiscard]] inline bool desktop_names_equal(std::string_view lhs, std::string_view rhs) noexcept {
+    if (lhs.size() != rhs.size()) {
+      return false;
+    }
+    for (std::size_t index = 0; index < lhs.size(); ++index) {
+      auto fold = [](unsigned char ch) noexcept -> unsigned char {
+        return (ch >= 'A' && ch <= 'Z') ? static_cast<unsigned char>(ch - 'A' + 'a') : ch;
+      };
+      if (fold(static_cast<unsigned char>(lhs[index])) != fold(static_cast<unsigned char>(rhs[index]))) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /**
+   * @brief Bounded cooldown guard preventing device recreation storms during sustained denials.
+   */
+  class recovery_cooldown {
+  public:
+    using clock_t = std::chrono::steady_clock;  ///< Monotonic clock used for cooldown checks.
+
+    /**
+     * @brief Construct a recovery cooldown with the minimum spacing between attempts.
+     *
+     * @param cooldown Minimum interval between consecutive recovery attempts.
+     */
+    explicit recovery_cooldown(std::chrono::milliseconds cooldown = default_recovery_cooldown) noexcept:
+        cooldown_ {cooldown} {}
+
+    /**
+     * @brief Decide whether a recovery attempt may execute now and arm the cooldown if allowed.
+     *
+     * The first attempt after construction or `reset()` is always allowed immediately.
+     *
+     * @param now Current monotonic timestamp.
+     * @return True when the caller should attempt desktop sync and device recreation.
+     */
+    [[nodiscard]] bool allow_recovery(clock_t::time_point now) noexcept {
+      if (!has_attempted_ || (now - last_attempt_) >= cooldown_) {
+        last_attempt_ = now;
+        has_attempted_ = true;
+        return true;
+      }
+      return false;
+    }
+
+    /**
+     * @brief Clear the cooldown after a successful injection so future transitions recover immediately.
+     */
+    void reset() noexcept {
+      has_attempted_ = false;
+      last_attempt_ = {};
+    }
+
+  private:
+    std::chrono::milliseconds cooldown_;
+    clock_t::time_point last_attempt_ {};
+    bool has_attempted_ = false;
+  };
+
+  /**
+   * @brief Outcome of synchronizing the worker thread to the active Windows input desktop.
+   */
+  struct desktop_sync_result_t {
+    bool synced = false;  ///< True when the thread is attached to the active input desktop.
+    bool switched = false;  ///< True when `SetThreadDesktop` switched desktops.
+    std::string old_desktop;  ///< Desktop name before sync (if available).
+    std::string new_desktop;  ///< Active input desktop name (if available).
+    std::uint32_t error_code = 0U;  ///< Win32 error code when sync failed.
+  };
+
+  /**
+   * @brief Outcome of creating a synthetic pointer device handle.
+   */
+  struct device_create_result_t {
+    void *handle = nullptr;  ///< Created opaque handle, or nullptr on failure.
+    std::uint32_t error_code = 0U;  ///< Win32 error code when creation failed.
+  };
+
+  /**
+   * @brief Outcome of injecting a contact frame.
+   */
+  struct inject_result_t {
+    bool ok = false;  ///< True when injection succeeded.
+    std::uint32_t error_code = 0U;  ///< Win32 error code when injection failed.
+  };
+
+  /**
+   * @brief Injectable platform callbacks powering `touch_device_session`.
+   */
+  struct touch_backend_ops_t {
+    using clock_t = std::chrono::steady_clock;  ///< Monotonic clock type.
+
+    std::function<desktop_sync_result_t()> sync_desktop;  ///< Sync calling thread to active input desktop.
+    std::function<device_create_result_t()> create_device;  ///< Create a fresh synthetic touch device handle.
+    std::function<void(void *)> destroy_device;  ///< Destroy a previously created device handle.
+    std::function<inject_result_t(void *, const touch_frame_t &)> inject;  ///< Inject a frame into a device handle.
+    std::function<clock_t::time_point()> now = [] {
+      return clock_t::now();
+    };  ///< Monotonic clock provider.
+    std::function<void(bool is_warning, std::string_view message)> log;  ///< Optional diagnostic logger.
+  };
+
+  /**
+   * @brief Single-thread state and recovery controller for synthetic touch devices.
+   *
+   * Must be accessed exclusively from one windowless worker thread so device creation,
+   * desktop synchronization, injection, keepalive refresh, and destruction share the
+   * same thread and desktop affinity.
+   */
+  class touch_device_session {
+  public:
+    /**
+     * @brief Construct a session backed by the supplied platform callbacks.
+     *
+     * @param ops Backend operations.
+     * @param failure_log_interval Minimum spacing between repeated injection failure warnings.
+     * @param recovery_cooldown_interval Minimum spacing between desktop-sync/recreation attempts.
+     */
+    explicit touch_device_session(
+      touch_backend_ops_t ops,
+      std::chrono::milliseconds failure_log_interval = default_failure_log_interval,
+      std::chrono::milliseconds recovery_cooldown_interval = default_recovery_cooldown
+    ):
+        ops_ {std::move(ops)},
+        log_limiter_ {failure_log_interval},
+        recovery_cooldown_ {recovery_cooldown_interval} {}
+
+    /**
+     * @brief Sync desktop and attempt initial device creation.
+     *
+     * Leaves the session alive with `device_ == nullptr` when creation fails (for example,
+     * while the host is on the `Winlogon` lock screen) so later `submit()` calls can lazily
+     * recreate the handle after unlock.
+     */
+    void initialize() {
+      const auto now = ops_.now ? ops_.now() : touch_backend_ops_t::clock_t::now();
+      static_cast<void>(recreate_device(0U, "initialize", now, true));
+    }
+
+    /**
+     * @brief Apply an incoming touch sample, lazily creating or recovering the device as needed.
+     *
+     * When a dead device is replaced mid-gesture, stale contact state is reset so the
+     * triggering `hover`/`down`/`move` event cleanly establishes a fresh contact on the
+     * new handle without sending orphaned `UPDATE` frames.
+     *
+     * @param sample Incoming touch sample.
+     * @return True when the resulting frame was injected successfully.
+     */
+    bool submit(const touch_sample_t &sample) {
+      if (sample.kind == touch_event_kind_e::cancel_all) {
+        cancel_all();
+        return true;
+      }
+
+      const bool is_release =
+        sample.kind == touch_event_kind_e::up ||
+        sample.kind == touch_event_kind_e::cancel ||
+        sample.kind == touch_event_kind_e::hover_leave;
+
+      if (!device_) {
+        if (is_release) {
+          static_cast<void>(state_.apply_event(sample));
+          return false;
+        }
+        const auto now = ops_.now ? ops_.now() : touch_backend_ops_t::clock_t::now();
+        if (!recovery_cooldown_.allow_recovery(now)) {
+          return false;
+        }
+        if (!recreate_device(0U, "lazy create", now, false)) {
+          return false;
+        }
+        state_.reset();
+      }
+
+      auto next_state = state_;
+      const auto frame = next_state.apply_event(sample);
+      if (frame.empty()) {
+        return false;
+      }
+
+      const auto result = inject_frame(frame, "submit Windows synthetic touch contact");
+      if (result.ok) {
+        recovery_cooldown_.reset();
+        state_ = next_state;
+        return true;
+      }
+
+      if (should_recover_injection_error(result.error_code)) {
+        const auto now = ops_.now ? ops_.now() : touch_backend_ops_t::clock_t::now();
+        if (recovery_cooldown_.allow_recovery(now)) {
+          const bool recreated = recreate_device(result.error_code, "inject recovery", now, false);
+          state_.reset();
+          if (recreated && !is_release) {
+            auto retry_state = state_;
+            const auto retry_frame = retry_state.apply_event(sample);
+            if (!retry_frame.empty()) {
+              const auto retry_result = inject_frame(retry_frame, "retry Windows synthetic touch contact");
+              if (retry_result.ok) {
+                recovery_cooldown_.reset();
+                state_ = retry_state;
+                return true;
+              }
+            }
+          }
+          return false;
+        }
+      }
+
+      if (is_release) {
+        state_ = next_state;
+      }
+      return false;
+    }
+
+    /**
+     * @brief Refresh active contacts, recreating the device and resetting stale state on error 5/6.
+     *
+     * @return True when a keepalive frame was injected successfully.
+     */
+    bool keepalive() {
+      const auto frame = state_.build_keepalive_frame();
+      if (frame.empty()) {
+        return false;
+      }
+      if (!device_) {
+        state_.reset();
+        return false;
+      }
+
+      const auto result = inject_frame(frame, "refresh Windows synthetic touch contacts");
+      if (result.ok) {
+        recovery_cooldown_.reset();
+        return true;
+      }
+
+      if (should_recover_injection_error(result.error_code)) {
+        const auto now = ops_.now ? ops_.now() : touch_backend_ops_t::clock_t::now();
+        if (recovery_cooldown_.allow_recovery(now)) {
+          static_cast<void>(recreate_device(result.error_code, "keepalive recovery", now, false));
+          state_.reset();
+        }
+      }
+      return false;
+    }
+
+    /**
+     * @brief Cancel all active contacts and reset internal state.
+     */
+    void cancel_all() {
+      const auto frame = state_.apply_event({.kind = touch_event_kind_e::cancel_all});
+      if (!device_ || frame.empty()) {
+        return;
+      }
+
+      const auto result = inject_frame(frame, "cancel Windows synthetic touch contacts");
+      if (result.ok) {
+        recovery_cooldown_.reset();
+        return;
+      }
+
+      if (should_recover_injection_error(result.error_code)) {
+        const auto now = ops_.now ? ops_.now() : touch_backend_ops_t::clock_t::now();
+        if (recovery_cooldown_.allow_recovery(now)) {
+          static_cast<void>(recreate_device(result.error_code, "cancel recovery", now, false));
+        }
+      }
+    }
+
+    /**
+     * @brief Cancel active contacts without recreating handles and destroy the device.
+     */
+    void shutdown() {
+      const auto frame = state_.apply_event({.kind = touch_event_kind_e::cancel_all});
+      if (device_ && !frame.empty()) {
+        static_cast<void>(inject_frame(frame, "cancel Windows synthetic touch contacts"));
+      }
+      if (device_) {
+        if (ops_.destroy_device) {
+          ops_.destroy_device(device_);
+        }
+        device_ = nullptr;
+      }
+    }
+
+    /**
+     * @brief Return whether a valid device handle is currently held.
+     *
+     * @return True when `device_` is non-null.
+     */
+    [[nodiscard]] bool has_device() const noexcept {
+      return device_ != nullptr;
+    }
+
+    /**
+     * @brief Return the number of currently tracked active contacts.
+     *
+     * @return Active contact count.
+     */
+    [[nodiscard]] std::size_t active_count() const noexcept {
+      return state_.active_count();
+    }
+
+    /**
+     * @brief Return the active primary contact ID, if one is designated.
+     *
+     * @return Primary pointer ID or std::nullopt.
+     */
+    [[nodiscard]] std::optional<std::int32_t> primary_pointer_id() const noexcept {
+      return state_.primary_pointer_id();
+    }
+
+  private:
+    void emit_log(bool is_warning, std::string_view message) const {
+      if (ops_.log) {
+        ops_.log(is_warning, message);
+      }
+    }
+
+    inject_result_t inject_frame(const touch_frame_t &frame, std::string_view operation) {
+      if (!device_ || !ops_.inject || frame.empty()) {
+        return {};
+      }
+
+      const auto result = ops_.inject(device_, frame);
+      if (result.ok) {
+        return result;
+      }
+
+      const auto now = ops_.now ? ops_.now() : touch_backend_ops_t::clock_t::now();
+      const auto decision = log_limiter_.record_failure(now);
+      if (decision.should_log) {
+        std::string message;
+        message.append(operation);
+        message.append(" failed with Win32 error ");
+        message.append(std::to_string(result.error_code));
+        if (decision.suppressed_count > 0U) {
+          message.append(" (");
+          message.append(std::to_string(decision.suppressed_count));
+          message.append(" earlier failures suppressed)");
+        }
+        emit_log(true, message);
+      }
+      return result;
+    }
+
+    bool recreate_device(
+      std::uint32_t trigger_error,
+      std::string_view reason,
+      touch_backend_ops_t::clock_t::time_point now,
+      bool arm_cooldown_on_failure
+    ) {
+      desktop_sync_result_t sync;
+      if (ops_.sync_desktop) {
+        sync = ops_.sync_desktop();
+      }
+
+      if (device_) {
+        if (ops_.destroy_device) {
+          ops_.destroy_device(device_);
+        }
+        device_ = nullptr;
+      }
+
+      device_create_result_t created;
+      if (ops_.create_device) {
+        created = ops_.create_device();
+      }
+      device_ = created.handle;
+
+      if (!device_ && arm_cooldown_on_failure) {
+        static_cast<void>(recovery_cooldown_.allow_recovery(now));
+      }
+
+      std::string message = "Windows synthetic touch ";
+      message.append(reason);
+      if (trigger_error != 0U) {
+        message.append(" after Win32 error ");
+        message.append(std::to_string(trigger_error));
+      }
+      message.append(" (desktop: ");
+      message.append(sync.old_desktop.empty() ? "unknown" : sync.old_desktop);
+      message.append(" -> ");
+      message.append(sync.new_desktop.empty() ? "unknown" : sync.new_desktop);
+      message.append(", switched=");
+      message.append(sync.switched ? "true" : "false");
+      if (!sync.synced && sync.error_code != 0U) {
+        message.append(", sync_err=");
+        message.append(std::to_string(sync.error_code));
+      }
+      message.append(", recreated=");
+      message.append(device_ != nullptr ? "true" : "false");
+      if (!device_ && created.error_code != 0U) {
+        message.append(", create_err=");
+        message.append(std::to_string(created.error_code));
+      }
+      message.append(")");
+      emit_log(device_ == nullptr, message);
+      return device_ != nullptr;
+    }
+
+    touch_backend_ops_t ops_;
+    void *device_ = nullptr;
+    touch_state_machine state_;
+    failure_log_limiter log_limiter_;
+    recovery_cooldown recovery_cooldown_;
   };
 
 }  // namespace platf::windows::synthetic_touch_helpers

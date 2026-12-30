@@ -11,6 +11,8 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <string>
+#include <vector>
 
 // local includes
 #include <src/platform/windows/synthetic_touch_helpers.h>
@@ -344,4 +346,311 @@ TEST(WinSyntheticTouchHelpersTest, RateLimitsFailureLogsAndCountsSuppressedEvent
   const auto second = limiter.record_failure(t0 + std::chrono::milliseconds {2000});
   EXPECT_TRUE(second.should_log);
   EXPECT_EQ(second.suppressed_count, 3U);
+}
+
+namespace {
+  struct mock_touch_backend_t {
+    using clock_t = helpers::touch_backend_ops_t::clock_t;
+
+    clock_t::time_point current_time = clock_t::time_point {std::chrono::seconds {100}};
+    std::string thread_desktop = "Winlogon";
+    std::string input_desktop = "Winlogon";
+    int sync_calls = 0;
+    int create_calls = 0;
+    int destroy_calls = 0;
+    std::uintptr_t next_handle = 1;
+    std::vector<void *> destroyed_handles;
+    std::vector<helpers::touch_frame_t> injected_frames;
+    std::vector<void *> injected_handles;
+    std::vector<std::string> logs;
+    std::vector<helpers::device_create_result_t> create_results;
+    std::vector<helpers::inject_result_t> inject_results;
+
+    void advance_ms(std::int64_t ms) {
+      current_time += std::chrono::milliseconds {ms};
+    }
+
+    helpers::touch_backend_ops_t make_ops() {
+      return {
+        .sync_desktop = [this]() -> helpers::desktop_sync_result_t {
+          ++sync_calls;
+          helpers::desktop_sync_result_t res;
+          res.old_desktop = thread_desktop;
+          res.new_desktop = input_desktop;
+          res.synced = true;
+          if (!helpers::desktop_names_equal(thread_desktop, input_desktop)) {
+            thread_desktop = input_desktop;
+            res.switched = true;
+          }
+          return res;
+        },
+        .create_device = [this]() -> helpers::device_create_result_t {
+          ++create_calls;
+          if (!create_results.empty()) {
+            auto next = create_results.front();
+            create_results.erase(create_results.begin());
+            return next;
+          }
+          return {.handle = reinterpret_cast<void *>(next_handle++), .error_code = 0U};
+        },
+        .destroy_device = [this](void *handle) {
+          ++destroy_calls;
+          destroyed_handles.push_back(handle);
+        },
+        .inject = [this](void *handle, const helpers::touch_frame_t &frame) -> helpers::inject_result_t {
+          injected_handles.push_back(handle);
+          injected_frames.push_back(frame);
+          if (!inject_results.empty()) {
+            auto next = inject_results.front();
+            inject_results.erase(inject_results.begin());
+            return next;
+          }
+          return {.ok = true, .error_code = 0U};
+        },
+        .now = [this]() {
+          return current_time;
+        },
+        .log = [this](bool, std::string_view message) {
+          logs.emplace_back(message);
+        },
+      };
+    }
+  };
+}  // namespace
+
+TEST(WinSyntheticTouchHelpersTest, DetectsRecoverableInjectionErrors) {
+  EXPECT_TRUE(helpers::should_recover_injection_error(helpers::win32_error_access_denied));
+  EXPECT_TRUE(helpers::should_recover_injection_error(helpers::win32_error_invalid_handle));
+  EXPECT_FALSE(helpers::should_recover_injection_error(87U));
+  EXPECT_FALSE(helpers::should_recover_injection_error(0U));
+}
+
+TEST(WinSyntheticTouchHelpersTest, ComparesDesktopNamesCaseInsensitively) {
+  EXPECT_TRUE(helpers::desktop_names_equal("Default", "default"));
+  EXPECT_TRUE(helpers::desktop_names_equal("Winlogon", "WINLOGON"));
+  EXPECT_TRUE(helpers::desktop_names_equal("", ""));
+  EXPECT_FALSE(helpers::desktop_names_equal("Default", "Winlogon"));
+  EXPECT_FALSE(helpers::desktop_names_equal("Default", "Default2"));
+}
+
+TEST(WinSyntheticTouchHelpersTest, RecoveryCooldownAllowsFirstAttemptAndResetsOnSuccess) {
+  using clock_t = helpers::recovery_cooldown::clock_t;
+  helpers::recovery_cooldown cooldown {std::chrono::milliseconds {750}};
+  const auto t0 = clock_t::now();
+
+  EXPECT_TRUE(cooldown.allow_recovery(t0));
+  EXPECT_FALSE(cooldown.allow_recovery(t0 + std::chrono::milliseconds {100}));
+  EXPECT_FALSE(cooldown.allow_recovery(t0 + std::chrono::milliseconds {749}));
+  EXPECT_TRUE(cooldown.allow_recovery(t0 + std::chrono::milliseconds {750}));
+
+  EXPECT_FALSE(cooldown.allow_recovery(t0 + std::chrono::milliseconds {800}));
+  cooldown.reset();
+  EXPECT_TRUE(cooldown.allow_recovery(t0 + std::chrono::milliseconds {801}));
+}
+
+TEST(WinSyntheticTouchSessionTest, RecoversFromError5WithDesktopSyncAndRecreatesDevice) {
+  mock_touch_backend_t backend;
+  helpers::touch_device_session session {backend.make_ops()};
+
+  session.initialize();
+  ASSERT_TRUE(session.has_device());
+  EXPECT_EQ(backend.sync_calls, 1);
+  EXPECT_EQ(backend.create_calls, 1);
+
+  // Unlock host from Winlogon to Default; old handle fails with ERROR_ACCESS_DENIED (5).
+  backend.input_desktop = "Default";
+  backend.inject_results.push_back({.ok = false, .error_code = helpers::win32_error_access_denied});
+  backend.inject_results.push_back({.ok = true, .error_code = 0U});
+
+  const bool ok = session.submit({
+    .kind = helpers::touch_event_kind_e::down,
+    .pointer_id = 1,
+    .viewport = uhd_viewport(),
+    .x = 0.5F,
+    .y = 0.5F,
+  });
+
+  EXPECT_TRUE(ok);
+  EXPECT_TRUE(session.has_device());
+  EXPECT_EQ(backend.sync_calls, 2);
+  EXPECT_EQ(backend.thread_desktop, "Default");
+  EXPECT_EQ(backend.destroy_calls, 1);
+  EXPECT_EQ(backend.create_calls, 2);
+  ASSERT_EQ(backend.injected_frames.size(), 2U);
+  EXPECT_NE(backend.injected_handles[0], backend.injected_handles[1]);
+  EXPECT_EQ(
+    backend.injected_frames[1].contacts[0].pointer_flags,
+    helpers::flag_inrange | helpers::flag_incontact | helpers::flag_down | helpers::flag_confidence | helpers::flag_primary
+  );
+  EXPECT_EQ(session.active_count(), 1U);
+  EXPECT_EQ(session.primary_pointer_id(), std::optional<std::int32_t> {1});
+
+  session.shutdown();
+  EXPECT_FALSE(session.has_device());
+  EXPECT_EQ(backend.destroy_calls, 2);
+}
+
+TEST(WinSyntheticTouchSessionTest, LazilyCreatesDeviceAfterInitialLockScreenFailure) {
+  mock_touch_backend_t backend;
+  backend.create_results.push_back({.handle = nullptr, .error_code = helpers::win32_error_access_denied});
+  helpers::touch_device_session session {backend.make_ops()};
+
+  session.initialize();
+  EXPECT_FALSE(session.has_device());
+  EXPECT_EQ(backend.create_calls, 1);
+
+  // Release events while device is null must not attempt lazy creation.
+  EXPECT_FALSE(session.submit({.kind = helpers::touch_event_kind_e::up, .pointer_id = 1}));
+  EXPECT_EQ(backend.create_calls, 1);
+
+  // Immediate touch within cooldown must not hammer CreateSyntheticPointerDevice.
+  backend.advance_ms(200);
+  EXPECT_FALSE(session.submit({
+    .kind = helpers::touch_event_kind_e::down,
+    .pointer_id = 1,
+    .viewport = uhd_viewport(),
+    .x = 0.25F,
+    .y = 0.25F,
+  }));
+  EXPECT_EQ(backend.create_calls, 1);
+
+  // After unlock and cooldown expiration, lazy creation succeeds and injects cleanly.
+  backend.input_desktop = "Default";
+  backend.advance_ms(600);
+  EXPECT_TRUE(session.submit({
+    .kind = helpers::touch_event_kind_e::down,
+    .pointer_id = 1,
+    .viewport = uhd_viewport(),
+    .x = 0.25F,
+    .y = 0.25F,
+  }));
+  EXPECT_TRUE(session.has_device());
+  EXPECT_EQ(backend.create_calls, 2);
+  EXPECT_EQ(backend.thread_desktop, "Default");
+  EXPECT_EQ(session.active_count(), 1U);
+
+  session.shutdown();
+}
+
+TEST(WinSyntheticTouchSessionTest, RecoversMultiTouchCleanlyAfterMidGestureError5) {
+  mock_touch_backend_t backend;
+  backend.thread_desktop = "Default";
+  backend.input_desktop = "Default";
+  helpers::touch_device_session session {backend.make_ops()};
+  const auto vp = uhd_viewport();
+
+  session.initialize();
+  ASSERT_TRUE(session.submit({.kind = helpers::touch_event_kind_e::down, .pointer_id = 1, .viewport = vp, .x = 0.2F, .y = 0.2F}));
+  ASSERT_TRUE(session.submit({.kind = helpers::touch_event_kind_e::down, .pointer_id = 2, .viewport = vp, .x = 0.8F, .y = 0.8F}));
+  EXPECT_EQ(session.active_count(), 2U);
+
+  backend.injected_frames.clear();
+  backend.inject_results.push_back({.ok = false, .error_code = helpers::win32_error_access_denied});
+  backend.inject_results.push_back({.ok = true, .error_code = 0U});
+
+  // Mid-gesture move on finger 1 hits error 5 -> resets stale contacts and restarts finger 1 cleanly as DOWN|PRIMARY.
+  EXPECT_TRUE(session.submit({.kind = helpers::touch_event_kind_e::move, .pointer_id = 1, .viewport = vp, .x = 0.25F, .y = 0.25F}));
+  ASSERT_EQ(backend.injected_frames.size(), 2U);
+  ASSERT_EQ(backend.injected_frames[1].count, 1U);
+  EXPECT_EQ(
+    backend.injected_frames[1].contacts[0].pointer_flags,
+    helpers::flag_inrange | helpers::flag_incontact | helpers::flag_down | helpers::flag_confidence | helpers::flag_primary
+  );
+  EXPECT_EQ(session.active_count(), 1U);
+  EXPECT_EQ(session.primary_pointer_id(), std::optional<std::int32_t> {1});
+
+  // Finger 2's next move re-establishes cleanly as a non-primary DOWN on the new device.
+  EXPECT_TRUE(session.submit({.kind = helpers::touch_event_kind_e::move, .pointer_id = 2, .viewport = vp, .x = 0.75F, .y = 0.75F}));
+  ASSERT_EQ(backend.injected_frames.back().count, 2U);
+  EXPECT_EQ(count_primary_flags(backend.injected_frames.back()), 1U);
+  EXPECT_EQ(
+    find_contact(backend.injected_frames.back(), 2)->pointer_flags,
+    helpers::flag_inrange | helpers::flag_incontact | helpers::flag_down | helpers::flag_confidence
+  );
+  EXPECT_TRUE(session.keepalive());
+  EXPECT_EQ(count_primary_flags(backend.injected_frames.back()), 1U);
+
+  session.shutdown();
+}
+
+TEST(WinSyntheticTouchSessionTest, RespectsRecoveryCooldownUnderRepeatedError5) {
+  mock_touch_backend_t backend;
+  backend.thread_desktop = "Default";
+  backend.input_desktop = "Default";
+  helpers::touch_device_session session {backend.make_ops()};
+  const auto vp = uhd_viewport();
+
+  session.initialize();
+  EXPECT_EQ(backend.create_calls, 1);
+
+  // Persistent denials on both initial inject and retry trigger only one recreation within cooldown.
+  backend.inject_results.push_back({.ok = false, .error_code = helpers::win32_error_access_denied});
+  backend.inject_results.push_back({.ok = false, .error_code = helpers::win32_error_access_denied});
+  EXPECT_FALSE(session.submit({.kind = helpers::touch_event_kind_e::down, .pointer_id = 1, .viewport = vp, .x = 0.5F, .y = 0.5F}));
+  EXPECT_EQ(backend.create_calls, 2);
+
+  backend.advance_ms(100);
+  backend.inject_results.push_back({.ok = false, .error_code = helpers::win32_error_access_denied});
+  EXPECT_FALSE(session.submit({.kind = helpers::touch_event_kind_e::down, .pointer_id = 1, .viewport = vp, .x = 0.5F, .y = 0.5F}));
+  EXPECT_EQ(backend.create_calls, 2);
+
+  // After cooldown elapses, recovery is allowed once more.
+  backend.advance_ms(700);
+  backend.inject_results.push_back({.ok = false, .error_code = helpers::win32_error_access_denied});
+  backend.inject_results.push_back({.ok = true, .error_code = 0U});
+  EXPECT_TRUE(session.submit({.kind = helpers::touch_event_kind_e::down, .pointer_id = 1, .viewport = vp, .x = 0.5F, .y = 0.5F}));
+  EXPECT_EQ(backend.create_calls, 3);
+
+  session.shutdown();
+}
+
+TEST(WinSyntheticTouchSessionTest, KeepaliveRecoversAndResetsStaleContactsOnError5) {
+  mock_touch_backend_t backend;
+  helpers::touch_device_session session {backend.make_ops()};
+
+  session.initialize();
+  ASSERT_TRUE(session.submit({.kind = helpers::touch_event_kind_e::down, .pointer_id = 3, .viewport = uhd_viewport(), .x = 0.4F, .y = 0.4F}));
+  EXPECT_EQ(session.active_count(), 1U);
+
+  backend.input_desktop = "Default";
+  backend.inject_results.push_back({.ok = false, .error_code = helpers::win32_error_access_denied});
+  EXPECT_FALSE(session.keepalive());
+  EXPECT_EQ(backend.thread_desktop, "Default");
+  EXPECT_EQ(backend.destroy_calls, 1);
+  EXPECT_EQ(backend.create_calls, 2);
+  EXPECT_EQ(session.active_count(), 0U);
+  EXPECT_FALSE(session.keepalive());
+
+  session.shutdown();
+}
+
+TEST(WinSyntheticTouchSessionTest, ShutdownDoesNotRecreateAndInvalidHandleRecoversWhileError87DoesNot) {
+  mock_touch_backend_t backend;
+  backend.thread_desktop = "Default";
+  backend.input_desktop = "Default";
+  helpers::touch_device_session session {backend.make_ops()};
+  const auto vp = uhd_viewport();
+
+  session.initialize();
+
+  // ERROR_INVALID_HANDLE (6) triggers recovery.
+  backend.inject_results.push_back({.ok = false, .error_code = helpers::win32_error_invalid_handle});
+  backend.inject_results.push_back({.ok = true, .error_code = 0U});
+  EXPECT_TRUE(session.submit({.kind = helpers::touch_event_kind_e::down, .pointer_id = 1, .viewport = vp, .x = 0.1F, .y = 0.1F}));
+  EXPECT_EQ(backend.create_calls, 2);
+
+  // ERROR_INVALID_PARAMETER (87) must NOT trigger recovery, and release still clears local state.
+  backend.inject_results.push_back({.ok = false, .error_code = 87U});
+  EXPECT_FALSE(session.submit({.kind = helpers::touch_event_kind_e::up, .pointer_id = 1}));
+  EXPECT_EQ(backend.create_calls, 2);
+  EXPECT_EQ(session.active_count(), 0U);
+
+  // Shutdown hitting error 5 cancels once and destroys without recreating a new handle.
+  ASSERT_TRUE(session.submit({.kind = helpers::touch_event_kind_e::down, .pointer_id = 2, .viewport = vp, .x = 0.2F, .y = 0.2F}));
+  backend.inject_results.push_back({.ok = false, .error_code = helpers::win32_error_access_denied});
+  session.shutdown();
+  EXPECT_EQ(backend.create_calls, 2);
+  EXPECT_EQ(backend.destroy_calls, 2);
+  EXPECT_FALSE(session.has_device());
+  EXPECT_EQ(session.active_count(), 0U);
 }

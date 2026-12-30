@@ -987,7 +987,7 @@ namespace platf::virtualhid {
   void touch_update(client_context_t &context, const touch_port_t &touch_port, const touch_input_t &touch) {
 #ifdef _WIN32
     if (context.windows_touch) {
-      context.windows_touch->submit(touch_port, touch);
+      const bool injected = context.windows_touch->submit(touch_port, touch);
       switch (touch.eventType) {
         case LI_TOUCH_EVENT_CANCEL_ALL:
           context.active_touches.clear();
@@ -1000,7 +1000,7 @@ namespace platf::virtualhid {
         case LI_TOUCH_EVENT_HOVER:
         case LI_TOUCH_EVENT_DOWN:
         case LI_TOUCH_EVENT_MOVE:
-          if (static_cast<std::int32_t>(touch.pointerId) >= 0) {
+          if (injected && static_cast<std::int32_t>(touch.pointerId) >= 0) {
             context.active_touches.insert(static_cast<std::int32_t>(touch.pointerId));
           }
           break;
