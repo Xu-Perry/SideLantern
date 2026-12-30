@@ -28,15 +28,19 @@ pub const ENV_APPDIR: &str = "APPDIR";
 /// Resolves the XDG user data directory: `$XDG_DATA_HOME/SideLantern`,
 /// falling back to `$HOME/.local/share/SideLantern` (and `./SideLantern` if neither is set).
 ///
-/// Relative `XDG_DATA_HOME` values are ignored per the XDG Base Directory Specification.
+/// Relative `XDG_DATA_HOME` or `HOME` values are ignored per the XDG Base Directory Specification.
+/// Checks POSIX absoluteness (`starts_with('/')`) so unit tests behave identically on Windows.
 pub fn resolve_xdg_user_data_dir(xdg_data_home: Option<&str>, home: Option<&str>) -> PathBuf {
     if let Some(dir) = xdg_data_home
         .map(str::trim)
-        .filter(|s| !s.is_empty() && Path::new(s).is_absolute())
+        .filter(|s| !s.is_empty() && s.starts_with('/'))
     {
         return PathBuf::from(dir).join("SideLantern");
     }
-    if let Some(home_dir) = home.map(str::trim).filter(|s| !s.is_empty()) {
+    if let Some(home_dir) = home
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.starts_with('/'))
+    {
         return PathBuf::from(home_dir)
             .join(".local")
             .join("share")
@@ -178,9 +182,11 @@ pub fn is_appimage_packaged_at(exe_path: &Path, appdir: Option<&str>) -> bool {
         return false;
     };
     let appdir_path = Path::new(dir);
+    // Reject root `/` so a leaked `APPDIR=/` never classifies unrelated binaries as packaged.
+    if appdir_path.parent().is_none() {
+        return false;
+    }
     exe_path.starts_with(appdir_path)
-        || appdir_path.join("usr").join("lib").join("SideLantern").is_dir()
-        || appdir_path.join("usr").join("bin").is_dir()
 }
 
 /// Validates whether `raw_url` is an allowed `https://sidelantern.com` URL.
@@ -200,6 +206,7 @@ pub fn open_external_url(raw_url: &str) -> Result<(), String> {
         return Err("Refused to open untrusted external URL.".to_owned());
     }
     std::process::Command::new("xdg-open")
+        .arg("--")
         .arg(raw_url)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -213,6 +220,7 @@ pub fn open_external_url(raw_url: &str) -> Result<(), String> {
 #[cfg(target_os = "linux")]
 pub fn open_path(target: &Path) -> Result<bool, String> {
     std::process::Command::new("xdg-open")
+        .arg("--")
         .arg(target)
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -263,6 +271,10 @@ mod tests {
                 .join(".local")
                 .join("share")
                 .join("SideLantern")
+        );
+        assert_eq!(
+            resolve_xdg_user_data_dir(None, Some("relative/home")),
+            PathBuf::from(".").join("SideLantern")
         );
         assert_eq!(
             resolve_xdg_user_data_dir(None, None),
@@ -375,10 +387,12 @@ mod tests {
 
         std::fs::create_dir_all(dir.join("usr").join("lib").join("SideLantern")).unwrap();
         let unrelated_exe = Path::new("/opt/other/side-lantern");
-        assert!(is_appimage_packaged_at(
+        assert!(!is_appimage_packaged_at(
             unrelated_exe,
             Some(dir.to_str().unwrap())
         ));
+        assert!(!is_appimage_packaged_at(unrelated_exe, Some("/")));
+        assert!(!is_appimage_packaged_at(unrelated_exe, Some("///")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

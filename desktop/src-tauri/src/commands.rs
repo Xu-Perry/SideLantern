@@ -2593,6 +2593,7 @@ impl SharedState {
     /// Updates `preventSleep` (system-only sleep prevention while hosting; display may still sleep)
     /// and syncs it to `SideLanternService` (Windows) or `caffeinate` (macOS), rolling back on failure.
     pub async fn set_prevent_sleep_core(&self, enabled: bool) -> Result<AppState, String> {
+        self.ensure_host_supported()?;
         let (prev, allow_remote) = {
             let mut guard = self
                 .inner
@@ -3440,6 +3441,7 @@ pub async fn stop_host(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
 ) -> Result<AppState, String> {
+    state.ensure_host_supported()?;
     let host_port = {
         let mut guard = lock_state(&state)?;
         guard.diagnostics.append("desktop", "host stop requested");
@@ -3514,6 +3516,7 @@ pub async fn set_prevent_sleep(
     state: State<'_, SharedState>,
     value: Option<bool>,
 ) -> Result<AppState, String> {
+    state.ensure_host_supported()?;
     let enabled = value.ok_or_else(|| "Missing preventSleep value.".to_owned())?;
     let snapshot = state.set_prevent_sleep_core(enabled).await?;
     emit_state(&app, &snapshot);
@@ -4768,6 +4771,7 @@ pub async fn approve_pairing(
     state: State<'_, SharedState>,
     value: Option<Value>,
 ) -> Result<AppState, String> {
+    state.ensure_host_supported()?;
     let payload = value.ok_or_else(|| "需要选择有效的配对请求。".to_owned())?;
     let host_state = state.host.approve_pairing(payload).await?;
     {
@@ -4785,6 +4789,7 @@ pub async fn cancel_pairing(
     state: State<'_, SharedState>,
     id: Option<String>,
 ) -> Result<AppState, String> {
+    state.ensure_host_supported()?;
     let pairing_id = id.ok_or_else(|| "需要选择有效的配对请求。".to_owned())?;
     let host_state = state.host.cancel_pairing(pairing_id).await?;
     {
@@ -4802,6 +4807,7 @@ pub async fn unpair(
     state: State<'_, SharedState>,
     id: Option<String>,
 ) -> Result<AppState, String> {
+    state.ensure_host_supported()?;
     let device_id = id.ok_or_else(|| "设备标识无效。".to_owned())?;
     let host_state = state.host.unpair(device_id).await?;
     {
@@ -4861,6 +4867,7 @@ pub fn open_permission_settings(
 
 #[tauri::command]
 pub async fn get_applications(state: State<'_, SharedState>) -> Result<Vec<Value>, String> {
+    state.ensure_host_supported()?;
     state.host.get_applications().await
 }
 
@@ -4870,6 +4877,7 @@ pub async fn save_application(
     state: State<'_, SharedState>,
     input: Option<Value>,
 ) -> Result<AppState, String> {
+    state.ensure_host_supported()?;
     let payload = input.ok_or_else(|| "串流应用设置无效。".to_owned())?;
     state.host.save_application(payload).await?;
     let snapshot = state.build_snapshot();
@@ -4883,6 +4891,7 @@ pub async fn delete_application(
     state: State<'_, SharedState>,
     input: Option<Value>,
 ) -> Result<AppState, String> {
+    state.ensure_host_supported()?;
     let payload = input.ok_or_else(|| "串流应用标识无效。".to_owned())?;
     state.host.delete_application(payload).await?;
     let snapshot = state.build_snapshot();
@@ -5219,6 +5228,7 @@ pub async fn pairing_approve_pairing(
     state: State<'_, SharedState>,
     value: Option<Value>,
 ) -> Result<PairingPopupState, String> {
+    state.ensure_host_supported()?;
     let payload = value.ok_or_else(|| "需要选择有效的配对请求。".to_owned())?;
     if let Ok(mut g) = state.pairing_popup_guard.lock() {
         g.begin_approve();
@@ -5266,6 +5276,7 @@ pub async fn pairing_cancel_pairing(
     state: State<'_, SharedState>,
     id: Option<String>,
 ) -> Result<PairingPopupState, String> {
+    state.ensure_host_supported()?;
     let pairing_id = id.ok_or_else(|| "需要选择有效的配对请求。".to_owned())?;
     let host_state = state.host.cancel_pairing(pairing_id).await?;
     let popup_snap = {
@@ -7447,6 +7458,11 @@ mod tests {
             shared.set_remote_only_mode_core(true).await.unwrap_err(),
             CLIENT_ONLY_HOST_ERROR
         );
+        assert_eq!(
+            shared.set_prevent_sleep_core(true).await.unwrap_err(),
+            CLIENT_ONLY_HOST_ERROR
+        );
+        assert!(!shared.sleep_guard.is_active());
 
         // Startup must NOT auto-start the host engine even with allowRemoteControl=true.
         shared.run_startup_services().await;
