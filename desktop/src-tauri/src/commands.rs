@@ -1809,17 +1809,21 @@ impl SharedState {
 
         let network_router = Arc::new(NetworkRouter::new(tailscale, easytier));
 
+        let diag_lan = Arc::clone(&diagnostics);
         let app_lan = Arc::clone(&app_handle);
-        let lan_discovery = Arc::new(LanDiscovery::new(
-            DEFAULT_SERVICE,
-            Arc::new(move |_| {
-                if let Some(app) = app_lan.lock().ok().and_then(|g| g.clone()) {
-                    if let Some(st) = app.try_state::<SharedState>() {
-                        let _ = app.emit(EVENT_STATE, &st.build_snapshot());
+        let lan_discovery = Arc::new(
+            LanDiscovery::new(
+                DEFAULT_SERVICE,
+                Arc::new(move |_| {
+                    if let Some(app) = app_lan.lock().ok().and_then(|g| g.clone()) {
+                        if let Some(st) = app.try_state::<SharedState>() {
+                            let _ = app.emit(EVENT_STATE, &st.build_snapshot());
+                        }
                     }
-                }
-            }),
-        ));
+                }),
+            )
+            .with_logger(Arc::new(move |line| diag_lan.append("desktop", line))),
+        );
 
         let diag_cb = Arc::clone(&diagnostics);
         let clipboard_sync = Arc::new(ClipboardSyncController::new(Arc::new(move |line| {
