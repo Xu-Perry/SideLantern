@@ -957,6 +957,7 @@ namespace video {
     std::jthread capture_thread;  ///< Capture thread.
 
     safe::signal_t reinit_event;  ///< Reinit event.
+    std::shared_ptr<std::atomic_bool> force_reinit {std::make_shared<std::atomic_bool>(false)};  ///< Per-entry targeted reinit flag.
     const encoder_t *encoder_p;  ///< Encoder p.
     sync_util::sync_t<std::weak_ptr<platf::display_t>> display_wp;  ///< Display wp.
   };
@@ -2181,6 +2182,29 @@ namespace video {
     return true;
   }
 
+  bool select_required_display_with_retry(
+    const std::function<std::string()> &resolve_requested,
+    const std::function<std::vector<std::string>()> &enumerate_available,
+    const std::function<bool()> &is_promoting,
+    std::vector<std::string> &display_names,
+    int &current_display_index,
+    const std::chrono::milliseconds timeout,
+    const std::chrono::milliseconds poll_interval
+  ) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (true) {
+      const auto requested = resolve_requested();
+      const auto available = enumerate_available();
+      if (select_required_display(requested, available, display_names, current_display_index)) {
+        return true;
+      }
+      if (!is_promoting() || std::chrono::steady_clock::now() >= deadline) {
+        return false;
+      }
+      std::this_thread::sleep_for(poll_interval);
+    }
+  }
+
 #ifdef SUNSHINE_TESTS
   namespace test_support {
     bool supports_manual_video_settings(const encoder_t &encoder) {
@@ -2332,6 +2356,26 @@ namespace video {
     ) {
       return video::select_required_display(requested, available, display_names, current_display_index);
     }
+
+    bool select_required_display_with_retry(
+      const std::function<std::string()> &resolve_requested,
+      const std::function<std::vector<std::string>()> &enumerate_available,
+      const std::function<bool()> &is_promoting,
+      std::vector<std::string> &display_names,
+      int &current_display_index,
+      const std::chrono::milliseconds timeout,
+      const std::chrono::milliseconds poll_interval
+    ) {
+      return video::select_required_display_with_retry(
+        resolve_requested,
+        enumerate_available,
+        is_promoting,
+        display_names,
+        current_display_index,
+        timeout,
+        poll_interval
+      );
+    }
   }  // namespace test_support
 #endif
 
@@ -2368,9 +2412,21 @@ namespace video {
    */
   bool refresh_displays(platf::mem_type_e dev_type, std::vector<std::string> &display_names, int &current_display_index, const std::string &required_display_id) {
     if (!required_display_id.empty()) {
-      const auto requested = display_device::map_output_name(required_display_id);
-      const auto available = platf::display_names(dev_type);
-      return select_required_display(requested, available, display_names, current_display_index);
+      return select_required_display_with_retry(
+        [&required_display_id]() {
+          return display_device::map_output_name(required_display_id);
+        },
+        [dev_type]() {
+          return platf::display_names(dev_type);
+        },
+        [&required_display_id]() {
+          return display_device::is_display_target_promoting(required_display_id);
+        },
+        display_names,
+        current_display_index,
+        15s,
+        100ms
+      );
     }
     // It is possible that the output name may be empty even if it wasn't before (device disconnected) or vice-versa
     const auto output_name {display_device::map_output_name(config::video.output_name)};
@@ -2426,12 +2482,14 @@ namespace video {
    * @param capture_ctx_queue Capture context queue.
    * @param display_wp Weak pointer holder for the active display.
    * @param reinit_event Signal raised while the display is being reinitialized.
+   * @param force_reinit Per-entry targeted reinit flag set when a deferred display promotes.
    * @param encoder Selected encoder.
    */
   void captureThread(
     std::shared_ptr<safe::queue_t<capture_ctx_t>> capture_ctx_queue,
     sync_util::sync_t<std::weak_ptr<platf::display_t>> &display_wp,
     safe::signal_t &reinit_event,
+    std::shared_ptr<std::atomic_bool> force_reinit,
     const encoder_t &encoder
   ) {
     std::vector<capture_ctx_t> capture_ctxs;
@@ -2576,7 +2634,7 @@ namespace video {
     while (capture_ctx_queue->running()) {
       bool artificial_reinit = false;
 
-      auto push_captured_image_callback = [&capture_ctxs, &capture_ctx_queue, &switch_display_event, &artificial_reinit](std::shared_ptr<platf::img_t> &&img, bool frame_captured) {
+      auto push_captured_image_callback = [&capture_ctxs, &capture_ctx_queue, &switch_display_event, &force_reinit, &artificial_reinit](std::shared_ptr<platf::img_t> &&img, bool frame_captured) {
         KITTY_WHILE_LOOP(auto capture_ctx = std::begin(capture_ctxs), capture_ctx != std::end(capture_ctxs), {
           if (!capture_ctx->images->running()) {
             capture_ctx = capture_ctxs.erase(capture_ctx);
@@ -2599,7 +2657,7 @@ namespace video {
           capture_ctxs.emplace_back(std::move(*capture_ctx_queue->pop()));
         }
 
-        if (switch_display_event->peek()) {
+        if (switch_display_event->peek() || (force_reinit && force_reinit->exchange(false, std::memory_order_acq_rel))) {
           artificial_reinit = true;
           return false;
         }
@@ -3972,12 +4030,28 @@ namespace video {
       shutdown_event->raise(true);
     });
 
-    const std::string target_output = !config.required_display_id.empty() ?
-                                        display_device::map_output_name(config.required_display_id) :
-                                        display_device::map_output_name(config::video.output_name);
+    const bool use_logical_pool_key = !config.required_display_id.empty() &&
+                                      display_device::is_deferred_secondary_target(config.required_display_id);
+    const std::string target_output = use_logical_pool_key ?
+                                        config.required_display_id :
+                                        (!config.required_display_id.empty() ?
+                                           display_device::map_output_name(config.required_display_id) :
+                                           display_device::map_output_name(config::video.output_name));
     auto ref = acquire_capture_pool(target_output);
     if (!ref) {
       return;
+    }
+    std::shared_ptr<void> reinit_callback_guard;
+    if (use_logical_pool_key) {
+      auto flag = ref.entry->ctx.force_reinit;
+      reinit_callback_guard = display_device::register_capture_reinit_callback(
+        config.required_display_id,
+        [flag = std::move(flag)]() {
+          if (flag) {
+            flag->store(true, std::memory_order_release);
+          }
+        }
+      );
     }
 
     ref->capture_ctx_queue->raise(capture_ctx_t {images, config});
@@ -4829,6 +4903,11 @@ namespace video {
     }
     capture_thread_ctx.encoder_p = encoder;
     capture_thread_ctx.reinit_event.reset();
+    if (!capture_thread_ctx.force_reinit) {
+      capture_thread_ctx.force_reinit = std::make_shared<std::atomic_bool>(false);
+    } else {
+      capture_thread_ctx.force_reinit->store(false, std::memory_order_release);
+    }
 
     capture_thread_ctx.capture_ctx_queue = std::make_shared<safe::queue_t<capture_ctx_t>>(30);
 
@@ -4837,6 +4916,7 @@ namespace video {
       capture_thread_ctx.capture_ctx_queue,
       std::ref(capture_thread_ctx.display_wp),
       std::ref(capture_thread_ctx.reinit_event),
+      capture_thread_ctx.force_reinit,
       std::ref(*capture_thread_ctx.encoder_p)
     };
 

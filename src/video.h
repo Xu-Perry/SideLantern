@@ -186,6 +186,27 @@ namespace video {
     );
 
     /**
+     * @brief Exercise the `refresh_displays` retry loop for a pinned target while promotion is in flight.
+     * @param resolve_requested Callback returning the current mapped output name for the target.
+     * @param enumerate_available Callback returning the currently capturable display names.
+     * @param is_promoting Callback reporting whether target promotion is actively in progress.
+     * @param display_names Current display list updated on success.
+     * @param current_display_index Current display index updated on success.
+     * @param timeout Maximum retry duration while promoting.
+     * @param poll_interval Delay between retries while promoting.
+     * @return True when selection succeeded before timeout, false otherwise.
+     */
+    bool select_required_display_with_retry(
+      const std::function<std::string()> &resolve_requested,
+      const std::function<std::vector<std::string>()> &enumerate_available,
+      const std::function<bool()> &is_promoting,
+      std::vector<std::string> &display_names,
+      int &current_display_index,
+      std::chrono::milliseconds timeout,
+      std::chrono::milliseconds poll_interval
+    );
+
+    /**
      * @brief Run the production `encode_run` loop with injected display, encoder device, and preserved image state.
      *
      * @param frame_nr Monotonic frame counter updated only when a packet is emitted.

@@ -721,6 +721,60 @@ TEST(RequiredDisplaySelectionTest, RejectsMissingRequiredDisplayWhenOtherDisplay
   EXPECT_FALSE(video::test_support::select_required_display("\\\\.\\DISPLAY2", {"\\\\.\\DISPLAY1"}, display_names, display_index));
 }
 
+TEST(RequiredDisplaySelectionTest, RetriesWhileTargetIsPromotingUntilDisplayAppears) {
+  std::vector<std::string> display_names;
+  int display_index = -1;
+  int attempts = 0;
+
+  const bool selected = video::test_support::select_required_display_with_retry(
+    [&]() {
+      return attempts < 2 ? std::string {"\\\\.\\DISPLAY1"} : std::string {"\\\\.\\DISPLAY5"};
+    },
+    [&]() -> std::vector<std::string> {
+      if (++attempts < 3) {
+        return {"\\\\.\\DISPLAY2"};
+      }
+      return {"\\\\.\\DISPLAY5"};
+    },
+    [&]() {
+      return attempts < 3;
+    },
+    display_names,
+    display_index,
+    std::chrono::milliseconds {500},
+    std::chrono::milliseconds {5}
+  );
+  EXPECT_TRUE(selected);
+  EXPECT_EQ(attempts, 3);
+  EXPECT_EQ(display_names, std::vector<std::string> {"\\\\.\\DISPLAY5"});
+  EXPECT_EQ(display_index, 0);
+}
+
+TEST(RequiredDisplaySelectionTest, FailsImmediatelyWhenNotPromotingAndTargetMissing) {
+  std::vector<std::string> display_names;
+  int display_index = -1;
+  int attempts = 0;
+
+  const bool selected = video::test_support::select_required_display_with_retry(
+    []() {
+      return std::string {"\\\\.\\DISPLAY5"};
+    },
+    [&]() -> std::vector<std::string> {
+      ++attempts;
+      return {"\\\\.\\DISPLAY1"};
+    },
+    []() {
+      return false;
+    },
+    display_names,
+    display_index,
+    std::chrono::milliseconds {500},
+    std::chrono::milliseconds {5}
+  );
+  EXPECT_FALSE(selected);
+  EXPECT_EQ(attempts, 1);
+}
+
 #ifdef __APPLE__
 TEST(VideoToolboxEncoderTest, SupportsParallelEncodingForManualVideoSettings) {
   EXPECT_TRUE(video::test_support::supports_manual_video_settings(video::videotoolbox));

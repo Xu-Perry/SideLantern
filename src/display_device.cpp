@@ -600,6 +600,7 @@ namespace display_device {
     using try_restore_supplied_topology_fn_t = std::function<bool(const topology_groups_t &)>;
     using set_as_primary_fn_t = std::function<bool(const std::string &)>;
     using set_reverting_topology_fn_t = std::function<void(bool)>;
+    using is_api_access_available_fn_t = std::function<bool()>;
 
     /**
      * @brief Thread-safe leaf container for deferred dynamic virtual display removal callbacks.
@@ -675,6 +676,245 @@ namespace display_device {
 #endif
 
     /**
+     * @brief Promotion lifecycle states for a deferred lock-screen `secondary` claim.
+     */
+    enum class secondary_promotion_state_e {
+      none,  ///< Immediate (non-deferred) claim.
+      deferred_primary,  ///< Streaming physical primary while waiting for desktop unlock.
+      promoting,  ///< Unlock settle elapsed; attaching or configuring requested secondary display.
+      promoted,  ///< Requested secondary display is active and recovery snapshot is armed.
+      fallback_primary,  ///< Permanent promotion failure; client stays on physical primary.
+    };
+
+    /**
+     * @brief Outcome returned by the shared secondary display promotion helper.
+     */
+    enum class secondary_promote_result_e {
+      ok,  ///< Secondary display attached, configured, and verified.
+      transient_unavailable,  ///< Display API returned `ApiTemporarilyUnavailable`; safe to retry.
+      cancelled,  ///< Watcher cancellation interrupted promotion before commit.
+      failed,  ///< Permanent failure; rollback completed.
+    };
+
+    /**
+     * @brief Mutable resource ownership fields populated when a `secondary` claim is prepared or promoted.
+     */
+    struct secondary_claim_fields_t {
+      std::string device_id;  ///< Stable display device ID owned by this claim (may be real CCD ID on Windows).
+      std::string display_name;  ///< Last known GDI display name (used when promoted).
+      std::string virtual_instance_key;  ///< Client instance key for keyed SideLanternVDD instances.
+      bool is_virtual {false};  ///< True when this claim targets a managed virtual display.
+      bool virtual_display_was_active {false};  ///< True when the virtual display was already active before launch.
+      bool restore_layout {false};  ///< Whether applying the temporary layout was attempted.
+      bool remember_resolution {false};  ///< Whether a virtual desktop resolution is tracked for this capture.
+      bool is_sidelantern_vdd {false};  ///< True when backed by the dynamic on-demand SideLanternVDD driver.
+      bool destroy_sidelantern_vdd {false};  ///< Whether this claim's dynamic SideLanternVDD monitor must be removed on release.
+      bool restore_hdr_before_revert {false};  ///< Whether HDR must be restored before topology revert detaches a temporary virtual display.
+      std::optional<windows_virtual_mode_restore_t> restore_windows_virtual_display_mode;  ///< Previous mode to restore for resized MttVDD.
+      std::optional<windows_virtual_hdr_restore_t> restore_windows_virtual_display_hdr;  ///< Previous HDR state to restore for MttVDD/VDD.
+#ifdef _WIN32
+      std::shared_ptr<active_sidelantern_vdd_t> vdd_session {};  ///< Exact SideLanternVDD session owned by this claim.
+#endif
+#ifdef SUNSHINE_TESTS
+      std::shared_ptr<void> test_vdd_handle {};  ///< Opaque simulated SideLanternVDD handle for unit tests.
+#endif
+    };
+
+    /**
+     * @brief Shared state between a deferred `secondary` claim and its background unlock watcher.
+     *
+     * Separating this payload from `stream_display_claim_t` ensures the watcher thread never holds
+     * a strong reference to `stream_display_claim_t`, eliminating reference cycles and self-join
+     * deadlocks during claim destruction.
+     */
+    struct deferred_secondary_state_t {
+      std::atomic<secondary_promotion_state_e> promotion_state {secondary_promotion_state_e::deferred_primary};  ///< Current lifecycle state.
+      std::string claim_key;  ///< Original logical device ID registered in `claim_registry()` and `active_stream_claims`.
+      std::string primary_device_id;  ///< Active physical primary device ID captured at lock-screen fallback time.
+      std::string primary_display_name;  ///< Cached primary GDI display name fallback while locked.
+      stream_display_t target;  ///< Originally requested secondary display target.
+      std::optional<stream_request_mode_t> requested_mode;  ///< Client-requested resolution, FPS, HDR, and identity.
+      bool sync_resolution {true};  ///< Snapshot of `virtual_display_sync_resolution` at launch time.
+      secondary_claim_fields_t committed {};  ///< Guarded by `DD_DATA.mutex`; populated atomically on `promoted`.
+    };
+
+    /**
+     * @brief Condition-variable-backed unlock watcher promoting a deferred lock-screen `secondary` claim.
+     *
+     * Lock ordering: `mutex` is a strict leaf lock below `DD_DATA.mutex` and is never held while
+     * calling into `DD_DATA.mutex`, `SettingsManagerInterface`, attach/teardown, or capture callbacks.
+     */
+    class deferred_secondary_watcher_t {
+    public:
+      /** @brief Construct an idle watcher. */
+      deferred_secondary_watcher_t() = default;
+
+      /** @brief Cancel and join the background thread on destruction. */
+      ~deferred_secondary_watcher_t() {
+        stop();
+      }
+
+      deferred_secondary_watcher_t(const deferred_secondary_watcher_t &) = delete;
+      deferred_secondary_watcher_t &operator=(const deferred_secondary_watcher_t &) = delete;
+
+      /**
+       * @brief Start (or restart) the unlock watcher thread.
+       * @param fn Loop body receiving this watcher pointer to poll `wait_or_stop()` and `is_cancelled()`.
+       */
+      void start(std::function<void(deferred_secondary_watcher_t &)> fn) {
+        stop();
+        std::lock_guard lock {mutex};
+        stop_requested = false;
+        running = true;
+        worker = std::thread {[this, fn = std::move(fn)]() mutable {
+          fn(*this);
+          std::lock_guard done_lock {mutex};
+          running = false;
+        }};
+      }
+
+      /**
+       * @brief Wait up to @p duration or wake immediately when `stop()` is called.
+       * @param duration Maximum wait interval.
+       * @return True if cancellation was requested before the timeout elapsed.
+       */
+      [[nodiscard]] bool wait_or_stop(const std::chrono::milliseconds duration) {
+        std::unique_lock lock {mutex};
+        return cv.wait_for(lock, duration, [this] {
+          return stop_requested;
+        });
+      }
+
+      /**
+       * @brief Report whether `stop()` has been requested.
+       * @return True when cancelled.
+       */
+      [[nodiscard]] bool is_cancelled() const {
+        std::lock_guard lock {mutex};
+        return stop_requested;
+      }
+
+      /**
+       * @brief Signal cancellation and join the watcher thread outside caller locks.
+       *
+       * Concurrent callers wait until the single joining caller finishes `join()` so no caller
+       * returns while the worker body is still executing.
+       */
+      void stop() {
+        std::thread to_join;
+        {
+          std::unique_lock lock {mutex};
+          stop_requested = true;
+          cv.notify_all();
+          if (joining) {
+            if (join_owner == std::this_thread::get_id()) {
+              return;
+            }
+            join_cv.wait(lock, [this] {
+              return !joining;
+            });
+            return;
+          }
+          to_join = std::move(worker);
+          if (to_join.joinable() && to_join.get_id() != std::this_thread::get_id()) {
+            joining = true;
+            join_owner = std::this_thread::get_id();
+          } else {
+            running = false;
+            return;
+          }
+        }
+        to_join.join();
+        {
+          std::lock_guard lock {mutex};
+          joining = false;
+          join_owner = {};
+          running = false;
+        }
+        join_cv.notify_all();
+      }
+
+    private:
+      mutable std::mutex mutex {};  ///< Leaf mutex guarding `stop_requested`, `running`, `joining`, and `join_owner`.
+      std::condition_variable cv {};  ///< Wakes the watcher immediately on disconnect or shutdown.
+      std::condition_variable join_cv {};  ///< Wakes concurrent `stop()` callers after `join()` completes.
+      bool stop_requested {false};  ///< True once cancellation is requested.
+      bool running {false};  ///< True while the worker body is executing.
+      bool joining {false};  ///< True while one caller is actively joining `worker`.
+      std::thread::id join_owner {};  ///< Thread currently executing `to_join.join()`.
+      std::thread worker {};  ///< Background unlock watcher thread.
+    };
+
+    /**
+     * @brief Leaky-safe registry mapping logical display IDs to targeted capture reinit callbacks.
+     *
+     * Lock ordering: `mutex` is a strict leaf lock and is released before invoking any callback.
+     */
+    struct capture_reinit_registry_t {
+      std::mutex mutex {};  ///< Leaf mutex guarding `entries` and `next_id`.
+      std::uint64_t next_id {1};  ///< Monotonic registration token generator.
+      std::unordered_map<std::string, std::vector<std::pair<std::uint64_t, std::function<void()>>>> entries {};  ///< Callbacks keyed by logical display ID.
+    };
+
+    /**
+     * @brief Access the process-wide capture reinit callback registry.
+     * @return Reference to the leaky-safe singleton registry.
+     */
+    capture_reinit_registry_t &capture_reinit_registry() {
+      static auto *registry = new capture_reinit_registry_t();
+      return *registry;
+    }
+
+    /**
+     * @brief Invoke all registered capture reinit callbacks for @p device_id outside all locks.
+     * @param device_id Logical display ID (`claim_key`).
+     */
+    void fire_capture_reinit_callbacks(const std::string_view device_id) {
+      if (device_id.empty()) {
+        return;
+      }
+      std::vector<std::function<void()>> to_invoke;
+      {
+        auto &reg = capture_reinit_registry();
+        std::lock_guard lock {reg.mutex};
+        if (const auto it = reg.entries.find(std::string {device_id}); it != reg.entries.end()) {
+          to_invoke.reserve(it->second.size());
+          for (const auto &[_, cb] : it->second) {
+            if (cb) {
+              to_invoke.push_back(cb);
+            }
+          }
+        }
+      }
+      for (const auto &cb : to_invoke) {
+        cb();
+      }
+    }
+
+#ifdef SUNSHINE_TESTS
+    /**
+     * @brief Convert a promotion state enum value to a stable string label.
+     * @param state Promotion lifecycle state.
+     * @return String label matching test expectations.
+     */
+    std::string_view secondary_promotion_state_name(const secondary_promotion_state_e state) {
+      switch (state) {
+        case secondary_promotion_state_e::none:
+          return {};
+        case secondary_promotion_state_e::deferred_primary:
+          return "deferred_primary";
+        case secondary_promotion_state_e::promoting:
+          return "promoting";
+        case secondary_promotion_state_e::promoted:
+          return "promoted";
+        case secondary_promotion_state_e::fallback_primary:
+          return "fallback_primary";
+      }
+      return {};
+    }
+#endif
+
+    /**
      * @brief A global for the settings manager interface and other settings whose lifetime is managed by `display_device::init(...)`.
      */
     struct {
@@ -698,15 +938,130 @@ namespace display_device {
       try_restore_supplied_topology_fn_t try_restore_supplied_topology {};  ///< Restores a saved topology using the CCD DB first, falling back to temporary supplied config.
       set_as_primary_fn_t set_as_primary {};  ///< Promotes an active display to primary during secondary recovery.
       set_reverting_topology_fn_t set_reverting_topology {};  ///< Marks the display device wrapper as reverting so `SDC_TOPOLOGY_SUPPLIED` is attempted first.
+      is_api_access_available_fn_t is_api_access_available {};  ///< Queries `DisplayDeviceInterface::isApiAccessAvailable()` directly (including PR #140 fallback).
       std::unordered_map<std::string, std::weak_ptr<stream_display_claim_t>> active_stream_claims {};  ///< Keyed active stream display claims for per-session mid-stream virtual display mode sync.
+      std::unordered_map<std::string, std::weak_ptr<deferred_secondary_state_t>> active_deferred_states {};  ///< Keyed active deferred secondary promotion states for lock-safe `map_output_name()` lookups.
+      std::vector<std::weak_ptr<deferred_secondary_watcher_t>> active_deferred_watchers {};  ///< Tracked unlock watchers cancelled on `deinit_t` or test reset.
 #ifdef _WIN32
       std::unordered_map<std::string, std::shared_ptr<active_sidelantern_vdd_t>> active_sidelantern_vdds {};  ///< Keyed active dynamic SideLanternVDD sessions and watchdogs.
       std::string active_secondary_vdd_key {};  ///< Key in `active_sidelantern_vdds` owned by the active exclusive `secondary` claim.
 #endif
 #ifdef SUNSHINE_TESTS
       std::optional<std::chrono::milliseconds> test_retry_interval {};  ///< Override for the revert retry delay.
+      bool test_deferred_secondary_enabled {false};  ///< Enables the Windows lock-screen deferred secondary gate on non-Windows test builds.
+      deferred_secondary_timing_t test_deferred_secondary_timing {};  ///< Override poll/settle/retry timing for deferred unlock watchers.
+      test_dynamic_vdd_hooks_t test_dynamic_vdd_hooks {};  ///< Optional simulated SideLanternVDD attach/teardown hooks for unit tests.
+      std::string test_active_secondary_vdd_key {};  ///< Tracks active simulated dynamic secondary key in unit tests.
 #endif
     } DD_DATA;
+
+    /**
+     * @brief Collect and clear tracked deferred unlock watchers under `DD_DATA.mutex`.
+     * @note The caller must hold `DD_DATA.mutex` and invoke `stop()` on each returned watcher after unlocking.
+     * @return Live watcher handles to cancel and join outside `DD_DATA.mutex`.
+     */
+    std::vector<std::shared_ptr<deferred_secondary_watcher_t>> take_active_deferred_watchers_unlocked() {
+      std::vector<std::shared_ptr<deferred_secondary_watcher_t>> watchers;
+      watchers.reserve(DD_DATA.active_deferred_watchers.size());
+      for (const auto &weak : DD_DATA.active_deferred_watchers) {
+        if (auto watcher = weak.lock()) {
+          watchers.push_back(std::move(watcher));
+        }
+      }
+      DD_DATA.active_deferred_watchers.clear();
+      return watchers;
+    }
+
+    /**
+     * @brief Look up an active primary GDI display name from `devices`.
+     * @param devices Enumerated display device list.
+     * @return Primary display name, or empty string if none is active.
+     */
+    std::string find_active_primary_display_name(const EnumeratedDeviceList &devices) {
+      const auto it = std::ranges::find_if(devices, [](const auto &device) {
+        return device.m_info && device.m_info->m_primary && !device.m_display_name.empty();
+      });
+      return it != devices.end() ? it->m_display_name : std::string {};
+    }
+
+    /**
+     * @brief Normalize a client key for dynamic SideLanternVDD session maps.
+     * @param client_id Optional persistent client identifier.
+     * @return Normalized non-empty map key (preserving deterministic GUID derivation).
+     */
+    std::string normalize_vdd_map_key(std::string_view client_id) {
+      if (client_id.empty()) {
+        return "default";
+      }
+      return std::string {client_id};
+    }
+
+    /**
+     * @brief Re-enable saved physical displays while preserving active sibling `extend` virtual displays.
+     * @note The caller must hold `DD_DATA.mutex`.
+     * @param sibling_vdd_ids Active sibling virtual display device IDs to keep attached in the topology.
+     * @return True when at least one non-virtual physical display is verified active and recovery state is cleared.
+     */
+    bool restore_physical_preserving_siblings_unlocked(const StringSet &sibling_vdd_ids) {
+      if (!DD_DATA.secondary_recovery_state || !DD_DATA.secondary_recovery_state->has_recovery() || !DD_DATA.sm_instance) {
+        return true;
+      }
+      const auto recovery = DD_DATA.secondary_recovery_state->get();
+      if (!recovery) {
+        return true;
+      }
+      topology_groups_t merged_topology;
+      StringSet included_ids;
+      for (const auto &group : recovery->original_topology) {
+        std::vector<std::string> filtered_group;
+        for (const auto &id : group) {
+          if (id != recovery->virtual_device_id && included_ids.insert(id).second) {
+            filtered_group.push_back(id);
+          }
+        }
+        if (!filtered_group.empty()) {
+          merged_topology.push_back(std::move(filtered_group));
+        }
+      }
+      for (const auto &sibling_id : sibling_vdd_ids) {
+        if (sibling_id != recovery->virtual_device_id && included_ids.insert(sibling_id).second) {
+          merged_topology.push_back({sibling_id});
+        }
+      }
+      if (DD_DATA.try_restore_supplied_topology && !merged_topology.empty()) {
+        static_cast<void>(DD_DATA.try_restore_supplied_topology(merged_topology));
+      }
+      auto after_devices = DD_DATA.sm_instance->execute([](auto &settings_iface) {
+        return settings_iface.enumAvailableDevices();
+      });
+      if (!recovery->original_primary_device_id.empty() &&
+          is_device_active(after_devices, recovery->original_primary_device_id) &&
+          !is_device_active_and_primary(after_devices, recovery->original_primary_device_id) &&
+          DD_DATA.set_as_primary) {
+        static_cast<void>(DD_DATA.set_as_primary(recovery->original_primary_device_id));
+        after_devices = DD_DATA.sm_instance->execute([](auto &settings_iface) {
+          return settings_iface.enumAvailableDevices();
+        });
+      }
+      const bool physical_active = !recovery->original_primary_device_id.empty() ?
+                                     is_device_active_and_primary(after_devices, recovery->original_primary_device_id) :
+                                     std::ranges::any_of(after_devices, [&](const auto &device) {
+                                       return device.m_info.has_value() &&
+                                              device.m_device_id != recovery->virtual_device_id &&
+                                              !sibling_vdd_ids.contains(device.m_device_id);
+                                     });
+      if (physical_active) {
+        DD_DATA.secondary_recovery_state->clear();
+        static_cast<void>(DD_DATA.sm_instance->execute([](auto &settings_iface) {
+          return settings_iface.resetPersistence();
+        }));
+        if (DD_DATA.persistence_watch) {
+          static_cast<void>(DD_DATA.persistence_watch->clear());
+        }
+        return true;
+      }
+      return false;
+    }
 
     /**
      * @brief Extract a rounded integer refresh rate in Hz from a libdisplaydevice floating point value.
@@ -2188,85 +2543,6 @@ namespace display_device {
     }
 
     /**
-     * @brief Re-enable saved physical displays while preserving active sibling `extend` virtual displays.
-     * @note The caller must hold `DD_DATA.mutex`.
-     * @param sibling_vdd_ids Active sibling virtual display device IDs to keep attached in the topology.
-     * @return True when at least one non-virtual physical display is verified active and recovery state is cleared.
-     */
-    bool restore_physical_preserving_siblings_unlocked(const StringSet &sibling_vdd_ids) {
-      if (!DD_DATA.secondary_recovery_state || !DD_DATA.secondary_recovery_state->has_recovery() || !DD_DATA.sm_instance) {
-        return true;
-      }
-      const auto recovery = DD_DATA.secondary_recovery_state->get();
-      if (!recovery) {
-        return true;
-      }
-      topology_groups_t merged_topology;
-      StringSet included_ids;
-      for (const auto &group : recovery->original_topology) {
-        std::vector<std::string> filtered_group;
-        for (const auto &id : group) {
-          if (id != recovery->virtual_device_id && included_ids.insert(id).second) {
-            filtered_group.push_back(id);
-          }
-        }
-        if (!filtered_group.empty()) {
-          merged_topology.push_back(std::move(filtered_group));
-        }
-      }
-      for (const auto &sibling_id : sibling_vdd_ids) {
-        if (sibling_id != recovery->virtual_device_id && included_ids.insert(sibling_id).second) {
-          merged_topology.push_back({sibling_id});
-        }
-      }
-      if (DD_DATA.try_restore_supplied_topology && !merged_topology.empty()) {
-        static_cast<void>(DD_DATA.try_restore_supplied_topology(merged_topology));
-      }
-      auto after_devices = DD_DATA.sm_instance->execute([](auto &settings_iface) {
-        return settings_iface.enumAvailableDevices();
-      });
-      if (!recovery->original_primary_device_id.empty() &&
-          is_device_active(after_devices, recovery->original_primary_device_id) &&
-          !is_device_active_and_primary(after_devices, recovery->original_primary_device_id) &&
-          DD_DATA.set_as_primary) {
-        static_cast<void>(DD_DATA.set_as_primary(recovery->original_primary_device_id));
-        after_devices = DD_DATA.sm_instance->execute([](auto &settings_iface) {
-          return settings_iface.enumAvailableDevices();
-        });
-      }
-      const bool physical_active = !recovery->original_primary_device_id.empty() ?
-                                     is_device_active_and_primary(after_devices, recovery->original_primary_device_id) :
-                                     std::ranges::any_of(after_devices, [&](const auto &device) {
-                                       return device.m_info.has_value() &&
-                                              device.m_device_id != recovery->virtual_device_id &&
-                                              !sibling_vdd_ids.contains(device.m_device_id);
-                                     });
-      if (physical_active) {
-        DD_DATA.secondary_recovery_state->clear();
-        static_cast<void>(DD_DATA.sm_instance->execute([](auto &settings_iface) {
-          return settings_iface.resetPersistence();
-        }));
-        if (DD_DATA.persistence_watch) {
-          static_cast<void>(DD_DATA.persistence_watch->clear());
-        }
-        return true;
-      }
-      return false;
-    }
-
-    /**
-     * @brief Normalize a client key for `DD_DATA.active_sidelantern_vdds`.
-     * @param client_id Optional persistent client identifier.
-     * @return Normalized non-empty map key (preserving deterministic GUID derivation).
-     */
-    std::string normalize_vdd_map_key(std::string_view client_id) {
-      if (client_id.empty()) {
-        return "default";
-      }
-      return std::string {client_id};
-    }
-
-    /**
      * @brief Find an active, non-torn-down SideLanternVDD session by map key (or fallback to active secondary, manual, then any healthy session).
      * @note The caller must hold `DD_DATA.mutex`.
      * @param client_key Client key to look up, or empty to prefer an active secondary claim's session, then manual, then first healthy session.
@@ -2757,10 +3033,14 @@ namespace display_device {
       DD_DATA.try_restore_supplied_topology = {};
       DD_DATA.set_as_primary = {};
       DD_DATA.set_reverting_topology = {};
+      DD_DATA.is_api_access_available = {};
 #ifdef _WIN32
       auto api = std::make_shared<WinApiLayer>();
       auto inner = std::make_shared<WinDisplayDevice>(api, false);
       auto display_device = std::make_shared<virtual_resolution_display_device_t>(std::move(api), std::move(inner));
+      DD_DATA.is_api_access_available = [display_device]() {
+        return display_device->isApiAccessAvailable();
+      };
       DD_DATA.apply_virtual_resolution = [display_device](const std::string &device_id, const Resolution &resolution) {
         return display_device->apply_resolution_direct(device_id, resolution);
       };
@@ -3479,6 +3759,16 @@ namespace display_device {
     class deinit_t: public platf::deinit_t {
     public:
       ~deinit_t() override {
+        std::vector<std::shared_ptr<deferred_secondary_watcher_t>> watchers_to_stop;
+        {
+          std::lock_guard lock {DD_DATA.mutex};
+          watchers_to_stop = take_active_deferred_watchers_unlocked();
+        }
+        // Cancel and join deferred unlock watchers before clearing sm_instance or acquiring DD_DATA.mutex again.
+        for (const auto &watcher : watchers_to_stop) {
+          watcher->stop();
+        }
+
         std::shared_ptr<deferred_vdd_removal_state_t> deferred_removal;
 #ifdef _WIN32
         std::vector<std::shared_ptr<active_sidelantern_vdd_t>> active_vdds;
@@ -3509,6 +3799,7 @@ namespace display_device {
           DD_DATA.try_restore_supplied_topology = {};
           DD_DATA.set_as_primary = {};
           DD_DATA.set_reverting_topology = {};
+          DD_DATA.is_api_access_available = {};
 #ifdef _WIN32
           active_vdds.reserve(DD_DATA.active_sidelantern_vdds.size());
           for (auto &[_, session] : DD_DATA.active_sidelantern_vdds) {
@@ -3563,6 +3854,39 @@ namespace display_device {
     }
 #endif
     std::lock_guard lock {DD_DATA.mutex};
+    if (const auto deferred_it = DD_DATA.active_deferred_states.find(output_name);
+        deferred_it != DD_DATA.active_deferred_states.end()) {
+      if (const auto state = deferred_it->second.lock()) {
+        const auto phase = state->promotion_state.load(std::memory_order_acquire);
+        if (phase == secondary_promotion_state_e::deferred_primary ||
+            phase == secondary_promotion_state_e::promoting ||
+            phase == secondary_promotion_state_e::fallback_primary) {
+          if (DD_DATA.sm_instance) {
+            const auto devices = DD_DATA.sm_instance->execute([](auto &settings_iface) {
+              return settings_iface.enumAvailableDevices();
+            });
+            if (auto live_primary = find_active_primary_display_name(devices); !live_primary.empty()) {
+              return live_primary;
+            }
+          }
+          return state->primary_display_name;
+        }
+        if (phase == secondary_promotion_state_e::promoted) {
+          const auto real_id = state->committed.device_id;
+          if (!real_id.empty() && DD_DATA.sm_instance) {
+            const auto mapped = DD_DATA.sm_instance->execute([&real_id](auto &settings_iface) {
+              return settings_iface.getDisplayName(real_id);
+            });
+            if (!mapped.empty()) {
+              return mapped;
+            }
+          }
+          if (!state->committed.display_name.empty()) {
+            return state->committed.display_name;
+          }
+        }
+      }
+    }
 #ifdef _WIN32
     if (const auto key = parse_dynamic_vdd_key(output_name)) {
       if (const auto active = find_active_sidelantern_vdd_unlocked(*key); active && !active->device_id.empty()) {
@@ -4168,6 +4492,11 @@ namespace display_device {
       bool restore_hdr_before_revert {false};  ///< Whether HDR must be restored before topology revert detaches a temporary virtual display.
       std::optional<windows_virtual_mode_restore_t> restore_windows_virtual_display_mode;  ///< Previous mode to restore when an existing Windows MttVDD display was resized for the stream.
       std::optional<windows_virtual_hdr_restore_t> restore_windows_virtual_display_hdr;  ///< Previous HDR state to restore when a Windows MttVDD display's HDR state was changed for the stream.
+      std::shared_ptr<deferred_secondary_state_t> deferred_state {};  ///< Shared state for deferred lock-screen `secondary` promotion.
+      std::shared_ptr<deferred_secondary_watcher_t> unlock_watcher {};  ///< Background unlock watcher stopped before claim teardown.
+#ifdef SUNSHINE_TESTS
+      std::shared_ptr<void> test_vdd_handle {};  ///< Simulated SideLanternVDD handle owned by this claim in unit tests.
+#endif
 #ifdef __APPLE__
       std::optional<platf::macos::virtual_display::mode_t> restore_macos_virtual_display_mode;  ///< Previous mode to restore when an existing macOS virtual display was resized for the stream.
       bool restore_macos_secondary_mirror {false};  ///< Whether macOS secondary display mirror and backlight dimming must be restored on release.
@@ -4175,6 +4504,115 @@ namespace display_device {
 
       /** @brief Restore the display configuration owned by this claim before releasing its claim slot. */
       ~stream_display_claim_t() override {
+        // Always cancel and join any deferred unlock watcher strictly outside DD_DATA.mutex first.
+        if (unlock_watcher) {
+          unlock_watcher->stop();
+        }
+        if (deferred_state) {
+          std::lock_guard lock {DD_DATA.mutex};
+          if (const auto it = DD_DATA.active_deferred_states.find(claim_key);
+              it != DD_DATA.active_deferred_states.end() && it->second.lock() == deferred_state) {
+            DD_DATA.active_deferred_states.erase(it);
+          }
+          if (deferred_state->promotion_state.load(std::memory_order_acquire) == secondary_promotion_state_e::promoted) {
+            const auto &committed = deferred_state->committed;
+            device_id = committed.device_id;
+            virtual_instance_key = committed.virtual_instance_key;
+            is_virtual = committed.is_virtual;
+            virtual_display_was_active = committed.virtual_display_was_active;
+            restore_layout = committed.restore_layout;
+            remember_resolution = committed.remember_resolution;
+            is_sidelantern_vdd = committed.is_sidelantern_vdd;
+            destroy_sidelantern_vdd = committed.destroy_sidelantern_vdd;
+            restore_hdr_before_revert = committed.restore_hdr_before_revert;
+            restore_windows_virtual_display_mode = committed.restore_windows_virtual_display_mode;
+            restore_windows_virtual_display_hdr = committed.restore_windows_virtual_display_hdr;
+#ifdef _WIN32
+            vdd_session = committed.vdd_session;
+#endif
+#ifdef SUNSHINE_TESTS
+            test_vdd_handle = committed.test_vdd_handle;
+#endif
+          } else {
+            restore_layout = false;
+            remember_resolution = false;
+            destroy_sidelantern_vdd = false;
+            restore_windows_virtual_display_mode.reset();
+            restore_windows_virtual_display_hdr.reset();
+          }
+        }
+#ifdef SUNSHINE_TESTS
+        if (destroy_sidelantern_vdd && test_vdd_handle) {
+          std::function<void(const std::string &, const std::shared_ptr<void> &)> test_teardown;
+          std::function<StringSet()> test_siblings_fn;
+          std::function<bool(const std::string &)> test_active_fn;
+          bool safe_to_remove = true;
+          {
+            std::unique_lock lock {DD_DATA.mutex};
+            test_teardown = DD_DATA.test_dynamic_vdd_hooks.teardown;
+            test_siblings_fn = DD_DATA.test_dynamic_vdd_hooks.sibling_ids;
+            test_active_fn = DD_DATA.test_dynamic_vdd_hooks.is_device_still_active;
+            if (restore_windows_virtual_display_hdr && restore_hdr_before_revert) {
+              restore_virtual_hdr_state(*restore_windows_virtual_display_hdr, DD_DATA.get_virtual_hdr_state, DD_DATA.set_virtual_hdr_state);
+            }
+            const auto sibling_vdd_ids = test_siblings_fn ? test_siblings_fn() : StringSet {};
+            if (stream_mode == stream_mode_e::secondary && (!sibling_vdd_ids.empty() || restore_layout)) {
+              for (int attempt = 0; attempt < 3; ++attempt) {
+                if (!sibling_vdd_ids.empty()) {
+                  if (restore_physical_preserving_siblings_unlocked(sibling_vdd_ids)) {
+                    break;
+                  }
+                } else {
+                  flush_pending_revert_unlocked(false);
+                  if (!DD_DATA.secondary_recovery_state || !DD_DATA.secondary_recovery_state->has_recovery()) {
+                    break;
+                  }
+                }
+                if (attempt + 1 < 3) {
+                  lock.unlock();
+                  std::this_thread::sleep_for(std::chrono::milliseconds {20});
+                  lock.lock();
+                }
+              }
+            }
+            if (stream_mode == stream_mode_e::secondary && DD_DATA.test_active_secondary_vdd_key == virtual_instance_key) {
+              DD_DATA.test_active_secondary_vdd_key.clear();
+            }
+            const bool has_recovery = DD_DATA.secondary_recovery_state && DD_DATA.secondary_recovery_state->has_recovery();
+            if (DD_DATA.sm_instance) {
+              const auto devices = DD_DATA.sm_instance->execute([](auto &settings_iface) {
+                return settings_iface.enumAvailableDevices();
+              });
+              safe_to_remove = can_safely_remove_virtual_display(devices, device_id, has_recovery);
+            } else {
+              safe_to_remove = !has_recovery;
+            }
+            if (test_active_fn && !test_active_fn(device_id)) {
+              safe_to_remove = true;
+            }
+            if (!safe_to_remove && test_teardown) {
+              auto dev_id = device_id;
+              auto handle = test_vdd_handle;
+              DD_DATA.deferred_vdd_removal_state->set([test_teardown, dev_id, handle] {
+                test_teardown(dev_id, handle);
+              });
+              revert_configuration_unlocked(revert_option_e::try_indefinitely, restore_windows_virtual_display_mode, restore_windows_virtual_display_hdr, SchedulerOptions::Execution::ScheduledOnly);
+            }
+          }
+          if (safe_to_remove && test_teardown) {
+            test_teardown(device_id, test_vdd_handle);
+          }
+          if (!claim_key.empty()) {
+            std::lock_guard lock {DD_DATA.mutex};
+            if (const auto it = DD_DATA.active_stream_claims.find(claim_key);
+                it != DD_DATA.active_stream_claims.end() && it->second.expired()) {
+              DD_DATA.active_stream_claims.erase(it);
+            }
+          }
+          release_claim_slot(stream_mode, claim_key);
+          return;
+        }
+#endif
         const bool has_macos_restore =
 #ifdef __APPLE__
           restore_macos_virtual_display_mode.has_value();
@@ -4399,6 +4837,63 @@ namespace display_device {
     auto &reg = claim_registry();
     std::lock_guard lock {reg.mutex};
     return reg.display_counts.contains(std::string {device_id});
+  }
+
+  bool is_display_target_promoting(std::string_view device_id) {
+    if (device_id.empty()) {
+      return false;
+    }
+    std::lock_guard lock {DD_DATA.mutex};
+    const auto it = DD_DATA.active_stream_claims.find(std::string {device_id});
+    if (it == DD_DATA.active_stream_claims.end()) {
+      return false;
+    }
+    const auto claim = it->second.lock();
+    return claim &&
+           claim->deferred_state &&
+           claim->deferred_state->promotion_state.load(std::memory_order_acquire) == secondary_promotion_state_e::promoting;
+  }
+
+  bool is_deferred_secondary_target(std::string_view device_id) {
+    if (device_id.empty()) {
+      return false;
+    }
+    std::lock_guard lock {DD_DATA.mutex};
+    const auto it = DD_DATA.active_stream_claims.find(std::string {device_id});
+    if (it == DD_DATA.active_stream_claims.end()) {
+      return false;
+    }
+    const auto claim = it->second.lock();
+    return claim && claim->deferred_state != nullptr;
+  }
+
+  std::shared_ptr<void> register_capture_reinit_callback(
+    std::string_view device_id,
+    std::function<void()> callback
+  ) {
+    if (device_id.empty() || !callback) {
+      return {};
+    }
+    const std::string key {device_id};
+    std::uint64_t token = 0;
+    {
+      auto &reg = capture_reinit_registry();
+      std::lock_guard lock {reg.mutex};
+      token = reg.next_id++;
+      reg.entries[key].emplace_back(token, std::move(callback));
+    }
+    return std::shared_ptr<void>(nullptr, [key, token](void *) {
+      auto &reg = capture_reinit_registry();
+      std::lock_guard lock {reg.mutex};
+      if (const auto it = reg.entries.find(key); it != reg.entries.end()) {
+        std::erase_if(it->second, [token](const auto &pair) {
+          return pair.first == token;
+        });
+        if (it->second.empty()) {
+          reg.entries.erase(it);
+        }
+      }
+    });
   }
 
   namespace {
@@ -5405,6 +5900,1152 @@ namespace display_device {
 #endif
   }
 
+  namespace {
+    /**
+     * @brief Report whether the lock-screen deferred `secondary` gate is active on this build/runtime.
+     * @return True unconditionally on Windows, or when enabled via test hook in unit tests.
+     */
+    bool is_deferred_secondary_gate_enabled() {
+#ifdef _WIN32
+      return true;
+#elif defined(SUNSHINE_TESTS)
+      return DD_DATA.test_deferred_secondary_enabled;
+#else
+      return false;
+#endif
+    }
+
+    /**
+     * @brief Poll, settle, and retry timing values for deferred lock-screen watchers.
+     */
+    struct deferred_timing_values_t {
+      std::chrono::milliseconds poll_interval {250};  ///< Delay between availability polls.
+      std::chrono::milliseconds settle_duration {500};  ///< Sustained available window before promotion.
+      std::chrono::milliseconds retry_backoff {250};  ///< Delay before retrying after `ApiTemporarilyUnavailable`.
+    };
+
+    /**
+     * @brief Return active poll, settle, and retry timing for deferred lock-screen watchers.
+     * @return Timing parameters (defaults in production, overridable in unit tests).
+     */
+    deferred_timing_values_t current_deferred_timing_unlocked() {
+#ifdef SUNSHINE_TESTS
+      if (DD_DATA.test_deferred_secondary_timing.poll_interval.count() > 0) {
+        return {
+          .poll_interval = DD_DATA.test_deferred_secondary_timing.poll_interval,
+          .settle_duration = DD_DATA.test_deferred_secondary_timing.settle_duration,
+          .retry_backoff = DD_DATA.test_deferred_secondary_timing.retry_backoff,
+        };
+      }
+#endif
+      return {};
+    }
+
+    /**
+     * @brief Roll back a dynamic SideLanternVDD attach/topology attempt while preserving sibling virtual displays.
+     * @note @p lock must own `DD_DATA.mutex` on entry and will own `DD_DATA.mutex` on return.
+     * @param lock Caller-owned unique lock over `DD_DATA.mutex`.
+     * @param mode Stream mode being prepared or promoted.
+     * @param map_key Normalized dynamic VDD map key.
+     * @param real_device_id Real CCD device ID of the attached virtual monitor.
+     * @param extend_while_secondary True when this is an `extend` claim coexisting with `secondary`.
+     * @param created_recovery_snapshot True when this attempt created `secondary_recovery_state`.
+     * @param saved_original_primary_id Primary device ID saved in `secondary_recovery_state`.
+     * @param fields Ownership fields to update/clear as rollback completes.
+     */
+    void rollback_dynamic_vdd_unlocked(
+      std::unique_lock<std::mutex> &lock,
+      const stream_mode_e mode,
+      [[maybe_unused]] const std::string &map_key,
+      [[maybe_unused]] const std::string &real_device_id,
+      [[maybe_unused]] const bool extend_while_secondary,
+      const bool created_recovery_snapshot,
+      const std::string &saved_original_primary_id,
+      secondary_claim_fields_t &fields
+    ) {
+      const auto current_siblings = [&]() -> StringSet {
+        StringSet ids;
+#ifdef _WIN32
+        ids = active_sibling_sidelantern_vdd_ids_unlocked(map_key);
+#endif
+#ifdef SUNSHINE_TESTS
+        if (DD_DATA.test_dynamic_vdd_hooks.sibling_ids) {
+          const auto extra = DD_DATA.test_dynamic_vdd_hooks.sibling_ids();
+          ids.insert(extra.begin(), extra.end());
+        }
+#endif
+        return ids;
+      };
+
+      auto current_sibling_vdd_ids = current_siblings();
+      if (fields.restore_layout && fields.restore_windows_virtual_display_hdr && fields.restore_hdr_before_revert) {
+        restore_virtual_hdr_state(*fields.restore_windows_virtual_display_hdr, DD_DATA.get_virtual_hdr_state, DD_DATA.set_virtual_hdr_state);
+      }
+      if (fields.restore_layout && mode == stream_mode_e::secondary) {
+        for (int attempt = 0; attempt < 3; ++attempt) {
+          current_sibling_vdd_ids = current_siblings();
+          if (!current_sibling_vdd_ids.empty()) {
+            if (restore_physical_preserving_siblings_unlocked(current_sibling_vdd_ids)) {
+              break;
+            }
+          } else {
+            flush_pending_revert_unlocked(false);
+#ifdef _WIN32
+            if (can_safely_remove_active_sidelantern_vdd_unlocked(real_device_id, false)) {
+              break;
+            }
+#else
+            if (!DD_DATA.secondary_recovery_state || !DD_DATA.secondary_recovery_state->has_recovery()) {
+              break;
+            }
+#endif
+          }
+          if (attempt + 1 < 3) {
+            lock.unlock();
+            std::this_thread::sleep_for(std::chrono::milliseconds {100});
+            lock.lock();
+          }
+        }
+      } else if (fields.restore_layout && current_sibling_vdd_ids.empty()) {
+        flush_pending_revert_unlocked(false);
+      }
+
+      current_sibling_vdd_ids = current_siblings();
+      if (created_recovery_snapshot && DD_DATA.secondary_recovery_state && DD_DATA.sm_instance) {
+        const auto after_revert = DD_DATA.sm_instance->execute([](auto &settings_iface) {
+          return settings_iface.enumAvailableDevices();
+        });
+        if (is_device_active_and_primary(after_revert, saved_original_primary_id)) {
+          DD_DATA.secondary_recovery_state->clear();
+        }
+      }
+
+#if defined(_WIN32) || defined(SUNSHINE_TESTS)
+      const bool has_sibling_vdd = !current_sibling_vdd_ids.empty();
+      const bool allow_with_secondary_recovery = extend_while_secondary && has_sibling_vdd;
+#endif
+#ifdef _WIN32
+      if (mode == stream_mode_e::secondary && DD_DATA.active_secondary_vdd_key == map_key) {
+        DD_DATA.active_secondary_vdd_key.clear();
+      }
+      if (fields.vdd_session) {
+        const auto attached_vdd = fields.vdd_session;
+        if (can_safely_remove_active_sidelantern_vdd_unlocked(real_device_id, allow_with_secondary_recovery)) {
+          std::shared_ptr<active_sidelantern_vdd_t> vdd_to_stop;
+          if (const auto it = DD_DATA.active_sidelantern_vdds.find(map_key);
+              it != DD_DATA.active_sidelantern_vdds.end() && it->second == attached_vdd) {
+            vdd_to_stop = std::move(it->second);
+            DD_DATA.active_sidelantern_vdds.erase(it);
+          }
+          if (DD_DATA.deferred_vdd_removal_state && DD_DATA.active_sidelantern_vdds.empty()) {
+            DD_DATA.deferred_vdd_removal_state->clear();
+          }
+          lock.unlock();
+          teardown_sidelantern_vdd_session(vdd_to_stop);
+          lock.lock();
+        } else {
+          BOOST_LOG(warning) << "Rollback could not immediately restore a physical display; deferring SideLanternVDD removal until try_revert_settings succeeds.";
+          schedule_deferred_sidelantern_vdd_removal_unlocked(attached_vdd);
+          revert_configuration_unlocked(revert_option_e::try_indefinitely, std::nullopt, fields.restore_windows_virtual_display_hdr, SchedulerOptions::Execution::ScheduledOnly);
+        }
+        fields.vdd_session.reset();
+      }
+#endif
+#ifdef SUNSHINE_TESTS
+      if (mode == stream_mode_e::secondary && DD_DATA.test_active_secondary_vdd_key == map_key) {
+        DD_DATA.test_active_secondary_vdd_key.clear();
+      }
+      if (fields.test_vdd_handle) {
+        const auto test_handle = fields.test_vdd_handle;
+        const auto test_teardown = DD_DATA.test_dynamic_vdd_hooks.teardown;
+        const bool has_recovery = !allow_with_secondary_recovery && DD_DATA.secondary_recovery_state && DD_DATA.secondary_recovery_state->has_recovery();
+        bool safe_to_remove = !has_recovery;
+        if (DD_DATA.sm_instance) {
+          const auto devices = DD_DATA.sm_instance->execute([](auto &settings_iface) {
+            return settings_iface.enumAvailableDevices();
+          });
+          safe_to_remove = can_safely_remove_virtual_display(devices, real_device_id, has_recovery);
+        }
+        if (DD_DATA.test_dynamic_vdd_hooks.is_device_still_active && !DD_DATA.test_dynamic_vdd_hooks.is_device_still_active(real_device_id)) {
+          safe_to_remove = true;
+        }
+        if (safe_to_remove) {
+          lock.unlock();
+          if (test_teardown) {
+            test_teardown(real_device_id, test_handle);
+          }
+          lock.lock();
+        } else {
+          DD_DATA.deferred_vdd_removal_state->set([test_teardown, real_device_id, test_handle] {
+            if (test_teardown) {
+              test_teardown(real_device_id, test_handle);
+            }
+          });
+          revert_configuration_unlocked(revert_option_e::try_indefinitely, std::nullopt, fields.restore_windows_virtual_display_hdr, SchedulerOptions::Execution::ScheduledOnly);
+        }
+        fields.test_vdd_handle.reset();
+      }
+#endif
+      fields.restore_layout = false;
+      fields.destroy_sidelantern_vdd = false;
+      fields.is_virtual = false;
+      fields.is_sidelantern_vdd = false;
+      fields.restore_windows_virtual_display_hdr.reset();
+      fields.restore_hdr_before_revert = false;
+    }
+
+    /**
+     * @brief Restore layout, mode, resolution, and HDR state for a failed or cancelled non-dynamic claim.
+     * @note The caller must hold `DD_DATA.mutex`.
+     * @param fields Ownership fields accumulated during preparation or promotion; cleared after rollback.
+     * @param flush_immediately When true, run one synchronous `flush_pending_revert_unlocked(true)` attempt
+     *        after merging pending virtual restores (used on deferred post-`execute()` cancellation).
+     */
+    void rollback_non_dynamic_secondary_fields_unlocked(
+      secondary_claim_fields_t &fields,
+      const bool flush_immediately
+    ) {
+      if (!fields.restore_layout &&
+          !fields.remember_resolution &&
+          !fields.restore_windows_virtual_display_mode &&
+          !fields.restore_windows_virtual_display_hdr) {
+        fields.is_virtual = false;
+        fields.restore_hdr_before_revert = false;
+        return;
+      }
+
+      if (fields.restore_layout) {
+        std::optional<windows_virtual_hdr_restore_t> post_revert_hdr_restore;
+        if (fields.restore_windows_virtual_display_hdr) {
+          if (fields.restore_hdr_before_revert) {
+            restore_virtual_hdr_state(*fields.restore_windows_virtual_display_hdr, DD_DATA.get_virtual_hdr_state, DD_DATA.set_virtual_hdr_state);
+          } else {
+            post_revert_hdr_restore = fields.restore_windows_virtual_display_hdr;
+          }
+        }
+        if (flush_immediately) {
+          if (DD_DATA.pending_virtual_restores_state) {
+            static_cast<void>(DD_DATA.pending_virtual_restores_state->merge(
+              fields.restore_windows_virtual_display_mode,
+              post_revert_hdr_restore,
+              std::nullopt
+            ));
+          }
+          flush_pending_revert_unlocked(true);
+        } else {
+          revert_configuration_unlocked(
+            revert_option_e::try_indefinitely,
+            fields.restore_windows_virtual_display_mode,
+            post_revert_hdr_restore
+          );
+        }
+      } else {
+        if (fields.remember_resolution) {
+          remember_virtual_resolution_unlocked();
+        }
+        if (fields.restore_windows_virtual_display_mode && (DD_DATA.apply_virtual_mode || DD_DATA.apply_virtual_resolution)) {
+          const auto &restore = *fields.restore_windows_virtual_display_mode;
+          const bool ok = DD_DATA.apply_virtual_mode ?
+                            DD_DATA.apply_virtual_mode(restore.device_id, restore.resolution, restore.refresh_rate) :
+                            DD_DATA.apply_virtual_resolution(restore.device_id, restore.resolution);
+          if (!ok) {
+            BOOST_LOG(warning) << "Could not restore Windows virtual display mode to "
+                               << restore.resolution.m_width << 'x' << restore.resolution.m_height
+                               << (restore.refresh_rate ? std::format("@{}Hz", *restore.refresh_rate) : std::string {}) << '.';
+          }
+        }
+        if (fields.restore_windows_virtual_display_hdr) {
+          restore_virtual_hdr_state(*fields.restore_windows_virtual_display_hdr, DD_DATA.get_virtual_hdr_state, DD_DATA.set_virtual_hdr_state);
+        }
+      }
+
+      fields.restore_layout = false;
+      fields.remember_resolution = false;
+      fields.is_virtual = false;
+      fields.restore_windows_virtual_display_hdr.reset();
+      fields.restore_windows_virtual_display_mode.reset();
+      fields.restore_hdr_before_revert = false;
+    }
+
+    /**
+     * @brief Single source of truth for attaching, configuring, verifying, and rolling back
+     *        Windows dynamic SideLanternVDD and legacy MttVDD/physical stream displays.
+     *
+     * Used by both immediate `prepare_stream_display()` and the deferred lock-screen unlock watcher.
+     *
+     * @note @p lock must own `DD_DATA.mutex` on entry and will own `DD_DATA.mutex` on return.
+     * @param lock Caller-owned unique lock over `DD_DATA.mutex`.
+     * @param mode Requested stream mode (`extend` or `secondary`).
+     * @param target Selected display target.
+     * @param requested_mode Client-requested resolution, refresh rate, HDR, and client identity.
+     * @param sync_resolution Whether virtual display resolution syncing is enabled.
+     * @param fields Output ownership fields committed on `ok` (cleaned up on failure/cancel).
+     * @param is_cancelled Optional cancellation predicate checked before every side-effecting step.
+     * @return Promotion result distinguishing `ok`, `transient_unavailable`, `cancelled`, and `failed`.
+     */
+    secondary_promote_result_e promote_secondary_display_unlocked(
+      std::unique_lock<std::mutex> &lock,
+      const stream_mode_e mode,
+      const stream_display_t &target,
+      const std::optional<stream_request_mode_t> &requested_mode,
+      const bool sync_resolution,
+      secondary_claim_fields_t &fields,
+      const std::function<bool()> &is_cancelled = {}
+    ) {
+      if (!DD_DATA.sm_instance) {
+        return secondary_promote_result_e::failed;
+      }
+      const auto check_cancelled = [&] {
+        return is_cancelled && is_cancelled();
+      };
+      if (check_cancelled()) {
+        return secondary_promote_result_e::cancelled;
+      }
+
+#ifdef SUNSHINE_TESTS
+      const bool use_test_dynamic_vdd = parse_dynamic_vdd_key(target.device_id).has_value() && static_cast<bool>(DD_DATA.test_dynamic_vdd_hooks.attach);
+#else
+      constexpr bool use_test_dynamic_vdd = false;
+#endif
+      const bool use_dynamic_vdd =
+#ifdef _WIN32
+        parse_dynamic_vdd_key(target.device_id).has_value() || use_test_dynamic_vdd;
+#else
+        use_test_dynamic_vdd;
+#endif
+
+      if (use_dynamic_vdd) {
+        const auto parsed_vdd_key = parse_dynamic_vdd_key(target.device_id);
+        if (mode != stream_mode_e::extend && mode != stream_mode_e::secondary) {
+          return secondary_promote_result_e::failed;
+        }
+
+        const auto pre_arrival_devices = DD_DATA.sm_instance->execute([](auto &settings_iface) {
+          return settings_iface.enumAvailableDevices();
+        });
+
+        int req_w = 0;
+        int req_h = 0;
+        int req_fps = 0;
+        if (sync_resolution && requested_mode && requested_mode->width > 0 && requested_mode->height > 0) {
+          req_w = requested_mode->width;
+          req_h = requested_mode->height;
+          req_fps = requested_mode->fps;
+        } else if (!DD_DATA.virtual_resolution_file.empty()) {
+          if (const auto preferred = load_virtual_resolution(DD_DATA.virtual_resolution_file, target.device_id)) {
+            req_w = static_cast<int>(preferred->m_width);
+            req_h = static_cast<int>(preferred->m_height);
+            req_fps = (requested_mode && requested_mode->fps > 0) ? requested_mode->fps : 60;
+          }
+        }
+        const auto norm_mode = normalize_dynamic_vdd_mode(req_w, req_h, req_fps);
+        const Resolution target_res {norm_mode.width, norm_mode.height};
+        const unsigned int target_hz = std::max(1U, (norm_mode.refresh_mhz + 500U) / 1000U);
+        const std::optional<bool> requested_hdr = requested_mode ? requested_mode->enable_hdr : std::nullopt;
+        const std::string_view client_id = !parsed_vdd_key->empty() ?
+                                             std::string_view {*parsed_vdd_key} :
+                                             (requested_mode ? std::string_view {requested_mode->client_id} : std::string_view {});
+#if defined(_WIN32) || defined(SUNSHINE_TESTS)
+        const std::string_view client_name = requested_mode ? std::string_view {requested_mode->client_name} : std::string_view {};
+#endif
+        const std::string map_key = normalize_vdd_map_key(client_id);
+
+        if (check_cancelled()) {
+          return secondary_promote_result_e::cancelled;
+        }
+
+        std::string real_device_id;
+        std::string attached_display_name;
+#ifdef SUNSHINE_TESTS
+        if (use_test_dynamic_vdd) {
+          const auto attach_fn = DD_DATA.test_dynamic_vdd_hooks.attach;
+          const std::string client_id_copy {client_id};
+          const std::string client_name_copy {client_name};
+          lock.unlock();
+          const auto attached = attach_fn ? attach_fn(norm_mode, client_id_copy, client_name_copy) : std::nullopt;
+          lock.lock();
+          if (!attached || attached->device_id.empty()) {
+            return secondary_promote_result_e::failed;
+          }
+          real_device_id = attached->device_id;
+          attached_display_name = attached->display_name;
+          fields.test_vdd_handle = attached->handle;
+        } else
+#endif
+        {
+#ifdef _WIN32
+          auto attached_vdd = attach_sidelantern_vdd_unlocked(lock, norm_mode, client_id, client_name, true);
+          if (!attached_vdd) {
+            return secondary_promote_result_e::failed;
+          }
+          real_device_id = attached_vdd->device_id;
+          attached_display_name = attached_vdd->display_name;
+          fields.vdd_session = attached_vdd;
+#else
+          return secondary_promote_result_e::failed;
+#endif
+        }
+
+        fields.virtual_instance_key = map_key;
+        fields.device_id = real_device_id;
+        fields.display_name = attached_display_name;
+        fields.is_virtual = true;
+        fields.is_sidelantern_vdd = true;
+        fields.destroy_sidelantern_vdd = true;
+        if (mode == stream_mode_e::secondary) {
+#ifdef SUNSHINE_TESTS
+          if (use_test_dynamic_vdd) {
+            DD_DATA.test_active_secondary_vdd_key = map_key;
+          } else
+#endif
+          {
+#ifdef _WIN32
+            DD_DATA.active_secondary_vdd_key = map_key;
+#endif
+          }
+        }
+
+        const bool extend_while_secondary = mode == stream_mode_e::extend && is_secondary_display_claimed();
+        // Cancel immediately after attach returns without touching topology or recovery state.
+        if (check_cancelled()) {
+          rollback_dynamic_vdd_unlocked(lock, mode, map_key, real_device_id, extend_while_secondary, false, {}, fields);
+          return secondary_promote_result_e::cancelled;
+        }
+        if (!DD_DATA.sm_instance) {
+          rollback_dynamic_vdd_unlocked(lock, mode, map_key, real_device_id, extend_while_secondary, false, {}, fields);
+          return secondary_promote_result_e::failed;
+        }
+
+        StringSet sibling_vdd_ids;
+#ifdef _WIN32
+        sibling_vdd_ids = active_sibling_sidelantern_vdd_ids_unlocked(map_key);
+#endif
+#ifdef SUNSHINE_TESTS
+        if (DD_DATA.test_dynamic_vdd_hooks.sibling_ids) {
+          const auto extra = DD_DATA.test_dynamic_vdd_hooks.sibling_ids();
+          sibling_vdd_ids.insert(extra.begin(), extra.end());
+        }
+#endif
+
+        bool created_recovery_snapshot = false;
+        std::string saved_original_primary_id;
+        bool cancelled_during_exec = false;
+        auto last_apply_result = SettingsManagerInterface::ApplyResult::Ok;
+
+        const bool applied = DD_DATA.sm_instance->execute([&](auto &settings_iface, auto &stop_token) {
+          if (check_cancelled()) {
+            cancelled_during_exec = true;
+            return false;
+          }
+          const auto post_arrival_devices = settings_iface.enumAvailableDevices();
+          const bool needs_activation = !is_device_active(post_arrival_devices, real_device_id);
+          const bool has_disallowed_active = std::ranges::any_of(post_arrival_devices, [&](const auto &device) {
+            return device.m_info.has_value() &&
+                   device.m_device_id != real_device_id &&
+                   !sibling_vdd_ids.contains(device.m_device_id);
+          });
+          const bool sole_already = mode == stream_mode_e::secondary &&
+                                    !needs_activation &&
+                                    !has_disallowed_active;
+
+          SingleDisplayConfiguration config;
+          config.m_device_id = real_device_id;
+          using enum SingleDisplayConfiguration::DevicePreparation;
+          config.m_device_prep = mode == stream_mode_e::secondary ? EnsureOnlyDisplay : EnsureActive;
+
+          const auto apply_stream_topology = [&](const std::optional<Resolution> &hint_res) {
+            struct clear_hint_guard_t {
+              const set_pending_single_display_mode_fn_t &setter;
+              bool active {false};
+              ~clear_hint_guard_t() {
+                if (active && setter) {
+                  setter(std::nullopt);
+                }
+              }
+            } clear_hint_guard {DD_DATA.set_pending_single_display_mode};
+
+            const auto apply_single = [&] {
+              if (mode == stream_mode_e::secondary && hint_res && DD_DATA.set_pending_single_display_mode) {
+                DD_DATA.set_pending_single_display_mode(std::pair {real_device_id, *hint_res});
+                clear_hint_guard.active = true;
+              }
+              last_apply_result = apply_settings_timed(settings_iface, config, "applySettings(sidelantern_vdd)");
+              return last_apply_result == SettingsManagerInterface::ApplyResult::Ok;
+            };
+            if (mode == stream_mode_e::secondary) {
+              return apply_secondary_topology_preserving_siblings(
+                real_device_id,
+                sibling_vdd_ids,
+                DD_DATA.try_restore_supplied_topology,
+                apply_single
+              );
+            }
+            return apply_single();
+          };
+
+          const std::optional<Resolution> hint_res = mode == stream_mode_e::secondary ? std::optional {target_res} : std::nullopt;
+          if (check_cancelled()) {
+            cancelled_during_exec = true;
+            return false;
+          }
+          if (mode == stream_mode_e::secondary && DD_DATA.secondary_recovery_state && !DD_DATA.secondary_recovery_state->has_recovery()) {
+            const auto filter_physical = [&](const EnumeratedDeviceList &src) {
+              EnumeratedDeviceList physical_only;
+              for (const auto &device : src) {
+                if (device.m_info && !device.m_device_id.empty() &&
+                    device.m_device_id != real_device_id &&
+                    !sibling_vdd_ids.contains(device.m_device_id)) {
+                  physical_only.push_back(device);
+                }
+              }
+              return physical_only;
+            };
+            auto physical_snapshot = filter_physical(pre_arrival_devices);
+            if (!std::ranges::any_of(physical_snapshot, [](const auto &device) {
+                  return device.m_info && device.m_info->m_primary;
+                })) {
+              physical_snapshot = filter_physical(post_arrival_devices);
+            }
+            const auto primary_it = std::ranges::find_if(physical_snapshot, [](const auto &device) {
+              return device.m_info && device.m_info->m_primary;
+            });
+            if (primary_it != physical_snapshot.end()) {
+              auto original_topology = build_topology_from_devices(physical_snapshot);
+              if (!original_topology.empty()) {
+                saved_original_primary_id = primary_it->m_device_id;
+                DD_DATA.secondary_recovery_state->store(secondary_display_recovery_t {
+                  .original_topology = std::move(original_topology),
+                  .original_primary_device_id = saved_original_primary_id,
+                  .virtual_device_id = real_device_id,
+                });
+                created_recovery_snapshot = true;
+              }
+            }
+          }
+
+          if (needs_activation || mode == stream_mode_e::secondary) {
+            if (!extend_while_secondary) {
+              stop_token.requestStop();
+              DD_DATA.immediate_revert_active = false;
+#ifdef _WIN32
+              if (DD_DATA.active_sidelantern_vdds.size() <= 1) {
+                DD_DATA.pending_virtual_restores_state->clear();
+              }
+#else
+              DD_DATA.pending_virtual_restores_state->clear();
+#endif
+              fields.restore_layout = true;
+            }
+            if (!sole_already && !apply_stream_topology(hint_res)) {
+              return false;
+            }
+          }
+
+          auto devices = settings_iface.enumAvailableDevices();
+          const auto current_mode = active_mode(devices, real_device_id);
+          const virtual_display_mode_t desired_mode {target_res.m_width, target_res.m_height, target_hz};
+          if (!current_mode || !virtual_display_modes_match(desired_mode, *current_mode)) {
+            if (!apply_direct_virtual_mode(settings_iface, config, real_device_id, target_res, target_hz)) {
+              BOOST_LOG(warning) << "SideLanternVDD could not apply exact mode " << target_res.m_width << 'x'
+                                 << target_res.m_height << '@' << target_hz << "Hz; continuing with driver-selected mode.";
+            }
+            devices = settings_iface.enumAvailableDevices();
+          }
+
+          if (requested_hdr) {
+            const HdrState target_hdr = *requested_hdr ? HdrState::Enabled : HdrState::Disabled;
+            for (int hdr_attempt = 0; hdr_attempt < 3; ++hdr_attempt) {
+              const auto current_hdr = (DD_DATA.get_virtual_hdr_state ? DD_DATA.get_virtual_hdr_state(real_device_id) : std::nullopt).or_else([&] {
+                return active_hdr_state(devices, real_device_id);
+              });
+              const bool hdr_toggled = apply_virtual_hdr_for_stream(real_device_id, *requested_hdr, current_hdr, fields.restore_windows_virtual_display_hdr);
+              fields.restore_hdr_before_revert = fields.restore_windows_virtual_display_hdr.has_value();
+              devices = settings_iface.enumAvailableDevices();
+              if (!is_stream_topology_prepared(mode, post_arrival_devices, devices, real_device_id, sibling_vdd_ids)) {
+                BOOST_LOG(info) << "SideLanternVDD topology bounced during HDR toggle (Win11 24H2 CCD bounce); re-applying topology and mode for "
+                                << real_device_id << '.';
+                if (!fields.restore_layout && !extend_while_secondary) {
+                  stop_token.requestStop();
+                  DD_DATA.immediate_revert_active = false;
+#ifdef _WIN32
+                  if (DD_DATA.active_sidelantern_vdds.size() <= 1) {
+                    DD_DATA.pending_virtual_restores_state->clear();
+                  }
+#else
+                  DD_DATA.pending_virtual_restores_state->clear();
+#endif
+                  fields.restore_layout = true;
+                }
+                if (!apply_stream_topology(hint_res)) {
+                  return false;
+                }
+                static_cast<void>(apply_direct_virtual_mode(settings_iface, config, real_device_id, target_res, target_hz));
+                devices = settings_iface.enumAvailableDevices();
+              }
+              const auto verified_hdr = (DD_DATA.get_virtual_hdr_state ? DD_DATA.get_virtual_hdr_state(real_device_id) : std::nullopt).or_else([&] {
+                return active_hdr_state(devices, real_device_id);
+              });
+              if (!verified_hdr || *verified_hdr == target_hdr) {
+                break;
+              }
+              if (!hdr_toggled && hdr_attempt == 0) {
+                break;
+              }
+              if (hdr_attempt + 1 < 3) {
+                std::this_thread::sleep_for(std::chrono::milliseconds {50});
+              }
+            }
+          }
+
+          if (!is_stream_topology_prepared(mode, post_arrival_devices, devices, real_device_id, sibling_vdd_ids)) {
+            BOOST_LOG(error) << "SideLanternVDD failed post-configuration topology check for " << real_device_id << '.';
+            return false;
+          }
+          const auto mapped_name = settings_iface.getDisplayName(real_device_id);
+          if (!mapped_name.empty()) {
+            fields.display_name = mapped_name;
+#ifdef _WIN32
+            if (fields.vdd_session) {
+              fields.vdd_session->display_name = mapped_name;
+            }
+#endif
+          }
+          return true;
+        });
+
+        if (!applied) {
+          rollback_dynamic_vdd_unlocked(lock, mode, map_key, real_device_id, extend_while_secondary, created_recovery_snapshot, saved_original_primary_id, fields);
+          if (cancelled_during_exec || check_cancelled()) {
+            return secondary_promote_result_e::cancelled;
+          }
+          if (last_apply_result == SettingsManagerInterface::ApplyResult::ApiTemporarilyUnavailable) {
+            return secondary_promote_result_e::transient_unavailable;
+          }
+          return secondary_promote_result_e::failed;
+        }
+        return secondary_promote_result_e::ok;
+      }
+
+      bool cancelled_during_exec = false;
+      auto last_apply_result = SettingsManagerInterface::ApplyResult::Ok;
+      const bool applied = DD_DATA.sm_instance->execute([&](auto &settings_iface, auto &stop_token) {
+        if (check_cancelled()) {
+          cancelled_during_exec = true;
+          return false;
+        }
+        const auto before = settings_iface.enumAvailableDevices();
+        StringSet check_virtual_targets;
+        if (target.is_mttvdd) {
+          check_virtual_targets.insert(target.device_id);
+        }
+#ifdef _WIN32
+        if (mode == stream_mode_e::secondary) {
+          const auto detected = enumerate_mttvdd_targets();
+          check_virtual_targets.insert(detected.begin(), detected.end());
+        }
+#endif
+        const bool has_existing_recovery = DD_DATA.secondary_recovery_state && DD_DATA.secondary_recovery_state->has_recovery();
+        const auto current = select_stream_display(mode, before, target.device_id, check_virtual_targets, has_existing_recovery);
+        if (!current.reason.empty()) {
+          return false;
+        }
+        const bool virtual_resolution_enabled = target.is_mttvdd && !DD_DATA.virtual_resolution_file.empty();
+        const auto requested_res = target.is_mttvdd ? normalized_requested_resolution(requested_mode) : std::nullopt;
+        const auto requested_hdr = (target.is_mttvdd && requested_mode) ? requested_mode->enable_hdr : std::nullopt;
+        const bool auto_match_virtual = sync_resolution && target.is_mttvdd && requested_res.has_value();
+        fields.is_virtual = target.is_mttvdd;
+        fields.virtual_display_was_active = target.is_mttvdd && !current.needs_activation;
+        const auto track_resolution = [&](const EnumeratedDeviceList &devices, const std::optional<Resolution> &override_initial = std::nullopt) {
+          if (virtual_resolution_enabled) {
+            if (const auto resolution = override_initial.or_else([&] {
+                  return active_resolution(devices, target.device_id);
+                })) {
+              DD_DATA.virtual_resolution = virtual_resolution_observation_t {target.device_id, *resolution};
+              fields.remember_resolution = true;
+            }
+          }
+        };
+
+        SingleDisplayConfiguration config;
+        config.m_device_id = target.device_id;
+        using enum SingleDisplayConfiguration::DevicePreparation;
+        config.m_device_prep = mode == stream_mode_e::secondary ? EnsureOnlyDisplay : EnsureActive;
+
+        const auto apply_stream_topology = [&](const std::optional<Resolution> &hint_res) {
+          struct clear_hint_guard_t {
+            const set_pending_single_display_mode_fn_t &setter;
+            bool active {false};
+            ~clear_hint_guard_t() {
+              if (active && setter) {
+                setter(std::nullopt);
+              }
+            }
+          } clear_hint_guard {DD_DATA.set_pending_single_display_mode};
+
+          if (mode == stream_mode_e::secondary && hint_res && DD_DATA.set_pending_single_display_mode) {
+            DD_DATA.set_pending_single_display_mode(std::pair {target.device_id, *hint_res});
+            clear_hint_guard.active = true;
+          }
+          last_apply_result = apply_settings_timed(settings_iface, config, "applySettings(stream)");
+          return last_apply_result == SettingsManagerInterface::ApplyResult::Ok;
+        };
+
+        if (mode == stream_mode_e::extend && !current.needs_activation) {
+          const auto original_mode = active_mode(before, target.device_id);
+          const EnumeratedDeviceList *mode_devices = &before;
+          EnumeratedDeviceList post_hdr_devices;
+          bool topology_reapplied = false;
+          if (requested_hdr) {
+            const auto previous_hdr = (DD_DATA.get_virtual_hdr_state ? DD_DATA.get_virtual_hdr_state(target.device_id) : std::nullopt).or_else([&] {
+              return active_hdr_state(before, target.device_id);
+            });
+            if (apply_virtual_hdr_for_stream(target.device_id, *requested_hdr, previous_hdr, fields.restore_windows_virtual_display_hdr)) {
+              post_hdr_devices = settings_iface.enumAvailableDevices();
+              if (!is_stream_topology_prepared(mode, before, post_hdr_devices, target.device_id)) {
+                BOOST_LOG(info) << "Stream display topology was reverted after virtual display HDR toggle; re-applying stream topology for "
+                                << target.device_id << ".";
+                stop_token.requestStop();
+                DD_DATA.immediate_revert_active = false;
+                DD_DATA.pending_virtual_restores_state->clear();
+                fields.restore_layout = true;
+                fields.restore_hdr_before_revert = true;
+                if (!apply_stream_topology(std::nullopt)) {
+                  return false;
+                }
+                topology_reapplied = true;
+                post_hdr_devices = settings_iface.enumAvailableDevices();
+                if (!is_stream_topology_prepared(mode, before, post_hdr_devices, target.device_id)) {
+                  return false;
+                }
+              }
+              mode_devices = &post_hdr_devices;
+            }
+          }
+          if (auto_match_virtual) {
+            std::optional<virtual_display_mode_t> live_current;
+            const auto chosen = resolve_requested_virtual_mode(target.device_id, *requested_mode, live_current);
+            const auto current_mode = live_current.or_else([&] {
+              return active_mode(*mode_devices, target.device_id);
+            });
+            const auto restore_mode = topology_reapplied && original_mode ? original_mode : current_mode;
+            if (chosen && (!current_mode || !virtual_display_modes_match(*chosen, *current_mode))) {
+              const Resolution target_res {chosen->width, chosen->height};
+              const auto target_fps = chosen->refresh_rate > 1 ? std::optional {chosen->refresh_rate} : std::nullopt;
+              if (apply_direct_virtual_mode(settings_iface, config, target.device_id, target_res, target_fps)) {
+                if (restore_mode) {
+                  fields.restore_windows_virtual_display_mode = make_windows_restore(target.device_id, *restore_mode);
+                }
+              } else {
+                BOOST_LOG(warning) << "Could not resize active virtual display to " << target_res.m_width << "x" << target_res.m_height
+                                   << (target_fps ? std::format("@{}Hz", *target_fps) : std::string {})
+                                   << "; keeping existing mode.";
+              }
+            }
+          } else {
+            track_resolution(*mode_devices);
+          }
+          fields.display_name = settings_iface.getDisplayName(target.device_id);
+          return true;
+        }
+
+        if (check_cancelled()) {
+          cancelled_during_exec = true;
+          return false;
+        }
+        stop_token.requestStop();
+        DD_DATA.immediate_revert_active = false;
+        DD_DATA.pending_virtual_restores_state->clear();
+        fields.restore_layout = true;
+
+        if (mode == stream_mode_e::secondary && current.already_sole) {
+          // Never overwrite an existing recovery snapshot with [[V]]; if none exists on disk yet,
+          // synthesize one from inactive non-virtual display(s) so exiting restores the physical monitor.
+          if (DD_DATA.secondary_recovery_state && !DD_DATA.secondary_recovery_state->has_recovery()) {
+            if (auto synthesized = synthesize_secondary_recovery(before, target.device_id, check_virtual_targets)) {
+              BOOST_LOG(info) << "Synthesized secondary display recovery snapshot for already-sole virtual display "
+                              << target.device_id << " -> primary " << synthesized->original_primary_device_id << '.';
+              DD_DATA.secondary_recovery_state->store(std::move(*synthesized));
+            }
+          }
+          const auto original_mode = active_mode(before, target.device_id);
+          const EnumeratedDeviceList *mode_devices = &before;
+          EnumeratedDeviceList post_hdr_devices;
+          bool topology_reapplied = false;
+          if (requested_hdr) {
+            const auto previous_hdr = (DD_DATA.get_virtual_hdr_state ? DD_DATA.get_virtual_hdr_state(target.device_id) : std::nullopt).or_else([&] {
+              return active_hdr_state(before, target.device_id);
+            });
+            const bool hdr_toggled = apply_virtual_hdr_for_stream(target.device_id, *requested_hdr, previous_hdr, fields.restore_windows_virtual_display_hdr);
+            if (fields.restore_windows_virtual_display_hdr.has_value() && DD_DATA.secondary_recovery_state) {
+              if (const auto recovery = DD_DATA.secondary_recovery_state->get()) {
+                const bool virtual_in_recovery = std::ranges::any_of(recovery->original_topology, [&](const auto &group) {
+                  return std::ranges::find(group, target.device_id) != group.end();
+                });
+                fields.restore_hdr_before_revert = !virtual_in_recovery;
+              }
+            }
+            if (hdr_toggled) {
+              post_hdr_devices = settings_iface.enumAvailableDevices();
+              if (!is_stream_topology_prepared(mode, before, post_hdr_devices, target.device_id)) {
+                BOOST_LOG(info) << "Stream display topology was reverted after virtual display HDR toggle; re-applying stream topology for "
+                                << target.device_id << ".";
+                std::optional<Resolution> recovery_hint;
+                if (auto_match_virtual) {
+                  std::optional<virtual_display_mode_t> pre_live_current;
+                  const auto pre_chosen = resolve_requested_virtual_mode(target.device_id, *requested_mode, pre_live_current);
+                  recovery_hint = pre_chosen ? std::optional {Resolution {pre_chosen->width, pre_chosen->height}} : requested_res;
+                }
+                if (!apply_stream_topology(recovery_hint)) {
+                  return false;
+                }
+                topology_reapplied = true;
+                post_hdr_devices = settings_iface.enumAvailableDevices();
+                if (!is_stream_topology_prepared(mode, before, post_hdr_devices, target.device_id)) {
+                  return false;
+                }
+              }
+              mode_devices = &post_hdr_devices;
+            }
+          }
+          if (auto_match_virtual) {
+            std::optional<virtual_display_mode_t> live_current;
+            const auto chosen = resolve_requested_virtual_mode(target.device_id, *requested_mode, live_current);
+            const auto current_mode = live_current.or_else([&] {
+              return active_mode(*mode_devices, target.device_id);
+            });
+            const auto restore_mode = topology_reapplied && original_mode ? original_mode : current_mode;
+            if (chosen && (!current_mode || !virtual_display_modes_match(*chosen, *current_mode))) {
+              const Resolution target_res {chosen->width, chosen->height};
+              const auto target_fps = chosen->refresh_rate > 1 ? std::optional {chosen->refresh_rate} : std::nullopt;
+              if (apply_direct_virtual_mode(settings_iface, config, target.device_id, target_res, target_fps) && restore_mode) {
+                fields.restore_windows_virtual_display_mode = make_windows_restore(target.device_id, *restore_mode);
+              }
+            }
+          }
+          fields.display_name = settings_iface.getDisplayName(target.device_id);
+          return true;
+        }
+
+        bool created_recovery_snapshot = false;
+        std::string saved_original_primary_id;
+        if (mode == stream_mode_e::secondary && DD_DATA.secondary_recovery_state && !DD_DATA.secondary_recovery_state->has_recovery()) {
+          const auto primary_it = std::ranges::find_if(before, [](const auto &device) {
+            return device.m_info && !device.m_device_id.empty() && device.m_info->m_primary;
+          });
+          if (primary_it != before.end()) {
+            topology_groups_t original_topology;
+            if (DD_DATA.get_current_topology) {
+              original_topology = DD_DATA.get_current_topology();
+            }
+            if (original_topology.empty()) {
+              original_topology = build_topology_from_devices(before);
+            }
+            if (!original_topology.empty()) {
+              saved_original_primary_id = primary_it->m_device_id;
+              DD_DATA.secondary_recovery_state->store(secondary_display_recovery_t {
+                .original_topology = std::move(original_topology),
+                .original_primary_device_id = saved_original_primary_id,
+                .virtual_device_id = target.device_id,
+              });
+              created_recovery_snapshot = true;
+            }
+          }
+        }
+
+        std::optional<HdrState> previous_hdr;
+        if (requested_hdr && !current.needs_activation) {
+          previous_hdr = (DD_DATA.get_virtual_hdr_state ? DD_DATA.get_virtual_hdr_state(target.device_id) : std::nullopt).or_else([&] {
+            return active_hdr_state(before, target.device_id);
+          });
+        }
+
+        std::optional<virtual_display_mode_t> previous_active_mode;
+        std::optional<Resolution> hint_resolution;
+        std::optional<Resolution> saved_preferred;
+        if (auto_match_virtual) {
+          if (!current.needs_activation) {
+            std::optional<virtual_display_mode_t> pre_live_current;
+            const auto pre_chosen = resolve_requested_virtual_mode(target.device_id, *requested_mode, pre_live_current);
+            previous_active_mode = pre_live_current.or_else([&] {
+              return active_mode(before, target.device_id);
+            });
+            if (pre_chosen) {
+              hint_resolution = Resolution {pre_chosen->width, pre_chosen->height};
+            } else {
+              hint_resolution = requested_res;
+            }
+          } else {
+            hint_resolution = requested_res;
+            if (virtual_resolution_enabled) {
+              saved_preferred = load_virtual_resolution(DD_DATA.virtual_resolution_file, target.device_id);
+            }
+          }
+        } else if (virtual_resolution_enabled) {
+          saved_preferred = active_resolution(before, target.device_id);
+          if (!saved_preferred) {
+            saved_preferred = load_virtual_resolution(DD_DATA.virtual_resolution_file, target.device_id);
+          }
+          hint_resolution = saved_preferred;
+        }
+
+        const auto cleanup_recovery_if_primary_active = [&] {
+          if (created_recovery_snapshot && DD_DATA.secondary_recovery_state &&
+              is_device_active_and_primary(settings_iface.enumAvailableDevices(), saved_original_primary_id)) {
+            DD_DATA.secondary_recovery_state->clear();
+          }
+        };
+
+        if (!apply_stream_topology(hint_resolution)) {
+          cleanup_recovery_if_primary_active();
+          return false;
+        }
+
+        auto devices = settings_iface.enumAvailableDevices();
+        if (requested_hdr) {
+          const auto post_previous_hdr = previous_hdr.or_else([&] {
+            return active_hdr_state(devices, target.device_id);
+          });
+          const bool hdr_toggled = apply_virtual_hdr_for_stream(target.device_id, *requested_hdr, post_previous_hdr, fields.restore_windows_virtual_display_hdr);
+          fields.restore_hdr_before_revert = current.needs_activation && fields.restore_windows_virtual_display_hdr.has_value();
+          if (hdr_toggled) {
+            devices = settings_iface.enumAvailableDevices();
+            if (!is_stream_topology_prepared(mode, before, devices, target.device_id)) {
+              BOOST_LOG(info) << "Stream display topology was reverted after virtual display HDR toggle; re-applying stream topology for "
+                              << target.device_id << ".";
+              if (!apply_stream_topology(hint_resolution)) {
+                cleanup_recovery_if_primary_active();
+                return false;
+              }
+              devices = settings_iface.enumAvailableDevices();
+            }
+          }
+        }
+
+        std::optional<Resolution> applied_resolution;
+        if (auto_match_virtual) {
+          std::optional<virtual_display_mode_t> live_current;
+          const auto chosen = resolve_requested_virtual_mode(target.device_id, *requested_mode, live_current);
+          const auto post_mode = live_current.or_else([&] {
+            return active_mode(devices, target.device_id);
+          });
+          if (chosen) {
+            const Resolution target_res {chosen->width, chosen->height};
+            const auto target_fps = chosen->refresh_rate > 1 ? std::optional {chosen->refresh_rate} : std::nullopt;
+            if (!post_mode || !virtual_display_modes_match(*chosen, *post_mode)) {
+              if (apply_direct_virtual_mode(settings_iface, config, target.device_id, target_res, target_fps)) {
+                applied_resolution = target_res;
+              } else {
+                BOOST_LOG(warning) << "Virtual desktop mode " << target_res.m_width << "x" << target_res.m_height
+                                   << (target_fps ? std::format("@{}Hz", *target_fps) : std::string {})
+                                   << " is unavailable. Continuing with the Windows-selected mode.";
+              }
+              devices = settings_iface.enumAvailableDevices();
+            } else {
+              applied_resolution = target_res;
+            }
+          } else if (current.needs_activation && saved_preferred && saved_preferred != active_resolution(devices, target.device_id)) {
+            if (apply_direct_virtual_mode(settings_iface, config, target.device_id, *saved_preferred, std::nullopt)) {
+              applied_resolution = saved_preferred;
+            } else {
+              BOOST_LOG(warning) << "Virtual desktop resolution is unavailable. Continuing with the Windows-selected mode.";
+            }
+            devices = settings_iface.enumAvailableDevices();
+          }
+          if (!current.needs_activation && previous_active_mode) {
+            fields.restore_windows_virtual_display_mode = make_windows_restore(target.device_id, *previous_active_mode);
+          }
+        } else if (saved_preferred && saved_preferred != active_resolution(devices, target.device_id)) {
+          // Apply the virtual display's desktop resolution directly so SettingsManager does not record
+          // Windows' fallback mode (e.g. 1366x768) as an original mode to revert to when the stream ends.
+          if (apply_direct_virtual_mode(settings_iface, config, target.device_id, *saved_preferred, std::nullopt)) {
+            applied_resolution = saved_preferred;
+          } else {
+            BOOST_LOG(warning) << "Virtual desktop resolution is unavailable. Continuing with the Windows-selected mode.";
+          }
+          devices = settings_iface.enumAvailableDevices();
+        }
+        if (!is_stream_topology_prepared(mode, before, devices, target.device_id)) {
+          cleanup_recovery_if_primary_active();
+          return false;
+        }
+        // Do not overwrite virtual_display_resolutions.json when auto-adapting an already-active MttVDD.
+        if (!(auto_match_virtual && !current.needs_activation)) {
+          track_resolution(devices, applied_resolution);
+        }
+        fields.display_name = settings_iface.getDisplayName(target.device_id);
+        return true;
+      });
+
+      if (!applied) {
+        rollback_non_dynamic_secondary_fields_unlocked(fields, false);
+        if (cancelled_during_exec || check_cancelled()) {
+          return secondary_promote_result_e::cancelled;
+        }
+        if (last_apply_result == SettingsManagerInterface::ApplyResult::ApiTemporarilyUnavailable) {
+          return secondary_promote_result_e::transient_unavailable;
+        }
+        return secondary_promote_result_e::failed;
+      }
+      return secondary_promote_result_e::ok;
+    }
+
+    /**
+     * @brief Copy ownership fields produced by `promote_secondary_display_unlocked()` onto a claim.
+     * @param claim Destination claim.
+     * @param fields Committed ownership fields.
+     */
+    void apply_secondary_fields_to_claim(stream_display_claim_t &claim, secondary_claim_fields_t &fields) {
+      if (!fields.device_id.empty()) {
+        claim.device_id = fields.device_id;
+      }
+      claim.virtual_instance_key = std::move(fields.virtual_instance_key);
+      claim.is_virtual = fields.is_virtual;
+      claim.virtual_display_was_active = fields.virtual_display_was_active;
+      claim.restore_layout = fields.restore_layout;
+      claim.remember_resolution = fields.remember_resolution;
+      claim.is_sidelantern_vdd = fields.is_sidelantern_vdd;
+      claim.destroy_sidelantern_vdd = fields.destroy_sidelantern_vdd;
+      claim.restore_hdr_before_revert = fields.restore_hdr_before_revert;
+      claim.restore_windows_virtual_display_mode = std::move(fields.restore_windows_virtual_display_mode);
+      claim.restore_windows_virtual_display_hdr = std::move(fields.restore_windows_virtual_display_hdr);
+#ifdef _WIN32
+      claim.vdd_session = std::move(fields.vdd_session);
+#endif
+#ifdef SUNSHINE_TESTS
+      claim.test_vdd_handle = std::move(fields.test_vdd_handle);
+#endif
+    }
+
+    /**
+     * @brief Start the background unlock watcher for a deferred lock-screen `secondary` claim.
+     * @note The caller must hold `DD_DATA.mutex`.
+     * @param state Shared promotion state (never holds a strong ref to `stream_display_claim_t`).
+     * @param watcher Watcher instance owned by the claim.
+     */
+    void start_deferred_secondary_watcher_unlocked(
+      const std::shared_ptr<deferred_secondary_state_t> &state,
+      const std::shared_ptr<deferred_secondary_watcher_t> &watcher
+    ) {
+      const auto timing = current_deferred_timing_unlocked();
+      std::erase_if(DD_DATA.active_deferred_watchers, [](const auto &weak) {
+        return weak.expired();
+      });
+      DD_DATA.active_deferred_watchers.push_back(watcher);
+      watcher->start([state, timing](deferred_secondary_watcher_t &self) {
+        std::optional<std::chrono::steady_clock::time_point> available_since;
+        while (!self.is_cancelled()) {
+          bool api_available = false;
+          bool has_sm = false;
+          is_api_access_available_fn_t check_api;
+          {
+            std::lock_guard lock {DD_DATA.mutex};
+            if (DD_DATA.sm_instance) {
+              has_sm = true;
+              check_api = DD_DATA.is_api_access_available;
+            }
+          }
+          if (!has_sm) {
+            return;
+          }
+          // Probe display API availability strictly outside DD_DATA.mutex.
+          api_available = check_api ? check_api() : true;
+          if (!api_available) {
+            available_since.reset();
+            if (self.wait_or_stop(timing.poll_interval)) {
+              return;
+            }
+            continue;
+          }
+
+          const auto now = std::chrono::steady_clock::now();
+          if (!available_since) {
+            available_since = now;
+          }
+          if (now - *available_since < timing.settle_duration) {
+            if (self.wait_or_stop(timing.poll_interval)) {
+              return;
+            }
+            continue;
+          }
+
+          secondary_claim_fields_t staged {};
+          secondary_promote_result_e promo_result = secondary_promote_result_e::failed;
+          std::string promoted_device_id;
+          {
+            std::unique_lock lock {DD_DATA.mutex};
+            if (self.is_cancelled() || !DD_DATA.sm_instance) {
+              return;
+            }
+            state->promotion_state.store(secondary_promotion_state_e::promoting, std::memory_order_release);
+            promo_result = promote_secondary_display_unlocked(
+              lock,
+              stream_mode_e::secondary,
+              state->target,
+              state->requested_mode,
+              state->sync_resolution,
+              staged,
+              [&self] {
+                return self.is_cancelled();
+              }
+            );
+            if (promo_result == secondary_promote_result_e::ok) {
+              if (self.is_cancelled()) {
+                // Cancelled between execute() return and commit: roll back without publishing promoted state.
+                if (staged.is_sidelantern_vdd) {
+                  if (!staged.device_id.empty()) {
+                    rollback_dynamic_vdd_unlocked(
+                      lock,
+                      stream_mode_e::secondary,
+                      staged.virtual_instance_key,
+                      staged.device_id,
+                      false,
+                      false,
+                      {},
+                      staged
+                    );
+                  }
+                } else {
+                  rollback_non_dynamic_secondary_fields_unlocked(staged, true);
+                }
+                state->promotion_state.store(secondary_promotion_state_e::fallback_primary, std::memory_order_release);
+                return;
+              }
+              promoted_device_id = staged.device_id;
+              state->committed = std::move(staged);
+              state->promotion_state.store(secondary_promotion_state_e::promoted, std::memory_order_release);
+            } else if (promo_result == secondary_promote_result_e::transient_unavailable) {
+              state->promotion_state.store(secondary_promotion_state_e::deferred_primary, std::memory_order_release);
+            } else if (promo_result == secondary_promote_result_e::cancelled || promo_result == secondary_promote_result_e::failed) {
+              state->promotion_state.store(secondary_promotion_state_e::fallback_primary, std::memory_order_release);
+            }
+          }
+
+          if (promo_result == secondary_promote_result_e::ok) {
+            BOOST_LOG(info) << "Deferred secondary display promoted after unlock for " << state->claim_key
+                            << " -> " << promoted_device_id << '.';
+            fire_capture_reinit_callbacks(state->claim_key);
+            return;
+          }
+          if (promo_result == secondary_promote_result_e::cancelled) {
+            return;
+          }
+          if (promo_result == secondary_promote_result_e::transient_unavailable) {
+            BOOST_LOG(warning) << "Deferred secondary promotion hit ApiTemporarilyUnavailable for "
+                               << state->claim_key << "; retrying after backoff.";
+            available_since.reset();
+            if (self.wait_or_stop(timing.retry_backoff)) {
+              return;
+            }
+            continue;
+          }
+          BOOST_LOG(warning) << "Deferred secondary promotion failed permanently for "
+                             << state->claim_key << "; remaining on physical primary.";
+          return;
+        }
+      });
+    }
+  }  // namespace
+
   std::shared_ptr<platf::deinit_t> prepare_stream_display(
     stream_mode_e mode,
     const stream_display_t &target,
@@ -5602,622 +7243,65 @@ namespace display_device {
     if (!DD_DATA.sm_instance) {
       return {};
     }
-#ifdef _WIN32
-    if (const auto parsed_vdd_key = parse_dynamic_vdd_key(target.device_id)) {
-      if (mode != stream_mode_e::extend && mode != stream_mode_e::secondary) {
+
+    // Pre-attach lock-screen gate: on Windows (or enabled unit tests), if secondary is requested
+    // while display config API access is denied (Winlogon secure desktop), fall back cleanly to
+    // streaming the physical primary with zero SideLanternVDD attached and watch for unlock.
+    if (mode == stream_mode_e::secondary && is_deferred_secondary_gate_enabled()) {
+      const auto check_api = DD_DATA.is_api_access_available;
+      bool api_available = true;
+      if (check_api) {
+        lock.unlock();
+        api_available = check_api();
+        lock.lock();
+      }
+      if (!DD_DATA.sm_instance) {
         return {};
       }
-
-      const auto pre_arrival_devices = DD_DATA.sm_instance->execute([](auto &settings_iface) {
-        return settings_iface.enumAvailableDevices();
-      });
-
-      int req_w = 0;
-      int req_h = 0;
-      int req_fps = 0;
-      if (sync_resolution && requested_mode && requested_mode->width > 0 && requested_mode->height > 0) {
-        req_w = requested_mode->width;
-        req_h = requested_mode->height;
-        req_fps = requested_mode->fps;
-      } else if (!DD_DATA.virtual_resolution_file.empty()) {
-        if (const auto preferred = load_virtual_resolution(DD_DATA.virtual_resolution_file, target.device_id)) {
-          req_w = static_cast<int>(preferred->m_width);
-          req_h = static_cast<int>(preferred->m_height);
-          req_fps = (requested_mode && requested_mode->fps > 0) ? requested_mode->fps : 60;
-        }
-      }
-      const auto norm_mode = normalize_dynamic_vdd_mode(req_w, req_h, req_fps);
-      const Resolution target_res {norm_mode.width, norm_mode.height};
-      const unsigned int target_hz = std::max(1U, (norm_mode.refresh_mhz + 500U) / 1000U);
-      const std::optional<bool> requested_hdr = requested_mode ? requested_mode->enable_hdr : std::nullopt;
-      const std::string_view client_id = !parsed_vdd_key->empty() ?
-                                           std::string_view {*parsed_vdd_key} :
-                                           (requested_mode ? std::string_view {requested_mode->client_id} : std::string_view {});
-      const std::string_view client_name = requested_mode ? std::string_view {requested_mode->client_name} : std::string_view {};
-      const std::string map_key = normalize_vdd_map_key(client_id);
-
-      auto attached_vdd = attach_sidelantern_vdd_unlocked(lock, norm_mode, client_id, client_name, true);
-      if (!attached_vdd) {
-        return {};
-      }
-      const std::string real_device_id = attached_vdd->device_id;
-      claim->virtual_instance_key = map_key;
-      claim->device_id = real_device_id;
-      claim->is_virtual = true;
-      claim->is_sidelantern_vdd = true;
-      claim->destroy_sidelantern_vdd = true;
-      claim->vdd_session = attached_vdd;
-      if (mode == stream_mode_e::secondary) {
-        DD_DATA.active_secondary_vdd_key = map_key;
-      }
-
-      bool created_recovery_snapshot = false;
-      std::string saved_original_primary_id;
-      const auto sibling_vdd_ids = active_sibling_sidelantern_vdd_ids_unlocked(map_key);
-      const bool extend_while_secondary = mode == stream_mode_e::extend && is_secondary_display_claimed();
-      const auto rollback_sidelantern_vdd = [&] {
-        // Restore physical displays first when topology was changed or recovery snapshot exists.
-        auto current_sibling_vdd_ids = active_sibling_sidelantern_vdd_ids_unlocked(map_key);
-        if (claim->restore_layout && mode == stream_mode_e::secondary) {
-          for (int attempt = 0; attempt < 3; ++attempt) {
-            current_sibling_vdd_ids = active_sibling_sidelantern_vdd_ids_unlocked(map_key);
-            if (!current_sibling_vdd_ids.empty()) {
-              if (restore_physical_preserving_siblings_unlocked(current_sibling_vdd_ids)) {
-                break;
-              }
-            } else {
-              flush_pending_revert_unlocked(false);
-              if (can_safely_remove_active_sidelantern_vdd_unlocked(real_device_id, false)) {
-                break;
-              }
-            }
-            if (attempt + 1 < 3) {
-              lock.unlock();
-              std::this_thread::sleep_for(std::chrono::milliseconds {100});
-              lock.lock();
-            }
-          }
-        } else if (claim->restore_layout && current_sibling_vdd_ids.empty()) {
-          flush_pending_revert_unlocked(false);
-        }
-        current_sibling_vdd_ids = active_sibling_sidelantern_vdd_ids_unlocked(map_key);
-        const bool has_sibling_vdd = !current_sibling_vdd_ids.empty();
-        if (created_recovery_snapshot && DD_DATA.secondary_recovery_state && DD_DATA.sm_instance) {
-          const auto after_revert = DD_DATA.sm_instance->execute([](auto &settings_iface) {
-            return settings_iface.enumAvailableDevices();
-          });
-          if (is_device_active_and_primary(after_revert, saved_original_primary_id)) {
-            DD_DATA.secondary_recovery_state->clear();
-          }
+      if (!api_available) {
+        const auto devices = DD_DATA.sm_instance->execute([](auto &settings_iface) {
+          return settings_iface.enumAvailableDevices();
+        });
+        const auto primary_it = std::ranges::find_if(devices, [](const auto &device) {
+          return device.m_info && device.m_info->m_primary && !device.m_display_name.empty();
+        });
+        if (primary_it == devices.end()) {
+          BOOST_LOG(warning) << "Deferred secondary lock-screen fallback unavailable: no active primary display found.";
+          return {};
         }
 
-        if (mode == stream_mode_e::secondary && DD_DATA.active_secondary_vdd_key == map_key) {
-          DD_DATA.active_secondary_vdd_key.clear();
-        }
-        const bool allow_with_secondary_recovery = extend_while_secondary && has_sibling_vdd;
-        if (can_safely_remove_active_sidelantern_vdd_unlocked(real_device_id, allow_with_secondary_recovery)) {
-          std::shared_ptr<active_sidelantern_vdd_t> vdd_to_stop;
-          if (const auto it = DD_DATA.active_sidelantern_vdds.find(map_key);
-              it != DD_DATA.active_sidelantern_vdds.end() && it->second == attached_vdd) {
-            vdd_to_stop = std::move(it->second);
-            DD_DATA.active_sidelantern_vdds.erase(it);
-          }
-          if (DD_DATA.deferred_vdd_removal_state && DD_DATA.active_sidelantern_vdds.empty()) {
-            DD_DATA.deferred_vdd_removal_state->clear();
-          }
-          lock.unlock();
-          teardown_sidelantern_vdd_session(vdd_to_stop);
-          lock.lock();
-        } else {
-          BOOST_LOG(warning) << "Rollback could not immediately restore a physical display; deferring SideLanternVDD removal until try_revert_settings succeeds.";
-          schedule_deferred_sidelantern_vdd_removal_unlocked(attached_vdd);
-          revert_configuration_unlocked(revert_option_e::try_indefinitely, std::nullopt, claim->restore_windows_virtual_display_hdr, SchedulerOptions::Execution::ScheduledOnly);
-        }
+        auto state = std::make_shared<deferred_secondary_state_t>();
+        state->promotion_state.store(secondary_promotion_state_e::deferred_primary, std::memory_order_release);
+        state->claim_key = claim->claim_key;
+        state->primary_device_id = primary_it->m_device_id;
+        state->primary_display_name = primary_it->m_display_name;
+        state->target = target;
+        state->requested_mode = requested_mode;
+        state->sync_resolution = sync_resolution;
+
+        auto watcher = std::make_shared<deferred_secondary_watcher_t>();
+        claim->deferred_state = state;
+        claim->unlock_watcher = watcher;
+        claim->is_virtual = false;
         claim->restore_layout = false;
         claim->destroy_sidelantern_vdd = false;
-      };
 
-      const bool applied = DD_DATA.sm_instance->execute([&](auto &settings_iface, auto &stop_token) {
-        const auto post_arrival_devices = settings_iface.enumAvailableDevices();
-        const bool needs_activation = !is_device_active(post_arrival_devices, real_device_id);
-        const bool has_disallowed_active = std::ranges::any_of(post_arrival_devices, [&](const auto &device) {
-          return device.m_info.has_value() &&
-                 device.m_device_id != real_device_id &&
-                 !sibling_vdd_ids.contains(device.m_device_id);
-        });
-        const bool sole_already = mode == stream_mode_e::secondary &&
-                                  !needs_activation &&
-                                  !has_disallowed_active;
-
-        SingleDisplayConfiguration config;
-        config.m_device_id = real_device_id;
-        using enum SingleDisplayConfiguration::DevicePreparation;
-        config.m_device_prep = mode == stream_mode_e::secondary ? EnsureOnlyDisplay : EnsureActive;
-
-        const auto apply_stream_topology = [&](const std::optional<Resolution> &hint_res) {
-          struct clear_hint_guard_t {
-            const set_pending_single_display_mode_fn_t &setter;
-            bool active {false};
-            ~clear_hint_guard_t() {
-              if (active && setter) {
-                setter(std::nullopt);
-              }
-            }
-          } clear_hint_guard {DD_DATA.set_pending_single_display_mode};
-
-          const auto apply_single = [&] {
-            if (mode == stream_mode_e::secondary && hint_res && DD_DATA.set_pending_single_display_mode) {
-              DD_DATA.set_pending_single_display_mode(std::pair {real_device_id, *hint_res});
-              clear_hint_guard.active = true;
-            }
-            return apply_settings_timed(settings_iface, config, "applySettings(sidelantern_vdd)") == SettingsManagerInterface::ApplyResult::Ok;
-          };
-          if (mode == stream_mode_e::secondary) {
-            return apply_secondary_topology_preserving_siblings(
-              real_device_id,
-              sibling_vdd_ids,
-              DD_DATA.try_restore_supplied_topology,
-              apply_single
-            );
-          }
-          return apply_single();
-        };
-
-        const std::optional<Resolution> hint_res = mode == stream_mode_e::secondary ? std::optional {target_res} : std::nullopt;
-        if (mode == stream_mode_e::secondary && DD_DATA.secondary_recovery_state && !DD_DATA.secondary_recovery_state->has_recovery()) {
-          const auto filter_physical = [&](const EnumeratedDeviceList &src) {
-            EnumeratedDeviceList physical_only;
-            for (const auto &device : src) {
-              if (device.m_info && !device.m_device_id.empty() &&
-                  device.m_device_id != real_device_id &&
-                  !sibling_vdd_ids.contains(device.m_device_id)) {
-                physical_only.push_back(device);
-              }
-            }
-            return physical_only;
-          };
-          auto physical_snapshot = filter_physical(pre_arrival_devices);
-          if (!std::ranges::any_of(physical_snapshot, [](const auto &device) {
-                return device.m_info && device.m_info->m_primary;
-              })) {
-            physical_snapshot = filter_physical(post_arrival_devices);
-          }
-          const auto primary_it = std::ranges::find_if(physical_snapshot, [](const auto &device) {
-            return device.m_info && device.m_info->m_primary;
-          });
-          if (primary_it != physical_snapshot.end()) {
-            auto original_topology = build_topology_from_devices(physical_snapshot);
-            if (!original_topology.empty()) {
-              saved_original_primary_id = primary_it->m_device_id;
-              DD_DATA.secondary_recovery_state->store(secondary_display_recovery_t {
-                .original_topology = std::move(original_topology),
-                .original_primary_device_id = saved_original_primary_id,
-                .virtual_device_id = real_device_id,
-              });
-              created_recovery_snapshot = true;
-            }
-          }
-        }
-
-        if (needs_activation || mode == stream_mode_e::secondary) {
-          if (!extend_while_secondary) {
-            stop_token.requestStop();
-            DD_DATA.immediate_revert_active = false;
-            if (DD_DATA.active_sidelantern_vdds.size() <= 1) {
-              DD_DATA.pending_virtual_restores_state->clear();
-            }
-            claim->restore_layout = true;
-          }
-          if (!sole_already && !apply_stream_topology(hint_res)) {
-            return false;
-          }
-        }
-
-        auto devices = settings_iface.enumAvailableDevices();
-        const auto current_mode = active_mode(devices, real_device_id);
-        const virtual_display_mode_t desired_mode {target_res.m_width, target_res.m_height, target_hz};
-        if (!current_mode || !virtual_display_modes_match(desired_mode, *current_mode)) {
-          if (!apply_direct_virtual_mode(settings_iface, config, real_device_id, target_res, target_hz)) {
-            BOOST_LOG(warning) << "SideLanternVDD could not apply exact mode " << target_res.m_width << 'x'
-                               << target_res.m_height << '@' << target_hz << "Hz; continuing with driver-selected mode.";
-          }
-          devices = settings_iface.enumAvailableDevices();
-        }
-
-        if (requested_hdr) {
-          const HdrState target_hdr = *requested_hdr ? HdrState::Enabled : HdrState::Disabled;
-          for (int hdr_attempt = 0; hdr_attempt < 3; ++hdr_attempt) {
-            const auto current_hdr = (DD_DATA.get_virtual_hdr_state ? DD_DATA.get_virtual_hdr_state(real_device_id) : std::nullopt).or_else([&] {
-              return active_hdr_state(devices, real_device_id);
-            });
-            const bool hdr_toggled = apply_virtual_hdr_for_stream(real_device_id, *requested_hdr, current_hdr, claim->restore_windows_virtual_display_hdr);
-            claim->restore_hdr_before_revert = claim->restore_windows_virtual_display_hdr.has_value();
-            devices = settings_iface.enumAvailableDevices();
-            if (!is_stream_topology_prepared(mode, post_arrival_devices, devices, real_device_id, sibling_vdd_ids)) {
-              BOOST_LOG(info) << "SideLanternVDD topology bounced during HDR toggle (Win11 24H2 CCD bounce); re-applying topology and mode for "
-                              << real_device_id << '.';
-              if (!claim->restore_layout && !extend_while_secondary) {
-                stop_token.requestStop();
-                DD_DATA.immediate_revert_active = false;
-                if (DD_DATA.active_sidelantern_vdds.size() <= 1) {
-                  DD_DATA.pending_virtual_restores_state->clear();
-                }
-                claim->restore_layout = true;
-              }
-              if (!apply_stream_topology(hint_res)) {
-                return false;
-              }
-              static_cast<void>(apply_direct_virtual_mode(settings_iface, config, real_device_id, target_res, target_hz));
-              devices = settings_iface.enumAvailableDevices();
-            }
-            const auto verified_hdr = (DD_DATA.get_virtual_hdr_state ? DD_DATA.get_virtual_hdr_state(real_device_id) : std::nullopt).or_else([&] {
-              return active_hdr_state(devices, real_device_id);
-            });
-            if (!verified_hdr || *verified_hdr == target_hdr) {
-              break;
-            }
-            if (!hdr_toggled && hdr_attempt == 0) {
-              break;
-            }
-            if (hdr_attempt + 1 < 3) {
-              std::this_thread::sleep_for(std::chrono::milliseconds {50});
-            }
-          }
-        }
-
-        if (!is_stream_topology_prepared(mode, post_arrival_devices, devices, real_device_id, sibling_vdd_ids)) {
-          BOOST_LOG(error) << "SideLanternVDD failed post-configuration topology check for " << real_device_id << '.';
-          return false;
-        }
-        attached_vdd->display_name = settings_iface.getDisplayName(real_device_id);
-        return true;
-      });
-
-      if (!applied) {
-        rollback_sidelantern_vdd();
-        return {};
+        DD_DATA.active_stream_claims[claim->claim_key] = claim;
+        DD_DATA.active_deferred_states[claim->claim_key] = state;
+        start_deferred_secondary_watcher_unlocked(state, watcher);
+        BOOST_LOG(info) << "Display API unavailable on lock screen for secondary target " << target.device_id
+                        << "; streaming primary " << state->primary_display_name << " until unlock.";
+        return claim;
       }
-      DD_DATA.active_stream_claims[claim->claim_key] = claim;
-      return claim;
     }
-#endif
-    const auto applied = DD_DATA.sm_instance->execute([&](auto &settings_iface, auto &stop_token) {
-      const auto before = settings_iface.enumAvailableDevices();
-      StringSet check_virtual_targets;
-      if (target.is_mttvdd) {
-        check_virtual_targets.insert(target.device_id);
-      }
-#ifdef _WIN32
-      if (mode == stream_mode_e::secondary) {
-        const auto detected = enumerate_mttvdd_targets();
-        check_virtual_targets.insert(detected.begin(), detected.end());
-      }
-#endif
-      const bool has_existing_recovery = DD_DATA.secondary_recovery_state && DD_DATA.secondary_recovery_state->has_recovery();
-      const auto current = select_stream_display(mode, before, target.device_id, check_virtual_targets, has_existing_recovery);
-      if (!current.reason.empty()) {
-        return false;
-      }
-      const bool virtual_resolution_enabled = target.is_mttvdd && !DD_DATA.virtual_resolution_file.empty();
-      const auto requested_res = target.is_mttvdd ? normalized_requested_resolution(requested_mode) : std::nullopt;
-      const auto requested_hdr = (target.is_mttvdd && requested_mode) ? requested_mode->enable_hdr : std::nullopt;
-      const bool auto_match_virtual = sync_resolution && target.is_mttvdd && requested_res.has_value();
-      claim->is_virtual = target.is_mttvdd;
-      claim->virtual_display_was_active = target.is_mttvdd && !current.needs_activation;
-      const auto track_resolution = [&](const EnumeratedDeviceList &devices, const std::optional<Resolution> &override_initial = std::nullopt) {
-        if (virtual_resolution_enabled) {
-          if (const auto resolution = override_initial.or_else([&] {
-                return active_resolution(devices, target.device_id);
-              })) {
-            DD_DATA.virtual_resolution = virtual_resolution_observation_t {target.device_id, *resolution};
-            claim->remember_resolution = true;
-          }
-        }
-      };
 
-      SingleDisplayConfiguration config;
-      config.m_device_id = target.device_id;
-      using enum SingleDisplayConfiguration::DevicePreparation;
-      config.m_device_prep = mode == stream_mode_e::secondary ? EnsureOnlyDisplay : EnsureActive;
-
-      const auto apply_stream_topology = [&](const std::optional<Resolution> &hint_res) {
-        struct clear_hint_guard_t {
-          const set_pending_single_display_mode_fn_t &setter;
-          bool active {false};
-          ~clear_hint_guard_t() {
-            if (active && setter) {
-              setter(std::nullopt);
-            }
-          }
-        } clear_hint_guard {DD_DATA.set_pending_single_display_mode};
-
-        if (mode == stream_mode_e::secondary && hint_res && DD_DATA.set_pending_single_display_mode) {
-          DD_DATA.set_pending_single_display_mode(std::pair {target.device_id, *hint_res});
-          clear_hint_guard.active = true;
-        }
-        return apply_settings_timed(settings_iface, config, "applySettings(stream)") == SettingsManagerInterface::ApplyResult::Ok;
-      };
-
-      if (mode == stream_mode_e::extend && !current.needs_activation) {
-        const auto original_mode = active_mode(before, target.device_id);
-        const EnumeratedDeviceList *mode_devices = &before;
-        EnumeratedDeviceList post_hdr_devices;
-        bool topology_reapplied = false;
-        if (requested_hdr) {
-          const auto previous_hdr = (DD_DATA.get_virtual_hdr_state ? DD_DATA.get_virtual_hdr_state(target.device_id) : std::nullopt).or_else([&] {
-            return active_hdr_state(before, target.device_id);
-          });
-          if (apply_virtual_hdr_for_stream(target.device_id, *requested_hdr, previous_hdr, claim->restore_windows_virtual_display_hdr)) {
-            post_hdr_devices = settings_iface.enumAvailableDevices();
-            if (!is_stream_topology_prepared(mode, before, post_hdr_devices, target.device_id)) {
-              BOOST_LOG(info) << "Stream display topology was reverted after virtual display HDR toggle; re-applying stream topology for "
-                              << target.device_id << ".";
-              stop_token.requestStop();
-              DD_DATA.immediate_revert_active = false;
-              DD_DATA.pending_virtual_restores_state->clear();
-              claim->restore_layout = true;
-              claim->restore_hdr_before_revert = true;
-              if (!apply_stream_topology(std::nullopt)) {
-                return false;
-              }
-              topology_reapplied = true;
-              post_hdr_devices = settings_iface.enumAvailableDevices();
-              if (!is_stream_topology_prepared(mode, before, post_hdr_devices, target.device_id)) {
-                return false;
-              }
-            }
-            mode_devices = &post_hdr_devices;
-          }
-        }
-        if (auto_match_virtual) {
-          std::optional<virtual_display_mode_t> live_current;
-          const auto chosen = resolve_requested_virtual_mode(target.device_id, *requested_mode, live_current);
-          const auto current_mode = live_current.or_else([&] {
-            return active_mode(*mode_devices, target.device_id);
-          });
-          const auto restore_mode = topology_reapplied && original_mode ? original_mode : current_mode;
-          if (chosen && (!current_mode || !virtual_display_modes_match(*chosen, *current_mode))) {
-            const Resolution target_res {chosen->width, chosen->height};
-            const auto target_fps = chosen->refresh_rate > 1 ? std::optional {chosen->refresh_rate} : std::nullopt;
-            if (apply_direct_virtual_mode(settings_iface, config, target.device_id, target_res, target_fps)) {
-              if (restore_mode) {
-                claim->restore_windows_virtual_display_mode = make_windows_restore(target.device_id, *restore_mode);
-              }
-            } else {
-              BOOST_LOG(warning) << "Could not resize active virtual display to " << target_res.m_width << "x" << target_res.m_height
-                                 << (target_fps ? std::format("@{}Hz", *target_fps) : std::string {})
-                                 << "; keeping existing mode.";
-            }
-          }
-        } else {
-          track_resolution(*mode_devices);
-        }
-        return true;
-      }
-
-      stop_token.requestStop();
-      DD_DATA.immediate_revert_active = false;
-      DD_DATA.pending_virtual_restores_state->clear();
-      claim->restore_layout = true;
-
-      if (mode == stream_mode_e::secondary && current.already_sole) {
-        // Never overwrite an existing recovery snapshot with [[V]]; if none exists on disk yet,
-        // synthesize one from inactive non-virtual display(s) so exiting restores the physical monitor.
-        if (DD_DATA.secondary_recovery_state && !DD_DATA.secondary_recovery_state->has_recovery()) {
-          if (auto synthesized = synthesize_secondary_recovery(before, target.device_id, check_virtual_targets)) {
-            BOOST_LOG(info) << "Synthesized secondary display recovery snapshot for already-sole virtual display "
-                            << target.device_id << " -> primary " << synthesized->original_primary_device_id << '.';
-            DD_DATA.secondary_recovery_state->store(std::move(*synthesized));
-          }
-        }
-        const auto original_mode = active_mode(before, target.device_id);
-        const EnumeratedDeviceList *mode_devices = &before;
-        EnumeratedDeviceList post_hdr_devices;
-        bool topology_reapplied = false;
-        if (requested_hdr) {
-          const auto previous_hdr = (DD_DATA.get_virtual_hdr_state ? DD_DATA.get_virtual_hdr_state(target.device_id) : std::nullopt).or_else([&] {
-            return active_hdr_state(before, target.device_id);
-          });
-          const bool hdr_toggled = apply_virtual_hdr_for_stream(target.device_id, *requested_hdr, previous_hdr, claim->restore_windows_virtual_display_hdr);
-          if (claim->restore_windows_virtual_display_hdr.has_value() && DD_DATA.secondary_recovery_state) {
-            if (const auto recovery = DD_DATA.secondary_recovery_state->get()) {
-              const bool virtual_in_recovery = std::ranges::any_of(recovery->original_topology, [&](const auto &group) {
-                return std::ranges::find(group, target.device_id) != group.end();
-              });
-              claim->restore_hdr_before_revert = !virtual_in_recovery;
-            }
-          }
-          if (hdr_toggled) {
-            post_hdr_devices = settings_iface.enumAvailableDevices();
-            if (!is_stream_topology_prepared(mode, before, post_hdr_devices, target.device_id)) {
-              BOOST_LOG(info) << "Stream display topology was reverted after virtual display HDR toggle; re-applying stream topology for "
-                              << target.device_id << ".";
-              std::optional<Resolution> recovery_hint;
-              if (auto_match_virtual) {
-                std::optional<virtual_display_mode_t> pre_live_current;
-                const auto pre_chosen = resolve_requested_virtual_mode(target.device_id, *requested_mode, pre_live_current);
-                recovery_hint = pre_chosen ? std::optional {Resolution {pre_chosen->width, pre_chosen->height}} : requested_res;
-              }
-              if (!apply_stream_topology(recovery_hint)) {
-                return false;
-              }
-              topology_reapplied = true;
-              post_hdr_devices = settings_iface.enumAvailableDevices();
-              if (!is_stream_topology_prepared(mode, before, post_hdr_devices, target.device_id)) {
-                return false;
-              }
-            }
-            mode_devices = &post_hdr_devices;
-          }
-        }
-        if (auto_match_virtual) {
-          std::optional<virtual_display_mode_t> live_current;
-          const auto chosen = resolve_requested_virtual_mode(target.device_id, *requested_mode, live_current);
-          const auto current_mode = live_current.or_else([&] {
-            return active_mode(*mode_devices, target.device_id);
-          });
-          const auto restore_mode = topology_reapplied && original_mode ? original_mode : current_mode;
-          if (chosen && (!current_mode || !virtual_display_modes_match(*chosen, *current_mode))) {
-            const Resolution target_res {chosen->width, chosen->height};
-            const auto target_fps = chosen->refresh_rate > 1 ? std::optional {chosen->refresh_rate} : std::nullopt;
-            if (apply_direct_virtual_mode(settings_iface, config, target.device_id, target_res, target_fps) && restore_mode) {
-              claim->restore_windows_virtual_display_mode = make_windows_restore(target.device_id, *restore_mode);
-            }
-          }
-        }
-        return true;
-      }
-
-      bool created_recovery_snapshot = false;
-      std::string saved_original_primary_id;
-      if (mode == stream_mode_e::secondary && DD_DATA.secondary_recovery_state && !DD_DATA.secondary_recovery_state->has_recovery()) {
-        const auto primary_it = std::ranges::find_if(before, [](const auto &device) {
-          return device.m_info && !device.m_device_id.empty() && device.m_info->m_primary;
-        });
-        if (primary_it != before.end()) {
-          topology_groups_t original_topology;
-          if (DD_DATA.get_current_topology) {
-            original_topology = DD_DATA.get_current_topology();
-          }
-          if (original_topology.empty()) {
-            original_topology = build_topology_from_devices(before);
-          }
-          if (!original_topology.empty()) {
-            saved_original_primary_id = primary_it->m_device_id;
-            DD_DATA.secondary_recovery_state->store(secondary_display_recovery_t {
-              .original_topology = std::move(original_topology),
-              .original_primary_device_id = saved_original_primary_id,
-              .virtual_device_id = target.device_id,
-            });
-            created_recovery_snapshot = true;
-          }
-        }
-      }
-
-      std::optional<HdrState> previous_hdr;
-      if (requested_hdr && !current.needs_activation) {
-        previous_hdr = (DD_DATA.get_virtual_hdr_state ? DD_DATA.get_virtual_hdr_state(target.device_id) : std::nullopt).or_else([&] {
-          return active_hdr_state(before, target.device_id);
-        });
-      }
-
-      std::optional<virtual_display_mode_t> previous_active_mode;
-      std::optional<Resolution> hint_resolution;
-      std::optional<Resolution> saved_preferred;
-      if (auto_match_virtual) {
-        if (!current.needs_activation) {
-          std::optional<virtual_display_mode_t> pre_live_current;
-          const auto pre_chosen = resolve_requested_virtual_mode(target.device_id, *requested_mode, pre_live_current);
-          previous_active_mode = pre_live_current.or_else([&] {
-            return active_mode(before, target.device_id);
-          });
-          if (pre_chosen) {
-            hint_resolution = Resolution {pre_chosen->width, pre_chosen->height};
-          } else {
-            hint_resolution = requested_res;
-          }
-        } else {
-          hint_resolution = requested_res;
-          if (virtual_resolution_enabled) {
-            saved_preferred = load_virtual_resolution(DD_DATA.virtual_resolution_file, target.device_id);
-          }
-        }
-      } else if (virtual_resolution_enabled) {
-        saved_preferred = active_resolution(before, target.device_id);
-        if (!saved_preferred) {
-          saved_preferred = load_virtual_resolution(DD_DATA.virtual_resolution_file, target.device_id);
-        }
-        hint_resolution = saved_preferred;
-      }
-
-      const auto cleanup_recovery_if_primary_active = [&] {
-        if (created_recovery_snapshot && DD_DATA.secondary_recovery_state &&
-            is_device_active_and_primary(settings_iface.enumAvailableDevices(), saved_original_primary_id)) {
-          DD_DATA.secondary_recovery_state->clear();
-        }
-      };
-
-      if (!apply_stream_topology(hint_resolution)) {
-        cleanup_recovery_if_primary_active();
-        return false;
-      }
-
-      auto devices = settings_iface.enumAvailableDevices();
-      if (requested_hdr) {
-        const auto post_previous_hdr = previous_hdr.or_else([&] {
-          return active_hdr_state(devices, target.device_id);
-        });
-        const bool hdr_toggled = apply_virtual_hdr_for_stream(target.device_id, *requested_hdr, post_previous_hdr, claim->restore_windows_virtual_display_hdr);
-        claim->restore_hdr_before_revert = current.needs_activation && claim->restore_windows_virtual_display_hdr.has_value();
-        if (hdr_toggled) {
-          devices = settings_iface.enumAvailableDevices();
-          if (!is_stream_topology_prepared(mode, before, devices, target.device_id)) {
-            BOOST_LOG(info) << "Stream display topology was reverted after virtual display HDR toggle; re-applying stream topology for "
-                            << target.device_id << ".";
-            if (!apply_stream_topology(hint_resolution)) {
-              cleanup_recovery_if_primary_active();
-              return false;
-            }
-            devices = settings_iface.enumAvailableDevices();
-          }
-        }
-      }
-
-      std::optional<Resolution> applied_resolution;
-      if (auto_match_virtual) {
-        std::optional<virtual_display_mode_t> live_current;
-        const auto chosen = resolve_requested_virtual_mode(target.device_id, *requested_mode, live_current);
-        const auto post_mode = live_current.or_else([&] {
-          return active_mode(devices, target.device_id);
-        });
-        if (chosen) {
-          const Resolution target_res {chosen->width, chosen->height};
-          const auto target_fps = chosen->refresh_rate > 1 ? std::optional {chosen->refresh_rate} : std::nullopt;
-          if (!post_mode || !virtual_display_modes_match(*chosen, *post_mode)) {
-            if (apply_direct_virtual_mode(settings_iface, config, target.device_id, target_res, target_fps)) {
-              applied_resolution = target_res;
-            } else {
-              BOOST_LOG(warning) << "Virtual desktop mode " << target_res.m_width << "x" << target_res.m_height
-                                 << (target_fps ? std::format("@{}Hz", *target_fps) : std::string {})
-                                 << " is unavailable. Continuing with the Windows-selected mode.";
-            }
-            devices = settings_iface.enumAvailableDevices();
-          } else {
-            applied_resolution = target_res;
-          }
-        } else if (current.needs_activation && saved_preferred && saved_preferred != active_resolution(devices, target.device_id)) {
-          if (apply_direct_virtual_mode(settings_iface, config, target.device_id, *saved_preferred, std::nullopt)) {
-            applied_resolution = saved_preferred;
-          } else {
-            BOOST_LOG(warning) << "Virtual desktop resolution is unavailable. Continuing with the Windows-selected mode.";
-          }
-          devices = settings_iface.enumAvailableDevices();
-        }
-        if (!current.needs_activation && previous_active_mode) {
-          claim->restore_windows_virtual_display_mode = make_windows_restore(target.device_id, *previous_active_mode);
-        }
-      } else if (saved_preferred && saved_preferred != active_resolution(devices, target.device_id)) {
-        // Apply the virtual display's desktop resolution directly so SettingsManager does not record
-        // Windows' fallback mode (e.g. 1366x768) as an original mode to revert to when the stream ends.
-        if (apply_direct_virtual_mode(settings_iface, config, target.device_id, *saved_preferred, std::nullopt)) {
-          applied_resolution = saved_preferred;
-        } else {
-          BOOST_LOG(warning) << "Virtual desktop resolution is unavailable. Continuing with the Windows-selected mode.";
-        }
-        devices = settings_iface.enumAvailableDevices();
-      }
-      if (!is_stream_topology_prepared(mode, before, devices, target.device_id)) {
-        return false;
-      }
-      // Do not overwrite virtual_display_resolutions.json when auto-adapting an already-active MttVDD.
-      if (!(auto_match_virtual && !current.needs_activation)) {
-        track_resolution(devices, applied_resolution);
-      }
-      return true;
-    });
-    if (!applied) {
+    secondary_claim_fields_t fields {};
+    fields.device_id = target.device_id;
+    const auto result = promote_secondary_display_unlocked(lock, mode, target, requested_mode, sync_resolution, fields);
+    if (result != secondary_promote_result_e::ok) {
       return {};
     }
+    apply_secondary_fields_to_claim(*claim, fields);
     DD_DATA.active_stream_claims[claim->claim_key] = claim;
     return claim;
   }
@@ -6229,24 +7313,51 @@ namespace display_device {
 
     // Hold the promoted claim outside the mutex scope so destruction never re-enters DD_DATA.mutex while held.
     std::shared_ptr<stream_display_claim_t> claim;
-    std::lock_guard lock {DD_DATA.mutex};
-    std::erase_if(DD_DATA.active_stream_claims, [](const auto &entry) {
-      return entry.second.expired();
-    });
-    if (!display_id.empty()) {
-      if (const auto it = DD_DATA.active_stream_claims.find(std::string {display_id});
-          it != DD_DATA.active_stream_claims.end()) {
-        claim = it->second.lock();
+    std::string target_device_id;
+    bool virtual_display_was_active = false;
+    bool has_restore_mode = false;
+    bool using_deferred_state = false;
+    {
+      std::lock_guard lock {DD_DATA.mutex};
+      std::erase_if(DD_DATA.active_stream_claims, [](const auto &entry) {
+        return entry.second.expired();
+      });
+      if (!display_id.empty()) {
+        if (const auto it = DD_DATA.active_stream_claims.find(std::string {display_id});
+            it != DD_DATA.active_stream_claims.end()) {
+          claim = it->second.lock();
+        }
+      } else if (DD_DATA.active_stream_claims.size() == 1) {
+        claim = DD_DATA.active_stream_claims.begin()->second.lock();
       }
-    } else if (DD_DATA.active_stream_claims.size() == 1) {
-      claim = DD_DATA.active_stream_claims.begin()->second.lock();
-    }
-    if (!claim || !claim->is_virtual || claim->device_id.empty()) {
-      return false;
+      if (!claim) {
+        return false;
+      }
+      if (claim->deferred_state) {
+        if (claim->deferred_state->promotion_state.load(std::memory_order_acquire) != secondary_promotion_state_e::promoted) {
+          return false;
+        }
+        const auto &committed = claim->deferred_state->committed;
+        if (!committed.is_virtual || committed.device_id.empty()) {
+          return false;
+        }
+        target_device_id = committed.device_id;
+        virtual_display_was_active = committed.virtual_display_was_active;
+        has_restore_mode = committed.restore_windows_virtual_display_mode.has_value();
+        using_deferred_state = true;
+      } else {
+        if (!claim->is_virtual || claim->device_id.empty()) {
+          return false;
+        }
+        target_device_id = claim->device_id;
+        virtual_display_was_active = claim->virtual_display_was_active;
+        has_restore_mode = claim->restore_windows_virtual_display_mode.has_value();
+      }
     }
 
 #ifdef __APPLE__
-    if (const auto macos_key = platf::macos::virtual_display::parse_instance_key(claim->device_id)) {
+    if (const auto macos_key = platf::macos::virtual_display::parse_instance_key(target_device_id)) {
+      std::lock_guard lock {DD_DATA.mutex};
       const std::string &instance_key = !claim->virtual_instance_key.empty() ? claim->virtual_instance_key : *macos_key;
       if (!platf::macos::virtual_display::active_display_id(instance_key)) {
         return false;
@@ -6270,7 +7381,7 @@ namespace display_device {
       if (!claim->destroy_macos_virtual_display && !claim->restore_macos_virtual_display_mode && previous_mode) {
         claim->restore_macos_virtual_display_mode = previous_mode;
       }
-      if (DD_DATA.virtual_resolution && DD_DATA.virtual_resolution->device_id == claim->device_id) {
+      if (DD_DATA.virtual_resolution && DD_DATA.virtual_resolution->device_id == target_device_id) {
         DD_DATA.virtual_resolution->initial = Resolution {client_mode->width, client_mode->height};
       }
       if (claim->stream_mode == stream_mode_e::secondary) {
@@ -6283,6 +7394,7 @@ namespace display_device {
     }
 #endif
 
+    std::lock_guard lock {DD_DATA.mutex};
     if (!DD_DATA.sm_instance) {
       return false;
     }
@@ -6294,36 +7406,41 @@ namespace display_device {
     };
     return DD_DATA.sm_instance->execute([&](auto &settings_iface) {
       std::optional<virtual_display_mode_t> live_current;
-      const auto chosen = resolve_requested_virtual_mode(claim->device_id, req_mode, live_current);
+      const auto chosen = resolve_requested_virtual_mode(target_device_id, req_mode, live_current);
       if (!chosen) {
         BOOST_LOG(warning) << "Could not resolve a matching virtual display mode for mid-stream sync "
                            << width << 'x' << height << '@' << fps << "Hz; keeping existing mode.";
         return false;
       }
       const auto previous_mode = live_current.or_else([&] {
-        return active_mode(settings_iface.enumAvailableDevices(), claim->device_id);
+        return active_mode(settings_iface.enumAvailableDevices(), target_device_id);
       });
       if (previous_mode && virtual_display_modes_match(*chosen, *previous_mode)) {
         return true;
       }
 
       SingleDisplayConfiguration config;
-      config.m_device_id = claim->device_id;
+      config.m_device_id = target_device_id;
       using enum SingleDisplayConfiguration::DevicePreparation;
       config.m_device_prep = claim->stream_mode == stream_mode_e::secondary ? EnsureOnlyDisplay : EnsureActive;
       const Resolution target_res {chosen->width, chosen->height};
       const auto target_fps = chosen->refresh_rate > 1 ? std::optional {chosen->refresh_rate} : std::nullopt;
-      if (!apply_direct_virtual_mode(settings_iface, config, claim->device_id, target_res, target_fps)) {
+      if (!apply_direct_virtual_mode(settings_iface, config, target_device_id, target_res, target_fps)) {
         BOOST_LOG(warning) << "Could not sync active virtual display to "
                            << target_res.m_width << 'x' << target_res.m_height
                            << (target_fps ? std::format("@{}Hz", *target_fps) : std::string {})
                            << "; keeping existing mode.";
         return false;
       }
-      if (claim->virtual_display_was_active && !claim->restore_windows_virtual_display_mode && previous_mode) {
-        claim->restore_windows_virtual_display_mode = make_windows_restore(claim->device_id, *previous_mode);
+      if (virtual_display_was_active && !has_restore_mode && previous_mode) {
+        auto restore = make_windows_restore(target_device_id, *previous_mode);
+        if (using_deferred_state && claim->deferred_state) {
+          claim->deferred_state->committed.restore_windows_virtual_display_mode = std::move(restore);
+        } else {
+          claim->restore_windows_virtual_display_mode = std::move(restore);
+        }
       }
-      if (DD_DATA.virtual_resolution && DD_DATA.virtual_resolution->device_id == claim->device_id) {
+      if (DD_DATA.virtual_resolution && DD_DATA.virtual_resolution->device_id == target_device_id) {
         DD_DATA.virtual_resolution->initial = target_res;
       }
       BOOST_LOG(info) << "Synced active virtual display to "
@@ -6473,6 +7590,7 @@ namespace display_device {
     DD_DATA.try_restore_supplied_topology = {};
     DD_DATA.set_as_primary = {};
     DD_DATA.set_reverting_topology = {};
+    DD_DATA.is_api_access_available = {};
     DD_DATA.immediate_revert_active = false;
     if (!manager || !DD_DATA.persistence_watch) {
       return;
@@ -6565,7 +7683,93 @@ namespace display_device {
     return is_stream_topology_prepared(mode, before, devices, target_device_id, allowed_coexisting_ids);
   }
 
+  void test_set_deferred_secondary_enabled(const bool enabled) {
+    std::lock_guard lock {DD_DATA.mutex};
+    DD_DATA.test_deferred_secondary_enabled = enabled;
+  }
+
+  void test_set_api_access_available_hook(std::function<bool()> hook) {
+    std::lock_guard lock {DD_DATA.mutex};
+    DD_DATA.is_api_access_available = std::move(hook);
+  }
+
+  void test_set_deferred_secondary_timing(const deferred_secondary_timing_t timing) {
+    std::lock_guard lock {DD_DATA.mutex};
+    DD_DATA.test_deferred_secondary_timing = timing;
+  }
+
+  void test_set_dynamic_vdd_hooks(test_dynamic_vdd_hooks_t hooks) {
+    std::lock_guard lock {DD_DATA.mutex};
+    DD_DATA.test_dynamic_vdd_hooks = std::move(hooks);
+  }
+
+  std::string test_claim_promotion_state(const std::string_view device_id) {
+    std::lock_guard lock {DD_DATA.mutex};
+    const auto it = DD_DATA.active_stream_claims.find(std::string {device_id});
+    if (it == DD_DATA.active_stream_claims.end()) {
+      return {};
+    }
+    const auto claim = it->second.lock();
+    if (!claim || !claim->deferred_state) {
+      return {};
+    }
+    return std::string {secondary_promotion_state_name(claim->deferred_state->promotion_state.load(std::memory_order_acquire))};
+  }
+
+  bool test_verify_concurrent_watcher_stop() {
+    deferred_secondary_watcher_t watcher;
+    std::atomic_bool worker_started {false};
+    std::atomic_bool worker_exited {false};
+    std::atomic_bool stop1_saw_exited {false};
+    std::atomic_bool stop2_saw_exited {false};
+    std::mutex gate_mutex;
+    std::condition_variable gate_cv;
+    bool release_worker = false;
+
+    watcher.start([&](deferred_secondary_watcher_t &) {
+      worker_started.store(true, std::memory_order_release);
+      std::unique_lock lock {gate_mutex};
+      gate_cv.wait(lock, [&] {
+        return release_worker;
+      });
+      std::this_thread::sleep_for(std::chrono::milliseconds {40});
+      worker_exited.store(true, std::memory_order_release);
+    });
+
+    while (!worker_started.load(std::memory_order_acquire)) {
+      std::this_thread::sleep_for(std::chrono::milliseconds {1});
+    }
+
+    std::thread stopper1 {[&] {
+      watcher.stop();
+      stop1_saw_exited.store(worker_exited.load(std::memory_order_acquire), std::memory_order_release);
+    }};
+    std::thread stopper2 {[&] {
+      watcher.stop();
+      stop2_saw_exited.store(worker_exited.load(std::memory_order_acquire), std::memory_order_release);
+    }};
+
+    std::this_thread::sleep_for(std::chrono::milliseconds {30});
+    {
+      std::lock_guard lock {gate_mutex};
+      release_worker = true;
+    }
+    gate_cv.notify_all();
+    stopper1.join();
+    stopper2.join();
+    return stop1_saw_exited.load(std::memory_order_acquire) && stop2_saw_exited.load(std::memory_order_acquire);
+  }
+
   void test_reset_display_device() {
+    std::vector<std::shared_ptr<deferred_secondary_watcher_t>> watchers_to_stop;
+    {
+      std::lock_guard lock {DD_DATA.mutex};
+      watchers_to_stop = take_active_deferred_watchers_unlocked();
+    }
+    for (const auto &watcher : watchers_to_stop) {
+      watcher->stop();
+    }
+
     std::shared_ptr<deferred_vdd_removal_state_t> deferred_removal;
 #ifdef _WIN32
     std::vector<std::shared_ptr<active_sidelantern_vdd_t>> active_vdds;
@@ -6581,6 +7785,7 @@ namespace display_device {
       DD_DATA.pending_virtual_restores_state->clear();
       deferred_removal = DD_DATA.deferred_vdd_removal_state;
       DD_DATA.active_stream_claims.clear();
+      DD_DATA.active_deferred_states.clear();
       DD_DATA.immediate_revert_active = false;
       DD_DATA.config_revert_delay = std::chrono::milliseconds {0};
       DD_DATA.virtual_resolution_file.clear();
@@ -6595,6 +7800,7 @@ namespace display_device {
       DD_DATA.try_restore_supplied_topology = {};
       DD_DATA.set_as_primary = {};
       DD_DATA.set_reverting_topology = {};
+      DD_DATA.is_api_access_available = {};
 #ifdef _WIN32
       active_vdds.reserve(DD_DATA.active_sidelantern_vdds.size());
       for (auto &[_, session] : DD_DATA.active_sidelantern_vdds) {
@@ -6604,9 +7810,18 @@ namespace display_device {
       DD_DATA.active_secondary_vdd_key.clear();
 #endif
       DD_DATA.test_retry_interval.reset();
+      DD_DATA.test_deferred_secondary_enabled = false;
+      DD_DATA.test_deferred_secondary_timing = {};
+      DD_DATA.test_dynamic_vdd_hooks = {};
+      DD_DATA.test_active_secondary_vdd_key.clear();
     }
     if (deferred_removal) {
       deferred_removal->clear();
+    }
+    {
+      auto &reg = capture_reinit_registry();
+      std::lock_guard lock {reg.mutex};
+      reg.entries.clear();
     }
 #ifdef _WIN32
     for (const auto &session : active_vdds) {
