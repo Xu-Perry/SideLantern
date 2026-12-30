@@ -381,6 +381,12 @@ pub fn resolve_tsnet_binary(resource_dir: Option<&Path>) -> Option<PathBuf> {
             candidates.push(PathBuf::from(env_path));
         }
     }
+    let appdir = std::env::var(crate::platform_linux::ENV_APPDIR).ok();
+    candidates.extend(crate::platform_linux::resolve_appdir_sidecar_candidates(
+        appdir.as_deref(),
+        "engine",
+        exe_name,
+    ));
     candidates.push(
         PathBuf::from("desktop")
             .join("native")

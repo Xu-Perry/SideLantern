@@ -11,9 +11,47 @@ use crate::quit_guard::{
     evaluate_quit_guard, run_teardown_steps, QuitDecision, TeardownStep,
     DEFAULT_FORCE_STEP_TIMEOUT_MS, DEFAULT_SESSION_REFRESH_TIMEOUT_MS,
 };
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+static HAS_TRAY: AtomicBool = AtomicBool::new(false);
+
+/// Returns `true` when a system tray icon was successfully created for this session.
+pub fn has_tray() -> bool {
+    HAS_TRAY.load(Ordering::SeqCst)
+}
+
+/// Records whether a system tray icon is available for this session.
+pub fn set_has_tray(available: bool) {
+    HAS_TRAY.store(available, Ordering::SeqCst);
+}
+
+/// Returns `true` when closing the main window should hide/destroy it to the tray
+/// rather than quitting the application.
+pub fn should_close_to_tray(has_tray: bool, is_gamescope: bool) -> bool {
+    has_tray && !is_gamescope
+}
+
+/// Returns `true` when minimizing the main window should destroy it to release WebView memory.
+pub fn should_destroy_on_minimize(has_tray: bool, is_gamescope: bool) -> bool {
+    has_tray && !is_gamescope
+}
+
+/// Returns `true` when `RunEvent::ExitRequested` (with `code.is_none()`) should prevent exit
+/// to keep a tray-owned background process alive.
+pub fn should_prevent_exit_without_windows(
+    has_tray: bool,
+    is_gamescope: bool,
+    shutting_down: bool,
+) -> bool {
+    !shutting_down && has_tray && !is_gamescope
+}
+
+/// Returns `true` when the runtime can safely stay alive in the tray without a visible window.
+pub fn can_live_in_tray() -> bool {
+    should_close_to_tray(has_tray(), crate::platform_linux::is_gamescope_session())
+}
 
 /// Window label for the primary desktop UI.
 pub const MAIN_WINDOW_LABEL: &str = "main";
@@ -409,7 +447,9 @@ pub fn schedule_tray_recovery(app: &AppHandle, reason: &'static str, initial_del
 /// Refreshes the system tray tooltip and context menu with pending pairings and localized labels.
 pub fn update_tray_menu(app: &AppHandle, pairings: &[serde_json::Value]) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
-        schedule_tray_recovery(app, "update_tray_menu_missing", 0);
+        if has_tray() {
+            schedule_tray_recovery(app, "update_tray_menu_missing", 0);
+        }
         return;
     };
     let (language, hosting, _) = current_tray_context(app);
@@ -476,8 +516,32 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     #[cfg(not(target_os = "macos"))]
     let builder = builder.icon(icon);
 
-    builder.build(app)?;
-    Ok(())
+    match builder.build(app) {
+        Ok(_) => {
+            set_has_tray(true);
+            Ok(())
+        }
+        Err(err) => {
+            set_has_tray(false);
+            Err(err)
+        }
+    }
+}
+
+/// Creates the system tray icon in best-effort mode for Linux / Gamescope sessions where
+/// no StatusNotifierHost / SNI tray may exist. Never aborts startup on failure.
+pub fn setup_tray_best_effort(app: &AppHandle) -> bool {
+    match setup_tray(app) {
+        Ok(()) => true,
+        Err(err) => {
+            set_has_tray(false);
+            log_desktop(
+                app,
+                &format!("system tray unavailable, continuing without tray: {err}"),
+            );
+            false
+        }
+    }
 }
 
 /// Shows and focuses the main window, recreating it if previously destroyed on minimize/close.
@@ -917,5 +981,27 @@ mod tests {
                 .unwrap_err()
                 .contains("tray rect error")
         );
+    }
+
+    #[test]
+    fn disables_close_and_minimize_to_tray_without_tray_or_in_gamescope() {
+        // Desktop session with a working tray keeps close/minimize-to-tray behavior.
+        assert!(should_close_to_tray(true, false));
+        assert!(should_destroy_on_minimize(true, false));
+        assert!(should_prevent_exit_without_windows(true, false, false));
+        assert!(!should_prevent_exit_without_windows(true, false, true));
+
+        // Missing tray must quit cleanly and never destroy-on-minimize or prevent exit.
+        assert!(!should_close_to_tray(false, false));
+        assert!(!should_destroy_on_minimize(false, false));
+        assert!(!should_prevent_exit_without_windows(false, false, false));
+
+        // Gamescope must always quit cleanly even if a tray exists.
+        assert!(!should_close_to_tray(true, true));
+        assert!(!should_destroy_on_minimize(true, true));
+        assert!(!should_prevent_exit_without_windows(true, true, false));
+        assert!(!should_close_to_tray(false, true));
+        assert!(!should_destroy_on_minimize(false, true));
+        assert!(!should_prevent_exit_without_windows(false, true, false));
     }
 }

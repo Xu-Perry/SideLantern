@@ -314,6 +314,31 @@ pub fn is_allowed_managed_sunshine_executable(
     is_sidelantern_bundle_sunshine_path(&norm_actual)
 }
 
+/// Parses the Linux process start time (field 22, clock ticks since boot) from `/proc/{pid}/stat`.
+///
+/// Locates the final `')'` to safely handle process names containing spaces or parentheses.
+/// Returns `None` for zombie/dead states (`Z`/`X`), truncated lines, or invalid timestamps.
+#[cfg(any(target_os = "linux", test))]
+pub fn parse_proc_stat_start_time(stat: &str) -> Option<ProcessStartToken> {
+    let close_idx = stat.rfind(')')?;
+    let after_comm = stat.get(close_idx + 1..)?;
+    let mut fields = after_comm.split_whitespace();
+    let state = fields.next()?;
+    if state == "Z" || state == "X" {
+        return None;
+    }
+    // `state` is field 3 (consumed above), so field 22 (`starttime`) is 18 items later.
+    let start_ticks_str = fields.nth(18)?;
+    let start_ticks = start_ticks_str.parse::<u64>().ok()?;
+    if start_ticks == 0 {
+        return None;
+    }
+    Some(ProcessStartToken {
+        sec: start_ticks,
+        usec: 0,
+    })
+}
+
 #[cfg(unix)]
 mod sys {
     use super::ProcessStartToken;
@@ -445,7 +470,12 @@ mod sys {
                 }
             })
         }
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
+        {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            super::parse_proc_stat_start_time(&stat)
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             let _ = pid;
             None
@@ -1082,5 +1112,38 @@ mod tests {
         assert!(!meta.exists(), "must delete record when pid and start_time match");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_linux_proc_stat_field_22_start_time() {
+        let standard = "1234 (sidelantern) S 1 1234 1234 0 -1 4194560 10 20 30 40 50 60 70 80 20 0 1 0 987654 1024";
+        assert_eq!(
+            parse_proc_stat_start_time(standard),
+            Some(ProcessStartToken {
+                sec: 987654,
+                usec: 0
+            })
+        );
+
+        let tricky_comm = "4321 (my (weird) proc name) R 1 4321 4321 0 -1 4194560 10 20 30 40 50 60 70 80 20 0 1 0 123456 2048";
+        assert_eq!(
+            parse_proc_stat_start_time(tricky_comm),
+            Some(ProcessStartToken {
+                sec: 123456,
+                usec: 0
+            })
+        );
+
+        let zombie = "1234 (defunct) Z 1 1234 1234 0 -1 4194560 10 20 30 40 50 60 70 80 20 0 1 0 987654 0";
+        assert_eq!(parse_proc_stat_start_time(zombie), None);
+
+        let dead = "1234 (dead) X 1 1234 1234 0 -1 4194560 10 20 30 40 50 60 70 80 20 0 1 0 987654 0";
+        assert_eq!(parse_proc_stat_start_time(dead), None);
+
+        let zero_ticks = "1234 (init) S 0 1 1 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 0 0";
+        assert_eq!(parse_proc_stat_start_time(zero_ticks), None);
+
+        assert_eq!(parse_proc_stat_start_time("1234 (short) S 1 2"), None);
+        assert_eq!(parse_proc_stat_start_time("invalid line"), None);
     }
 }

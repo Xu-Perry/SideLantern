@@ -16,6 +16,7 @@ pub mod lan_discovery;
 pub mod managed_process;
 pub mod network_router;
 pub mod pairing_prompt;
+pub mod platform_linux;
 pub mod platform_macos;
 pub mod platform_windows;
 pub mod player_controller;
@@ -39,15 +40,20 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tauri::{Emitter, Manager};
 
-/// Resolves the platform user data directory (`%LOCALAPPDATA%\SideLantern` on Windows).
+/// Resolves the platform user data directory (`%LOCALAPPDATA%\SideLantern` on Windows,
+/// `$XDG_DATA_HOME/SideLantern` or `$HOME/.local/share/SideLantern` on Linux).
 pub(crate) fn platform_user_data_dir() -> PathBuf {
     #[cfg(target_os = "macos")]
     {
         platform_macos::default_user_data_dir()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
         platform_windows::default_user_data_dir()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        platform_linux::default_user_data_dir()
     }
 }
 
@@ -100,6 +106,7 @@ fn log_exit_event(app_handle: &tauri::AppHandle, line: &str) {
 /// tray-owned window destroy/recreate lifecycle, isolated helper supervisors, cold-start updater
 /// checks, and macOS Dock `Reopen`.
 pub fn run() {
+    platform_linux::apply_gamescope_webkit_workarounds();
     install_panic_hook();
     let args: Vec<String> = std::env::args().collect();
     if tray::requests_migration(&args) {
@@ -206,9 +213,12 @@ pub fn run() {
             tray::apply_activation_policy(handle, !start_in_tray);
             #[cfg(target_os = "macos")]
             tray::setup_app_menu(handle)?;
+            #[cfg(target_os = "linux")]
+            let _ = tray::setup_tray_best_effort(handle);
+            #[cfg(not(target_os = "linux"))]
             tray::setup_tray(handle)?;
             tray::schedule_tray_recovery(handle, "startup_verify", 0);
-            if !start_in_tray {
+            if !start_in_tray || !tray::can_live_in_tray() {
                 tray::show_main_window(handle)?;
             }
 
@@ -366,7 +376,14 @@ pub fn run() {
             tauri::WindowEvent::CloseRequested { api, .. } => {
                 if window.label() == tray::MAIN_WINDOW_LABEL {
                     api.prevent_close();
-                    tray::destroy_main_window_to_tray(window.app_handle());
+                    if tray::should_close_to_tray(
+                        tray::has_tray(),
+                        platform_linux::is_gamescope_session(),
+                    ) {
+                        tray::destroy_main_window_to_tray(window.app_handle());
+                    } else {
+                        tray::request_app_quit(window.app_handle().clone(), "window-close", false);
+                    }
                 }
             }
             tauri::WindowEvent::Focused(true) => {
@@ -379,6 +396,11 @@ pub fn run() {
             tauri::WindowEvent::Resized(_) => {
                 if window.label() == tray::MAIN_WINDOW_LABEL
                     && window.is_minimized().unwrap_or(false)
+                    && !player_controller::is_hidden_for_player()
+                    && tray::should_destroy_on_minimize(
+                        tray::has_tray(),
+                        platform_linux::is_gamescope_session(),
+                    )
                 {
                     tray::destroy_main_window_to_tray(window.app_handle());
                 }
@@ -404,11 +426,14 @@ pub fn run() {
         }
         tauri::RunEvent::ExitRequested { api, code, .. } => {
             let shutting_down = managed_process::global_registry().is_shutting_down();
-            let prevent = code.is_none() && !shutting_down;
+            let has_tray = tray::has_tray();
+            let is_gamescope = platform_linux::is_gamescope_session();
+            let prevent = code.is_none()
+                && tray::should_prevent_exit_without_windows(has_tray, is_gamescope, shutting_down);
             log_exit_event(
                 app_handle,
                 &format!(
-                    "RunEvent::ExitRequested (code={code:?}, shutting_down={shutting_down}, prevented={prevent})"
+                    "RunEvent::ExitRequested (code={code:?}, shutting_down={shutting_down}, has_tray={has_tray}, gamescope={is_gamescope}, prevented={prevent})"
                 ),
             );
             if prevent {

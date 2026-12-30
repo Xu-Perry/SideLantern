@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Preset streaming resolutions supported by the renderer UI.
 pub const PRESET_RESOLUTIONS: &[&str] = &[
     "1280x720",
+    "1280x800",
     "1920x1080",
     "2560x1440",
     "2560x1600",
@@ -25,7 +26,7 @@ pub const MIN_RESOLUTION_WIDTH: u32 = 640;
 pub const MAX_RESOLUTION_WIDTH: u32 = 7680;
 pub const MIN_RESOLUTION_HEIGHT: u32 = 360;
 pub const MAX_RESOLUTION_HEIGHT: u32 = 4320;
-pub const VALID_FPS: &[u32] = &[30, 60, 120];
+pub const VALID_FPS: &[u32] = &[30, 60, 90, 120];
 pub const VALID_CODECS: &[&str] = &["auto", "h264", "hevc", "av1"];
 pub const VALID_DISPLAY_MODES: &[&str] = &["primary", "secondary", "extend"];
 pub const VALID_MOUSE_MODES: &[&str] = &["relative", "absolute"];
@@ -1166,5 +1167,22 @@ mod tests {
         assert!(s.host_audio);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn supports_steam_deck_1280x800_and_90fps_presets() {
+        assert!(PRESET_RESOLUTIONS.contains(&"1280x800"));
+        assert_eq!(VALID_FPS, &[30, 60, 90, 120]);
+
+        let base = StreamSettings::default();
+        let updated = validate_stream_settings(
+            Some(&json!({ "resolution": "1280x800", "fps": 90 })),
+            &base,
+        )
+        .unwrap();
+        assert_eq!(updated.resolution, "1280x800");
+        assert_eq!(updated.fps, 90);
+
+        assert!(validate_stream_settings(Some(&json!({ "fps": 75 })), &base).is_err());
     }
 }

@@ -9,11 +9,81 @@ use serde_json::{json, Value};
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{mpsc, oneshot, watch, Mutex};
+
+static HIDDEN_FOR_PLAYER: AtomicBool = AtomicBool::new(false);
+
+/// Window visibility transition requested for Gamescope/Linux player focus handoff.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WindowHandoffAction {
+    /// Leave main window state unchanged.
+    None,
+    /// Temporarily hide the main window (without destroying it) so the player owns focus.
+    HideForPlayer,
+    /// Restore and focus the main window after the player exits back to idle/error.
+    RestoreAfterPlayer,
+}
+
+/// Returns `true` while the main window is temporarily hidden for an active player session.
+pub fn is_hidden_for_player() -> bool {
+    HIDDEN_FOR_PLAYER.load(Ordering::SeqCst)
+}
+
+/// Pure helper determining main-window handoff behavior across player phase transitions.
+///
+/// Active only on Linux or Gamescope sessions.
+pub fn compute_window_handoff_action(
+    is_linux: bool,
+    is_gamescope: bool,
+    prev_phase: &str,
+    next_phase: &str,
+) -> WindowHandoffAction {
+    if !is_linux && !is_gamescope {
+        return WindowHandoffAction::None;
+    }
+    let prev_active = prev_phase == "connecting" || prev_phase == "streaming";
+    let next_active = next_phase == "connecting" || next_phase == "streaming";
+    if !prev_active && next_active {
+        WindowHandoffAction::HideForPlayer
+    } else if prev_active && !next_active {
+        WindowHandoffAction::RestoreAfterPlayer
+    } else {
+        WindowHandoffAction::None
+    }
+}
+
+/// Applies a [`WindowHandoffAction`] to the main Tauri window on the UI thread without destroying it.
+pub fn apply_gamescope_window_handoff(app: &tauri::AppHandle, action: WindowHandoffAction) {
+    use tauri::Manager;
+    match action {
+        WindowHandoffAction::None => {}
+        WindowHandoffAction::HideForPlayer => {
+            HIDDEN_FOR_PLAYER.store(true, Ordering::SeqCst);
+            let app_clone = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(window) = app_clone.get_webview_window(crate::tray::MAIN_WINDOW_LABEL) {
+                    let _ = window.hide();
+                }
+            });
+        }
+        WindowHandoffAction::RestoreAfterPlayer => {
+            HIDDEN_FOR_PLAYER.store(false, Ordering::SeqCst);
+            let app_clone = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(window) = app_clone.get_webview_window(crate::tray::MAIN_WINDOW_LABEL) {
+                    let _ = window.unminimize();
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+            });
+        }
+    }
+}
 
 /// Safe bitrate cap applied to relayed overlay streams (6 Mbps).
 pub const RELAY_SAFE_BITRATE_KBPS: u32 = 6000;
@@ -743,5 +813,42 @@ mod tests {
         assert_eq!(cmd.as_std().get_program(), path.as_os_str());
         let args: Vec<_> = cmd.as_std().get_args().collect();
         assert_eq!(args, [std::ffi::OsStr::new("--ipc-stdio")]);
+    }
+
+    #[test]
+    fn computes_gamescope_window_handoff_transitions() {
+        // Non-Linux desktop without Gamescope never hides or restores.
+        assert_eq!(
+            compute_window_handoff_action(false, false, "idle", "connecting"),
+            WindowHandoffAction::None
+        );
+        assert_eq!(
+            compute_window_handoff_action(false, false, "streaming", "idle"),
+            WindowHandoffAction::None
+        );
+
+        // Linux / Gamescope hides on launch and restores cleanly on exit/error.
+        for (is_linux, is_gamescope) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(
+                compute_window_handoff_action(is_linux, is_gamescope, "idle", "connecting"),
+                WindowHandoffAction::HideForPlayer
+            );
+            assert_eq!(
+                compute_window_handoff_action(is_linux, is_gamescope, "connecting", "streaming"),
+                WindowHandoffAction::None
+            );
+            assert_eq!(
+                compute_window_handoff_action(is_linux, is_gamescope, "streaming", "idle"),
+                WindowHandoffAction::RestoreAfterPlayer
+            );
+            assert_eq!(
+                compute_window_handoff_action(is_linux, is_gamescope, "connecting", "error"),
+                WindowHandoffAction::RestoreAfterPlayer
+            );
+            assert_eq!(
+                compute_window_handoff_action(is_linux, is_gamescope, "idle", "error"),
+                WindowHandoffAction::None
+            );
+        }
     }
 }
