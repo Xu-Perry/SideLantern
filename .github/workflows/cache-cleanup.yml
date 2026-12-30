@@ -102,8 +102,11 @@ jobs:
           for prefix in \
             'ccache-v2-ci-macos-build-and-test-' \
             'ccache-v2-ci-windows-build-' \
+            'ccache-v2-ci-linux-player-' \
+            'sdl3-v1-ubuntu-22.04-' \
             'v0-rust-easytier-tests-Windows_NT-x64-' \
             'v0-rust-easytier-tests-Linux-x64-' \
+            'v0-rust-linux-tauri-client-Linux-x64-' \
             'v0-rust-windows-tauri-Windows_NT-x64-' \
             'v0-rust-macos-15-tauri-minos-15.0-Darwin-arm64-' \
             'v0-rust-macos-15-minos-15.0-Darwin-arm64-' \

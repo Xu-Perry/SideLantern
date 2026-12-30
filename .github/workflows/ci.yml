@@ -29,6 +29,7 @@ jobs:
       android: ${{ steps.filter.outputs.android }}
       macos_cpp: ${{ steps.filter.outputs.macos_cpp }}
       windows_cpp: ${{ steps.filter.outputs.windows_cpp }}
+      linux_client: ${{ steps.filter.outputs.linux_client }}
     steps:
       - name: Checkout (Diff)
         if: github.event_name == 'pull_request' || github.event_name == 'push'
@@ -48,10 +49,10 @@ jobs:
           set -euo pipefail
 
           emit_all_true() {
-            for area in desktop tauri go rust android macos_cpp windows_cpp; do
+            for area in desktop tauri go rust android macos_cpp windows_cpp linux_client; do
               echo "${area}=true" >> "${GITHUB_OUTPUT}"
             done
-            echo "Running all CI jobs (desktop=true tauri=true go=true rust=true android=true macos_cpp=true windows_cpp=true)"
+            echo "Running all CI jobs (desktop=true tauri=true go=true rust=true android=true macos_cpp=true windows_cpp=true linux_client=true)"
           }
 
           if [[ "${EVENT_NAME}" == "pull_request" ]]; then
@@ -111,6 +112,7 @@ jobs:
           android=false
           macos_cpp=false
           windows_cpp=false
+          linux_client=false
 
           while IFS= read -r file; do
             [[ -z "${file}" ]] && continue
@@ -169,6 +171,12 @@ jobs:
                 windows_cpp=true
                 ;;
             esac
+
+            case "${file}" in
+              player/*|desktop/src-tauri/*|desktop/renderer/*|scripts/package-linux-appimage.sh|scripts/add-to-steam.sh)
+                linux_client=true
+                ;;
+            esac
           done <<< "${changed_files}"
 
           {
@@ -179,9 +187,10 @@ jobs:
             echo "android=${android}"
             echo "macos_cpp=${macos_cpp}"
             echo "windows_cpp=${windows_cpp}"
+            echo "linux_client=${linux_client}"
           } >> "${GITHUB_OUTPUT}"
 
-          echo "Detected changed CI areas: desktop=${desktop} tauri=${tauri} go=${go} rust=${rust} android=${android} macos_cpp=${macos_cpp} windows_cpp=${windows_cpp}"
+          echo "Detected changed CI areas: desktop=${desktop} tauri=${tauri} go=${go} rust=${rust} android=${android} macos_cpp=${macos_cpp} windows_cpp=${windows_cpp} linux_client=${linux_client}"
 
   desktop-tests:
     name: Desktop (Electron) Tests
@@ -932,6 +941,212 @@ jobs:
           path: ${{ runner.temp }}/ccache
           key: ccache-v2-ci-windows-build-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
 
+  linux-client-build-and-test:
+    name: Linux Client (Player VA-API + Tauri v2) Build & Tests
+    needs: changes
+    if: needs.changes.outputs.linux_client == 'true'
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    env:
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CCACHE_MAXSIZE: '120M'
+      CCACHE_COMPRESS: 'true'
+      CCACHE_SLOPPINESS: 'time_macros'
+      SDL3_VERSION: '3.2.10'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          submodules: false
+
+      - name: Initialize Required Submodules (Linux Player)
+        run: |
+          set -euo pipefail
+          if ! git submodule update --init --recursive --depth 1 -- third-party/moonlight-common-c; then
+            echo "Shallow submodule fetch failed; retrying without --depth 1."
+            git submodule update --init --recursive -- third-party/moonlight-common-c
+          fi
+
+      - name: Install Linux Build Dependencies (Ubuntu 22.04)
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            ca-certificates \
+            ccache \
+            cmake \
+            curl \
+            desktop-file-utils \
+            file \
+            libasound2-dev \
+            libavcodec-dev \
+            libavutil-dev \
+            libayatana-appindicator3-dev \
+            libdbus-1-dev \
+            libdecor-0-dev \
+            libdrm-dev \
+            libegl-dev \
+            libgbm-dev \
+            libgles2-mesa-dev \
+            libgtk-3-dev \
+            libopus-dev \
+            libpipewire-0.3-dev \
+            libpulse-dev \
+            librsvg2-dev \
+            libssl-dev \
+            libswscale-dev \
+            libudev-dev \
+            libva-dev \
+            libwayland-dev \
+            libwebkit2gtk-4.1-dev \
+            libx11-dev \
+            libxcursor-dev \
+            libxdo-dev \
+            libxext-dev \
+            libxfixes-dev \
+            libxi-dev \
+            libxkbcommon-dev \
+            libxrandr-dev \
+            libxss-dev \
+            ninja-build \
+            nlohmann-json3-dev \
+            pkg-config \
+            wayland-protocols
+
+      - name: Validate Linux Packaging Scripts
+        run: |
+          set -euo pipefail
+          bash -n scripts/package-linux-appimage.sh
+          bash -n scripts/add-to-steam.sh
+
+      - name: Restore SDL3 Prefix Cache
+        id: sdl3_cache
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/sdl3-prefix
+          key: sdl3-v1-ubuntu-22.04-${{ runner.arch }}-${{ env.SDL3_VERSION }}
+
+      - name: Build SDL3 from Source (Ubuntu 22.04)
+        if: steps.sdl3_cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          work_dir="${RUNNER_TEMP}/sdl3-src"
+          rm -rf "${work_dir}" "${RUNNER_TEMP}/sdl3-prefix"
+          mkdir -p "${work_dir}"
+          curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-${SDL3_VERSION}.tar.gz" \
+            -o "${work_dir}/sdl3.tar.gz"
+          tar -xzf "${work_dir}/sdl3.tar.gz" -C "${work_dir}"
+          cmake \
+            -S "${work_dir}/SDL3-${SDL3_VERSION}" \
+            -B "${work_dir}/build" \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="${RUNNER_TEMP}/sdl3-prefix" \
+            -DSDL_SHARED=ON \
+            -DSDL_STATIC=OFF \
+            -DSDL_TESTS=OFF \
+            -DSDL_EXAMPLES=OFF \
+            -DSDL_WAYLAND=ON \
+            -DSDL_X11=ON \
+            -DSDL_PIPEWIRE=ON \
+            -DSDL_PULSEAUDIO=ON \
+            -DSDL_ALSA=ON \
+            -DSDL_OPENGL=ON \
+            -DSDL_OPENGLES=ON \
+            -DSDL_VULKAN=ON
+          cmake --build "${work_dir}/build" -j "$(nproc)"
+          cmake --install "${work_dir}/build"
+          rm -rf "${work_dir}"
+
+      - name: Save SDL3 Prefix Cache
+        if: github.ref == 'refs/heads/master' && steps.sdl3_cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/sdl3-prefix
+          key: sdl3-v1-ubuntu-22.04-${{ runner.arch }}-${{ env.SDL3_VERSION }}
+
+      - name: Restore Player ccache
+        id: ccache_restore
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.ccache
+          key: ccache-v2-ci-linux-player-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          restore-keys: |
+            ccache-v2-ci-linux-player-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build and Test Native Player (Linux x86_64, VA-API + EGL DMA-BUF)
+        run: |
+          set -euo pipefail
+          export CCACHE_DIR="${HOME}/.ccache"
+          mkdir -p "${CCACHE_DIR}"
+          ccache --zero-stats
+
+          cmake \
+            -S player \
+            -B cmake-build-player \
+            -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_PREFIX_PATH="${RUNNER_TEMP}/sdl3-prefix" \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DSIDELANTERN_PLAYER_BUILD_TESTS=ON | tee "${RUNNER_TEMP}/player-cmake.log"
+
+          grep -q "Linux VA-API support enabled" "${RUNNER_TEMP}/player-cmake.log" || {
+            echo "::error::Expected SIDELANTERN_HAVE_LINUX_VAAPI=1 in player configure output" >&2
+            exit 1
+          }
+          grep -q "Linux EGL DMA-BUF zero-copy enabled" "${RUNNER_TEMP}/player-cmake.log" || {
+            echo "::error::Expected SIDELANTERN_HAVE_LINUX_EGL_DMABUF=1 in player configure output" >&2
+            exit 1
+          }
+
+          cmake --build cmake-build-player -j "$(nproc)"
+          ccache --show-stats
+          writes="$(ccache --print-stats 2>/dev/null | awk '$1 == "local_storage_write" { print $2 }' || echo 0)"
+          if [[ "${writes:-0}" =~ ^[0-9]+$ ]] && (( writes > 0 )); then
+            echo "CCACHE_DIRTY=true" >> "${GITHUB_ENV}"
+          fi
+          LD_LIBRARY_PATH="${RUNNER_TEMP}/sdl3-prefix/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}" \
+            ctest --test-dir cmake-build-player --output-on-failure
+
+      - name: Enforce Player ccache Size Limit Before Save
+        if: github.ref == 'refs/heads/master' && steps.ccache_restore.outputs.cache-hit != 'true' && env.CCACHE_DIRTY == 'true'
+        run: |
+          set -euo pipefail
+          CCACHE_DIR="${HOME}/.ccache" ccache --cleanup
+
+      - name: Save Player ccache
+        if: github.ref == 'refs/heads/master' && steps.ccache_restore.outputs.cache-hit != 'true' && env.CCACHE_DIRTY == 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.ccache
+          key: ccache-v2-ci-linux-player-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+
+      - name: Setup Rust (Linux x86_64)
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --target x86_64-unknown-linux-gnu
+          rustup default stable
+          rustc --version
+          cargo --version
+
+      - name: Cache Tauri v2 Cargo Dependencies (Linux)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+          shared-key: linux-tauri-client
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+          cache-on-failure: false
+
+      - name: Test Tauri v2 Desktop (Linux x86_64)
+        run: |
+          set -euo pipefail
+          cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --lib --tests --target x86_64-unknown-linux-gnu
+
   cache-cleanup:
     name: Prune Superseded Caches
     needs:
@@ -942,6 +1157,7 @@ jobs:
       - android-unit-tests
       - macos-build-and-test
       - windows-build
+      - linux-client-build-and-test
     if: always() && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
@@ -1005,8 +1221,11 @@ jobs:
           for prefix in \
             'ccache-v2-ci-macos-build-and-test-' \
             'ccache-v2-ci-windows-build-' \
+            'ccache-v2-ci-linux-player-' \
+            'sdl3-v1-ubuntu-22.04-' \
             'v0-rust-easytier-tests-Windows_NT-x64-' \
             'v0-rust-easytier-tests-Linux-x64-' \
+            'v0-rust-linux-tauri-client-Linux-x64-' \
             'v0-rust-windows-tauri-Windows_NT-x64-' \
             'v0-rust-macos-15-tauri-minos-15.0-Darwin-arm64-' \
             'v0-rust-macos-15-minos-15.0-Darwin-arm64-' \
