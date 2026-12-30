@@ -3721,3 +3721,644 @@ TEST(DisplayDeviceWindowsApiAvailability, FallsBackForOtherNonSuccessCodesAndHan
     nullptr
   ));
 }
+
+namespace {
+  /**
+   * @brief Controllable settings manager for deferred lock-screen `secondary` unit tests.
+   */
+  class deferred_secondary_manager_t final: public display_device::SettingsManagerInterface {
+  public:
+    mutable std::mutex mutex {};
+    std::atomic_bool api_available {false};
+    std::atomic_int api_check_count {0};
+    std::atomic_int apply_calls {0};
+    std::atomic_int revert_calls {0};
+    display_device::EnumeratedDeviceList devices {};
+    std::vector<ApplyResult> apply_sequence {};
+
+    [[nodiscard]] bool is_api_available() {
+      ++api_check_count;
+      return api_available.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]] display_device::EnumeratedDeviceList enumAvailableDevices() const override {
+      std::lock_guard lock {mutex};
+      return devices;
+    }
+
+    [[nodiscard]] std::string getDisplayName(const std::string &device_id) const override {
+      std::lock_guard lock {mutex};
+      for (const auto &device : devices) {
+        if (device.m_device_id == device_id) {
+          return device.m_display_name;
+        }
+      }
+      return {};
+    }
+
+    [[nodiscard]] ApplyResult applySettings(const display_device::SingleDisplayConfiguration &config) override {
+      const int idx = apply_calls.fetch_add(1);
+      std::lock_guard lock {mutex};
+      ApplyResult result = ApplyResult::Ok;
+      if (idx < static_cast<int>(apply_sequence.size())) {
+        result = apply_sequence[idx];
+      }
+      if (result == ApplyResult::Ok) {
+        for (auto &device : devices) {
+          if (device.m_device_id == config.m_device_id) {
+            device.m_info = display_device::EnumeratedDevice::Info {
+              .m_resolution = {2560, 1440},
+              .m_refresh_rate = display_device::Rational {120, 1},
+              .m_primary = true,
+              .m_origin_point = {0, 0},
+            };
+          } else if (config.m_device_prep == display_device::SingleDisplayConfiguration::DevicePreparation::EnsureOnlyDisplay) {
+            device.m_info.reset();
+          }
+        }
+      }
+      return result;
+    }
+
+    [[nodiscard]] RevertResult revertSettings() override {
+      ++revert_calls;
+      return RevertResult::Ok;
+    }
+
+    [[nodiscard]] bool resetPersistence() override {
+      return true;
+    }
+
+    void set_as_primary(const std::string &device_id) {
+      std::lock_guard lock {mutex};
+      for (auto &device : devices) {
+        if (device.m_info) {
+          device.m_info->m_primary = (device.m_device_id == device_id);
+        }
+      }
+    }
+  };
+
+  /**
+   * @brief Install a deferred test settings manager and wire its `isApiAccessAvailable` hook.
+   * @param manager_owned Manager instance moved into `display_device`.
+   */
+  void install_deferred_manager(std::unique_ptr<deferred_secondary_manager_t> manager_owned) {
+    auto *manager = manager_owned.get();
+    display_device::test_install_settings_manager(std::move(manager_owned), display_device::test_make_watched_persistence());
+    display_device::test_set_api_access_available_hook([manager]() {
+      return manager->is_api_available();
+    });
+  }
+
+  /**
+   * @brief Wait until `predicate()` returns true or timeout expires.
+   */
+  template<typename Predicate>
+  bool wait_until(Predicate &&predicate, const std::chrono::milliseconds timeout = std::chrono::milliseconds {2000}) {
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+      if (predicate()) {
+        return true;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds {5});
+    }
+    return predicate();
+  }
+
+  /**
+   * @brief Build a standard physical primary + secondary display helper device list.
+   */
+  display_device::EnumeratedDevice make_named_display(const std::string &id, const std::string &display_name, const bool active, const bool primary) {
+    display_device::EnumeratedDevice device;
+    device.m_device_id = id;
+    device.m_display_name = display_name;
+    if (active) {
+      device.m_info = display_device::EnumeratedDevice::Info {
+        .m_resolution = {1920, 1080},
+        .m_refresh_rate = display_device::Rational {60, 1},
+        .m_primary = primary,
+        .m_origin_point = {0, 0},
+      };
+    }
+    return device;
+  }
+
+  /**
+   * @brief Scoped test fixture resetting display device state before and after each deferred test.
+   */
+  class DisplayDeviceDeferredSecondaryTest: public BaseTest {
+  protected:
+    void SetUp() override {
+      BaseTest::SetUp();
+      display_device::test_reset_display_device();
+      display_device::test_set_deferred_secondary_enabled(true);
+      display_device::test_set_secondary_recovery_file({});
+      display_device::test_set_deferred_secondary_timing({
+        .poll_interval = std::chrono::milliseconds {15},
+        .settle_duration = std::chrono::milliseconds {60},
+        .retry_backoff = std::chrono::milliseconds {20},
+      });
+    }
+
+    void TearDown() override {
+      display_device::test_reset_display_device();
+      BaseTest::TearDown();
+    }
+  };
+}  // namespace
+
+TEST_F(DisplayDeviceDeferredSecondaryTest, FallsBackToPrimaryWithoutAttachingVddWhenLocked) {
+  auto manager_owned = std::make_unique<deferred_secondary_manager_t>();
+  auto *manager = manager_owned.get();
+  manager->devices = {make_named_display("PHYS1", R"(\\.\DISPLAY1)", true, true)};
+  manager->api_available.store(false);
+
+  std::atomic_int attach_calls {0};
+  std::atomic_int teardown_calls {0};
+  install_deferred_manager(std::move(manager_owned));
+  display_device::test_set_dynamic_vdd_hooks({
+    .attach = [&](const display_device::dynamic_vdd_mode_t &, std::string_view, std::string_view) {
+      ++attach_calls;
+      return std::nullopt;
+    },
+    .teardown = [&](const std::string &, const std::shared_ptr<void> &) {
+      ++teardown_calls;
+    },
+  });
+
+  const std::string target_id {display_device::SIDELANTERN_VDD_DEVICE_ID};
+  display_device::stream_display_t target {
+    .device_id = target_id,
+    .display_name = {},
+    .is_mttvdd = true,
+    .is_sidelantern_vdd = true,
+  };
+  auto claim = display_device::prepare_stream_display(
+    display_device::stream_mode_e::secondary,
+    target,
+    display_device::stream_request_mode_t {2560, 1440, 120, std::nullopt}
+  );
+  ASSERT_TRUE(claim);
+  EXPECT_EQ(attach_calls.load(), 0);
+  EXPECT_EQ(teardown_calls.load(), 0);
+  EXPECT_FALSE(display_device::test_has_secondary_recovery());
+  EXPECT_TRUE(display_device::is_secondary_display_claimed());
+  EXPECT_TRUE(display_device::is_deferred_secondary_target(target_id));
+  EXPECT_EQ(display_device::test_claim_promotion_state(target_id), "deferred_primary");
+  EXPECT_EQ(display_device::map_output_name(target_id), R"(\\.\DISPLAY1)");
+  EXPECT_FALSE(display_device::sync_active_virtual_display_mode(1920, 1080, 60, target_id));
+}
+
+TEST_F(DisplayDeviceDeferredSecondaryTest, SettleWindowResetsOnBounceThenPromotesAndRestoresOnDisconnect) {
+  auto manager_owned = std::make_unique<deferred_secondary_manager_t>();
+  auto *manager = manager_owned.get();
+  manager->devices = {make_named_display("PHYS1", R"(\\.\DISPLAY1)", true, true)};
+  manager->api_available.store(false);
+
+  std::atomic_int attach_calls {0};
+  std::atomic_int teardown_calls {0};
+  std::atomic_int reinit_calls {0};
+  std::atomic_int mode_apply_calls {0};
+  install_deferred_manager(std::move(manager_owned));
+  display_device::test_set_virtual_display_hooks(
+    [](const std::string &, std::optional<display_device::virtual_display_mode_t> &current) {
+      current = display_device::virtual_display_mode_t {2560, 1440, 120};
+      return std::vector<display_device::virtual_display_mode_t> {{2560, 1440, 120}, {1920, 1080, 60}};
+    },
+    [&](const std::string &, const display_device::Resolution &, std::optional<unsigned int>) {
+      ++mode_apply_calls;
+      return true;
+    }
+  );
+  display_device::test_set_revert_hooks(
+    [&](const std::vector<std::vector<std::string>> &) {
+      std::lock_guard lock {manager->mutex};
+      manager->devices = {make_named_display("PHYS1", R"(\\.\DISPLAY1)", true, true)};
+      return true;
+    },
+    [&](const std::string &id) {
+      manager->set_as_primary(id);
+      return true;
+    }
+  );
+  display_device::test_set_dynamic_vdd_hooks({
+    .attach = [&](const display_device::dynamic_vdd_mode_t &, std::string_view, std::string_view) {
+      ++attach_calls;
+      std::lock_guard lock {manager->mutex};
+      manager->devices.push_back(make_named_display("SLVDD1", R"(\\.\DISPLAY5)", false, false));
+      return display_device::test_dynamic_vdd_attach_result_t {
+        .device_id = "SLVDD1",
+        .display_name = R"(\\.\DISPLAY5)",
+        .handle = std::make_shared<int>(1),
+      };
+    },
+    .teardown = [&](const std::string &id, const std::shared_ptr<void> &) {
+      EXPECT_EQ(id, "SLVDD1");
+      ++teardown_calls;
+    },
+  });
+
+  const std::string target_id {display_device::SIDELANTERN_VDD_DEVICE_ID};
+  auto reinit_guard = display_device::register_capture_reinit_callback(target_id, [&] {
+    ++reinit_calls;
+  });
+  display_device::stream_display_t target {
+    .device_id = target_id,
+    .is_mttvdd = true,
+    .is_sidelantern_vdd = true,
+  };
+  auto claim = display_device::prepare_stream_display(
+    display_device::stream_mode_e::secondary,
+    target,
+    display_device::stream_request_mode_t {2560, 1440, 120, std::nullopt}
+  );
+  ASSERT_TRUE(claim);
+  EXPECT_EQ(attach_calls.load(), 0);
+
+  // Brief true then false bounce (e.g. UAC) must reset the settle window without attaching.
+  manager->api_available.store(true);
+  std::this_thread::sleep_for(std::chrono::milliseconds {25});
+  manager->api_available.store(false);
+  std::this_thread::sleep_for(std::chrono::milliseconds {30});
+  EXPECT_EQ(attach_calls.load(), 0);
+  EXPECT_EQ(display_device::test_claim_promotion_state(target_id), "deferred_primary");
+
+  // Sustained true unlocks and promotes.
+  manager->api_available.store(true);
+  ASSERT_TRUE(wait_until([&] {
+    return display_device::test_claim_promotion_state(target_id) == "promoted";
+  }));
+  EXPECT_EQ(attach_calls.load(), 1);
+  EXPECT_EQ(manager->apply_calls.load(), 1);
+  EXPECT_TRUE(display_device::test_has_secondary_recovery());
+  EXPECT_EQ(display_device::map_output_name(target_id), R"(\\.\DISPLAY5)");
+  ASSERT_TRUE(wait_until([&] {
+    return reinit_calls.load() == 1;
+  }));
+  EXPECT_TRUE(display_device::sync_active_virtual_display_mode(1920, 1080, 60, target_id));
+  EXPECT_GE(mode_apply_calls.load(), 1);
+
+  // Disconnect restores physical primary first and tears down VDD cleanly.
+  claim.reset();
+  EXPECT_EQ(teardown_calls.load(), 1);
+  EXPECT_FALSE(display_device::test_has_secondary_recovery());
+  EXPECT_FALSE(display_device::is_secondary_display_claimed());
+}
+
+TEST_F(DisplayDeviceDeferredSecondaryTest, DisconnectBeforeUnlockCancelsWatcherPromptlyAndReusesSlot) {
+  display_device::test_set_deferred_secondary_timing({
+    .poll_interval = std::chrono::milliseconds {5000},
+    .settle_duration = std::chrono::milliseconds {5000},
+    .retry_backoff = std::chrono::milliseconds {5000},
+  });
+  auto manager_owned = std::make_unique<deferred_secondary_manager_t>();
+  auto *manager = manager_owned.get();
+  manager->devices = {make_named_display("PHYS1", R"(\\.\DISPLAY1)", true, true)};
+  manager->api_available.store(false);
+
+  std::atomic_int attach_calls {0};
+  install_deferred_manager(std::move(manager_owned));
+  display_device::test_set_dynamic_vdd_hooks({
+    .attach = [&](const display_device::dynamic_vdd_mode_t &, std::string_view, std::string_view) {
+      ++attach_calls;
+      return std::nullopt;
+    },
+  });
+
+  const std::string target_id {display_device::SIDELANTERN_VDD_DEVICE_ID};
+  display_device::stream_display_t target {.device_id = target_id, .is_mttvdd = true, .is_sidelantern_vdd = true};
+  auto claim = display_device::prepare_stream_display(display_device::stream_mode_e::secondary, target);
+  ASSERT_TRUE(claim);
+
+  const auto started = std::chrono::steady_clock::now();
+  claim.reset();
+  const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
+  EXPECT_LT(elapsed.count(), 500);
+  EXPECT_EQ(attach_calls.load(), 0);
+  EXPECT_FALSE(display_device::test_has_secondary_recovery());
+  EXPECT_FALSE(display_device::is_secondary_display_claimed());
+
+  auto second_claim = display_device::prepare_stream_display(display_device::stream_mode_e::secondary, target);
+  ASSERT_TRUE(second_claim);
+}
+
+TEST_F(DisplayDeviceDeferredSecondaryTest, DisconnectDuringAttachTearsDownVddWithoutTopologyOrRecovery) {
+  auto manager_owned = std::make_unique<deferred_secondary_manager_t>();
+  auto *manager = manager_owned.get();
+  manager->devices = {make_named_display("PHYS1", R"(\\.\DISPLAY1)", true, true)};
+  manager->api_available.store(false);
+
+  std::mutex sync_mutex;
+  std::condition_variable sync_cv;
+  bool in_attach = false;
+  bool release_attach = false;
+  std::atomic_int teardown_calls {0};
+  std::atomic_int reinit_calls {0};
+
+  install_deferred_manager(std::move(manager_owned));
+  display_device::test_set_dynamic_vdd_hooks({
+    .attach = [&](const display_device::dynamic_vdd_mode_t &, std::string_view, std::string_view) {
+      {
+        std::lock_guard lock {sync_mutex};
+        in_attach = true;
+      }
+      sync_cv.notify_all();
+      std::unique_lock lock {sync_mutex};
+      sync_cv.wait(lock, [&] {
+        return release_attach;
+      });
+      return display_device::test_dynamic_vdd_attach_result_t {
+        .device_id = "SLVDD1",
+        .display_name = R"(\\.\DISPLAY5)",
+        .handle = std::make_shared<int>(2),
+      };
+    },
+    .teardown = [&](const std::string &, const std::shared_ptr<void> &) {
+      ++teardown_calls;
+    },
+  });
+
+  const std::string target_id {display_device::SIDELANTERN_VDD_DEVICE_ID};
+  auto reinit_guard = display_device::register_capture_reinit_callback(target_id, [&] {
+    ++reinit_calls;
+  });
+  display_device::stream_display_t target {.device_id = target_id, .is_mttvdd = true, .is_sidelantern_vdd = true};
+  auto claim = display_device::prepare_stream_display(display_device::stream_mode_e::secondary, target);
+  ASSERT_TRUE(claim);
+
+  manager->api_available.store(true);
+  {
+    std::unique_lock lock {sync_mutex};
+    ASSERT_TRUE(sync_cv.wait_for(lock, std::chrono::milliseconds {2000}, [&] {
+      return in_attach;
+    }));
+  }
+
+  std::thread dropper {[&] {
+    claim.reset();
+  }};
+  std::this_thread::sleep_for(std::chrono::milliseconds {30});
+  {
+    std::lock_guard lock {sync_mutex};
+    release_attach = true;
+  }
+  sync_cv.notify_all();
+  dropper.join();
+
+  EXPECT_EQ(teardown_calls.load(), 1);
+  EXPECT_EQ(manager->apply_calls.load(), 0);
+  EXPECT_EQ(reinit_calls.load(), 0);
+  EXPECT_FALSE(display_device::test_has_secondary_recovery());
+  EXPECT_FALSE(display_device::is_secondary_display_claimed());
+}
+
+TEST_F(DisplayDeviceDeferredSecondaryTest, PostUnlockPermanentFailureRollsBackToFallbackPrimary) {
+  auto manager_owned = std::make_unique<deferred_secondary_manager_t>();
+  auto *manager = manager_owned.get();
+  manager->devices = {make_named_display("PHYS1", R"(\\.\DISPLAY1)", true, true)};
+  manager->api_available.store(false);
+  manager->apply_sequence = {display_device::SettingsManagerInterface::ApplyResult::DevicePrepFailed};
+
+  std::atomic_int teardown_calls {0};
+  std::atomic_int reinit_calls {0};
+  install_deferred_manager(std::move(manager_owned));
+  display_device::test_set_dynamic_vdd_hooks({
+    .attach = [&](const display_device::dynamic_vdd_mode_t &, std::string_view, std::string_view) {
+      return display_device::test_dynamic_vdd_attach_result_t {
+        .device_id = "SLVDD1",
+        .display_name = R"(\\.\DISPLAY5)",
+        .handle = std::make_shared<int>(3),
+      };
+    },
+    .teardown = [&](const std::string &, const std::shared_ptr<void> &) {
+      ++teardown_calls;
+    },
+  });
+
+  const std::string target_id {display_device::SIDELANTERN_VDD_DEVICE_ID};
+  auto reinit_guard = display_device::register_capture_reinit_callback(target_id, [&] {
+    ++reinit_calls;
+  });
+  display_device::stream_display_t target {.device_id = target_id, .is_mttvdd = true, .is_sidelantern_vdd = true};
+  auto claim = display_device::prepare_stream_display(display_device::stream_mode_e::secondary, target);
+  ASSERT_TRUE(claim);
+
+  manager->api_available.store(true);
+  ASSERT_TRUE(wait_until([&] {
+    return display_device::test_claim_promotion_state(target_id) == "fallback_primary";
+  }));
+  EXPECT_EQ(teardown_calls.load(), 1);
+  EXPECT_EQ(reinit_calls.load(), 0);
+  EXPECT_FALSE(display_device::test_has_secondary_recovery());
+  EXPECT_TRUE(display_device::is_secondary_display_claimed());
+  EXPECT_EQ(display_device::map_output_name(target_id), R"(\\.\DISPLAY1)");
+}
+
+TEST_F(DisplayDeviceDeferredSecondaryTest, PostUnlockTransientUnavailableRetriesThenPromotes) {
+  auto manager_owned = std::make_unique<deferred_secondary_manager_t>();
+  auto *manager = manager_owned.get();
+  manager->devices = {make_named_display("PHYS1", R"(\\.\DISPLAY1)", true, true)};
+  manager->api_available.store(false);
+  manager->apply_sequence = {
+    display_device::SettingsManagerInterface::ApplyResult::ApiTemporarilyUnavailable,
+    display_device::SettingsManagerInterface::ApplyResult::Ok,
+  };
+
+  std::atomic_int attach_calls {0};
+  std::atomic_int teardown_calls {0};
+  std::atomic_int reinit_calls {0};
+  install_deferred_manager(std::move(manager_owned));
+  display_device::test_set_dynamic_vdd_hooks({
+    .attach = [&](const display_device::dynamic_vdd_mode_t &, std::string_view, std::string_view) {
+      const int n = attach_calls.fetch_add(1);
+      if (n == 1) {
+        std::lock_guard lock {manager->mutex};
+        manager->devices.push_back(make_named_display("SLVDD1", R"(\\.\DISPLAY5)", false, false));
+      }
+      return display_device::test_dynamic_vdd_attach_result_t {
+        .device_id = "SLVDD1",
+        .display_name = R"(\\.\DISPLAY5)",
+        .handle = std::make_shared<int>(4 + n),
+      };
+    },
+    .teardown = [&](const std::string &, const std::shared_ptr<void> &) {
+      ++teardown_calls;
+    },
+  });
+
+  const std::string target_id {display_device::SIDELANTERN_VDD_DEVICE_ID};
+  auto reinit_guard = display_device::register_capture_reinit_callback(target_id, [&] {
+    ++reinit_calls;
+  });
+  display_device::stream_display_t target {.device_id = target_id, .is_mttvdd = true, .is_sidelantern_vdd = true};
+  auto claim = display_device::prepare_stream_display(display_device::stream_mode_e::secondary, target);
+  ASSERT_TRUE(claim);
+
+  manager->api_available.store(true);
+  ASSERT_TRUE(wait_until([&] {
+    return display_device::test_claim_promotion_state(target_id) == "promoted";
+  }));
+  EXPECT_EQ(attach_calls.load(), 2);
+  EXPECT_EQ(teardown_calls.load(), 1);
+  EXPECT_TRUE(display_device::test_has_secondary_recovery());
+  ASSERT_TRUE(wait_until([&] {
+    return reinit_calls.load() == 1;
+  }));
+}
+
+TEST_F(DisplayDeviceDeferredSecondaryTest, PreservesSiblingExtendVddAndExistingRecoverySnapshot) {
+  const auto recovery_file = std::filesystem::temp_directory_path() / "sunshine_test_deferred_existing_recovery.json";
+  std::filesystem::remove(recovery_file);
+  {
+    std::ofstream out {recovery_file};
+    out << R"({"original_topology":[["PHYS1"]],"original_primary_device_id":"PHYS1","virtual_device_id":"OLDV"})";
+  }
+  auto remove_file = util::fail_guard([&] {
+    std::filesystem::remove(recovery_file);
+  });
+
+  auto manager_owned = std::make_unique<deferred_secondary_manager_t>();
+  auto *manager = manager_owned.get();
+  manager->devices = {
+    make_named_display("PHYS1", R"(\\.\DISPLAY1)", true, true),
+    make_named_display("EXTEND1", R"(\\.\DISPLAY2)", true, false),
+  };
+  manager->api_available.store(false);
+
+  std::vector<std::vector<std::string>> applied_topology;
+  install_deferred_manager(std::move(manager_owned));
+  display_device::test_set_secondary_recovery_file(recovery_file);
+  display_device::test_set_revert_hooks(
+    [&](const std::vector<std::vector<std::string>> &topology) {
+      applied_topology = topology;
+      std::lock_guard lock {manager->mutex};
+      manager->devices = {
+        make_named_display("SLVDD1", R"(\\.\DISPLAY5)", true, true),
+        make_named_display("EXTEND1", R"(\\.\DISPLAY2)", true, false),
+      };
+      return true;
+    },
+    [&](const std::string &id) {
+      manager->set_as_primary(id);
+      return true;
+    }
+  );
+  display_device::test_set_dynamic_vdd_hooks({
+    .attach = [&](const display_device::dynamic_vdd_mode_t &, std::string_view, std::string_view) {
+      std::lock_guard lock {manager->mutex};
+      manager->devices.push_back(make_named_display("SLVDD1", R"(\\.\DISPLAY5)", false, false));
+      return display_device::test_dynamic_vdd_attach_result_t {
+        .device_id = "SLVDD1",
+        .display_name = R"(\\.\DISPLAY5)",
+        .handle = std::make_shared<int>(6),
+      };
+    },
+    .sibling_ids = []() -> display_device::StringSet {
+      return {"EXTEND1"};
+    },
+  });
+
+  const std::string target_id {display_device::SIDELANTERN_VDD_DEVICE_ID};
+  display_device::stream_display_t target {.device_id = target_id, .is_mttvdd = true, .is_sidelantern_vdd = true};
+  auto claim = display_device::prepare_stream_display(display_device::stream_mode_e::secondary, target);
+  ASSERT_TRUE(claim);
+
+  manager->api_available.store(true);
+  ASSERT_TRUE(wait_until([&] {
+    return display_device::test_claim_promotion_state(target_id) == "promoted";
+  }));
+  EXPECT_EQ(manager->apply_calls.load(), 0);
+  EXPECT_EQ(applied_topology, (std::vector<std::vector<std::string>> {{"SLVDD1"}, {"EXTEND1"}}));
+
+  std::ifstream in {recovery_file};
+  std::stringstream buffer;
+  buffer << in.rdbuf();
+  EXPECT_NE(buffer.str().find("PHYS1"), std::string::npos);
+  EXPECT_NE(buffer.str().find("OLDV"), std::string::npos);
+}
+
+TEST_F(DisplayDeviceDeferredSecondaryTest, ResetWithActiveWatcherStopsCleanlyWithoutDeadlockOrAttach) {
+  auto manager_owned = std::make_unique<deferred_secondary_manager_t>();
+  auto *manager = manager_owned.get();
+  manager->devices = {make_named_display("PHYS1", R"(\\.\DISPLAY1)", true, true)};
+  manager->api_available.store(false);
+
+  std::atomic_int attach_calls {0};
+  install_deferred_manager(std::move(manager_owned));
+  display_device::test_set_dynamic_vdd_hooks({
+    .attach = [&](const display_device::dynamic_vdd_mode_t &, std::string_view, std::string_view) {
+      ++attach_calls;
+      return std::nullopt;
+    },
+  });
+
+  const std::string target_id {display_device::SIDELANTERN_VDD_DEVICE_ID};
+  display_device::stream_display_t target {.device_id = target_id, .is_mttvdd = true, .is_sidelantern_vdd = true};
+  auto claim = display_device::prepare_stream_display(display_device::stream_mode_e::secondary, target);
+  ASSERT_TRUE(claim);
+
+  display_device::test_reset_display_device();
+  claim.reset();
+  EXPECT_EQ(attach_calls.load(), 0);
+  EXPECT_FALSE(display_device::is_secondary_display_claimed());
+}
+
+TEST_F(DisplayDeviceDeferredSecondaryTest, LegacyMttVddDefersUntilUnlockAndSwitchesMapOutputName) {
+  auto manager_owned = std::make_unique<deferred_secondary_manager_t>();
+  auto *manager = manager_owned.get();
+  manager->devices = {
+    make_named_display("PHYS1", R"(\\.\DISPLAY1)", true, true),
+    make_named_display("MTT1", R"(\\.\DISPLAY7)", false, false),
+  };
+  manager->api_available.store(false);
+
+  install_deferred_manager(std::move(manager_owned));
+  display_device::stream_display_t target {
+    .device_id = "MTT1",
+    .display_name = R"(\\.\DISPLAY7)",
+    .needs_activation = true,
+    .is_mttvdd = true,
+  };
+  auto claim = display_device::prepare_stream_display(display_device::stream_mode_e::secondary, target);
+  ASSERT_TRUE(claim);
+  EXPECT_EQ(display_device::test_claim_promotion_state("MTT1"), "deferred_primary");
+  EXPECT_EQ(display_device::map_output_name("MTT1"), R"(\\.\DISPLAY1)");
+
+  manager->api_available.store(true);
+  ASSERT_TRUE(wait_until([&] {
+    return display_device::test_claim_promotion_state("MTT1") == "promoted";
+  }));
+  EXPECT_EQ(display_device::map_output_name("MTT1"), R"(\\.\DISPLAY7)");
+  EXPECT_TRUE(display_device::test_has_secondary_recovery());
+}
+
+TEST_F(DisplayDeviceDeferredSecondaryTest, ImmediatePathUsedWhenApiIsAlreadyAvailable) {
+  auto manager_owned = std::make_unique<deferred_secondary_manager_t>();
+  auto *manager = manager_owned.get();
+  manager->devices = {make_named_display("PHYS1", R"(\\.\DISPLAY1)", true, true)};
+  manager->api_available.store(true);
+
+  std::atomic_int attach_calls {0};
+  install_deferred_manager(std::move(manager_owned));
+  display_device::test_set_dynamic_vdd_hooks({
+    .attach = [&](const display_device::dynamic_vdd_mode_t &, std::string_view, std::string_view) {
+      ++attach_calls;
+      std::lock_guard lock {manager->mutex};
+      manager->devices.push_back(make_named_display("SLVDD1", R"(\\.\DISPLAY5)", false, false));
+      return display_device::test_dynamic_vdd_attach_result_t {
+        .device_id = "SLVDD1",
+        .display_name = R"(\\.\DISPLAY5)",
+        .handle = std::make_shared<int>(9),
+      };
+    },
+  });
+
+  const std::string target_id {display_device::SIDELANTERN_VDD_DEVICE_ID};
+  display_device::stream_display_t target {.device_id = target_id, .is_mttvdd = true, .is_sidelantern_vdd = true};
+  auto claim = display_device::prepare_stream_display(display_device::stream_mode_e::secondary, target);
+  ASSERT_TRUE(claim);
+  EXPECT_EQ(attach_calls.load(), 1);
+  EXPECT_FALSE(display_device::is_deferred_secondary_target(target_id));
+  EXPECT_EQ(display_device::test_claim_promotion_state(target_id), "");
+}

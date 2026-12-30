@@ -502,6 +502,32 @@ namespace display_device {
    */
   [[nodiscard]] bool is_display_claimed(std::string_view device_id);
 
+  /** @brief Report whether a display target is actively being promoted from a deferred lock-screen fallback.
+   * @param device_id Logical display ID (`required_display_id`).
+   * @return True while the deferred unlock watcher is promoting @p device_id.
+   */
+  [[nodiscard]] bool is_display_target_promoting(std::string_view device_id);
+
+  /** @brief Report whether a display target belongs to a deferred-capable `secondary` claim.
+   * @param device_id Logical display ID (`required_display_id`).
+   * @return True when @p device_id has an active deferred secondary claim whose capture pool should key on @p device_id.
+   */
+  [[nodiscard]] bool is_deferred_secondary_target(std::string_view device_id);
+
+  /** @brief Register a targeted capture reinitialization callback for a logical display target.
+   *
+   * Returns an RAII guard that removes the callback when destroyed, preventing dangling references
+   * on capture-pool teardown.
+   *
+   * @param device_id Logical display ID (`required_display_id`).
+   * @param callback Callback invoked outside `display_device` locks when promotion finishes.
+   * @return Guard owning the registration, or empty if @p device_id or @p callback is empty.
+   */
+  [[nodiscard]] std::shared_ptr<void> register_capture_reinit_callback(
+    std::string_view device_id,
+    std::function<void()> callback
+  );
+
   /** @brief Synchronize a specific active stream's virtual display mode to a mid-stream encoding change.
    *
    * No-op returning `false` when `config::video.virtual_display_sync_resolution` is disabled,
@@ -896,6 +922,65 @@ namespace display_device {
     const std::string &target_device_id,
     const StringSet &allowed_coexisting_ids = {}
   );
+
+  /**
+   * @brief Timing parameters controlling the deferred lock-screen secondary watcher in unit tests.
+   */
+  struct deferred_secondary_timing_t {
+    std::chrono::milliseconds poll_interval {250};  ///< Delay between availability polls.
+    std::chrono::milliseconds settle_duration {500};  ///< Sustained available duration required before promotion.
+    std::chrono::milliseconds retry_backoff {250};  ///< Delay before retrying after `ApiTemporarilyUnavailable`.
+  };
+
+  /**
+   * @brief Result returned by a unit-test dynamic SideLanternVDD attach hook.
+   */
+  struct test_dynamic_vdd_attach_result_t {
+    std::string device_id;  ///< Simulated real Windows CCD device ID.
+    std::string display_name;  ///< Simulated GDI display name (for example `\\.\DISPLAY5`).
+    std::shared_ptr<void> handle;  ///< Opaque test ownership token passed back to teardown.
+  };
+
+  /**
+   * @brief Optional unit-test hooks simulating dynamic SideLanternVDD attach, teardown, and siblings.
+   */
+  struct test_dynamic_vdd_hooks_t {
+    std::function<std::optional<test_dynamic_vdd_attach_result_t>(const dynamic_vdd_mode_t &, std::string_view, std::string_view)> attach {};  ///< Attaches a simulated dynamic VDD monitor.
+    std::function<void(const std::string &, const std::shared_ptr<void> &)> teardown {};  ///< Tears down a simulated dynamic VDD monitor outside locks.
+    std::function<StringSet()> sibling_ids {};  ///< Returns active sibling `extend` virtual display IDs.
+    std::function<bool(const std::string &)> is_device_still_active {};  ///< Optional override for `can_safely_remove_virtual_display` checks.
+  };
+
+  /**
+   * @brief Enable or disable the Windows deferred lock-screen secondary gate in unit tests.
+   * @param enabled True to enable the gate on non-Windows test builds.
+   */
+  void test_set_deferred_secondary_enabled(bool enabled);
+
+  /**
+   * @brief Install a callback standing in for `DisplayDeviceInterface::isApiAccessAvailable()` in unit tests.
+   * @param hook Callback returning whether the display config API is currently accessible.
+   */
+  void test_set_api_access_available_hook(std::function<bool()> hook);
+
+  /**
+   * @brief Override poll, settle, and retry timing for deferred lock-screen secondary watchers in unit tests.
+   * @param timing Timing configuration to install.
+   */
+  void test_set_deferred_secondary_timing(deferred_secondary_timing_t timing);
+
+  /**
+   * @brief Install optional simulated dynamic SideLanternVDD hooks for unit tests.
+   * @param hooks Hook callbacks (empty resets hooks).
+   */
+  void test_set_dynamic_vdd_hooks(test_dynamic_vdd_hooks_t hooks);
+
+  /**
+   * @brief Report the current deferred secondary promotion state name for @p device_id.
+   * @param device_id Logical display ID (`claim_key`).
+   * @return `"deferred_primary"`, `"promoting"`, `"promoted"`, `"fallback_primary"`, or empty if absent/non-deferred.
+   */
+  [[nodiscard]] std::string test_claim_promotion_state(std::string_view device_id);
 
   /**
    * @brief Stop the revert scheduler and drop the test settings manager.
