@@ -3930,16 +3930,57 @@ TEST_F(DisplayDeviceDeferredSecondaryTest, FallsBackToPrimaryWithoutAttachingVdd
 }
 
 TEST_F(DisplayDeviceDeferredSecondaryTest, SettleWindowResetsOnBounceThenPromotesAndRestoresOnDisconnect) {
+  constexpr auto settle_duration = std::chrono::milliseconds {60};
+  display_device::test_set_deferred_secondary_timing({
+    .poll_interval = std::chrono::milliseconds {10},
+    .settle_duration = settle_duration,
+    .retry_backoff = std::chrono::milliseconds {20},
+  });
+
   auto manager_owned = std::make_unique<deferred_secondary_manager_t>();
   auto *manager = manager_owned.get();
   manager->devices = {make_named_display("PHYS1", R"(\\.\DISPLAY1)", true, true)};
   manager->api_available.store(false);
+
+  // Deterministic probe phases avoid sleep-vs-settle races on busy CI runners:
+  //   0: initial false
+  //   1: return true once, then immediately switch to phase 2 (guaranteed bounce)
+  //   2: hold false until test releases after exceeding settle_duration
+  //   3: sustained true until promotion completes
+  std::atomic_int probe_phase {0};
+  std::atomic_bool bounce_true_seen {false};
+  std::atomic_bool bounce_false_seen {false};
+  std::atomic_bool sustained_true_seen {false};
+  std::mutex timing_mutex;
+  std::optional<std::chrono::steady_clock::time_point> sustained_true_start;
+  std::optional<std::chrono::steady_clock::time_point> attach_called_at;
 
   std::atomic_int attach_calls {0};
   std::atomic_int teardown_calls {0};
   std::atomic_int reinit_calls {0};
   std::atomic_int mode_apply_calls {0};
   install_deferred_manager(std::move(manager_owned));
+  display_device::test_set_api_access_available_hook([&]() {
+    int phase = probe_phase.load(std::memory_order_acquire);
+    if (phase == 1 && probe_phase.compare_exchange_strong(phase, 2, std::memory_order_acq_rel)) {
+      bounce_true_seen.store(true, std::memory_order_release);
+      return true;
+    }
+    if (phase == 2) {
+      if (bounce_true_seen.load(std::memory_order_acquire)) {
+        bounce_false_seen.store(true, std::memory_order_release);
+      }
+      return false;
+    }
+    if (phase == 3) {
+      if (!sustained_true_seen.exchange(true, std::memory_order_acq_rel)) {
+        std::lock_guard lock {timing_mutex};
+        sustained_true_start = std::chrono::steady_clock::now();
+      }
+      return true;
+    }
+    return false;
+  });
   display_device::test_set_virtual_display_hooks(
     [](const std::string &, std::optional<display_device::virtual_display_mode_t> &current) {
       current = display_device::virtual_display_mode_t {2560, 1440, 120};
@@ -3963,6 +4004,10 @@ TEST_F(DisplayDeviceDeferredSecondaryTest, SettleWindowResetsOnBounceThenPromote
   );
   display_device::test_set_dynamic_vdd_hooks({
     .attach = [&](const display_device::dynamic_vdd_mode_t &, std::string_view, std::string_view) {
+      {
+        std::lock_guard lock {timing_mutex};
+        attach_called_at = std::chrono::steady_clock::now();
+      }
       ++attach_calls;
       std::lock_guard lock {manager->mutex};
       manager->devices.push_back(make_named_display("SLVDD1", R"(\\.\DISPLAY5)", false, false));
@@ -3996,18 +4041,30 @@ TEST_F(DisplayDeviceDeferredSecondaryTest, SettleWindowResetsOnBounceThenPromote
   EXPECT_EQ(attach_calls.load(), 0);
 
   // Brief true then false bounce (e.g. UAC) must reset the settle window without attaching.
-  manager->api_available.store(true);
-  std::this_thread::sleep_for(std::chrono::milliseconds {25});
-  manager->api_available.store(false);
-  std::this_thread::sleep_for(std::chrono::milliseconds {30});
+  probe_phase.store(1, std::memory_order_release);
+  ASSERT_TRUE(wait_until([&] {
+    return bounce_false_seen.load(std::memory_order_acquire);
+  }));
+  EXPECT_TRUE(bounce_true_seen.load(std::memory_order_acquire));
   EXPECT_EQ(attach_calls.load(), 0);
   EXPECT_EQ(display_device::test_claim_promotion_state(target_id), "deferred_primary");
 
+  // Stay unavailable past settle_duration so promotion can only wait a full settle_duration
+  // after phase 3 if the bounce genuinely reset available_since.
+  std::this_thread::sleep_for(settle_duration + std::chrono::milliseconds {20});
+  EXPECT_EQ(attach_calls.load(), 0);
+
   // Sustained true unlocks and promotes.
-  manager->api_available.store(true);
+  probe_phase.store(3, std::memory_order_release);
   ASSERT_TRUE(wait_until([&] {
     return display_device::test_claim_promotion_state(target_id) == "promoted";
   }));
+  {
+    std::lock_guard lock {timing_mutex};
+    ASSERT_TRUE(sustained_true_start.has_value());
+    ASSERT_TRUE(attach_called_at.has_value());
+    EXPECT_GE(*attach_called_at - *sustained_true_start, settle_duration);
+  }
   EXPECT_EQ(attach_calls.load(), 1);
   EXPECT_EQ(manager->apply_calls.load(), 1);
   EXPECT_TRUE(display_device::test_has_secondary_recovery());
