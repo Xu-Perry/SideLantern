@@ -3372,6 +3372,28 @@ namespace {
     CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, true) == GamepadChordAction::Forward);
     CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, false) == GamepadChordAction::Forward);
 
+    // Disconnect / focus-loss reset while holding LB+RB or Back+Start clears suppression cleanly
+    // so dropped OS button-up events never leave Back/Start/Guide permanently swallowed.
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, true) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.is_suppressing());
+    chord.reset();
+    CHECK(!chord.is_suppressing());
+    CHECK(chord.suppressed_li_button_mask() == 0);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, false) == GamepadChordAction::Forward);
+
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, true) == GamepadChordAction::SwallowSuppressed);
+    CHECK(chord.is_suppressing());
+    chord.reset();
+    CHECK(!chord.is_suppressing());
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_GUIDE, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, true) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_START, false) == GamepadChordAction::Forward);
+    CHECK(chord.on_button(SDL_GAMEPAD_BUTTON_BACK, false) == GamepadChordAction::Forward);
+
     // Overlay state machine: 4-item right-edge sidebar, defaults to ToggleStatsHud (index 0).
     GamepadOverlayController overlay;
     CHECK(!overlay.is_open());

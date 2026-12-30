@@ -4625,6 +4625,10 @@ pub async fn start_remote_stream(
             "mouseMode": client_settings.mouse_mode,
             "fullscreen": client_settings.window_mode == "fullscreen",
             "title": if started.app_title.is_empty() { device.name.clone() } else { format!("{} · {}", device.name, started.app_title) },
+            "hostHeader": active_ep.host_header,
+            "clientCertPem": identity.cert_pem,
+            "clientKeyPem": identity.key_pem,
+            "serverCertPem": active_ep.server_cert_pem,
             "micMode": client_settings.mic_mode,
             "language": language,
         }))

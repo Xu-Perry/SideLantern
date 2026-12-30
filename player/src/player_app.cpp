@@ -1404,6 +1404,8 @@ namespace sidelantern::player {
         release_gamepad_mouse_buttons();
         release_touchpad_click_buttons();
         touchpad_mouse_.reset();
+        gamepad_chord_.reset();
+        swallow_next_mouse_up_ = false;
         if (mouse_captured_) {
           mouse_captured_ = false;
         }
@@ -1613,12 +1615,14 @@ namespace sidelantern::player {
             ev.gtouchpad.y,
             ev.gtouchpad.timestamp
           );
-          if (out.left_click) {
-            LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
-            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
-          } else if (out.right_click) {
-            LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
-            LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+          if (!touchpad_click_left_down_ && !touchpad_click_right_down_) {
+            if (out.left_click) {
+              LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
+              LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
+            } else if (out.right_click) {
+              LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
+              LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+            }
           }
         }
         return;
@@ -1669,6 +1673,9 @@ namespace sidelantern::player {
           // Map physical Steam Deck / DualSense touchpad press to left/right click when touching or in pad-mouse mode.
           if (btn == SDL_GAMEPAD_BUTTON_TOUCHPAD) {
             if (is_down && (gamepad_mouse_.is_enabled() || touchpad_mouse_.has_active_touch())) {
+              if (touchpad_click_left_down_ || touchpad_click_right_down_) {
+                return;
+              }
               const bool two_finger = (touchpad_mouse_.max_active_fingers_on_pad() >= 2);
               if (streaming_.load(std::memory_order_acquire)) {
                 LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, two_finger ? BUTTON_RIGHT : BUTTON_LEFT);
@@ -2501,6 +2508,9 @@ namespace sidelantern::player {
     }
     release_touchpad_click_buttons();
     touchpad_mouse_.reset();
+    if (mask == 0) {
+      gamepad_chord_.reset();
+    }
 
     if (streaming_.load(std::memory_order_acquire)) {
       LiSendMultiControllerEvent(
