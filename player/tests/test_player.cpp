@@ -2352,7 +2352,7 @@ namespace {
       CHECK(!decoder.zero_copy_enabled());
       decoder.set_zero_copy_enabled(true);
       CHECK(decoder.zero_copy_enabled());
-#elif defined(_WIN32)
+#elif defined(_WIN32) || (defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI) && defined(SIDELANTERN_HAVE_LINUX_EGL_DMABUF))
       CHECK(!decoder.zero_copy_enabled());
       decoder.set_zero_copy_enabled(true);
       CHECK(decoder.zero_copy_enabled());
