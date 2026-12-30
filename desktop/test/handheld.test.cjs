@@ -345,6 +345,218 @@ test('styles.css guards light-dark() custom properties for older WebKitGTK and h
   assert.match(handheldCss, /var\(--bp-focus\)/);
 });
 
+test('adjustRangeInputValue steps range controls by data-bp-range-step, clamps bounds, and emits input+change', () => {
+  const slider = makeEl('INPUT', 'bitrate', rect(10, 10, 300, 40), {
+    type: 'range',
+    value: '30',
+    attrs: { min: '2', max: '150', step: '1' },
+    dataset: { bpRangeStep: '5' }
+  });
+  assert.equal(handheld.isRangeInput(slider), true);
+  assert.equal(handheld.getRangeStep(slider), 5);
+
+  assert.equal(handheld.adjustRangeInputValue(slider, 'right'), true);
+  assert.equal(slider.value, '35');
+  assert.deepEqual(slider.getStats().events.map((event) => event.type), ['input', 'change']);
+  assert.equal(slider.getStats().events.every((event) => event.bubbles === true), true);
+
+  assert.equal(handheld.adjustRangeInputValue(slider, 'left'), true);
+  assert.equal(slider.value, '30');
+
+  slider.value = '148';
+  assert.equal(handheld.adjustRangeInputValue(slider, 'right'), true);
+  assert.equal(slider.value, '150');
+  const boundedEvents = slider.getStats().events.length;
+  assert.equal(handheld.adjustRangeInputValue(slider, 'right'), false);
+  assert.equal(slider.value, '150');
+  assert.equal(slider.getStats().events.length, boundedEvents, 'no events emitted at max bound');
+
+  slider.value = '4';
+  assert.equal(handheld.adjustRangeInputValue(slider, 'left'), true);
+  assert.equal(slider.value, '2');
+  assert.equal(handheld.adjustRangeInputValue(slider, 'left'), false);
+
+  const textInput = makeEl('INPUT', 'name', rect(10, 10), { type: 'text', value: 'abc' });
+  assert.equal(handheld.isRangeInput(textInput), false);
+  assert.equal(handheld.adjustRangeInputValue(textInput, 'right'), false);
+
+  const nativeStepSlider = makeEl('INPUT', 'native', rect(10, 10), {
+    type: 'range',
+    value: '10',
+    attrs: { min: '0', max: '20', step: '2' }
+  });
+  assert.equal(handheld.getRangeStep(nativeStepSlider), 2);
+  assert.equal(handheld.adjustRangeInputValue(nativeStepSlider, 'right'), true);
+  assert.equal(nativeStepSlider.value, '12');
+
+  const disabledSlider = makeEl('INPUT', 'disabled', rect(10, 10), {
+    type: 'range',
+    value: '10',
+    disabled: true,
+    attrs: { min: '0', max: '20', step: '1' }
+  });
+  assert.equal(handheld.adjustRangeInputValue(disabledSlider, 'right'), false);
+});
+
+test('gamepad D-pad Left/Right adjusts a focused range slider instead of jumping focus away', () => {
+  const slider = makeEl('INPUT', 'bp-bitrate-slider', rect(40, 100, 360, 40), {
+    type: 'range',
+    value: '30',
+    attrs: { min: '2', max: '150', step: '1' },
+    dataset: { bpRangeStep: '5' }
+  });
+  const button = makeEl('BUTTON', 'bp-apply', rect(40, 220, 180, 48), {
+    onFocus: () => { activeEl = button; }
+  });
+  let activeEl = null;
+  slider.focus = () => { activeEl = slider; };
+  const bpShell = { id: 'bigpicture-shell', hidden: false, querySelectorAll: () => [slider, button] };
+  const netSheet = { id: 'bp-network-sheet', hidden: true, querySelectorAll: () => [] };
+  const doc = {
+    visibilityState: 'visible',
+    documentElement: { dataset: { handheld: 'true', clientOnly: 'true' } },
+    get activeElement() { return activeEl; },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    querySelectorAll: (sel) => {
+      if (sel === 'dialog[open]') return [];
+      return [];
+    },
+    querySelector: () => null,
+    getElementById: (id) => {
+      if (id === 'bigpicture-shell') return bpShell;
+      if (id === 'bp-network-sheet') return netSheet;
+      return null;
+    }
+  };
+  let nowMs = 1000;
+  let pad = null;
+  const win = {
+    document: doc,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {}
+  };
+  const nav = { getGamepads: () => (pad ? [pad] : []) };
+  const controller = handheld.createGamepadNavigator({
+    window: win,
+    document: doc,
+    navigator: nav,
+    now: () => nowMs
+  });
+  controller.updateState({ handheldActive: true, clientOnly: true, playerPhase: 'idle' });
+  activeEl = slider;
+
+  // Right steps the focused slider and keeps focus on it (no spatial jump).
+  pad = makePad({ buttons: [15] });
+  controller.pollOnce(nowMs);
+  assert.equal(slider.value, '35');
+  assert.equal(activeEl, slider);
+  assert.equal(button.getStats().focused, 0);
+  assert.deepEqual(slider.getStats().events.map((event) => event.type), ['input', 'change']);
+
+  // Holding Right repeats after the initial delay and steps continuously.
+  controller.pollOnce(nowMs + 120);
+  assert.equal(slider.value, '35', 'debounced before initial repeat delay');
+  controller.pollOnce(nowMs + 360);
+  assert.equal(slider.value, '40');
+
+  // Releasing and pressing Left steps down immediately and keeps focus.
+  pad = makePad({ buttons: [] });
+  controller.pollOnce(nowMs + 400);
+  pad = makePad({ buttons: [14] });
+  controller.pollOnce(nowMs + 420);
+  assert.equal(slider.value, '35');
+  assert.equal(activeEl, slider);
+  assert.equal(button.getStats().focused, 0);
+
+  // Vertical D-pad still moves spatial focus away from the slider.
+  pad = makePad({ buttons: [] });
+  controller.pollOnce(nowMs + 440);
+  pad = makePad({ buttons: [13] });
+  controller.pollOnce(nowMs + 460);
+  assert.equal(activeEl, button);
+});
+
+test('activateElement focuses text-like inputs, password fields, and textareas for BigPicture forms', () => {
+  const password = makeEl('INPUT', 'secret', rect(10, 10), { type: 'password' });
+  const textarea = makeEl('TEXTAREA', 'peers', rect(10, 10));
+  const range = makeEl('INPUT', 'range', rect(10, 10), { type: 'range', value: '30' });
+  assert.equal(handheld.activateElement(password), true);
+  assert.equal(password.getStats().focused, 1);
+  assert.equal(handheld.activateElement(textarea), true);
+  assert.equal(textarea.getStats().focused, 1);
+  assert.equal(handheld.activateElement(range), true);
+  assert.equal(range.getStats().clicked, 1);
+});
+
+test('WebKitGTK 4.1 CSS guards cover light-dark, color-mix fallbacks, unsupported features, and layout breakpoints', () => {
+  const stylesCss = fs.readFileSync(path.join(rendererDir, 'styles.css'), 'utf8');
+  const handheldCss = fs.readFileSync(path.join(rendererDir, 'handheld.css'), 'utf8');
+  const popupCss = fs.readFileSync(path.join(rendererDir, 'pairing-popup.css'), 'utf8');
+  const files = { styles: stylesCss, handheld: handheldCss, popup: popupCss };
+
+  for (const name of ['styles', 'popup']) {
+    const css = files[name];
+    const withoutComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    const supportsBlocks = [...withoutComments.matchAll(/@supports\s*\(color:\s*light-dark\(#000,\s*#fff\)\)\s*\{[\s\S]*?\n\}/g)].map((match) => match[0]);
+    assert.ok(supportsBlocks.length >= 1, `${name} must keep light-dark() inside @supports`);
+    let outside = withoutComments;
+    for (const block of supportsBlocks) outside = outside.replace(block, '');
+    assert.doesNotMatch(outside, /light-dark\(/, `${name} must not use light-dark() outside @supports`);
+    assert.match(css, /:root\s*\{[\s\S]*?--canvas:\s*#[0-9a-f]{6}/i, `${name} needs static light fallback vars`);
+    assert.match(css, /@media\s*\(prefers-color-scheme:\s*dark\)/, `${name} needs a prefers-color-scheme dark fallback`);
+    assert.match(css, /:root\[data-theme="dark"\]/, `${name} needs an explicit dark theme fallback`);
+  }
+  assert.doesNotMatch(handheldCss, /light-dark\(/);
+  assert.doesNotMatch(handheldCss, /color-mix\(/);
+
+  for (const [name, css] of Object.entries(files)) {
+    assert.doesNotMatch(css, /oklch\(|oklab\(|@layer\b|:has\(|\bdvh\b|\bsvh\b|\blvh\b|scrollbar-gutter|@container\b|@scope\b|subgrid|aspect-ratio/, `${name} uses a feature unsupported by older WebKitGTK`);
+    assert.doesNotMatch(css, /^\s*&/m, `${name} must not use CSS nesting`);
+    const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const rule of noComments.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
+      const declarations = rule[2].split(';').map((item) => item.trim()).filter(Boolean);
+      const seenProps = new Set();
+      for (const declaration of declarations) {
+        const colon = declaration.indexOf(':');
+        if (colon <= 0) continue;
+        const prop = declaration.slice(0, colon).trim().toLowerCase();
+        const value = declaration.slice(colon + 1).trim();
+        if (value.includes('color-mix(')) {
+          assert.ok(seenProps.has(prop), `${name} color-mix() on ${prop} must have a static fallback declaration`);
+        }
+        seenProps.add(prop);
+      }
+    }
+  }
+
+  const allCss = Object.values(files).join('\n').replace(/\/\*[\s\S]*?\*\//g, '');
+  const definedVars = new Set([...allCss.matchAll(/(--[a-zA-Z0-9-]+)\s*:/g)].map((match) => match[1]));
+  definedVars.add('--bp-fill');
+  for (const [name, css] of Object.entries(files)) {
+    const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    for (const match of noComments.matchAll(/var\((--[a-zA-Z0-9-]+)/g)) {
+      assert.ok(definedVars.has(match[1]), `${name} references undefined CSS variable ${match[1]}`);
+    }
+  }
+  assert.doesNotMatch(allCss, /var\(--danger\)/);
+
+  assert.match(stylesCss, /\.sidebar\s*\{[\s\S]*?overflow-y:\s*auto/);
+  assert.match(stylesCss, /\.workspace\s*\{[^}]*min-width:\s*0/);
+  assert.match(stylesCss, /\.side-stack\s*\{[^}]*min-width:\s*0/);
+  assert.match(stylesCss, /\.device-row > div:nth-child\(2\)\s*\{\s*min-width:\s*0/);
+  assert.match(stylesCss, /@media\s*\(max-width:\s*1360px\)\s*\{[\s\S]*?\.device-row\s*\{/);
+  assert.match(stylesCss, /@media\s*\(max-width:\s*1180px\)\s*\{[\s\S]*?\.dashboard\s*\{\s*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+  assert.match(stylesCss, /@media\s*\(max-height:\s*760px\)/);
+  assert.match(stylesCss, /font-family:[^;]*"Noto Sans CJK SC"/);
+  assert.match(handheldCss, /\.bp-range::-webkit-slider-runnable-track/);
+  assert.match(handheldCss, /\.bp-net-panel/);
+  assert.match(handheldCss, /html\[data-handheld="true"\] \.bp-shell input:focus/);
+  assert.match(handheldCss, /height:\s*100vh;[\s\S]*?min-height:\s*100vh;[\s\S]*?max-height:\s*100vh;/);
+});
+
 test('Big-Picture shell traps focus in #bigpicture-shell / #bp-network-sheet and routes LB/RB/B/X cleanly', () => {
   const bpBtn = makeEl('BUTTON', 'bp-hero-primary', rect(40, 260, 240, 52));
   const netBtn = makeEl('BUTTON', 'bp-net-toggle', rect(800, 120, 80, 40));

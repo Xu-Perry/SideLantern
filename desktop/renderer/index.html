@@ -10,6 +10,7 @@
   <script src="./i18n.js" defer></script>
   <script src="./tauri-bridge.js" defer></script>
   <script src="./handheld.js" defer></script>
+  <script src="./easytier-token.js" defer></script>
   <script src="./bigpicture.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
@@ -792,8 +793,8 @@
     <div class="bp-sheet-backdrop" id="bp-network-sheet" role="dialog" aria-modal="true" aria-labelledby="bp-network-sheet-title" hidden>
       <div class="bp-sheet">
         <div class="bp-sheet-head">
-          <h2 id="bp-network-sheet-title" data-i18n="bpNetworkSheetTitle">网络与组网状态</h2>
-          <button type="button" class="bp-btn-glass small" id="bp-network-sheet-close" data-i18n="close">关闭</button>
+          <h2 id="bp-network-sheet-title" data-i18n="bpNetworkSheetTitle">远程组网</h2>
+          <button type="button" class="bp-btn-glass small" id="bp-network-sheet-close" data-bp-focus-key="bp-net:close" data-i18n="close">关闭</button>
         </div>
         <div id="bp-network-sheet-body" class="bp-net-sheet-body"></div>
       </div>

@@ -251,7 +251,11 @@
       }
       return false;
     }
-    if (tag === 'INPUT' && (el.type === 'text' || el.type === 'number' || el.type === 'search')) {
+    if (tag === 'INPUT' && ['text', 'number', 'search', 'password', 'email', 'url', 'tel'].includes(el.type)) {
+      el.focus?.();
+      return true;
+    }
+    if (tag === 'TEXTAREA') {
       el.focus?.();
       return true;
     }
@@ -260,6 +264,52 @@
       return true;
     }
     return false;
+  }
+
+  function isRangeInput(el) {
+    if (!el || String(el.tagName || '').toUpperCase() !== 'INPUT') return false;
+    const type = el.type || el.getAttribute?.('type') || '';
+    return String(type).toLowerCase() === 'range';
+  }
+
+  function readFiniteNumber(...values) {
+    for (const value of values) {
+      if (value === undefined || value === null || value === '') continue;
+      const numeric = Number(value);
+      if (Number.isFinite(numeric)) return numeric;
+    }
+    return null;
+  }
+
+  function getRangeStep(el) {
+    const raw = el.dataset?.bpRangeStep
+      ?? el.getAttribute?.('data-bp-range-step')
+      ?? el.step
+      ?? el.getAttribute?.('step');
+    const step = Number(raw);
+    return Number.isFinite(step) && step > 0 ? step : 1;
+  }
+
+  function adjustRangeInputValue(el, direction) {
+    if (!isRangeInput(el) || el.disabled) return false;
+    const min = readFiniteNumber(el.min, el.getAttribute?.('min'), 0) ?? 0;
+    const max = readFiniteNumber(el.max, el.getAttribute?.('max'), 100) ?? 100;
+    const current = readFiniteNumber(el.value, min) ?? min;
+    const step = getRangeStep(el);
+    const delta = direction === 'right' ? step : (direction === 'left' ? -step : 0);
+    if (!delta) return false;
+    const next = Math.min(max, Math.max(min, Math.round((current + delta) * 1000) / 1000));
+    if (next === current) return false;
+    el.value = String(next);
+    const dispatch = (type) => {
+      const event = typeof Event === 'function'
+        ? new Event(type, { bubbles: true })
+        : { type, bubbles: true };
+      el.dispatchEvent?.(event);
+    };
+    dispatch('input');
+    dispatch('change');
+    return true;
   }
 
   function getActiveTab(doc) {
@@ -464,7 +514,14 @@
 
       const direction = readGamepadDirection(pad);
       const emitted = stepDirectionRepeat(repeatState, direction, timestamp);
-      if (emitted) moveFocus(emitted);
+      if (emitted) {
+        const active = doc?.activeElement;
+        if ((emitted === 'left' || emitted === 'right') && isRangeInput(active) && isCandidateFocusable(active, win)) {
+          adjustRangeInputValue(active, emitted);
+        } else {
+          moveFocus(emitted);
+        }
+      }
 
       for (const idx of [
         GAMEPAD_BUTTON.A,
@@ -582,6 +639,9 @@
     getFocusContainers,
     collectFocusableCandidates,
     activateElement,
+    isRangeInput,
+    getRangeStep,
+    adjustRangeInputValue,
     createGamepadNavigator
   };
 
