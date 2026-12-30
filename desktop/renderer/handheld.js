@@ -237,7 +237,10 @@
         const nextIndex = (Math.max(0, Number(el.selectedIndex) || 0) + 1) % options.length;
         el.selectedIndex = nextIndex;
         el.value = options[nextIndex].value;
-        el.dispatchEvent?.({ type: 'change', bubbles: true });
+        const changeEvent = typeof Event === 'function'
+          ? new Event('change', { bubbles: true })
+          : { type: 'change', bubbles: true };
+        el.dispatchEvent?.(changeEvent);
         return true;
       }
       return false;
@@ -258,7 +261,9 @@
     if (prefsDialog?.open) return 'preferences';
     const activePanel = [...(doc?.querySelectorAll?.('section[data-panel]') || [])]
       .find((panel) => !panel.hidden);
-    return activePanel?.dataset?.panel === 'client-settings' ? 'client-settings' : 'devices';
+    const panelName = activePanel?.dataset?.panel;
+    if (panelName === 'host' || panelName === 'client-settings') return panelName;
+    return 'devices';
   }
 
   function createGamepadNavigator(options = {}) {
@@ -275,6 +280,7 @@
     const onRefreshDevices = options.onRefreshDevices ?? (() => {});
 
     let handheldActive = false;
+    let clientOnly = undefined;
     let playerPhase = 'idle';
     let windowFocused = true;
     let rafId = null;
@@ -327,7 +333,12 @@
       const prefsDialog = doc?.getElementById?.('preferences-dialog');
       if (dialog && dialog !== prefsDialog) return false;
 
-      const order = ['devices', 'client-settings', 'preferences'];
+      const isClientOnly = clientOnly !== undefined
+        ? clientOnly
+        : doc?.documentElement?.dataset?.clientOnly === 'true';
+      const order = isClientOnly
+        ? ['devices', 'client-settings', 'preferences']
+        : ['devices', 'host', 'client-settings', 'preferences'];
       const current = getActiveTab(doc);
       const idx = Math.max(0, order.indexOf(current));
       const target = order[(idx + delta + order.length) % order.length];
@@ -469,6 +480,7 @@
 
     function updateState(next = {}) {
       if (typeof next.handheldActive === 'boolean') handheldActive = next.handheldActive;
+      if (typeof next.clientOnly === 'boolean') clientOnly = next.clientOnly;
       if (typeof next.playerPhase === 'string') playerPhase = next.playerPhase;
       sync();
     }

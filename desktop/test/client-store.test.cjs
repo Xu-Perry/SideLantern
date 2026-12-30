@@ -135,7 +135,7 @@ test('supports valid custom resolutions, rejects odd/out-of-range/malformed valu
 
   assert.deepEqual(
     [...PRESET_RESOLUTIONS],
-    ['1280x720', '1920x1080', '2560x1440', '2560x1600', '3440x1440', '3840x2160']
+    ['1280x720', '1280x800', '1920x1080', '2560x1440', '2560x1600', '3440x1440', '3840x2160']
   );
 
   assert.deepEqual(parseAndValidateResolution('3024x1964'), { width: 3024, height: 1964, normalized: '3024x1964' });
@@ -163,6 +163,11 @@ test('supports valid custom resolutions, rejects odd/out-of-range/malformed valu
   await store.updateStreamSettings({ resolution: '3024x1964' });
   assert.equal(store.getState().streamSettings.resolution, '3024x1964');
   assert.deepEqual(parseResolution(store.getState().streamSettings.resolution), { width: 3024, height: 1964 });
+
+  // Steam Deck native preset and refresh rate validate and persist cleanly.
+  await store.updateStreamSettings({ resolution: '1280x800', fps: 90 });
+  assert.equal(store.getState().streamSettings.resolution, '1280x800');
+  assert.equal(store.getState().streamSettings.fps, 90);
 
   await store.updateStreamSettings({ resolution: '3440x1440' });
   assert.equal(store.getState().streamSettings.resolution, '3440x1440');

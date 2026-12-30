@@ -294,6 +294,7 @@ function applyClientOnlyAndHandheldMode(snapshot) {
   }
   gamepadNavigator?.updateState({
     handheldActive,
+    clientOnly,
     playerPhase: snapshot?.player?.phase || 'idle'
   });
   renderHandheldModeSwitch(handheldActive);
@@ -3160,7 +3161,8 @@ byId('language').addEventListener('change', updatePreferences);
 byId('toggle-handheld-mode')?.addEventListener('click', async () => {
   if (busy) return;
   const nextMode = isHandheldModeActive(state) ? 'off' : 'on';
-  const prevState = state;
+  const hadHandheldMode = Boolean(state?.preferences && Object.prototype.hasOwnProperty.call(state.preferences, 'handheldMode'));
+  const prevHandheldMode = state?.preferences?.handheldMode;
   if (state) {
     state = {
       ...state,
@@ -3170,8 +3172,11 @@ byId('toggle-handheld-mode')?.addEventListener('click', async () => {
   render();
   if (!api?.setPreferences) return;
   const ok = await run(() => api.setPreferences({ handheldMode: nextMode }));
-  if (!ok && prevState) {
-    state = prevState;
+  if (!ok && state) {
+    const nextPrefs = { ...(state.preferences || {}) };
+    if (hadHandheldMode) nextPrefs.handheldMode = prevHandheldMode;
+    else delete nextPrefs.handheldMode;
+    state = { ...state, preferences: nextPrefs };
     render();
   }
 });

@@ -3132,11 +3132,19 @@ test('one-click Big-Picture / Desktop Mode chrome switcher toggles data-handheld
   assert.equal(icon.attributes.get('href'), '#i-gamepad');
   assert.deepEqual(JSON.parse(JSON.stringify(prefCalls)), [{ handheldMode: 'on' }, { handheldMode: 'off' }]);
 
-  // If setPreferences fails, UI reverts cleanly to previous mode
+  // If setPreferences fails, UI reverts only handheldMode while preserving concurrent state pushes.
   shouldFail = true;
-  await btn.handlers.get('click')();
+  const failingClick = btn.handlers.get('click')();
+  renderer.publish(getState({
+    clientOnly: true,
+    handheldDetected: false,
+    localDeviceName: 'Updated Deck Name',
+    preferences: { theme: 'system', launchAtLogin: false, language: currentLang, handheldMode: 'on' }
+  }));
+  await failingClick;
   assert.equal(renderer.document.documentElement.dataset.handheld, 'false');
   assert.equal(btn.attributes.get('aria-pressed'), 'false');
   assert.equal(label.textContent, 'Big Picture');
+  assert.equal(renderer.element('sidebar-local-name').textContent, 'Updated Deck Name');
   assert.equal(renderer.element('action-notice').hidden, false);
 });

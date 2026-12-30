@@ -40,7 +40,12 @@ function makeEl(tagName, id, box, opts = {}) {
     focus: () => { focused += 1; opts.onFocus?.(); },
     click: () => { clicked += 1; opts.onClick?.(); },
     close: () => { opts.onClose?.(); },
-    dispatchEvent: (ev) => events.push(ev),
+    dispatchEvent: (ev) => {
+      if (typeof Event === 'function' && !(ev instanceof Event)) {
+        throw new TypeError("parameter 1 is not of type 'Event'");
+      }
+      events.push(ev);
+    },
     scrollIntoView: (arg) => { scrolled = arg; },
     getStats: () => ({ focused, clicked, scrolled, events, classes: [...classes] })
   };
@@ -231,7 +236,7 @@ test('createGamepadNavigator drives A/B/X/Y/LB/RB, focus scrolling, rAF pause on
   controller.attach();
   assert.equal(controller.isRunning(), false, 'must stay stopped while handheld mode is off');
 
-  controller.updateState({ handheldActive: true, playerPhase: 'idle' });
+  controller.updateState({ handheldActive: true, clientOnly: true, playerPhase: 'idle' });
   assert.equal(controller.isRunning(), true, 'starts rAF loop when handheld mode activates');
 
   // Pause immediately when streaming begins
@@ -269,6 +274,8 @@ test('createGamepadNavigator drives A/B/X/Y/LB/RB, focus scrolling, rAF pause on
   controller.pollOnce(nowMs + 80);
   assert.equal(selectEl.value, 'on');
   assert.equal(selectEl.getStats().events.length, 1);
+  assert.equal(selectEl.getStats().events[0].type, 'change');
+  assert.equal(selectEl.getStats().events[0].bubbles, true);
 
   // X and Y on devices tab with no modal
   currentPad = makePad({ buttons: [2] });
@@ -356,4 +363,80 @@ test('sidebar mode switch button is focusable and activatable via gamepad A when
   assert.deepEqual(candidates.map((c) => c.el.id), ['toggle-handheld-mode']);
   assert.equal(handheld.activateElement(candidates[0].el), true);
   assert.deepEqual(clicked, ['toggle']);
+});
+
+test('LB/RB cycles host tab when not clientOnly and B from host returns to devices', () => {
+  let currentTab = 'devices';
+  const calls = [];
+  let nowMs = 2000;
+  let currentPad = null;
+  const prefsDialog = { id: 'preferences-dialog', open: false, close: () => { prefsDialog.open = false; } };
+  const doc = {
+    visibilityState: 'visible',
+    documentElement: { dataset: { clientOnly: 'false' } },
+    activeElement: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    querySelectorAll: (sel) => {
+      if (sel === 'dialog[open]') return prefsDialog.open ? [prefsDialog] : [];
+      if (sel === 'section[data-panel]') {
+        return ['devices', 'host', 'client-settings'].map((panel) => ({
+          hidden: currentTab !== panel,
+          dataset: { panel },
+          querySelectorAll: () => []
+        }));
+      }
+      return [];
+    },
+    querySelector: () => null,
+    getElementById: (id) => (id === 'preferences-dialog' ? prefsDialog : null)
+  };
+  const win = { document: doc, addEventListener: () => {}, removeEventListener: () => {}, requestAnimationFrame: () => 1, cancelAnimationFrame: () => {} };
+  const navObj = { getGamepads: () => (currentPad ? [currentPad] : []) };
+  const controller = handheld.createGamepadNavigator({
+    window: win,
+    document: doc,
+    navigator: navObj,
+    now: () => nowMs,
+    onShowPage: (page) => { currentTab = page; calls.push(`page:${page}`); },
+    onOpenPreferences: () => { prefsDialog.open = true; calls.push('open:prefs'); },
+    onClosePreferences: () => { prefsDialog.open = false; calls.push('close:prefs'); }
+  });
+  controller.updateState({ handheldActive: true, clientOnly: false, playerPhase: 'idle' });
+
+  // RB: devices -> host
+  currentPad = makePad({ buttons: [5] });
+  controller.pollOnce(nowMs);
+  assert.equal(currentTab, 'host');
+
+  // B from host -> devices
+  currentPad = makePad({ buttons: [1] });
+  controller.pollOnce(nowMs + 20);
+  assert.equal(currentTab, 'devices');
+
+  // RB x3: devices -> host -> client-settings -> preferences
+  currentPad = makePad({ buttons: [5] });
+  controller.pollOnce(nowMs + 40);
+  assert.equal(currentTab, 'host');
+  currentPad = makePad({ buttons: [] });
+  controller.pollOnce(nowMs + 60);
+  currentPad = makePad({ buttons: [5] });
+  controller.pollOnce(nowMs + 80);
+  assert.equal(currentTab, 'client-settings');
+  currentPad = makePad({ buttons: [] });
+  controller.pollOnce(nowMs + 100);
+  currentPad = makePad({ buttons: [5] });
+  controller.pollOnce(nowMs + 120);
+  assert.equal(prefsDialog.open, true);
+
+  // LB from preferences closes preferences and stays on client-settings; LB again -> host
+  currentPad = makePad({ buttons: [4] });
+  controller.pollOnce(nowMs + 140);
+  assert.equal(prefsDialog.open, false);
+  assert.equal(currentTab, 'client-settings');
+  currentPad = makePad({ buttons: [] });
+  controller.pollOnce(nowMs + 160);
+  currentPad = makePad({ buttons: [4] });
+  controller.pollOnce(nowMs + 180);
+  assert.equal(currentTab, 'host');
 });
