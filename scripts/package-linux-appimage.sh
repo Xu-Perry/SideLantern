@@ -9,9 +9,12 @@ set -euo pipefail
 #   usr/lib/SideLantern/engine/side-lantern-tsnet
 #   usr/lib/SideLantern/engine/side-lantern-easytier
 #
-# Host-ABI libraries (glibc, libstdc++, EGL/GLES2/GL, Vulkan, DRM, VA-API,
-# PipeWire, Wayland, Mesa DRI drivers, GTK/WebKitGTK) are strictly excluded so
+# Host-ABI libraries (glibc, libstdc++, libm, libgcc_s, EGL/GLES2/GL, Vulkan,
+# DRM, VA-API, PipeWire, Wayland, Mesa DRI drivers) are strictly excluded so
 # SteamOS/host GPU drivers load cleanly at runtime.
+# WebKitGTK 4.1, JavaScriptCoreGTK 4.1, libsoup 3.0, Ayatana AppIndicator3,
+# and DBusMenu libraries/helpers ARE bundled because stock immutable SteamOS
+# does not preinstall them.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
@@ -52,18 +55,28 @@ Optional:
 EOF
 }
 
+require_arg() {
+  local opt="$1"
+  local remaining="$2"
+  if (( remaining < 2 )); then
+    echo "Error: Option '${opt}' requires a value." >&2
+    usage >&2
+    exit 1
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --tauri-bin) TAURI_BIN="$2"; shift 2 ;;
-    --player-bin) PLAYER_BIN="$2"; shift 2 ;;
-    --tsnet-bin) TSNET_BIN="$2"; shift 2 ;;
-    --easytier-bin) EASYTIER_BIN="$2"; shift 2 ;;
-    --version) VERSION="$2"; shift 2 ;;
-    --icon) ICON_PATH="$2"; shift 2 ;;
-    --sdl3-lib-dir) SDL3_LIB_DIR="$2"; shift 2 ;;
-    --output-dir) OUTPUT_DIR="$2"; shift 2 ;;
-    --appimagetool) APPIMAGETOOL="$2"; shift 2 ;;
-    --work-dir) WORK_DIR="$2"; shift 2 ;;
+    --tauri-bin) require_arg "$1" "$#"; TAURI_BIN="$2"; shift 2 ;;
+    --player-bin) require_arg "$1" "$#"; PLAYER_BIN="$2"; shift 2 ;;
+    --tsnet-bin) require_arg "$1" "$#"; TSNET_BIN="$2"; shift 2 ;;
+    --easytier-bin) require_arg "$1" "$#"; EASYTIER_BIN="$2"; shift 2 ;;
+    --version) require_arg "$1" "$#"; VERSION="$2"; shift 2 ;;
+    --icon) require_arg "$1" "$#"; ICON_PATH="$2"; shift 2 ;;
+    --sdl3-lib-dir) require_arg "$1" "$#"; SDL3_LIB_DIR="$2"; shift 2 ;;
+    --output-dir) require_arg "$1" "$#"; OUTPUT_DIR="$2"; shift 2 ;;
+    --appimagetool) require_arg "$1" "$#"; APPIMAGETOOL="$2"; shift 2 ;;
+    --work-dir) require_arg "$1" "$#"; WORK_DIR="$2"; shift 2 ;;
     --skip-pack) SKIP_PACK=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *)
@@ -153,13 +166,20 @@ cat > "${APPDIR}/AppRun" <<'EOF'
 set -euo pipefail
 
 SELF="$(readlink -f "$0")"
-APPDIR="${APPDIR:-$(dirname "${SELF}")}"
+APPDIR="$(dirname "${SELF}")"
 export APPDIR
 
-# Prepend bundled non-host-ABI libraries (e.g. libSDL3, FFmpeg codecs) without
-# overriding host GPU / Mesa / VA-API / PipeWire / Wayland drivers.
+# Prepend bundled non-host-ABI libraries (libSDL3, FFmpeg codecs, WebKitGTK 4.1,
+# Ayatana AppIndicator3) without overriding host GPU / Mesa / VA-API / PipeWire /
+# Wayland drivers.
 if [[ -d "${APPDIR}/usr/lib" ]]; then
   export LD_LIBRARY_PATH="${APPDIR}/usr/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+fi
+if [[ -d "${APPDIR}/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1" ]]; then
+  export WEBKIT_EXEC_PATH="${APPDIR}/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1"
+fi
+if [[ -d "${APPDIR}/usr/lib/x86_64-linux-gnu/gio/modules" ]]; then
+  export GIO_EXTRA_MODULES="${APPDIR}/usr/lib/x86_64-linux-gnu/gio/modules${GIO_EXTRA_MODULES:+:${GIO_EXTRA_MODULES}}"
 fi
 
 exec "${APPDIR}/usr/bin/side-lantern" "$@"
@@ -167,24 +187,26 @@ EOF
 chmod 0755 "${APPDIR}/AppRun"
 
 # Host-ABI libraries that MUST NEVER be bundled inside the AppImage.
+# Note: WebKitGTK 4.1, JavaScriptCoreGTK 4.1, libsoup 3.0, Ayatana AppIndicator3,
+# and DBusMenu are intentionally NOT excluded because stock SteamOS omits them.
 is_excluded_host_lib() {
   local base="$1"
   case "${base}" in
     libc.so*|libstdc++.so*|libm.so*|libgcc_s.so*|libpthread.so*|libdl.so*|librt.so*|libresolv.so*|libnsl.so*|libcrypt.so*|libutil.so*|libanl.so*|libmvec.so*|libnss_*.so*|ld-linux*.so*)
       return 0 ;;
-    libEGL.so*|libGLESv2.so*|libGLESv1_CM.so*|libGL.so*|libGLdispatch.so*|libGLX.so*|libOpenGL.so*|libEGL_mesa.so*|libGLX_mesa.so*|libglapi.so*|libgbm.so*)
+    libEGL.so*|libEGL_mesa.so*|libGLESv2.so*|libGLESv1_CM.so*|libGL.so*|libGLX*.so*|libGLdispatch.so*|libOpenGL.so*|libglapi.so*|libgbm.so*)
       return 0 ;;
-    libvulkan.so*|libdrm.so*|libdrm_*.so*|libva.so*|libva-drm.so*|libva-x11.so*|libva-wayland.so*|libva-glx.so*|libvdpau.so*)
+    libvulkan.so*|libdrm.so*|libdrm_*.so*|libva*.so*|libvdpau.so*)
       return 0 ;;
-    libpipewire-0.3.so*|libspa-*.so*|libpulse.so*|libpulse-*.so*|libpulsecommon-*.so*|libasound.so*|libsndio.so*)
+    libpipewire*.so*|libspa-*.so*|libpulse.so*|libpulse-*.so*|libpulsecommon-*.so*|libasound.so*|libsndio.so*)
       return 0 ;;
-    libwayland-client.so*|libwayland-egl.so*|libwayland-cursor.so*|libwayland-server.so*|libxkbcommon.so*|libxkbcommon-x11.so*)
+    libwayland*.so*|libxkbcommon.so*|libxkbcommon-x11.so*)
       return 0 ;;
     libX11.so*|libX11-*.so*|libxcb.so*|libxcb-*.so*|libXext.so*|libXrandr.so*|libXi.so*|libXcursor.so*|libXfixes.so*|libXinerama.so*|libXss.so*|libXrender.so*|libXdamage.so*|libXcomposite.so*|libXtst.so*|libXau.so*|libXdmcp.so*|libxshmfence.so*)
       return 0 ;;
     libdbus-1.so*|libsystemd.so*|libudev.so*|libexpat.so*|libz.so*|libffi.so*|libfontconfig.so*|libfreetype.so*|libharfbuzz.so*|libfribidi.so*|libpango*.so*|libcairo*.so*|libpixman-1.so*|libgdk_pixbuf*.so*|libatk*.so*|libatspi.so*|libepoxy.so*)
       return 0 ;;
-    libglib-2.0.so*|libgobject-2.0.so*|libgio-2.0.so*|libgmodule-2.0.so*|libgthread-2.0.so*|libgtk-3.so*|libgdk-3.so*|libwebkit2gtk-4.1.so*|libjavascriptcoregtk-4.1.so*|libsoup-3.0.so*|libayatana-appindicator3.so*|libayatana-ido3-0.4.so*|libayatana-indicator3.so*|libdbusmenu-*.so*|libssl.so*|libcrypto.so*|libgpg-error.so*|libgcrypt.so*|liblzma.so*|libbz2.so*|libzstd.so*|libpcre*.so*|libmount.so*|libblkid.so*|libselinux.so*|libuuid.so*)
+    libglib-2.0.so*|libgobject-2.0.so*|libgio-2.0.so*|libgmodule-2.0.so*|libgthread-2.0.so*|libgtk-3.so*|libgdk-3.so*|libssl.so*|libcrypto.so*|libgpg-error.so*|libgcrypt.so*|liblzma.so*|libbz2.so*|libzstd.so*|libpcre*.so*|libmount.so*|libblkid.so*|libselinux.so*|libuuid.so*)
       return 0 ;;
     *_dri.so|libgallium*.so*|libLLVM*.so*|libz3.so*|libelf.so*|libedit.so*|libsensors.so*|libpciaccess.so*)
       return 0 ;;
@@ -197,7 +219,8 @@ if [[ -n "${SDL3_LIB_DIR}" && -d "${SDL3_LIB_DIR}" ]]; then
   SEARCH_LD_PATH="${SDL3_LIB_DIR}:${SEARCH_LD_PATH}"
 fi
 
-# Recursively collect non-host-ABI shared library dependencies into $APPDIR/usr/lib.
+# Seed recursive ldd queue with all 4 app/sidecar binaries plus WebKitGTK 4.1
+# helpers, GIO TLS modules, and dlopen'd libayatana-appindicator3.
 declare -A SEEN_SONAMES=()
 queue=(
   "${APPDIR}/usr/bin/side-lantern"
@@ -205,7 +228,57 @@ queue=(
   "${APPDIR}/usr/lib/SideLantern/engine/side-lantern-tsnet"
   "${APPDIR}/usr/lib/SideLantern/engine/side-lantern-easytier"
 )
+check_bins=(
+  "${APPDIR}/usr/bin/side-lantern"
+  "${APPDIR}/usr/lib/SideLantern/player/sidelantern-player"
+  "${APPDIR}/usr/lib/SideLantern/engine/side-lantern-tsnet"
+  "${APPDIR}/usr/lib/SideLantern/engine/side-lantern-easytier"
+)
 
+WEBKIT_HELPER_SRC="/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1"
+WEBKIT_HELPER_DST="${APPDIR}/usr/lib/x86_64-linux-gnu/webkit2gtk-4.1"
+if [[ -d "${WEBKIT_HELPER_SRC}" ]]; then
+  mkdir -p "${WEBKIT_HELPER_DST}"
+  for helper in WebKitWebProcess WebKitNetworkProcess; do
+    if [[ -f "${WEBKIT_HELPER_SRC}/${helper}" ]]; then
+      install -m 0755 "${WEBKIT_HELPER_SRC}/${helper}" "${WEBKIT_HELPER_DST}/${helper}"
+      queue+=("${WEBKIT_HELPER_DST}/${helper}")
+      check_bins+=("${WEBKIT_HELPER_DST}/${helper}")
+      echo "Bundled WebKitGTK helper: ${helper}"
+    fi
+  done
+  if [[ -f "${WEBKIT_HELPER_SRC}/injected-bundle/libwebkit2gtkinjectedbundle.so" ]]; then
+    mkdir -p "${WEBKIT_HELPER_DST}/injected-bundle"
+    install -m 0755 "${WEBKIT_HELPER_SRC}/injected-bundle/libwebkit2gtkinjectedbundle.so" \
+      "${WEBKIT_HELPER_DST}/injected-bundle/libwebkit2gtkinjectedbundle.so"
+    queue+=("${WEBKIT_HELPER_DST}/injected-bundle/libwebkit2gtkinjectedbundle.so")
+    echo "Bundled WebKitGTK injected bundle"
+  fi
+fi
+
+GIO_MOD_SRC="/usr/lib/x86_64-linux-gnu/gio/modules"
+GIO_MOD_DST="${APPDIR}/usr/lib/x86_64-linux-gnu/gio/modules"
+if [[ -d "${GIO_MOD_SRC}" ]]; then
+  for mod in libgiognutls.so libgioopenssl.so; do
+    if [[ -f "${GIO_MOD_SRC}/${mod}" ]]; then
+      mkdir -p "${GIO_MOD_DST}"
+      install -m 0755 "${GIO_MOD_SRC}/${mod}" "${GIO_MOD_DST}/${mod}"
+      queue+=("${GIO_MOD_DST}/${mod}")
+      echo "Bundled GIO TLS module: ${mod}"
+    fi
+  done
+fi
+
+# Tauri tray-icon loads libayatana-appindicator3 via dlopen rather than DT_NEEDED.
+if [[ -e "/usr/lib/x86_64-linux-gnu/libayatana-appindicator3.so.1" ]]; then
+  real_ai="$(readlink -f "/usr/lib/x86_64-linux-gnu/libayatana-appindicator3.so.1")"
+  install -m 0755 "${real_ai}" "${APPDIR}/usr/lib/libayatana-appindicator3.so.1"
+  SEEN_SONAMES["libayatana-appindicator3.so.1"]=1
+  queue+=("${APPDIR}/usr/lib/libayatana-appindicator3.so.1")
+  echo "Bundled dlopen'd lib: libayatana-appindicator3.so.1 <- ${real_ai}"
+fi
+
+# Recursively collect non-host-ABI shared library dependencies into $APPDIR/usr/lib.
 idx=0
 while (( idx < ${#queue[@]} )); do
   target="${queue[${idx}]}"
@@ -264,15 +337,27 @@ forbidden_patterns=(
   'libstdc++.so*'
   'libm.so*'
   'libgcc_s.so*'
+  'libpthread.so*'
+  'libdl.so*'
+  'librt.so*'
+  'ld-linux*.so*'
   'libEGL.so*'
+  'libEGL_mesa.so*'
   'libGLESv2.so*'
+  'libGLESv1_CM.so*'
   'libGL.so*'
+  'libGLX*.so*'
+  'libGLdispatch.so*'
+  'libOpenGL.so*'
+  'libglapi.so*'
+  'libgbm.so*'
   'libvulkan.so*'
   'libdrm.so*'
-  'libva.so*'
-  'libva-drm.so*'
-  'libpipewire-0.3.so*'
-  'libwayland-client.so*'
+  'libdrm_*.so*'
+  'libva*.so*'
+  'libpipewire*.so*'
+  'libspa-*.so*'
+  'libwayland*.so*'
   '*_dri.so'
   'libgallium*.so*'
 )
@@ -293,11 +378,7 @@ if [[ -n "${dri_dirs}" ]]; then
   exit 1
 fi
 
-for bin in \
-  "${APPDIR}/usr/bin/side-lantern" \
-  "${APPDIR}/usr/lib/SideLantern/player/sidelantern-player" \
-  "${APPDIR}/usr/lib/SideLantern/engine/side-lantern-tsnet" \
-  "${APPDIR}/usr/lib/SideLantern/engine/side-lantern-easytier"; do
+for bin in "${check_bins[@]}"; do
   ldd_check="$(LD_LIBRARY_PATH="${APPDIR}/usr/lib" ldd "${bin}" 2>&1 || true)"
   if [[ "${ldd_check}" == *"not found"* ]]; then
     echo "Error: Unresolved dynamic library dependency in ${bin}:" >&2

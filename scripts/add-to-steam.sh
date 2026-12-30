@@ -26,12 +26,22 @@ Options:
 EOF
 }
 
+require_arg() {
+  local opt="$1"
+  local remaining="$2"
+  if (( remaining < 2 )); then
+    echo "Error: Option '${opt}' requires a value." >&2
+    usage >&2
+    exit 1
+  fi
+}
+
 while [[ $# -gt 0 ]]; do
   case "$1" in
-    --appimage) APPIMAGE_SRC="$2"; shift 2 ;;
-    --icon) ICON_SRC="$2"; shift 2 ;;
+    --appimage) require_arg "$1" "$#"; APPIMAGE_SRC="$2"; shift 2 ;;
+    --icon) require_arg "$1" "$#"; ICON_SRC="$2"; shift 2 ;;
     --register-steam) REGISTER_STEAM=1; shift ;;
-    --steam-userdata-dir) STEAM_USERDATA_DIR="$2"; shift 2 ;;
+    --steam-userdata-dir) require_arg "$1" "$#"; STEAM_USERDATA_DIR="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *)
       echo "Error: Unknown option '$1'" >&2
@@ -117,14 +127,41 @@ EOF
 chmod 0644 "${DESKTOP_PATH}"
 echo "Wrote desktop entry / 已写入桌面入口: ${DESKTOP_PATH}"
 
-register_steam_shortcut() {
+is_steam_running() {
   if command -v pgrep >/dev/null 2>&1; then
     if pgrep -x steam >/dev/null 2>&1 || pgrep -f '[s]teamwebhelper' >/dev/null 2>&1; then
-      echo "Error / 错误: Steam appears to be running." >&2
-      echo "Please fully exit Steam before using --register-steam to avoid corrupting shortcuts.vdf." >&2
-      echo "请先完全退出 Steam 后再运行 --register-steam，以免损坏 shortcuts.vdf。" >&2
-      exit 1
+      return 0
     fi
+  else
+    # Fallback when pgrep is unavailable: check steam.pid and /proc/*/comm.
+    local pid_file="${HOME}/.steam/steam.pid"
+    if [[ -f "${pid_file}" ]]; then
+      local spid
+      spid="$(tr -d '[:space:]' < "${pid_file}" 2>/dev/null || true)"
+      if [[ "${spid}" =~ ^[0-9]+$ ]] && kill -0 "${spid}" 2>/dev/null; then
+        return 0
+      fi
+    fi
+    if [[ -d /proc ]]; then
+      local comm_file comm
+      for comm_file in /proc/[0-9]*/comm; do
+        [[ ! -r "${comm_file}" ]] && continue
+        comm="$(<"${comm_file}")"
+        if [[ "${comm}" == "steam" || "${comm}" == "steamwebhelper" ]]; then
+          return 0
+        fi
+      done
+    fi
+  fi
+  return 1
+}
+
+register_steam_shortcut() {
+  if is_steam_running; then
+    echo "Error / 错误: Steam appears to be running." >&2
+    echo "Please fully exit Steam before using --register-steam to avoid corrupting shortcuts.vdf." >&2
+    echo "请先完全退出 Steam 后再运行 --register-steam，以免损坏 shortcuts.vdf。" >&2
+    exit 1
   fi
 
   local userdata_root="${STEAM_USERDATA_DIR}"
@@ -159,31 +196,30 @@ register_steam_shortcut() {
 
     local config_dir="${user_dir}/config"
     local vdf_path="${config_dir}/shortcuts.vdf"
+    local backup_stamp
+    backup_stamp="$(date +%Y%m%d-%H%M%S)"
     mkdir -p "${config_dir}"
 
-    if [[ -f "${vdf_path}" ]]; then
-      local backup_path="${vdf_path}.bak.$(date +%Y%m%d-%H%M%S)"
-      cp -p "${vdf_path}" "${backup_path}"
-      echo "Backed up / 已备份: ${backup_path}"
-    fi
-
-    python3 - "${vdf_path}" "${INSTALL_PATH}" "${ICON_DEST}" <<'PY'
+    python3 - "${vdf_path}" "${INSTALL_PATH}" "${ICON_DEST}" "${backup_stamp}" <<'PY'
 import os
+import shutil
 import struct
 import sys
 import tempfile
 import zlib
 
-vdf_path, exe_path, icon_path = sys.argv[1], sys.argv[2], sys.argv[3]
-quoted_exe = f'"{exe_path}"'
-start_dir = f'"{os.path.dirname(exe_path)}"'
-app_name = "SideLantern"
+vdf_path, exe_path, icon_path, backup_stamp = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+exe_bytes = os.fsencode(exe_path)
+quoted_exe = b'"' + exe_bytes + b'"'
+start_dir = b'"' + os.fsencode(os.path.dirname(exe_path)) + b'"'
+icon_bytes = os.fsencode(icon_path) if os.path.exists(icon_path) else b""
+app_name = b"SideLantern"
 
 def read_cstring(buf, pos):
     end = buf.find(b"\x00", pos)
     if end == -1:
         raise ValueError("Unterminated VDF string")
-    return buf[pos:end].decode("utf-8", errors="replace"), end + 1
+    return buf[pos:end], end + 1
 
 def parse_map(buf, pos):
     out = {}
@@ -211,28 +247,43 @@ def encode_entry(obj):
     parts = bytearray()
     for k, (t, v) in obj.items():
         parts.append(t)
-        parts.extend(k.encode("utf-8") + b"\x00")
+        parts.extend(k + b"\x00")
         if t == 0x00:
             parts.extend(encode_entry(v))
         elif t == 0x01:
-            parts.extend(str(v).encode("utf-8") + b"\x00")
+            parts.extend(v + b"\x00")
         elif t == 0x02:
             parts.extend(struct.pack("<i", int(v)))
     parts.append(0x08)
     return bytes(parts)
 
-shortcuts = {}
+root = {}
 if os.path.exists(vdf_path) and os.path.getsize(vdf_path) > 0:
-    raw = open(vdf_path, "rb").read()
-    root, _ = parse_map(raw, 0)
-    if "shortcuts" in root and root["shortcuts"][0] == 0x00:
-        shortcuts = root["shortcuts"][1]
+    with open(vdf_path, "rb") as f:
+        raw = f.read()
+    root, pos = parse_map(raw, 0)
+    if pos != len(raw):
+        raise ValueError(f"Unexpected trailing bytes in {vdf_path}: parsed {pos}/{len(raw)} bytes")
 
+if b"shortcuts" in root:
+    if root[b"shortcuts"][0] != 0x00:
+        raise ValueError(f"Invalid shortcuts node type in {vdf_path}: 0x{root[b'shortcuts'][0]:02x}")
+    shortcuts = root[b"shortcuts"][1]
+else:
+    shortcuts = {}
+
+quoted_lower = quoted_exe.lower()
+exe_lower = exe_bytes.lower()
 for _, (t, entry) in shortcuts.items():
     if t != 0x00:
         continue
-    existing_exe = entry.get("Exe", (0x01, ""))[1]
-    if existing_exe == quoted_exe or existing_exe == exe_path:
+    existing_exe = b""
+    if b"Exe" in entry and entry[b"Exe"][0] == 0x01:
+        existing_exe = entry[b"Exe"][1]
+    elif b"exe" in entry and entry[b"exe"][0] == 0x01:
+        existing_exe = entry[b"exe"][1]
+    existing_lower = existing_exe.lower()
+    if existing_lower == quoted_lower or existing_lower == exe_lower:
         print(f"Already registered in {vdf_path}; skipping.")
         sys.exit(0)
 
@@ -242,30 +293,38 @@ for k in shortcuts.keys():
         next_idx = max(next_idx, int(k) + 1)
 
 # Deterministic non-Steam AppID compatible with Steam's CRC32 formula.
-appid_u32 = zlib.crc32((quoted_exe + app_name).encode("utf-8")) | 0x80000000
+appid_u32 = zlib.crc32(quoted_exe + app_name) | 0x80000000
 appid_i32 = struct.unpack("<i", struct.pack("<I", appid_u32))[0]
 
-shortcuts[str(next_idx)] = (0x00, {
-    "appid": (0x02, appid_i32),
-    "AppName": (0x01, app_name),
-    "Exe": (0x01, quoted_exe),
-    "StartDir": (0x01, start_dir),
-    "icon": (0x01, icon_path if os.path.exists(icon_path) else ""),
-    "ShortcutPath": (0x01, ""),
-    "LaunchOptions": (0x01, ""),
-    "IsHidden": (0x02, 0),
-    "AllowDesktopConfig": (0x02, 1),
-    "AllowOverlay": (0x02, 1),
-    "OpenVR": (0x02, 0),
-    "Devkit": (0x02, 0),
-    "DevkitGameID": (0x01, ""),
-    "DevkitOverrideAppID": (0x02, 0),
-    "LastPlayTime": (0x02, 0),
-    "FlatpakAppID": (0x01, ""),
-    "tags": (0x00, {}),
+shortcuts[str(next_idx).encode("ascii")] = (0x00, {
+    b"appid": (0x02, appid_i32),
+    b"AppName": (0x01, app_name),
+    b"Exe": (0x01, quoted_exe),
+    b"StartDir": (0x01, start_dir),
+    b"icon": (0x01, icon_bytes),
+    b"ShortcutPath": (0x01, b""),
+    b"LaunchOptions": (0x01, b""),
+    b"IsHidden": (0x02, 0),
+    b"AllowDesktopConfig": (0x02, 1),
+    b"AllowOverlay": (0x02, 1),
+    b"OpenVR": (0x02, 0),
+    b"Devkit": (0x02, 0),
+    b"DevkitGameID": (0x01, b""),
+    b"DevkitOverrideAppID": (0x02, 0),
+    b"LastPlayTime": (0x02, 0),
+    b"FlatpakAppID": (0x01, b""),
+    b"tags": (0x00, {}),
 })
 
-payload = encode_entry({"shortcuts": (0x00, shortcuts)})
+# Preserve all other top-level keys in root alongside shortcuts.
+root[b"shortcuts"] = (0x00, shortcuts)
+payload = encode_entry(root)
+
+if os.path.exists(vdf_path):
+    backup_path = f"{vdf_path}.bak.{backup_stamp}"
+    shutil.copy2(vdf_path, backup_path)
+    print(f"Backed up / 已备份: {backup_path}")
+
 dir_name = os.path.dirname(vdf_path)
 fd, tmp_path = tempfile.mkstemp(prefix=".shortcuts.vdf.", dir=dir_name)
 try:

@@ -173,7 +173,7 @@ jobs:
             esac
 
             case "${file}" in
-              player/*|desktop/src-tauri/*|desktop/renderer/*|scripts/package-linux-appimage.sh|scripts/add-to-steam.sh)
+              player/*|desktop/src-tauri/*|desktop/renderer/*|desktop/package.json|third-party/moonlight-common-c/*|scripts/package-linux-appimage.sh|scripts/add-to-steam.sh|.github/workflows/build-linux-appimage.yml)
                 linux_client=true
                 ;;
             esac
@@ -749,7 +749,7 @@ jobs:
             mingw-w64-ucrt-x86_64-MinHook
             mingw-w64-ucrt-x86_64-nlohmann-json
             mingw-w64-ucrt-x86_64-nsis
-            mingw-w64-ucrt-x86_64-onevpl
+            mingw-w64-ucrt-x86_64-libvpl
             mingw-w64-ucrt-x86_64-openssl
             mingw-w64-ucrt-x86_64-opus
             mingw-w64-ucrt-x86_64-sdl3
@@ -956,6 +956,7 @@ jobs:
       CCACHE_COMPRESS: 'true'
       CCACHE_SLOPPINESS: 'time_macros'
       SDL3_VERSION: '3.2.10'
+      SDL3_SHA256: 'f87be7b4dec66db4098e9c167b2aa34e2ca10aeb5443bdde95ae03185ed513e0'
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -1039,6 +1040,7 @@ jobs:
           mkdir -p "${work_dir}"
           curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-${SDL3_VERSION}.tar.gz" \
             -o "${work_dir}/sdl3.tar.gz"
+          echo "${SDL3_SHA256}  ${work_dir}/sdl3.tar.gz" | sha256sum -c -
           tar -xzf "${work_dir}/sdl3.tar.gz" -C "${work_dir}"
           cmake \
             -S "${work_dir}/SDL3-${SDL3_VERSION}" \

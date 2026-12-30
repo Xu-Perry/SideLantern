@@ -6,6 +6,9 @@
 #include "player_app.h"
 #include "stream_config.h"
 
+#if !defined(_WIN32)
+  #include <csignal>
+#endif
 #include <iostream>
 #include <string>
 
@@ -28,6 +31,9 @@ static void print_usage(const char *program) {
  * @return Exit status (`0` on clean exit, non-zero on error).
  */
 int main(int argc, char **argv) {
+#if !defined(_WIN32)
+  std::signal(SIGPIPE, SIG_IGN);
+#endif
   sidelantern::player::PlayerCliOptions options;
   if (!sidelantern::player::parse_player_cli_options(argc, argv, options)) {
     sidelantern::player::IpcEmitter emitter(std::cout);

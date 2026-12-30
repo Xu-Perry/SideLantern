@@ -27,6 +27,9 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#if !defined(_WIN32)
+  #include <csignal>
+#endif
 #include <cstring>
 #include <iostream>
 #include <nlohmann/json.hpp>
@@ -3146,6 +3149,9 @@ namespace {
  * @return `0` if every test passes, `1` otherwise.
  */
 int main() {
+#if !defined(_WIN32)
+  std::signal(SIGPIPE, SIG_IGN);
+#endif
   test_decode_hex_key_16();
   test_parse_ipc_commands();
   test_event_serialization();

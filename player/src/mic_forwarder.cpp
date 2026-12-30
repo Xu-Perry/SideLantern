@@ -108,6 +108,40 @@ namespace sidelantern::player {
       pfd.events = static_cast<short>((want_read ? POLLIN : 0) | (want_write ? POLLOUT : 0));
       return poll(&pfd, 1, timeout_ms);
     }
+
+  #if defined(__linux__) && defined(MSG_NOSIGNAL)
+    int bio_nosigpipe_write(BIO *b, const char *data, int len) {
+      int fd = -1;
+      BIO_get_fd(b, &fd);
+      if (fd < 0 || data == nullptr || len < 0) {
+        return -1;
+      }
+      BIO_clear_retry_flags(b);
+      errno = 0;
+      const ssize_t ret = ::send(fd, data, static_cast<size_t>(len), MSG_NOSIGNAL);
+      if (ret <= 0 && BIO_sock_should_retry(static_cast<int>(ret))) {
+        BIO_set_retry_write(b);
+      }
+      return static_cast<int>(ret);
+    }
+
+    const BIO_METHOD *nosigpipe_socket_bio_method() {
+      static const BIO_METHOD *const method = []() -> const BIO_METHOD * {
+        const BIO_METHOD *base = BIO_s_socket();
+        BIO_METHOD *custom = BIO_meth_new(BIO_TYPE_SOCKET, "nosigpipe_socket");
+        if (custom == nullptr) {
+          return base;
+        }
+        BIO_meth_set_write(custom, bio_nosigpipe_write);
+        BIO_meth_set_read(custom, BIO_meth_get_read(base));
+        BIO_meth_set_ctrl(custom, BIO_meth_get_ctrl(base));
+        BIO_meth_set_create(custom, BIO_meth_get_create(base));
+        BIO_meth_set_destroy(custom, BIO_meth_get_destroy(base));
+        return custom;
+      }();
+      return method;
+    }
+  #endif
 #endif
 
     std::string to_lower_ascii(std::string_view s) {
@@ -278,6 +312,10 @@ namespace sidelantern::player {
         set_nonblocking(fd, true);
         int nodelay = 1;
         setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&nodelay), sizeof(nodelay));
+#ifdef SO_NOSIGPIPE
+        int nosigpipe = 1;
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, sizeof(nosigpipe));
+#endif
 
         const int rc = connect(fd, it->ai_addr, static_cast<int>(it->ai_addrlen));
         if (rc == 0) {
@@ -322,7 +360,16 @@ namespace sidelantern::player {
       if (conn.ssl == nullptr) {
         return false;
       }
+#if defined(__linux__) && defined(MSG_NOSIGNAL)
+      if (BIO *bio = BIO_new(nosigpipe_socket_bio_method()); bio != nullptr) {
+        BIO_set_fd(bio, static_cast<int>(conn.fd), BIO_NOCLOSE);
+        SSL_set_bio(conn.ssl, bio, bio);
+      } else {
+        SSL_set_fd(conn.ssl, static_cast<int>(conn.fd));
+      }
+#else
       SSL_set_fd(conn.ssl, static_cast<int>(conn.fd));
+#endif
       SSL_set_connect_state(conn.ssl);
 
       const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);

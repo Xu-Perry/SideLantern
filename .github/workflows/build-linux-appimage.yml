@@ -30,6 +30,7 @@ jobs:
       CCACHE_COMPRESS: 'true'
       CCACHE_SLOPPINESS: 'time_macros'
       SDL3_VERSION: '3.2.10'
+      SDL3_SHA256: 'f87be7b4dec66db4098e9c167b2aa34e2ca10aeb5443bdde95ae03185ed513e0'
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -133,6 +134,7 @@ jobs:
           mkdir -p "${work_dir}"
           curl -fsSL "https://github.com/libsdl-org/SDL/releases/download/release-${SDL3_VERSION}/SDL3-${SDL3_VERSION}.tar.gz" \
             -o "${work_dir}/sdl3.tar.gz"
+          echo "${SDL3_SHA256}  ${work_dir}/sdl3.tar.gz" | sha256sum -c -
           tar -xzf "${work_dir}/sdl3.tar.gz" -C "${work_dir}"
           cmake \
             -S "${work_dir}/SDL3-${SDL3_VERSION}" \
@@ -242,6 +244,8 @@ jobs:
           cargo build --locked --release --target x86_64-unknown-linux-gnu
 
       - name: Package & Verify SteamOS / Linux x86_64 AppImage
+        env:
+          APP_VERSION: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
           ./scripts/package-linux-appimage.sh \
@@ -249,7 +253,7 @@ jobs:
             --player-bin cmake-build-player/sidelantern-player \
             --tsnet-bin desktop/native/tsnet/bin/side-lantern-tsnet \
             --easytier-bin desktop/native/easytier/target/x86_64-unknown-linux-gnu/release/side-lantern-easytier \
-            --version "${{ steps.meta.outputs.version }}" \
+            --version "${APP_VERSION}" \
             --icon desktop/assets/app-icon.png \
             --sdl3-lib-dir "${RUNNER_TEMP}/sdl3-prefix/lib" \
             --output-dir dist/linux
