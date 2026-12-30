@@ -18,9 +18,11 @@ namespace platf::windows {
    * @brief Per-client Windows synthetic touchscreen backed by user32 synthetic pointer APIs.
    *
    * Dynamically resolves `CreateSyntheticPointerDevice`, `InjectSyntheticPointerInput`,
-   * and `DestroySyntheticPointerDevice` from `user32.dll` and maintains a 50ms keepalive
-   * refresh thread that preserves `POINTER_FLAG_UPDATE`, `POINTER_FLAG_CONFIDENCE`, and
-   * single-contact `POINTER_FLAG_PRIMARY` invariants.
+   * and `DestroySyntheticPointerDevice` from `user32.dll` and routes all Win32 desktop-sync,
+   * device-lifecycle, injection, and 50ms keepalive operations through a single owned
+   * windowless worker thread. Automatically recreates the handle and resyncs the thread
+   * desktop after `ERROR_ACCESS_DENIED` (5) or `ERROR_INVALID_HANDLE` (6), and stays alive
+   * for lazy creation when initial creation fails on a locked desktop.
    */
   class synthetic_touch_device_t {
   public:
@@ -49,12 +51,13 @@ namespace platf::windows {
     synthetic_touch_device_t &operator=(synthetic_touch_device_t &&) = delete;
 
     /**
-     * @brief Translate and inject a Moonlight touch event.
+     * @brief Translate and inject a Moonlight touch event on the owned worker thread.
      *
      * @param touch_port Target monitor geometry in virtual-desktop coordinates.
      * @param touch Incoming touch event.
+     * @return True when the event was injected (or `LI_TOUCH_EVENT_CANCEL_ALL` completed).
      */
-    void submit(const touch_port_t &touch_port, const touch_input_t &touch);
+    bool submit(const touch_port_t &touch_port, const touch_input_t &touch);
 
     /**
      * @brief Cancel all currently active contacts and clear internal state.
