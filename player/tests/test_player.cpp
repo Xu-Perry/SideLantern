@@ -3742,7 +3742,7 @@ namespace {
 
       // Non-PS controller with touchpads (e.g. Steam Deck) MUST NOT advertise LI_CCAP_TOUCHPAD
       GamepadCapabilityInputs deck_in;
-      deck_in.sdl_type = SDL_GAMEPAD_TYPE_STEAM;
+      deck_in.sdl_type = SDL_GAMEPAD_TYPE_STANDARD;
       deck_in.has_left_trigger_axis = true;
       deck_in.has_right_trigger_axis = true;
       deck_in.has_rumble = true;
@@ -3756,6 +3756,13 @@ namespace {
       CHECK((deck.capabilities & LI_CCAP_TOUCHPAD) == 0);
       CHECK(!deck.has_battery);
       CHECK((deck.capabilities & LI_CCAP_BATTERY_STATE) == 0);
+#if SDL_VERSION_ATLEAST(3, 4, 0)
+      deck_in.sdl_type = SDL_GAMEPAD_TYPE_STEAM;
+      const GamepadMetadata steam_deck = compute_gamepad_metadata(deck_in);
+      CHECK(steam_deck.li_type == LI_CTYPE_XBOX);
+      CHECK(!steam_deck.has_touchpad);
+      CHECK((steam_deck.capabilities & LI_CCAP_TOUCHPAD) == 0);
+#endif
     }
 
     // 3. Supported button flags builder
