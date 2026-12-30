@@ -94,4 +94,63 @@ namespace sidelantern::player {
    */
   int sdl_controller_button_to_li_flag(SDL_GamepadButton button);
 
+  /**
+   * @brief Event returned by `GamepadChordDetector` when handling a gamepad button transition.
+   */
+  enum class GamepadChordAction {
+    Forward,  ///< Forward button transition normally to the remote host.
+    TriggeredOpenOrToggle,  ///< `LB + RB + Back + Start` chord just fired on a rising edge.
+    SwallowSuppressed,  ///< Button is suppressed after chord trigger until physically released.
+  };
+
+  /**
+   * @brief Pure testable detector for the `LB + RB + Back(View) + Start(Menu)` overlay chord.
+   *
+   * Never binds `SDL_GAMEPAD_BUTTON_GUIDE` (reserved by SteamOS / Xbox Game Bar). Latches once
+   * all four chord buttons are simultaneously held and suppresses releases of chord buttons
+   * until released so no stale inputs stick on the remote host.
+   */
+  class GamepadChordDetector {
+  public:
+    static constexpr uint32_t kChordMask =
+      (1U << 0) |  // LB
+      (1U << 1) |  // RB
+      (1U << 2) |  // Back / View
+      (1U << 3);  // Start / Menu
+
+    /**
+     * @brief Process a gamepad button press or release.
+     *
+     * @param button SDL gamepad button identifier.
+     * @param is_down `true` on button down, `false` on button up.
+     * @return Action indicating whether to forward, swallow, or open/toggle the overlay.
+     */
+    GamepadChordAction on_button(SDL_GamepadButton button, bool is_down);
+
+    /**
+     * @brief Mark all currently held chord buttons as suppressed (e.g. when closing overlay via chord).
+     */
+    void suppress_held_chord_buttons();
+
+    /**
+     * @brief Clear all held, latched, and suppressed chord tracking state.
+     */
+    void reset();
+
+    /**
+     * @brief Report whether the given button is part of the 4-button overlay chord.
+     */
+    static bool is_chord_button(SDL_GamepadButton button);
+
+    /**
+     * @brief Return the bit inside `kChordMask` for `button`, or `0` if not a chord button.
+     */
+    static uint32_t chord_bit(SDL_GamepadButton button);
+
+  private:
+    uint32_t held_mask_ = 0;  ///< Bitmask of currently held chord buttons.
+    uint32_t suppressed_mask_ = 0;  ///< Bitmask of chord buttons suppressed until next release.
+    bool latched_ = false;  ///< `true` once chord fired until at least one chord button is released.
+  };
+
 }  // namespace sidelantern::player

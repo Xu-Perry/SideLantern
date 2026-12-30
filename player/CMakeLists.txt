@@ -179,6 +179,8 @@ add_library(sidelantern_player_core STATIC
     src/input_map.cpp
     src/macos_key_capture_logic.cpp
     src/stats_overlay.cpp
+    src/gamepad_overlay.cpp
+    src/linux_vaapi_presenter.cpp
     src/video_decoder.cpp
     src/audio_player.cpp
     src/mic_forwarder.cpp
@@ -264,6 +266,24 @@ elseif(WIN32)
         strmiids
         mfuuid
     )
+elseif(UNIX AND NOT APPLE)
+    pkg_check_modules(PLAYER_LIBVA QUIET IMPORTED_TARGET libva libva-drm libdrm)
+    if(PLAYER_LIBVA_FOUND)
+        message(STATUS "Linux VA-API support enabled (libva + libva-drm + libdrm found)")
+        target_compile_definitions(sidelantern_player_core PUBLIC SIDELANTERN_HAVE_LINUX_VAAPI=1)
+        target_link_libraries(sidelantern_player_core PUBLIC PkgConfig::PLAYER_LIBVA)
+
+        pkg_check_modules(PLAYER_EGL QUIET IMPORTED_TARGET egl glesv2)
+        if(PLAYER_EGL_FOUND)
+            message(STATUS "Linux EGL DMA-BUF zero-copy enabled (egl + glesv2 found)")
+            target_compile_definitions(sidelantern_player_core PUBLIC SIDELANTERN_HAVE_LINUX_EGL_DMABUF=1)
+            target_link_libraries(sidelantern_player_core PUBLIC PkgConfig::PLAYER_EGL)
+        else()
+            message(STATUS "Linux EGL/GLES2 dev libs not found; using VA-API CPU transfer fallback")
+        endif()
+    else()
+        message(STATUS "Linux VA-API dev libs not found; using software decode fallback")
+    endif()
 endif()
 
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")

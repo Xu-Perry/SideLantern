@@ -295,4 +295,63 @@ namespace sidelantern::player {
     }
   }
 
+  uint32_t GamepadChordDetector::chord_bit(SDL_GamepadButton button) {
+    switch (button) {
+      case SDL_GAMEPAD_BUTTON_LEFT_SHOULDER:
+        return (1U << 0);
+      case SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER:
+        return (1U << 1);
+      case SDL_GAMEPAD_BUTTON_BACK:
+        return (1U << 2);
+      case SDL_GAMEPAD_BUTTON_START:
+        return (1U << 3);
+      default:
+        return 0;
+    }
+  }
+
+  bool GamepadChordDetector::is_chord_button(SDL_GamepadButton button) {
+    return chord_bit(button) != 0;
+  }
+
+  GamepadChordAction GamepadChordDetector::on_button(SDL_GamepadButton button, bool is_down) {
+    const uint32_t bit = chord_bit(button);
+    if (bit == 0) {
+      return GamepadChordAction::Forward;
+    }
+
+    if (is_down) {
+      held_mask_ |= bit;
+      if (!latched_ && (held_mask_ & kChordMask) == kChordMask) {
+        latched_ = true;
+        suppressed_mask_ |= held_mask_;
+        return GamepadChordAction::TriggeredOpenOrToggle;
+      }
+      if ((suppressed_mask_ & bit) != 0) {
+        return GamepadChordAction::SwallowSuppressed;
+      }
+      return GamepadChordAction::Forward;
+    }
+
+    held_mask_ &= ~bit;
+    if ((held_mask_ & kChordMask) != kChordMask) {
+      latched_ = false;
+    }
+    if ((suppressed_mask_ & bit) != 0) {
+      suppressed_mask_ &= ~bit;
+      return GamepadChordAction::SwallowSuppressed;
+    }
+    return GamepadChordAction::Forward;
+  }
+
+  void GamepadChordDetector::suppress_held_chord_buttons() {
+    suppressed_mask_ |= held_mask_;
+  }
+
+  void GamepadChordDetector::reset() {
+    held_mask_ = 0;
+    suppressed_mask_ = 0;
+    latched_ = false;
+  }
+
 }  // namespace sidelantern::player

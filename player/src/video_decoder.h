@@ -171,6 +171,34 @@ namespace sidelantern::player {
       d3d11_slot_generation_ = 0;
     }
 
+    /**
+     * @brief Report whether this frame holds a retained Linux VA-API `AVFrame *`.
+     */
+    bool has_vaapi_frame() const {
+      return vaapi_frame_ != nullptr;
+    }
+
+    /**
+     * @brief Return the retained Linux VA-API `AVFrame *`, or `nullptr` if none.
+     */
+    AVFrame *vaapi_frame() const {
+      return vaapi_frame_;
+    }
+
+    /**
+     * @brief Replace the retained Linux VA-API `AVFrame *` via `av_frame_clone()`.
+     *
+     * No-op outside Linux VA-API builds.
+     *
+     * @param src Source `AV_PIX_FMT_VAAPI` frame to clone, or `nullptr` to clear.
+     */
+    void set_vaapi_frame(const AVFrame *src);
+
+    /**
+     * @brief Release any retained Linux VA-API `AVFrame *`.
+     */
+    void release_vaapi_frame();
+
     FramePixelFormat format = FramePixelFormat::None;  ///< Pixel format of planes or pixel buffer.
     FrameColorMatrix color_matrix = FrameColorMatrix::Unspecified;  ///< Decoded frame color matrix metadata.
     bool full_range = false;  ///< `true` when luma/chroma samples use full `[0, 255]`/`[0, 1023]` range.
@@ -188,6 +216,7 @@ namespace sidelantern::player {
 
   private:
     void *pixel_buffer_ = nullptr;  ///< Retained `CVPixelBufferRef` when zero-copy is active on macOS.
+    AVFrame *vaapi_frame_ = nullptr;  ///< Retained `AVFrame *` when Linux VA-API zero-copy is active.
     int d3d11_slot_index_ = -1;  ///< Ring slot index when Windows D3D11VA zero-copy is active.
     uint64_t d3d11_slot_generation_ = 0;  ///< Monotonic generation token for `d3d11_slot_index_`.
   };
@@ -506,6 +535,14 @@ namespace sidelantern::player {
      * @return `true` if the GPU copy succeeded and the slot was published.
      */
     bool publish_windows_d3d11_frame(const AVFrame *d3d11_frame);
+#elif defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI) && defined(SIDELANTERN_HAVE_LINUX_EGL_DMABUF)
+    /**
+     * @brief Clone and publish an `AV_PIX_FMT_VAAPI` frame for main-thread EGL DMA-BUF import.
+     *
+     * @param vaapi_frame Decoded `AV_PIX_FMT_VAAPI` FFmpeg frame.
+     * @return `true` if the surface metadata was valid and published cleanly.
+     */
+    bool publish_linux_vaapi_frame(const AVFrame *vaapi_frame);
 #endif
 
     /**
