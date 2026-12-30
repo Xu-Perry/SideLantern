@@ -27,6 +27,9 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#if !defined(_WIN32)
+  #include <csignal>
+#endif
 #include <cstring>
 #include <iostream>
 #include <nlohmann/json.hpp>
@@ -2349,7 +2352,7 @@ namespace {
       CHECK(!decoder.zero_copy_enabled());
       decoder.set_zero_copy_enabled(true);
       CHECK(decoder.zero_copy_enabled());
-#elif defined(_WIN32)
+#elif defined(_WIN32) || (defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI) && defined(SIDELANTERN_HAVE_LINUX_EGL_DMABUF))
       CHECK(!decoder.zero_copy_enabled());
       decoder.set_zero_copy_enabled(true);
       CHECK(decoder.zero_copy_enabled());
@@ -3146,6 +3149,9 @@ namespace {
  * @return `0` if every test passes, `1` otherwise.
  */
 int main() {
+#if !defined(_WIN32)
+  std::signal(SIGPIPE, SIG_IGN);
+#endif
   test_decode_hex_key_16();
   test_parse_ipc_commands();
   test_event_serialization();

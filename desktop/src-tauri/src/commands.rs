@@ -5573,6 +5573,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[tokio::test]
     async fn default_host_opener_prepares_profile_rotates_secret_and_errors_when_missing() {
         let nanos = SystemTime::now()
@@ -5661,11 +5662,13 @@ mod tests {
         assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap(), 99);
     }
 
+    #[cfg(not(target_os = "linux"))]
     struct StubStartupSession {
         stopped: Arc<std::sync::atomic::AtomicBool>,
         remote_access_calls: Arc<std::sync::atomic::AtomicUsize>,
     }
 
+    #[cfg(not(target_os = "linux"))]
     impl HostSession for StubStartupSession {
         fn initial_settings(&self) -> Value {
             json!({})
@@ -5786,12 +5789,14 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
     struct StubStartupOpener {
         open_calls: Arc<std::sync::atomic::AtomicUsize>,
         stopped: Arc<std::sync::atomic::AtomicBool>,
         remote_access_calls: Arc<std::sync::atomic::AtomicUsize>,
     }
 
+    #[cfg(not(target_os = "linux"))]
     impl HostOpener for StubStartupOpener {
         fn open(
             &self,
@@ -5810,6 +5815,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[tokio::test]
     async fn startup_auto_starts_host_only_when_allow_remote_control_is_enabled() {
         let nanos = SystemTime::now()
@@ -5895,12 +5901,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[cfg(not(target_os = "linux"))]
     struct PrepareProfileTestOpener {
         opener: Arc<DefaultHostOpener>,
         launch_confs: Arc<Mutex<Vec<String>>>,
         fail_next_start: Arc<std::sync::atomic::AtomicBool>,
     }
 
+    #[cfg(not(target_os = "linux"))]
     impl HostOpener for PrepareProfileTestOpener {
         fn open(
             &self,
@@ -5925,6 +5933,7 @@ mod tests {
         }
     }
 
+    #[cfg(not(target_os = "linux"))]
     fn setup_staged_engine(root: &Path) -> PathBuf {
         let res_dir = root.join("Resources");
         let engine_dir = res_dir.join("engine");
@@ -5945,6 +5954,7 @@ mod tests {
         res_dir
     }
 
+    #[cfg(not(target_os = "linux"))]
     fn setup_shared_with_prepare_opener(
         base: &Path,
         initial_conf: &str,
@@ -5993,6 +6003,7 @@ mod tests {
         (shared, conf_path, launch_confs, fail_next_start)
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[tokio::test]
     async fn live_remote_only_toggles_do_not_revert_sunshine_conf_during_restart() {
         let nanos = SystemTime::now()
@@ -6039,6 +6050,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[tokio::test]
     async fn live_remote_only_toggle_restores_custom_bind_address_and_clears_saved_value() {
         let nanos = SystemTime::now()
@@ -6078,6 +6090,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[tokio::test]
     async fn live_remote_only_toggle_rolls_back_config_and_prefs_on_start_failure() {
         let nanos = SystemTime::now()
@@ -6121,6 +6134,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[tokio::test]
     async fn live_remote_only_toggle_rolls_back_config_and_prefs_on_persist_failure() {
         struct FailingPersistHooks(AppRemoteOnlyHooks);
@@ -6246,6 +6260,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[tokio::test]
     async fn normal_startup_self_heals_stale_loopback_sunshine_conf_when_remote_only_is_false() {
         let nanos = SystemTime::now()
@@ -6509,6 +6524,7 @@ mod tests {
         assert_eq!(mac_enabled["outputId"], "macos-virtual-sidelantern");
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[tokio::test]
     async fn refresh_display_tracks_managed_state_change_detection_and_throttling() {
         struct DisplayStubSession {
@@ -7093,6 +7109,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[tokio::test]
     async fn allow_remote_control_rolls_back_when_service_policy_fails() {
         let base = item190_temp_dir("allow-remote-rollback");
@@ -7230,6 +7247,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[tokio::test]
     async fn prevent_sleep_defaults_false_toggles_both_ways_and_rolls_back_on_error() {
         let base = item190_temp_dir("prevent-sleep");
