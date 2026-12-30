@@ -6095,6 +6095,79 @@ namespace display_device {
     }
 
     /**
+     * @brief Restore layout, mode, resolution, and HDR state for a failed or cancelled non-dynamic claim.
+     * @note The caller must hold `DD_DATA.mutex`.
+     * @param fields Ownership fields accumulated during preparation or promotion; cleared after rollback.
+     * @param flush_immediately When true, run one synchronous `flush_pending_revert_unlocked(true)` attempt
+     *        after merging pending virtual restores (used on deferred post-`execute()` cancellation).
+     */
+    void rollback_non_dynamic_secondary_fields_unlocked(
+      secondary_claim_fields_t &fields,
+      const bool flush_immediately
+    ) {
+      if (!fields.restore_layout &&
+          !fields.remember_resolution &&
+          !fields.restore_windows_virtual_display_mode &&
+          !fields.restore_windows_virtual_display_hdr) {
+        fields.is_virtual = false;
+        fields.restore_hdr_before_revert = false;
+        return;
+      }
+
+      if (fields.restore_layout) {
+        std::optional<windows_virtual_hdr_restore_t> post_revert_hdr_restore;
+        if (fields.restore_windows_virtual_display_hdr) {
+          if (fields.restore_hdr_before_revert) {
+            restore_virtual_hdr_state(*fields.restore_windows_virtual_display_hdr, DD_DATA.get_virtual_hdr_state, DD_DATA.set_virtual_hdr_state);
+          } else {
+            post_revert_hdr_restore = fields.restore_windows_virtual_display_hdr;
+          }
+        }
+        if (flush_immediately) {
+          if (DD_DATA.pending_virtual_restores_state) {
+            static_cast<void>(DD_DATA.pending_virtual_restores_state->merge(
+              fields.restore_windows_virtual_display_mode,
+              post_revert_hdr_restore,
+              std::nullopt
+            ));
+          }
+          flush_pending_revert_unlocked(true);
+        } else {
+          revert_configuration_unlocked(
+            revert_option_e::try_indefinitely,
+            fields.restore_windows_virtual_display_mode,
+            post_revert_hdr_restore
+          );
+        }
+      } else {
+        if (fields.remember_resolution) {
+          remember_virtual_resolution_unlocked();
+        }
+        if (fields.restore_windows_virtual_display_mode && (DD_DATA.apply_virtual_mode || DD_DATA.apply_virtual_resolution)) {
+          const auto &restore = *fields.restore_windows_virtual_display_mode;
+          const bool ok = DD_DATA.apply_virtual_mode ?
+                            DD_DATA.apply_virtual_mode(restore.device_id, restore.resolution, restore.refresh_rate) :
+                            DD_DATA.apply_virtual_resolution(restore.device_id, restore.resolution);
+          if (!ok) {
+            BOOST_LOG(warning) << "Could not restore Windows virtual display mode to "
+                               << restore.resolution.m_width << 'x' << restore.resolution.m_height
+                               << (restore.refresh_rate ? std::format("@{}Hz", *restore.refresh_rate) : std::string {}) << '.';
+          }
+        }
+        if (fields.restore_windows_virtual_display_hdr) {
+          restore_virtual_hdr_state(*fields.restore_windows_virtual_display_hdr, DD_DATA.get_virtual_hdr_state, DD_DATA.set_virtual_hdr_state);
+        }
+      }
+
+      fields.restore_layout = false;
+      fields.remember_resolution = false;
+      fields.is_virtual = false;
+      fields.restore_windows_virtual_display_hdr.reset();
+      fields.restore_windows_virtual_display_mode.reset();
+      fields.restore_hdr_before_revert = false;
+    }
+
+    /**
      * @brief Single source of truth for attaching, configuring, verifying, and rolling back
      *        Windows dynamic SideLanternVDD and legacy MttVDD/physical stream displays.
      *
@@ -6804,11 +6877,7 @@ namespace display_device {
       });
 
       if (!applied) {
-        fields.restore_layout = false;
-        fields.is_virtual = false;
-        fields.restore_windows_virtual_display_hdr.reset();
-        fields.restore_windows_virtual_display_mode.reset();
-        fields.restore_hdr_before_revert = false;
+        rollback_non_dynamic_secondary_fields_unlocked(fields, false);
         if (cancelled_during_exec || check_cancelled()) {
           return secondary_promote_result_e::cancelled;
         }
@@ -6935,37 +7004,8 @@ namespace display_device {
                       staged
                     );
                   }
-                } else if (staged.restore_layout || staged.restore_windows_virtual_display_mode || staged.restore_windows_virtual_display_hdr) {
-                  std::optional<windows_virtual_hdr_restore_t> post_revert_hdr_restore;
-                  if (staged.restore_windows_virtual_display_hdr) {
-                    if (staged.restore_hdr_before_revert) {
-                      restore_virtual_hdr_state(*staged.restore_windows_virtual_display_hdr, DD_DATA.get_virtual_hdr_state, DD_DATA.set_virtual_hdr_state);
-                    } else {
-                      post_revert_hdr_restore = staged.restore_windows_virtual_display_hdr;
-                    }
-                  }
-                  if (staged.restore_layout) {
-                    if (DD_DATA.pending_virtual_restores_state) {
-                      static_cast<void>(DD_DATA.pending_virtual_restores_state->merge(
-                        staged.restore_windows_virtual_display_mode,
-                        post_revert_hdr_restore,
-                        std::nullopt
-                      ));
-                    }
-                    flush_pending_revert_unlocked(true);
-                  } else {
-                    if (staged.restore_windows_virtual_display_mode && (DD_DATA.apply_virtual_mode || DD_DATA.apply_virtual_resolution)) {
-                      const auto &restore = *staged.restore_windows_virtual_display_mode;
-                      if (DD_DATA.apply_virtual_mode) {
-                        static_cast<void>(DD_DATA.apply_virtual_mode(restore.device_id, restore.resolution, restore.refresh_rate));
-                      } else {
-                        static_cast<void>(DD_DATA.apply_virtual_resolution(restore.device_id, restore.resolution));
-                      }
-                    }
-                    if (post_revert_hdr_restore) {
-                      restore_virtual_hdr_state(*post_revert_hdr_restore, DD_DATA.get_virtual_hdr_state, DD_DATA.set_virtual_hdr_state);
-                    }
-                  }
+                } else {
+                  rollback_non_dynamic_secondary_fields_unlocked(staged, true);
                 }
                 state->promotion_state.store(secondary_promotion_state_e::fallback_primary, std::memory_order_release);
                 return;
