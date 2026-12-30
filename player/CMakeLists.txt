@@ -77,7 +77,25 @@ if(NOT SUNSHINE_FFMPEG_DIR)
 endif()
 
 set(PLAYER_OPUS_TARGET "")
-if(SUNSHINE_FFMPEG_DIR AND EXISTS "${SUNSHINE_FFMPEG_DIR}/lib/pkgconfig/libavcodec.pc")
+if(UNIX AND NOT APPLE AND SUNSHINE_FFMPEG_DIR AND EXISTS "${SUNSHINE_FFMPEG_DIR}/lib/libavcodec.a" AND NOT EXISTS "${SUNSHINE_FFMPEG_DIR}/lib/libavcodec.so")
+    message(STATUS "Using static slim FFmpeg at: ${SUNSHINE_FFMPEG_DIR}")
+    add_library(player_ffmpeg_static INTERFACE)
+    target_include_directories(player_ffmpeg_static BEFORE INTERFACE "${SUNSHINE_FFMPEG_DIR}/include")
+    target_link_libraries(player_ffmpeg_static INTERFACE
+        "${SUNSHINE_FFMPEG_DIR}/lib/libavcodec.a"
+        "${SUNSHINE_FFMPEG_DIR}/lib/libswscale.a"
+        "${SUNSHINE_FFMPEG_DIR}/lib/libavutil.a"
+    )
+    if(EXISTS "${SUNSHINE_FFMPEG_DIR}/lib/pkgconfig/libavcodec.pc")
+        file(READ "${SUNSHINE_FFMPEG_DIR}/lib/pkgconfig/libavcodec.pc" _player_avcodec_pc)
+        if(_player_avcodec_pc MATCHES "dav1d")
+            pkg_check_modules(PLAYER_FFMPEG_DAV1D REQUIRED IMPORTED_TARGET dav1d)
+            target_link_libraries(player_ffmpeg_static INTERFACE PkgConfig::PLAYER_FFMPEG_DAV1D)
+        endif()
+    endif()
+    target_link_libraries(player_ffmpeg_static INTERFACE m)
+    set(PLAYER_FFMPEG_TARGET player_ffmpeg_static)
+elseif(SUNSHINE_FFMPEG_DIR AND EXISTS "${SUNSHINE_FFMPEG_DIR}/lib/pkgconfig/libavcodec.pc")
     message(STATUS "Using Sunshine prebuilt FFmpeg at: ${SUNSHINE_FFMPEG_DIR}")
     foreach(_var PKG_CONFIG_PATH PKG_CONFIG_LIBDIR PKG_CONFIG_SYSROOT_DIR)
         if(DEFINED ENV{${_var}})
