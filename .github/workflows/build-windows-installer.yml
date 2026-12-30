@@ -30,6 +30,11 @@ on:
         required: false
         default: false
         type: boolean
+      use_self_hosted_runner:
+        description: 'Run build_windows_installer on the self-hosted GCP 8-core Windows runner (workflow_dispatch only; false uses GitHub-hosted windows-2022)'
+        required: false
+        default: false
+        type: boolean
 
 jobs:
   build_vdd:
@@ -161,7 +166,7 @@ jobs:
     name: Windows x64 Installer
     needs: [build_vdd]
     if: ${{ !cancelled() && (needs.build_vdd.result == 'success' || needs.build_vdd.result == 'skipped') }}
-    runs-on: windows-2022
+    runs-on: ${{ inputs.use_self_hosted_runner && fromJSON('["self-hosted", "windows", "x64", "gcp-builder"]') || fromJSON('"windows-2022"') }}
     permissions:
       contents: read
     env:
@@ -238,7 +243,7 @@ jobs:
         id: tauri_bin_cache
         uses: actions/cache@v4
         with:
-          path: desktop/src-tauri/target/x86_64-pc-windows-msvc/release/side-lantern.exe
+          path: desktop/src-tauri/bin/side-lantern.exe
           key: tauri-bin-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('desktop/src-tauri/Cargo.toml', 'desktop/src-tauri/Cargo.lock', 'desktop/src-tauri/build.rs', 'desktop/src-tauri/tauri.conf.json', 'desktop/src-tauri/capabilities/**', 'desktop/src-tauri/src/**', 'desktop/renderer/**', 'desktop/assets/**', 'desktop/package.json') }}${{ steps.cache_keys.outputs.cache_bust }}
 
       # Note: Embedded COMMIT/BRANCH metadata refreshes whenever any keyed input changes or force_rebuild=true.
@@ -258,7 +263,7 @@ jobs:
 
       - name: Cache Trimmed FFmpeg
         id: trimmed_ffmpeg_cache
-        if: steps.sunshine_bin_cache.outputs.cache-hit != 'true' || steps.player_bin_cache.outputs.cache-hit != 'true'
+        if: ${{ !inputs.use_self_hosted_runner && (steps.sunshine_bin_cache.outputs.cache-hit != 'true' || steps.player_bin_cache.outputs.cache-hit != 'true') }}
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/trimmed-ffmpeg
@@ -306,13 +311,15 @@ jobs:
             }
           }
 
+      # Note: When release=false (self-hosted), setup-msys2 reuses the pre-installed C:\msys64 installation.
       - name: Setup MSYS2 (UCRT64)
         if: steps.sunshine_bin_cache.outputs.cache-hit != 'true' || steps.player_bin_cache.outputs.cache-hit != 'true'
         uses: msys2/setup-msys2@ec48f7c5447b3140e2b088413ae3a55687bccb6e  # v2.33.0
         with:
           msystem: ucrt64
-          update: true
-          cache: true
+          release: ${{ !inputs.use_self_hosted_runner }}
+          update: ${{ !inputs.use_self_hosted_runner }}
+          cache: ${{ !inputs.use_self_hosted_runner }}
           install: >-
             git
             mingw-w64-ucrt-x86_64-boost
@@ -333,7 +340,7 @@ jobs:
             mingw-w64-ucrt-x86_64-toolchain
 
       - name: Cache ccache
-        if: steps.sunshine_bin_cache.outputs.cache-hit != 'true' || steps.player_bin_cache.outputs.cache-hit != 'true'
+        if: ${{ !inputs.use_self_hosted_runner && (steps.sunshine_bin_cache.outputs.cache-hit != 'true' || steps.player_bin_cache.outputs.cache-hit != 'true') }}
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/ccache
@@ -345,7 +352,8 @@ jobs:
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
         with:
           node-version: '24'
-          cache: 'npm'
+          cache: ${{ !inputs.use_self_hosted_runner && 'npm' || '' }}
+          package-manager-cache: ${{ !inputs.use_self_hosted_runner }}
           cache-dependency-path: desktop/package-lock.json
 
       - name: Export Node.js PATH
@@ -364,6 +372,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: desktop/native/tsnet/go.mod
+          cache: ${{ !inputs.use_self_hosted_runner }}
           cache-dependency-path: desktop/native/tsnet/go.sum
 
       - name: Test and Build Embedded Tailscale (side-lantern-tsnet.exe)
@@ -408,13 +417,15 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
-          choco install -y protoc --no-progress
-          "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
-          $env:PATH = "C:\ProgramData\chocolatey\bin;$env:PATH"
+          if (-not (Get-Command protoc -ErrorAction SilentlyContinue)) {
+            choco install -y protoc --no-progress
+            "C:\ProgramData\chocolatey\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+            $env:PATH = "C:\ProgramData\chocolatey\bin;$env:PATH"
+          }
           protoc --version
 
       - name: Cache EasyTier Cargo Dependencies
-        if: steps.easytier_bin_cache.outputs.cache-hit != 'true'
+        if: ${{ !inputs.use_self_hosted_runner && steps.easytier_bin_cache.outputs.cache-hit != 'true' }}
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/native/easytier
@@ -449,6 +460,7 @@ jobs:
         shell: msys2 {0}
         env:
           FFMPEG_STAMP: trimmed-ffmpeg-v1-${{ runner.os }}-${{ runner.arch }}-ucrt64-${{ steps.cache_keys.outputs.build_deps_sha }}-${{ hashFiles('scripts/build-trimmed-ffmpeg.sh') }}
+          TRIMMED_FFMPEG_WIN_DIR: ${{ inputs.use_self_hosted_runner && 'C:\ci-cache\trimmed-ffmpeg' || format('{0}/trimmed-ffmpeg', runner.temp) }}
         run: |
           set -euo pipefail
           pacman -S --needed --noconfirm \
@@ -462,16 +474,19 @@ jobs:
             mingw-w64-ucrt-x86_64-nasm \
             mingw-w64-ucrt-x86_64-ninja \
             mingw-w64-ucrt-x86_64-pkgconf
+          FFMPEG_OUT_DIR="$(cygpath -u "${TRIMMED_FFMPEG_WIN_DIR}")"
+          mkdir -p "${FFMPEG_OUT_DIR}"
           ./scripts/build-trimmed-ffmpeg.sh \
             --profile all \
-            --output-dir "$(cygpath -u "${RUNNER_TEMP}/trimmed-ffmpeg")" \
+            --output-dir "${FFMPEG_OUT_DIR}" \
             --stamp "${FFMPEG_STAMP}"
 
       - name: Build and Stage Sunshine Engine (x64)
         if: steps.sunshine_bin_cache.outputs.cache-hit != 'true'
         shell: msys2 {0}
         env:
-          CCACHE_WIN_DIR: ${{ runner.temp }}/ccache
+          CCACHE_WIN_DIR: ${{ inputs.use_self_hosted_runner && 'C:\ci-cache\ccache' || format('{0}/ccache', runner.temp) }}
+          TRIMMED_FFMPEG_WIN_DIR: ${{ inputs.use_self_hosted_runner && 'C:\ci-cache\trimmed-ffmpeg' || format('{0}/trimmed-ffmpeg', runner.temp) }}
         run: |
           set -euo pipefail
           NODEJS_PATH=$(cygpath "$NODEJS_PATH")
@@ -479,7 +494,7 @@ jobs:
           export CCACHE_DIR="$(cygpath -m "${CCACHE_WIN_DIR}")"
           mkdir -p "${CCACHE_DIR}"
           ccache --zero-stats
-          FFMPEG_ROOT="$(cygpath -m "${RUNNER_TEMP}/trimmed-ffmpeg")"
+          FFMPEG_ROOT="$(cygpath -m "${TRIMMED_FFMPEG_WIN_DIR}")"
           export BUILD_VERSION="$(node -p "require('./desktop/package.json').version")"
           export BRANCH="${GITHUB_REF_NAME}"
           export COMMIT="${GITHUB_SHA}"
@@ -531,13 +546,14 @@ jobs:
         if: steps.player_bin_cache.outputs.cache-hit != 'true'
         shell: msys2 {0}
         env:
-          CCACHE_WIN_DIR: ${{ runner.temp }}/ccache
+          CCACHE_WIN_DIR: ${{ inputs.use_self_hosted_runner && 'C:\ci-cache\ccache' || format('{0}/ccache', runner.temp) }}
+          TRIMMED_FFMPEG_WIN_DIR: ${{ inputs.use_self_hosted_runner && 'C:\ci-cache\trimmed-ffmpeg' || format('{0}/trimmed-ffmpeg', runner.temp) }}
         run: |
           set -euo pipefail
           export CCACHE_DIR="$(cygpath -m "${CCACHE_WIN_DIR}")"
           mkdir -p "${CCACHE_DIR}"
           ccache --zero-stats
-          FFMPEG_ROOT="$(cygpath -m "${RUNNER_TEMP}/trimmed-ffmpeg")"
+          FFMPEG_ROOT="$(cygpath -m "${TRIMMED_FFMPEG_WIN_DIR}")"
           cmake \
             -S player \
             -B cmake-build-player \
@@ -616,7 +632,7 @@ jobs:
           Write-Host "Verified $playerExe (cache-hit=$env:PLAYER_CACHE_HIT, size=$((Get-Item -LiteralPath $playerExe).Length) bytes)"
 
       - name: Cache Tauri v2 Cargo Dependencies
-        if: steps.tauri_bin_cache.outputs.cache-hit != 'true'
+        if: ${{ !inputs.use_self_hosted_runner && steps.tauri_bin_cache.outputs.cache-hit != 'true' }}
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop/src-tauri
@@ -629,7 +645,9 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
           cargo build --locked --release --manifest-path desktop/src-tauri/Cargo.toml --target x86_64-pc-windows-msvc
-          Get-Item -LiteralPath 'desktop\src-tauri\target\x86_64-pc-windows-msvc\release\side-lantern.exe'
+          New-Item -ItemType Directory -Path 'desktop\src-tauri\bin' -Force | Out-Null
+          Copy-Item -LiteralPath 'desktop\src-tauri\target\x86_64-pc-windows-msvc\release\side-lantern.exe' -Destination 'desktop\src-tauri\bin\side-lantern.exe' -Force
+          Get-Item -LiteralPath 'desktop\src-tauri\bin\side-lantern.exe'
 
       - name: Verify Tauri v2 Desktop Binary
         shell: pwsh
@@ -637,7 +655,7 @@ jobs:
           TAURI_CACHE_HIT: ${{ steps.tauri_bin_cache.outputs.cache-hit }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $bin = 'desktop\src-tauri\target\x86_64-pc-windows-msvc\release\side-lantern.exe'
+          $bin = 'desktop\src-tauri\bin\side-lantern.exe'
           if (-not (Test-Path -LiteralPath $bin -PathType Leaf) -or (Get-Item -LiteralPath $bin).Length -eq 0) {
             throw "Expected Tauri v2 binary missing or empty: $bin"
           }
@@ -645,6 +663,7 @@ jobs:
 
       - name: Cache Windows Installer Payloads
         id: win_payloads_cache
+        if: ${{ !inputs.use_self_hosted_runner }}
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/sidelantern-payload-cache
@@ -684,9 +703,11 @@ jobs:
 
       - name: Download Installer Payloads
         shell: pwsh
+        env:
+          PAYLOAD_CACHE_DIR: ${{ inputs.use_self_hosted_runner && 'C:\ci-cache\payloads' || format('{0}\sidelantern-payload-cache', runner.temp) }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $cacheDir = Join-Path $env:RUNNER_TEMP 'sidelantern-payload-cache'
+          $cacheDir = $env:PAYLOAD_CACHE_DIR
           $toolsDir = Join-Path $env:RUNNER_TEMP 'sidelantern-tools'
           New-Item -ItemType Directory -Path $cacheDir, $toolsDir -Force | Out-Null
 
@@ -756,7 +777,7 @@ jobs:
 
           $outputDir = Join-Path $PWD 'desktop\dist\windows'
           $buildArgs = @{
-            TauriExecutable = (Join-Path $PWD 'desktop\src-tauri\target\x86_64-pc-windows-msvc\release\side-lantern.exe')
+            TauriExecutable = (Join-Path $PWD 'desktop\src-tauri\bin\side-lantern.exe')
             EngineDirectory = (Join-Path $PWD 'build\sunshine-stage')
             TsnetExecutable = (Join-Path $PWD 'desktop\native\tsnet\bin\side-lantern-tsnet.exe')
             EasytierExecutable = (Join-Path $PWD 'desktop\native\easytier\bin\side-lantern-easytier.exe')
