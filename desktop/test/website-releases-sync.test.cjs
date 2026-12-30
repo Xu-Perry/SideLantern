@@ -51,14 +51,14 @@ test('generated website/releases.js preserves full window.SIDELANTERN_RELEASE co
   for (const key of ['version', 'releaseDate', 'repoUrl', 'releasesUrl', 'allReleasesUrl', 'checksumsUrl', 'platforms']) {
     assert.ok(generated[key], `missing top-level key ${key}`);
   }
-  for (const platformKey of ['macos', 'windows', 'ios', 'android']) {
+  for (const platformKey of ['macos', 'windows', 'linux', 'ios', 'android']) {
     const p = generated.platforms[platformKey];
     assert.ok(p, `missing platform ${platformKey}`);
     for (const field of ['id', 'name', 'badgeZh', 'badgeEn', 'requirementZh', 'requirementEn', 'filename', 'size', 'url', 'noteZh', 'noteEn']) {
       assert.ok(typeof p[field] === 'string' && p[field].length > 0, `missing ${platformKey}.${field}`);
     }
   }
-  assert.equal('linux' in generated.platforms, false);
+  assert.deepEqual(Object.keys(generated.platforms), ['macos', 'windows', 'linux', 'ios', 'android']);
   assert.ok(generated.platforms.ios.secondaryUrl.startsWith('https://dl.sidelantern.com/'));
   assert.ok(generated.platforms.ios.secondaryLabelZh.length > 0);
   assert.ok(generated.platforms.ios.secondaryLabelEn.length > 0);

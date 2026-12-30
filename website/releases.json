@@ -1,33 +1,37 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-30T01:42:58Z",
-  "latestTag": "v0.0.6-rc.6",
+  "updatedAt": "2026-12-30T17:57:52Z",
+  "latestTag": "v0.0.6-rc.7",
   "releaseDate": "2026-12-30",
   "repoUrl": "https://github.com/Xu-Perry/SideLantern",
-  "checksumsUrl": "https://dl.sidelantern.com/v0.0.6-rc.6/SHA256SUMS.txt",
+  "checksumsUrl": "https://dl.sidelantern.com/v0.0.6-rc.7/SHA256SUMS.txt",
   "platforms": {
     "macos-arm64": {
-      "version": "0.0.6-rc.6",
+      "version": "0.0.6-rc.7",
       "channel": "prerelease",
-      "tag": "v0.0.6-rc.6",
-      "publishedAt": "2026-12-30T01:42:58Z",
-      "filename": "SideLantern-0.0.6-rc.6-arm64.dmg",
-      "url": "https://dl.sidelantern.com/v0.0.6-rc.6/SideLantern-0.0.6-rc.6-arm64.dmg",
-      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.6/SideLantern-0.0.6-rc.6-arm64.dmg",
-      "sha256": "e8cfae761a349e7c865132c7dea2dbabff1c313eac2c50cab1a2fd79dc35c2f7",
-      "sizeBytes": 22550212,
+      "tag": "v0.0.6-rc.7",
+      "publishedAt": "2026-12-30T17:57:52Z",
+      "filename": "SideLantern-0.0.6-rc.7-arm64.dmg",
+      "url": "https://dl.sidelantern.com/v0.0.6-rc.7/SideLantern-0.0.6-rc.7-arm64.dmg",
+      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.7/SideLantern-0.0.6-rc.7-arm64.dmg",
+      "sha256": "d72b2d1a4d633be0f4a8526cf296fc91427bf98a562149f8ef7f36bc03343c0b",
+      "sizeBytes": 23695721,
       "minOs": "15.0",
       "notes": {
         "zh": [
-          "Windows 端高帧率串流更流畅跟手：大幅降低高分辨率、高帧率画面解码耗时，4K 串流延迟显著下降、操作响应更跟手；",
-          "macOS 主机 4K 高帧率开播更稳定：优化高帧率模式下的开播画面表现，减少刚连上时的掉帧卡顿；",
-          "Windows 托盘与退出稳定性修复：增强睡眠唤醒、显示器切换等场景下的系统托盘图标自动恢复能力，修复退出串流时偶发「播放器异常退出」提示的问题；",
+          "全新推出 Steam Deck / Linux 客户端：免安装绿色包开箱即用，支持掌机大屏手柄模式、硬件加速低延迟串流、局域网自动发现、内置远程组网与串流内中文侧边栏菜单；",
+          "桌面端新增一键切换「大屏模式 / 桌面模式」：适合掌机、客厅电脑与手柄玩家操作，并支持在大屏模式下直接配置远程组网与拖动滑块微调码率；",
+          "桌面端手柄体验全面升级：现在能自动识别 Xbox、PlayStation 与 Switch 手柄类型，并新增手柄陀螺仪体感、电量、灯条与 PlayStation 触控板支持；",
+          "Windows 锁屏无缝连接体验升级：电脑处于锁屏状态选择虚拟副屏时，会先自动切到主屏方便解锁，解锁后自动无缝切回虚拟副屏不中断串流；",
+          "体验与稳定性修复：修复 Windows 锁屏解锁后手机和平板多点触控偶发失效的问题，修复电脑连电脑时麦克风不可用的问题，并提升局域网设备发现成功率；",
           "移动端（iOS / Android）本版暂无改动，继续使用 v0.0.6-rc.3。"
         ],
         "en": [
-          "Smoother, lower-latency high-refresh streaming on Windows: Significantly reduces decoding latency at high resolutions and high frame rates for sharper, more responsive mouse and gameplay feel.",
-          "Steadier 4K high-FPS startup on macOS hosts: Improves initial playback stability when starting high-frame-rate 4K streams, avoiding early frame drops.",
-          "Windows tray & exit reliability fixes: Improves automatic system tray icon recovery after sleep/wake or display changes, and fixes an occasional unexpected-exit alert when closing a stream.",
+          "New Steam Deck & Linux client: Ready-to-run portable package featuring a console Big-Picture gamepad interface, low-latency hardware-accelerated streaming, automatic LAN discovery, built-in remote networking, and an in-stream sidebar menu.",
+          "One-click Big-Picture / Desktop Mode switcher on desktop: Built for handhelds, couch PCs, and controllers, with direct remote network setup and a smooth bitrate slider right inside Big-Picture mode.",
+          "Upgraded desktop controller support: Automatically recognizes Xbox, PlayStation, and Switch controllers, adding gyro motion controls, battery reporting, lightbar LEDs, and native PlayStation touchpad support.",
+          "Seamless Windows lock-screen virtual display flow: Selecting a virtual display while your Windows PC is locked now opens the primary screen first so you can unlock easily, then switches automatically into your virtual display without dropping the stream.",
+          "Reliability fixes: Fixed occasional loss of mobile multi-touch after unlocking a Windows host, fixed unavailable microphone forwarding when streaming from one computer to another, and improved local network host discovery.",
           "Mobile apps (iOS / Android) are unchanged and remain on v0.0.6-rc.3."
         ]
       },
@@ -38,33 +42,37 @@
         "badgeEn": "Apple Silicon · Notarized",
         "requirementZh": "macOS 15.0+ (arm64)",
         "requirementEn": "macOS 15.0+ (arm64)",
-        "size": "22 MB",
+        "size": "23 MB",
         "noteZh": "双角色桌面端，含原生虚拟屏",
         "noteEn": "Host & client, native virtual display"
       }
     },
     "windows-x64": {
-      "version": "0.0.6-rc.6",
+      "version": "0.0.6-rc.7",
       "channel": "prerelease",
-      "tag": "v0.0.6-rc.6",
-      "publishedAt": "2026-12-30T01:42:58Z",
-      "filename": "SideLantern-0.0.6-rc.6-win-x64-setup.exe",
-      "url": "https://dl.sidelantern.com/v0.0.6-rc.6/SideLantern-0.0.6-rc.6-win-x64-setup.exe",
-      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.6/SideLantern-0.0.6-rc.6-win-x64-setup.exe",
-      "sha256": "855760fe2f719c9bf9e1ce3f553eebb7f97cad6f6b9159881a5c1e23dd9040d1",
-      "sizeBytes": 35115289,
+      "tag": "v0.0.6-rc.7",
+      "publishedAt": "2026-12-30T17:57:52Z",
+      "filename": "SideLantern-0.0.6-rc.7-win-x64-setup.exe",
+      "url": "https://dl.sidelantern.com/v0.0.6-rc.7/SideLantern-0.0.6-rc.7-win-x64-setup.exe",
+      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.7/SideLantern-0.0.6-rc.7-win-x64-setup.exe",
+      "sha256": "e95ba17fbe8701f3031b58eb75c06c3bfde4cba999d27e8f443f7455d1d5f10c",
+      "sizeBytes": 35232563,
       "minOs": "10.0.19041",
       "notes": {
         "zh": [
-          "Windows 端高帧率串流更流畅跟手：大幅降低高分辨率、高帧率画面解码耗时，4K 串流延迟显著下降、操作响应更跟手；",
-          "macOS 主机 4K 高帧率开播更稳定：优化高帧率模式下的开播画面表现，减少刚连上时的掉帧卡顿；",
-          "Windows 托盘与退出稳定性修复：增强睡眠唤醒、显示器切换等场景下的系统托盘图标自动恢复能力，修复退出串流时偶发「播放器异常退出」提示的问题；",
+          "全新推出 Steam Deck / Linux 客户端：免安装绿色包开箱即用，支持掌机大屏手柄模式、硬件加速低延迟串流、局域网自动发现、内置远程组网与串流内中文侧边栏菜单；",
+          "桌面端新增一键切换「大屏模式 / 桌面模式」：适合掌机、客厅电脑与手柄玩家操作，并支持在大屏模式下直接配置远程组网与拖动滑块微调码率；",
+          "桌面端手柄体验全面升级：现在能自动识别 Xbox、PlayStation 与 Switch 手柄类型，并新增手柄陀螺仪体感、电量、灯条与 PlayStation 触控板支持；",
+          "Windows 锁屏无缝连接体验升级：电脑处于锁屏状态选择虚拟副屏时，会先自动切到主屏方便解锁，解锁后自动无缝切回虚拟副屏不中断串流；",
+          "体验与稳定性修复：修复 Windows 锁屏解锁后手机和平板多点触控偶发失效的问题，修复电脑连电脑时麦克风不可用的问题，并提升局域网设备发现成功率；",
           "移动端（iOS / Android）本版暂无改动，继续使用 v0.0.6-rc.3。"
         ],
         "en": [
-          "Smoother, lower-latency high-refresh streaming on Windows: Significantly reduces decoding latency at high resolutions and high frame rates for sharper, more responsive mouse and gameplay feel.",
-          "Steadier 4K high-FPS startup on macOS hosts: Improves initial playback stability when starting high-frame-rate 4K streams, avoiding early frame drops.",
-          "Windows tray & exit reliability fixes: Improves automatic system tray icon recovery after sleep/wake or display changes, and fixes an occasional unexpected-exit alert when closing a stream.",
+          "New Steam Deck & Linux client: Ready-to-run portable package featuring a console Big-Picture gamepad interface, low-latency hardware-accelerated streaming, automatic LAN discovery, built-in remote networking, and an in-stream sidebar menu.",
+          "One-click Big-Picture / Desktop Mode switcher on desktop: Built for handhelds, couch PCs, and controllers, with direct remote network setup and a smooth bitrate slider right inside Big-Picture mode.",
+          "Upgraded desktop controller support: Automatically recognizes Xbox, PlayStation, and Switch controllers, adding gyro motion controls, battery reporting, lightbar LEDs, and native PlayStation touchpad support.",
+          "Seamless Windows lock-screen virtual display flow: Selecting a virtual display while your Windows PC is locked now opens the primary screen first so you can unlock easily, then switches automatically into your virtual display without dropping the stream.",
+          "Reliability fixes: Fixed occasional loss of mobile multi-touch after unlocking a Windows host, fixed unavailable microphone forwarding when streaming from one computer to another, and improved local network host discovery.",
           "Mobile apps (iOS / Android) are unchanged and remain on v0.0.6-rc.3."
         ]
       },
@@ -75,9 +83,50 @@
         "badgeEn": "64-bit Installer · x64",
         "requirementZh": "Windows 10 / 11 (x64)",
         "requirementEn": "Windows 10 / 11 (x64)",
-        "size": "33 MB",
+        "size": "34 MB",
         "noteZh": "双角色桌面端，含 MttVDD 虚拟屏",
         "noteEn": "Host & client, MttVDD virtual display"
+      }
+    },
+    "linux-x64": {
+      "version": "0.0.6-rc.7",
+      "channel": "prerelease",
+      "tag": "v0.0.6-rc.7",
+      "publishedAt": "2026-12-30T17:57:52Z",
+      "filename": "SideLantern-0.0.6-rc.7-linux-x86_64-AppImage.zip",
+      "url": "https://dl.sidelantern.com/v0.0.6-rc.7/SideLantern-0.0.6-rc.7-linux-x86_64-AppImage.zip",
+      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.7/SideLantern-0.0.6-rc.7-linux-x86_64-AppImage.zip",
+      "sha256": "4e840d8609347fa55d2fa86bb1241d513e98ae5dd4651de014955862604e2ce8",
+      "sizeBytes": 77875301,
+      "minOs": "SteamOS 3.5+ / glibc 2.35+",
+      "notes": {
+        "zh": [
+          "全新推出 Steam Deck / Linux 客户端：免安装绿色包开箱即用，支持掌机大屏手柄模式、硬件加速低延迟串流、局域网自动发现、内置远程组网与串流内中文侧边栏菜单；",
+          "桌面端新增一键切换「大屏模式 / 桌面模式」：适合掌机、客厅电脑与手柄玩家操作，并支持在大屏模式下直接配置远程组网与拖动滑块微调码率；",
+          "桌面端手柄体验全面升级：现在能自动识别 Xbox、PlayStation 与 Switch 手柄类型，并新增手柄陀螺仪体感、电量、灯条与 PlayStation 触控板支持；",
+          "Windows 锁屏无缝连接体验升级：电脑处于锁屏状态选择虚拟副屏时，会先自动切到主屏方便解锁，解锁后自动无缝切回虚拟副屏不中断串流；",
+          "体验与稳定性修复：修复 Windows 锁屏解锁后手机和平板多点触控偶发失效的问题，修复电脑连电脑时麦克风不可用的问题，并提升局域网设备发现成功率；",
+          "移动端（iOS / Android）本版暂无改动，继续使用 v0.0.6-rc.3。"
+        ],
+        "en": [
+          "New Steam Deck & Linux client: Ready-to-run portable package featuring a console Big-Picture gamepad interface, low-latency hardware-accelerated streaming, automatic LAN discovery, built-in remote networking, and an in-stream sidebar menu.",
+          "One-click Big-Picture / Desktop Mode switcher on desktop: Built for handhelds, couch PCs, and controllers, with direct remote network setup and a smooth bitrate slider right inside Big-Picture mode.",
+          "Upgraded desktop controller support: Automatically recognizes Xbox, PlayStation, and Switch controllers, adding gyro motion controls, battery reporting, lightbar LEDs, and native PlayStation touchpad support.",
+          "Seamless Windows lock-screen virtual display flow: Selecting a virtual display while your Windows PC is locked now opens the primary screen first so you can unlock easily, then switches automatically into your virtual display without dropping the stream.",
+          "Reliability fixes: Fixed occasional loss of mobile multi-touch after unlocking a Windows host, fixed unavailable microphone forwarding when streaming from one computer to another, and improved local network host discovery.",
+          "Mobile apps (iOS / Android) are unchanged and remain on v0.0.6-rc.3."
+        ]
+      },
+      "website": {
+        "key": "linux",
+        "name": "Steam Deck / Linux",
+        "badgeZh": "x86_64 · 免安装便携包",
+        "badgeEn": "x86_64 · Portable AppImage",
+        "requirementZh": "SteamOS 3.5+ / 主流 x86_64 Linux",
+        "requirementEn": "SteamOS 3.5+ / Linux x86_64",
+        "size": "74 MB",
+        "noteZh": "掌机与桌面客户端，含大屏手柄模式",
+        "noteEn": "Client with Big-Picture gamepad mode"
       }
     },
     "ios-testflight": {
