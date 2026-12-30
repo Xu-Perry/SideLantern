@@ -2030,6 +2030,55 @@ function render() {
   renderUpdate(updateState);
   renderPairing();
   renderConfirmation();
+  renderBigPictureShell(state);
+}
+
+function renderBigPictureShell(snapshot) {
+  if (!window.sideLanternBigPicture?.render) return;
+  window.sideLanternBigPicture.render(snapshot, {
+    api,
+    language,
+    onShowPage: (page) => showPage(page),
+    onToggleDesktop: () => void toggleHandheldMode(),
+    onQuickStream: (device, mode) => {
+      if (busy || !api?.startRemoteStream) return;
+      void run(() => api.startRemoteStream({
+        hostId: device.id,
+        displayMode: mode || snapshot?.clientSettings?.displayMode || 'secondary'
+      }));
+    },
+    onStartAppStream: (payload) => {
+      if (busy || !api?.startRemoteStream) return;
+      void run(() => api.startRemoteStream(payload));
+    },
+    onStopStream: () => void run(() => api.stopRemoteStream({ cancelRemote: false })),
+    onPairDevice: (device) => void startClientPairing(device),
+    onOpenLaunchDialog: (device) => void openLaunchDialog(device),
+    onAddDevice: () => byId('add-device')?.click(),
+    onViewLogs: () => byId('view-logs')?.click(),
+    onSaveClientSettings: (patch) => {
+      if (busy || !api?.setClientStreamSettings || !snapshot?.clientSettings) return;
+      void run(() => api.setClientStreamSettings({ ...snapshot.clientSettings, ...patch }));
+    },
+    onSavePreferences: (patch) => {
+      if (busy || !api?.setPreferences) return;
+      if (patch.language) pendingLanguage = patch.language;
+      void run(() => api.setPreferences(patch)).finally(() => {
+        pendingLanguage = undefined;
+        render();
+      });
+    },
+    onToggleTailscale: (enabled) => {
+      if (busy || !api?.setRemoteAccessEnabled) return;
+      void run(() => api.setRemoteAccessEnabled(Boolean(enabled)));
+    },
+    onToggleEasyTier: (enabled) => {
+      if (busy || !api?.setEasyTierEnabled) return;
+      void run(() => api.setEasyTierEnabled(Boolean(enabled)));
+    },
+    onToggleAllowRemote: () => toggleAllowRemoteControl(),
+    onToggleRemoteOnly: () => toggleRemoteOnlyMode()
+  });
 }
 
 function receiveState(next) {
@@ -3158,7 +3207,7 @@ async function updatePreferences() {
 }
 byId('theme').addEventListener('change', updatePreferences);
 byId('language').addEventListener('change', updatePreferences);
-byId('toggle-handheld-mode')?.addEventListener('click', async () => {
+async function toggleHandheldMode() {
   if (busy) return;
   const nextMode = isHandheldModeActive(state) ? 'off' : 'on';
   const hadHandheldMode = Boolean(state?.preferences && Object.prototype.hasOwnProperty.call(state.preferences, 'handheldMode'));
@@ -3179,7 +3228,8 @@ byId('toggle-handheld-mode')?.addEventListener('click', async () => {
     state = { ...state, preferences: nextPrefs };
     render();
   }
-});
+}
+byId('toggle-handheld-mode')?.addEventListener('click', toggleHandheldMode);
 byId('handheld-mode')?.addEventListener('change', () => {
   if (busy || !state?.preferences) return;
   const handheldMode = normalizeHandheldMode(byId('handheld-mode').value);
@@ -3436,7 +3486,11 @@ if (window.sideLanternHandheld?.createGamepadNavigator) {
     onOpenPreferences: () => byId('open-preferences')?.click(),
     onClosePreferences: () => preferencesDialog?.close?.(),
     onAddDevice: () => byId('add-device')?.click(),
-    onRefreshDevices: () => byId('refresh-devices')?.click()
+    onRefreshDevices: () => byId('refresh-devices')?.click(),
+    onBpTab: (tab) => window.sideLanternBigPicture?.setActiveTab?.(tab),
+    getBpActiveTab: () => window.sideLanternBigPicture?.getActiveTab?.() || 'home',
+    onBpApps: () => window.sideLanternBigPicture?.openAppsForFocused?.(),
+    onBpCloseOverlay: () => window.sideLanternBigPicture?.closeOverlays?.() || false
   });
   gamepadNavigator.attach();
 }

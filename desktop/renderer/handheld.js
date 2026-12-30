@@ -190,6 +190,12 @@
   function getFocusContainers(doc) {
     const dialog = getTopmostOpenDialog(doc);
     if (dialog) return [dialog];
+    const netSheet = doc?.getElementById?.('bp-network-sheet');
+    if (netSheet && !netSheet.hidden) return [netSheet];
+    const bpShell = doc?.getElementById?.('bigpicture-shell');
+    if (bpShell && doc?.documentElement?.dataset?.handheld === 'true') {
+      return [bpShell];
+    }
     const containers = [];
     const sidebar = doc?.querySelector?.('.sidebar');
     if (sidebar && !hasHiddenAncestor(sidebar)) containers.push(sidebar);
@@ -278,6 +284,10 @@
     const onClosePreferences = options.onClosePreferences ?? (() => {});
     const onAddDevice = options.onAddDevice ?? (() => {});
     const onRefreshDevices = options.onRefreshDevices ?? (() => {});
+    const onBpTab = options.onBpTab ?? null;
+    const getBpActiveTab = options.getBpActiveTab ?? null;
+    const onBpApps = options.onBpApps ?? null;
+    const onBpCloseOverlay = options.onBpCloseOverlay ?? null;
 
     let handheldActive = false;
     let clientOnly = undefined;
@@ -336,6 +346,18 @@
       const isClientOnly = clientOnly !== undefined
         ? clientOnly
         : doc?.documentElement?.dataset?.clientOnly === 'true';
+
+      if (onBpTab && doc?.documentElement?.dataset?.handheld === 'true' && doc?.getElementById?.('bigpicture-shell')) {
+        const bpOrder = isClientOnly ? ['home', 'settings'] : ['home', 'settings', 'host'];
+        const current = getBpActiveTab?.() || 'home';
+        const idx = Math.max(0, bpOrder.indexOf(current));
+        const target = bpOrder[(idx + delta + bpOrder.length) % bpOrder.length];
+        onBpCloseOverlay?.();
+        onBpTab(target);
+        clearFocusHighlight();
+        return true;
+      }
+
       const order = isClientOnly
         ? ['devices', 'client-settings', 'preferences']
         : ['devices', 'host', 'client-settings', 'preferences'];
@@ -373,6 +395,17 @@
           clearFocusHighlight();
           return;
         }
+        if (onBpCloseOverlay?.()) {
+          clearFocusHighlight();
+          return;
+        }
+        if (onBpTab && doc?.documentElement?.dataset?.handheld === 'true' && doc?.getElementById?.('bigpicture-shell')) {
+          if ((getBpActiveTab?.() || 'home') !== 'home') {
+            onBpTab('home');
+            clearFocusHighlight();
+          }
+          return;
+        }
         if (getActiveTab(doc) !== 'devices') {
           onShowPage('devices');
           clearFocusHighlight();
@@ -380,11 +413,21 @@
         return;
       }
       if (buttonIndex === GAMEPAD_BUTTON.X) {
-        if (!dialog && getActiveTab(doc) === 'devices') onAddDevice();
+        if (dialog) return;
+        if (onBpApps && doc?.documentElement?.dataset?.handheld === 'true' && doc?.getElementById?.('bigpicture-shell')) {
+          if ((getBpActiveTab?.() || 'home') === 'home') onBpApps();
+          return;
+        }
+        if (getActiveTab(doc) === 'devices') onAddDevice();
         return;
       }
       if (buttonIndex === GAMEPAD_BUTTON.Y) {
-        if (!dialog && getActiveTab(doc) === 'devices') onRefreshDevices();
+        if (dialog) return;
+        if (onBpTab && doc?.documentElement?.dataset?.handheld === 'true' && doc?.getElementById?.('bigpicture-shell')) {
+          if ((getBpActiveTab?.() || 'home') === 'home') onRefreshDevices();
+          return;
+        }
+        if (getActiveTab(doc) === 'devices') onRefreshDevices();
         return;
       }
       if (buttonIndex === GAMEPAD_BUTTON.LB) {

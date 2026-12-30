@@ -338,11 +338,90 @@ test('styles.css guards light-dark() custom properties for older WebKitGTK and h
   const outsideSupports = stylesCss.replace(supportsMatch[0], '');
   assert.doesNotMatch(outsideSupports, /--[a-z-]+:\s*light-dark\(/, 'no unguarded light-dark() custom property declarations allowed');
 
-  // Ensure handheld layout stays strictly scoped to html[data-handheld="true"]
+  // Ensure handheld console layout stays strictly scoped to html[data-handheld="true"]
   assert.match(handheldCss, /html\[data-handheld="true"\]\s+\.app-shell/);
-  assert.match(handheldCss, /html\[data-handheld="true"\]\s+\.device-list/);
-  assert.match(handheldCss, /outline:\s*3px solid var\(--focus\)/);
-  assert.match(handheldCss, /@media\s*\(min-width:\s*1440px\)/);
+  assert.match(handheldCss, /html\[data-handheld="true"\]\s+\.bp-shell/);
+  assert.match(handheldCss, /\.bp-card:hover/);
+  assert.match(handheldCss, /var\(--bp-focus\)/);
+});
+
+test('Big-Picture shell traps focus in #bigpicture-shell / #bp-network-sheet and routes LB/RB/B/X cleanly', () => {
+  const bpBtn = makeEl('BUTTON', 'bp-hero-primary', rect(40, 260, 240, 52));
+  const netBtn = makeEl('BUTTON', 'bp-net-toggle', rect(800, 120, 80, 40));
+  const desktopBtn = makeEl('BUTTON', 'desktop-btn', rect(10, 10, 100, 40));
+  const netSheet = { id: 'bp-network-sheet', hidden: true, querySelectorAll: () => [netBtn] };
+  const bpShell = { id: 'bigpicture-shell', hidden: false, querySelectorAll: () => [bpBtn] };
+  let bpTab = 'home';
+  const calls = [];
+  const doc = {
+    visibilityState: 'visible',
+    documentElement: { dataset: { handheld: 'true', clientOnly: 'true' } },
+    activeElement: null,
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    querySelectorAll: (sel) => {
+      if (sel === 'dialog[open]') return [];
+      if (sel === 'section[data-panel]') return [{ hidden: false, dataset: { panel: 'devices' }, querySelectorAll: () => [desktopBtn] }];
+      return [];
+    },
+    querySelector: (sel) => (sel === '.sidebar' ? { hidden: false, querySelectorAll: () => [desktopBtn] } : null),
+    getElementById: (id) => (id === 'bigpicture-shell' ? bpShell : (id === 'bp-network-sheet' ? netSheet : null))
+  };
+
+  // Focus stays inside #bigpicture-shell while network sheet is closed
+  assert.deepEqual(handheld.collectFocusableCandidates(doc, {}).map((c) => c.el.id), ['bp-hero-primary']);
+
+  // Focus traps inside #bp-network-sheet when open
+  netSheet.hidden = false;
+  assert.deepEqual(handheld.collectFocusableCandidates(doc, {}).map((c) => c.el.id), ['bp-net-toggle']);
+
+  let nowMs = 3000;
+  let pad = null;
+  const win = { document: doc, addEventListener: () => {}, removeEventListener: () => {}, requestAnimationFrame: () => 1, cancelAnimationFrame: () => {} };
+  const nav = { getGamepads: () => (pad ? [pad] : []) };
+  const controller = handheld.createGamepadNavigator({
+    window: win,
+    document: doc,
+    navigator: nav,
+    now: () => nowMs,
+    onBpTab: (tab) => { bpTab = tab; calls.push(`bpTab:${tab}`); },
+    getBpActiveTab: () => bpTab,
+    onBpApps: () => calls.push('bpApps'),
+    onBpCloseOverlay: () => {
+      if (!netSheet.hidden) { netSheet.hidden = true; calls.push('closeNet'); return true; }
+      return false;
+    }
+  });
+  controller.updateState({ handheldActive: true, clientOnly: true, playerPhase: 'idle' });
+
+  // B closes network sheet first
+  pad = makePad({ buttons: [1] });
+  controller.pollOnce(nowMs);
+  assert.equal(netSheet.hidden, true);
+  assert.deepEqual(calls, ['closeNet']);
+
+  // X opens apps on home
+  pad = makePad({ buttons: [2] });
+  controller.pollOnce(nowMs + 20);
+  assert.ok(calls.includes('bpApps'));
+
+  // RB cycles home -> settings -> home in clientOnly mode
+  pad = makePad({ buttons: [5] });
+  controller.pollOnce(nowMs + 40);
+  assert.equal(bpTab, 'settings');
+  pad = makePad({ buttons: [] });
+  controller.pollOnce(nowMs + 60);
+  pad = makePad({ buttons: [5] });
+  controller.pollOnce(nowMs + 80);
+  assert.equal(bpTab, 'home');
+
+  // Dual-role includes host tab
+  controller.updateState({ clientOnly: false });
+  pad = makePad({ buttons: [] });
+  controller.pollOnce(nowMs + 100);
+  pad = makePad({ buttons: [4] });
+  controller.pollOnce(nowMs + 120);
+  assert.equal(bpTab, 'host');
 });
 
 test('sidebar mode switch button is focusable and activatable via gamepad A when no modal is open', () => {

@@ -2446,5 +2446,129 @@
   "switchToDesktopMode": [
     "Desktop Mode",
     "桌面模式"
+  ],
+  "bpTabHome": [
+    "Home",
+    "主页"
+  ],
+  "bpTabSettings": [
+    "Settings",
+    "设置"
+  ],
+  "bpTabHost": [
+    "Host",
+    "主机"
+  ],
+  "bpDesktopShort": [
+    "Desktop",
+    "桌面模式"
+  ],
+  "bpStreamNowVirtual": [
+    "Stream Now · Virtual Display",
+    "▶ 立即串流（虚拟副屏）"
+  ],
+  "bpStreamNowPrimary": [
+    "Stream Primary",
+    "主屏串流"
+  ],
+  "bpAppsAndMode": [
+    "Apps & Mode",
+    "应用与模式"
+  ],
+  "bpHostOffline": [
+    "Host Offline",
+    "主机离线"
+  ],
+  "bpAddHostCard": [
+    "Add Host",
+    "添加主机"
+  ],
+  "bpAddHostSub": [
+    "LAN · Tailscale · EasyTier",
+    "局域网 · 远程组网"
+  ],
+  "bpVirtualDisplayCap": [
+    "Virtual Display",
+    "虚拟副屏"
+  ],
+  "bpCatDisplay": [
+    "Display & Performance",
+    "画面与性能"
+  ],
+  "bpCatControls": [
+    "Controls & Audio",
+    "操控与音频"
+  ],
+  "bpCatNetwork": [
+    "Networking",
+    "远程组网"
+  ],
+  "bpCatGeneral": [
+    "General & Theme",
+    "通用与外观"
+  ],
+  "bpLanBitrateShort": [
+    "LAN Bitrate",
+    "局域网码率"
+  ],
+  "bpRemoteBitrateShort": [
+    "Remote Bitrate",
+    "远程码率"
+  ],
+  "bpOn": [
+    "On",
+    "开启"
+  ],
+  "bpOff": [
+    "Off",
+    "关闭"
+  ],
+  "bpNetworkSheetTitle": [
+    "Network Status",
+    "网络与组网状态"
+  ],
+  "bpNetworkLanOnly": [
+    "LAN Only",
+    "仅局域网"
+  ],
+  "bpHintConfirmLaunch": [
+    "Launch / Confirm",
+    "确认启动"
+  ],
+  "bpHintAppsMode": [
+    "Apps & Mode",
+    "应用与模式"
+  ],
+  "bpManageHostAdvanced": [
+    "Open advanced host settings in Desktop Mode",
+    "在桌面模式中管理高级主机设置"
+  ],
+  "bpNoHostsTitle": [
+    "No remote hosts yet",
+    "尚未发现远程主机"
+  ],
+  "bpNoHostsDesc": [
+    "Add a Mac or Windows host manually, or enable Tailscale / EasyTier in the network pill.",
+    "点击下方添加主机，或在右上角网络状态中开启 Tailscale / EasyTier。"
+  ],
+  "bpQuickApps": [
+    "Quick launch",
+    "快捷启动"
+  ],
+  "bpPairFirst": [
+    "Pair Host",
+    "配对主机"
+  ],
+  "bpDirect": [
+    "Direct",
+    "直连"
+  ],
+  "bpRelay": [
+    "Relay",
+    "中转"
+  ],
+  "bpReadyToStream": [
+    "Ready",
+    "就绪"
   ]
 }

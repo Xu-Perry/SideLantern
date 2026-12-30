@@ -10,6 +10,7 @@
   <script src="./i18n.js" defer></script>
   <script src="./tauri-bridge.js" defer></script>
   <script src="./handheld.js" defer></script>
+  <script src="./bigpicture.js" defer></script>
   <script src="./app.js" defer></script>
 </head>
 <body>
@@ -725,6 +726,81 @@
         </section>
       </div>
     </main>
+  </div>
+
+  <div id="bigpicture-shell" class="bp-shell" data-aura="emerald" aria-label="SideLantern Big Picture">
+    <header class="bp-topbar">
+      <div class="bp-topbar-left">
+        <div class="bp-brand"><span class="bp-brand-mark" aria-hidden="true"></span><span>SideLantern</span></div>
+        <nav class="bp-nav-pills" role="tablist" aria-label="主导航" data-i18n-label="navigation">
+          <button type="button" class="bp-nav-pill" role="tab" id="bp-tab-home" data-bp-tab="home" aria-selected="true" data-i18n="bpTabHome">主页</button>
+          <button type="button" class="bp-nav-pill" role="tab" id="bp-tab-settings" data-bp-tab="settings" aria-selected="false" data-i18n="bpTabSettings">设置</button>
+          <button type="button" class="bp-nav-pill" role="tab" id="bp-tab-host" data-bp-tab="host" aria-selected="false" data-i18n="bpTabHost" hidden>主机</button>
+        </nav>
+      </div>
+      <div class="bp-topbar-right">
+        <button type="button" class="bp-net-pill" id="bp-network-pill" aria-haspopup="dialog">
+          <span class="bp-dot" id="bp-net-dot" aria-hidden="true"></span>
+          <span id="bp-net-label">Tailscale · EasyTier</span>
+        </button>
+        <span class="bp-clock" id="bp-clock" aria-live="off">--:--</span>
+        <button type="button" class="bp-desktop-btn" id="bp-toggle-desktop">
+          <svg class="icon" aria-hidden="true"><use href="#i-monitor"/></svg>
+          <span data-i18n="bpDesktopShort">桌面模式</span>
+        </button>
+      </div>
+    </header>
+
+    <main class="bp-main">
+      <div class="bp-stream-banner" id="bp-stream-banner" role="status" hidden>
+        <div class="bp-stream-banner-info">
+          <span class="bp-dot on" aria-hidden="true"></span>
+          <strong id="bp-stream-title"></strong>
+          <span id="bp-stream-stats"></span>
+        </div>
+        <button type="button" class="bp-btn-glass small bp-btn-danger" id="bp-stop-stream" data-i18n="playerStop">断开串流</button>
+      </div>
+
+      <section class="bp-view" data-bp-view="home" aria-label="主页" data-i18n-label="bpTabHome">
+        <div class="bp-hero" id="bp-hero"></div>
+        <div class="bp-rail-section">
+          <div class="bp-rail-header">
+            <span class="bp-rail-title" data-i18n="deviceList">设备列表</span>
+            <span class="bp-rail-count" id="bp-rail-count">0</span>
+          </div>
+          <div class="bp-rail" id="bp-rail" role="list"></div>
+        </div>
+      </section>
+
+      <section class="bp-view" data-bp-view="settings" aria-label="设置" data-i18n-label="bpTabSettings" hidden>
+        <div class="bp-settings-layout">
+          <nav class="bp-settings-sidebar" id="bp-settings-cats" role="tablist"></nav>
+          <div class="bp-settings-content" id="bp-settings-content"></div>
+        </div>
+      </section>
+
+      <section class="bp-view" data-bp-view="host" aria-label="主机" data-i18n-label="bpTabHost" hidden>
+        <div class="bp-host-grid" id="bp-host-grid"></div>
+      </section>
+    </main>
+
+    <div class="bp-sheet-backdrop" id="bp-network-sheet" role="dialog" aria-modal="true" aria-labelledby="bp-network-sheet-title" hidden>
+      <div class="bp-sheet">
+        <div class="bp-sheet-head">
+          <h2 id="bp-network-sheet-title" data-i18n="bpNetworkSheetTitle">网络与组网状态</h2>
+          <button type="button" class="bp-btn-glass small" id="bp-network-sheet-close" data-i18n="close">关闭</button>
+        </div>
+        <div id="bp-network-sheet-body" style="display:flex;flex-direction:column;gap:12px"></div>
+      </div>
+    </div>
+
+    <footer class="bp-prompt-bar" id="bp-prompt-bar" role="region" aria-label="手柄快捷键" data-i18n-label="gamepadLegendLabel">
+      <span class="bp-prompt-item"><span class="bp-keycap">A</span><span data-i18n="bpHintConfirmLaunch">确认启动</span></span>
+      <span class="bp-prompt-item"><span class="bp-keycap">X</span><span data-i18n="bpHintAppsMode">应用与模式</span></span>
+      <span class="bp-prompt-item"><span class="bp-keycap">Y</span><span data-i18n="refreshDevices">刷新</span></span>
+      <span class="bp-prompt-item"><span class="bp-keycap shoulder">LB</span><span class="bp-keycap shoulder">RB</span><span data-i18n="gamepadHintTabs">切页</span></span>
+      <span class="bp-prompt-item"><span class="bp-keycap">B</span><span data-i18n="gamepadHintBack">返回</span></span>
+    </footer>
   </div>
 
   <footer id="gamepad-legend" class="gamepad-legend" role="region" aria-label="手柄快捷键" data-i18n-label="gamepadLegendLabel">
