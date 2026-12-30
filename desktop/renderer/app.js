@@ -250,6 +250,13 @@ function showNotice(message, { tone = 'error', key = '' } = {}) {
     notice.setAttribute('role', tone === 'info' ? 'status' : 'alert');
     notice.hidden = !message;
   }
+  setText('bp-notice-message', message);
+  const bpNotice = byId('bp-notice');
+  if (bpNotice) {
+    bpNotice.className = tone === 'info' ? 'bp-notice notice-info' : 'bp-notice';
+    bpNotice.setAttribute('role', tone === 'info' ? 'status' : 'alert');
+    bpNotice.hidden = !message;
+  }
 }
 
 function showError(message) {
@@ -2069,15 +2076,38 @@ function renderBigPictureShell(snapshot) {
       });
     },
     onToggleTailscale: (enabled) => {
-      if (busy || !api?.setRemoteAccessEnabled) return;
+      if (busy || snapshot?.remoteAccess?.available !== true || !api?.setRemoteAccessEnabled) return;
       void run(() => api.setRemoteAccessEnabled(Boolean(enabled)));
     },
     onToggleEasyTier: (enabled) => {
-      if (busy || !api?.setEasyTierEnabled) return;
+      if (busy || snapshot?.easytier?.available !== true || !api?.setEasyTierEnabled) return;
       void run(() => api.setEasyTierEnabled(Boolean(enabled)));
     },
-    onToggleAllowRemote: () => toggleAllowRemoteControl(),
-    onToggleRemoteOnly: () => toggleRemoteOnlyMode()
+    onToggleAllowRemote: (next) => {
+      if (!state || busy || !api?.setAllowRemoteControl) return;
+      const currentlyOn = state.allowRemoteControl === true || state.phase === 'running';
+      const target = typeof next === 'boolean' ? next : !currentlyOn;
+      if (target === currentlyOn) return;
+      const execute = () => run(() => api.setAllowRemoteControl(target));
+      if (!target && state.phase === 'running' && state.sessions?.length) {
+        ask({
+          title: 'stopServiceTitle',
+          detail: 'stopServiceDetail',
+          label: 'stopService',
+          command: execute
+        });
+        return;
+      }
+      void execute();
+    },
+    onToggleRemoteOnly: (next) => {
+      if (!state || busy || !api?.setRemoteOnlyMode) return;
+      const currentlyOn = isRemoteOnlyEnabled(state);
+      const target = typeof next === 'boolean' ? next : !currentlyOn;
+      if (target === currentlyOn) return;
+      void run(() => api.setRemoteOnlyMode(target));
+    },
+    onDismissNotice: () => showNotice('')
   });
 }
 

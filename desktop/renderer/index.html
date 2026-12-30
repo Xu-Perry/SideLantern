@@ -752,6 +752,11 @@
     </header>
 
     <main class="bp-main">
+      <div class="bp-notice" id="bp-notice" role="alert" hidden>
+        <span id="bp-notice-message"></span>
+        <button type="button" class="bp-btn-glass small" id="bp-notice-dismiss" data-i18n="close">关闭</button>
+      </div>
+
       <div class="bp-stream-banner" id="bp-stream-banner" role="status" hidden>
         <div class="bp-stream-banner-info">
           <span class="bp-dot on" aria-hidden="true"></span>
@@ -790,7 +795,7 @@
           <h2 id="bp-network-sheet-title" data-i18n="bpNetworkSheetTitle">网络与组网状态</h2>
           <button type="button" class="bp-btn-glass small" id="bp-network-sheet-close" data-i18n="close">关闭</button>
         </div>
-        <div id="bp-network-sheet-body" style="display:flex;flex-direction:column;gap:12px"></div>
+        <div id="bp-network-sheet-body" class="bp-net-sheet-body"></div>
       </div>
     </div>
 

@@ -191,7 +191,7 @@
     const dialog = getTopmostOpenDialog(doc);
     if (dialog) return [dialog];
     const netSheet = doc?.getElementById?.('bp-network-sheet');
-    if (netSheet && !netSheet.hidden) return [netSheet];
+    if (netSheet && !netSheet.hidden && doc?.documentElement?.dataset?.handheld === 'true') return [netSheet];
     const bpShell = doc?.getElementById?.('bigpicture-shell');
     if (bpShell && doc?.documentElement?.dataset?.handheld === 'true') {
       return [bpShell];

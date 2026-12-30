@@ -3147,4 +3147,6 @@ test('one-click Big-Picture / Desktop Mode chrome switcher toggles data-handheld
   assert.equal(label.textContent, 'Big Picture');
   assert.equal(renderer.element('sidebar-local-name').textContent, 'Updated Deck Name');
   assert.equal(renderer.element('action-notice').hidden, false);
+  assert.equal(renderer.element('bp-notice').hidden, false);
+  assert.equal(renderer.element('bp-notice-message').textContent, renderer.element('action-message').textContent);
 });

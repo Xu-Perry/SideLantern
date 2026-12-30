@@ -16,7 +16,8 @@
     { value: 'primary', key: 'displayModePrimary' },
     { value: 'extend', key: 'displayModeExtend' }
   ];
-  const BITRATE_OPTIONS = [10, 20, 25, 40, 60, 80];
+  const BITRATE_OPTIONS = [10, 20, 25, 30, 40, 60, 80];
+  const APPS_RETRY_COOLDOWN_MS = 15000;
 
   let shellEl = null;
   let activeTab = 'home'; // 'home' | 'settings' | 'host'
@@ -28,6 +29,27 @@
   let latestCtx = null;
   let hostAppsCache = new Map();
   let lastLang = 'zh-CN';
+
+  function captureFocusKey(container) {
+    const active = document.activeElement;
+    if (!active || !container) return null;
+    if (typeof container.contains === 'function' && !container.contains(active)) return null;
+    const key = active.dataset?.bpFocusKey || active.getAttribute?.('data-bp-focus-key');
+    return key ? { key, hadGamepadFocus: Boolean(active.classList?.contains?.('gamepad-focus')) } : null;
+  }
+
+  function restoreFocusKey(container, saved) {
+    if (!saved?.key || !container?.querySelectorAll) return;
+    const nodes = container.querySelectorAll('[data-bp-focus-key]');
+    for (const node of nodes) {
+      const key = node.dataset?.bpFocusKey || node.getAttribute?.('data-bp-focus-key');
+      if (key === saved.key && !node.disabled) {
+        node.focus?.({ preventScroll: true });
+        if (saved.hadGamepadFocus) node.classList?.add?.('gamepad-focus');
+        return;
+      }
+    }
+  }
 
   function t(key, values) {
     return translate(lastLang, key, values);
@@ -145,18 +167,25 @@
 
   function ensureAppsLoaded(device) {
     if (!device || !device.paired || !latestCtx?.api?.getRemoteHostDetails) return;
-    if (hostAppsCache.has(device.id)) return;
-    hostAppsCache.set(device.id, []);
+    const cached = hostAppsCache.get(device.id);
+    if (cached) {
+      if (!cached.failedAt) return;
+      if (Date.now() - cached.failedAt < APPS_RETRY_COOLDOWN_MS) return;
+    }
+    hostAppsCache.set(device.id, { apps: [], failedAt: 0 });
     Promise.resolve(latestCtx.api.getRemoteHostDetails(device.id))
       .then((details) => {
         if (!details) return;
-        hostAppsCache.set(device.id, Array.isArray(details.apps) ? details.apps : []);
+        hostAppsCache.set(device.id, {
+          apps: Array.isArray(details.apps) ? details.apps : [],
+          failedAt: 0
+        });
         if (latestSnapshot && focusedHostId === device.id && document.documentElement.dataset.handheld === 'true') {
           renderHero(latestSnapshot);
         }
       })
       .catch(() => {
-        hostAppsCache.delete(device.id);
+        hostAppsCache.set(device.id, { apps: [], failedAt: Date.now() });
       });
   }
 
@@ -215,6 +244,7 @@
 
     if (shellEl) shellEl.dataset.aura = deviceAura(device, snapshot);
 
+    const savedFocus = captureFocusKey(hero);
     hero.replaceChildren();
     if (!device) {
       const title = el('h1', 'bp-hero-title', t('bpNoHostsTitle'));
@@ -222,9 +252,11 @@
       const actions = el('div', 'bp-hero-actions');
       const addBtn = el('button', 'bp-btn-cta', `+ ${t('bpAddHostCard')}`);
       addBtn.type = 'button';
+      addBtn.dataset.bpFocusKey = 'hero:add';
       addBtn.addEventListener('click', () => latestCtx?.onAddDevice?.());
       actions.append(addBtn);
       hero.append(title, desc, actions);
+      restoreFocusKey(hero, savedFocus);
       return;
     }
 
@@ -256,20 +288,24 @@
       const primary = el('button', 'bp-btn-cta', t('bpStreamNowVirtual'));
       primary.type = 'button';
       primary.id = 'bp-hero-primary';
+      primary.dataset.bpFocusKey = 'hero:primary';
       primary.addEventListener('click', () => latestCtx?.onQuickStream?.(device, 'secondary'));
 
       const secondary = el('button', 'bp-btn-glass', t('bpStreamNowPrimary'));
       secondary.type = 'button';
+      secondary.dataset.bpFocusKey = 'hero:secondary';
       secondary.addEventListener('click', () => latestCtx?.onQuickStream?.(device, 'primary'));
 
       const appsBtn = el('button', 'bp-btn-glass', t('bpAppsAndMode'));
       appsBtn.type = 'button';
+      appsBtn.dataset.bpFocusKey = 'hero:apps';
       appsBtn.addEventListener('click', () => latestCtx?.onOpenLaunchDialog?.(device));
 
       actions.append(primary, secondary, appsBtn);
     } else if (avail && !device.paired) {
       const pairBtn = el('button', 'bp-btn-cta', t('bpPairFirst'));
       pairBtn.type = 'button';
+      pairBtn.dataset.bpFocusKey = 'hero:pair';
       pairBtn.addEventListener('click', () => latestCtx?.onPairDevice?.(device));
       actions.append(pairBtn);
     } else {
@@ -284,13 +320,15 @@
     // Quick-launch app chips for the focused online paired host
     if (avail && device.paired) {
       ensureAppsLoaded(device);
-      const apps = hostAppsCache.get(device.id) || [];
+      const cached = hostAppsCache.get(device.id);
+      const apps = Array.isArray(cached?.apps) ? cached.apps : [];
       if (apps.length > 0) {
         const quickRow = el('div', 'bp-quick-apps');
         quickRow.append(el('span', 'bp-quick-apps-label', t('bpQuickApps')));
         for (const app of apps.slice(0, 5)) {
           const chip = el('button', 'bp-app-chip', app.title);
           chip.type = 'button';
+          chip.dataset.bpFocusKey = `hero:app:${app.id}`;
           chip.addEventListener('click', () => {
             latestCtx?.onStartAppStream?.({
               hostId: device.id,
@@ -304,6 +342,7 @@
         hero.append(quickRow);
       }
     }
+    restoreFocusKey(hero, savedFocus);
   }
 
   function renderRail(snapshot) {
@@ -314,6 +353,7 @@
     if (countEl) countEl.textContent = t('deviceCountUnit', { count: devices.length });
 
     const focused = getFocusedDevice(snapshot);
+    const savedFocus = captureFocusKey(rail);
     rail.replaceChildren();
 
     for (const device of devices) {
@@ -323,6 +363,7 @@
       card.type = 'button';
       card.dataset.kind = kind;
       card.dataset.hostId = device.id;
+      card.dataset.bpFocusKey = `rail:${device.id}`;
       card.dataset.active = String(focused?.id === device.id);
 
       const top = el('div', 'bp-card-top');
@@ -364,6 +405,7 @@
     const addCard = el('button', 'bp-card bp-card-add');
     addCard.type = 'button';
     addCard.id = 'bp-add-host-card';
+    addCard.dataset.bpFocusKey = 'rail:add';
     const addIcon = el('span', 'bp-card-add-icon');
     addIcon.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>';
     const addText = el('div', 'bp-card-bottom');
@@ -374,9 +416,10 @@
     addCard.append(addIcon, addText);
     addCard.addEventListener('click', () => latestCtx?.onAddDevice?.());
     rail.append(addCard);
+    restoreFocusKey(rail, savedFocus);
   }
 
-  function makePillGroupCard(title, desc, options, activeValue, onSelect) {
+  function makePillGroupCard(groupKey, title, desc, options, activeValue, onSelect, { disabled = false } = {}) {
     const card = el('div', 'bp-setting-card');
     const meta = el('div', 'bp-setting-meta');
     meta.append(el('strong', '', title));
@@ -385,8 +428,13 @@
     for (const opt of options) {
       const btn = el('button', 'bp-opt-pill', opt.label);
       btn.type = 'button';
+      btn.disabled = disabled || Boolean(opt.disabled);
+      btn.dataset.bpFocusKey = `${groupKey}:${opt.value}`;
       btn.setAttribute('aria-pressed', String(String(opt.value) === String(activeValue)));
-      btn.addEventListener('click', () => onSelect(opt.value));
+      btn.addEventListener('click', () => {
+        if (btn.disabled) return;
+        onSelect(opt.value);
+      });
       group.append(btn);
     }
     card.append(meta, group);
@@ -404,10 +452,12 @@
       { id: 'network', key: 'bpCatNetwork' },
       { id: 'general', key: 'bpCatGeneral' }
     ];
+    const savedCatFocus = captureFocusKey(cats);
     cats.replaceChildren();
     for (const c of catDefs) {
       const btn = el('button', 'bp-cat-btn', t(c.key));
       btn.type = 'button';
+      btn.dataset.bpFocusKey = `set-cat:${c.id}`;
       btn.setAttribute('aria-selected', String(activeSettingsCat === c.id));
       btn.addEventListener('click', () => {
         activeSettingsCat = c.id;
@@ -415,16 +465,19 @@
       });
       cats.append(btn);
     }
+    restoreFocusKey(cats, savedCatFocus);
 
     const cs = snapshot?.clientSettings || {};
     const prefs = snapshot?.preferences || {};
     const saveClient = (patch) => latestCtx?.onSaveClientSettings?.(patch);
     const savePrefs = (patch) => latestCtx?.onSavePreferences?.(patch);
 
+    const savedContentFocus = captureFocusKey(content);
     content.replaceChildren();
     if (activeSettingsCat === 'display') {
       content.append(
         makePillGroupCard(
+          'set-pill:res',
           t('clientResolution'),
           t('clientResolutionHelp'),
           RESOLUTIONS.map((r) => ({ value: r, label: r.replace('x', '×') })),
@@ -432,6 +485,7 @@
           (value) => saveClient({ resolution: value })
         ),
         makePillGroupCard(
+          'set-pill:fps',
           t('clientFps'),
           t('clientFpsHelp'),
           FPS_OPTIONS.map((f) => ({ value: f, label: `${f} FPS` })),
@@ -439,6 +493,7 @@
           (value) => saveClient({ fps: Number(value) })
         ),
         makePillGroupCard(
+          'set-pill:codec',
           t('clientCodec'),
           t('clientCodecHelp'),
           CODEC_OPTIONS.map((c) => ({ value: c.value, label: c.label || t(c.key) })),
@@ -446,6 +501,7 @@
           (value) => saveClient({ codec: value })
         ),
         makePillGroupCard(
+          'set-pill:displayMode',
           t('clientDisplayMode'),
           t('clientDisplayModeHelp'),
           DISPLAY_MODE_OPTIONS.map((m) => ({ value: m.value, label: t(m.key) })),
@@ -453,6 +509,7 @@
           (value) => saveClient({ displayMode: value })
         ),
         makePillGroupCard(
+          'set-pill:lanBitrate',
           t('bpLanBitrateShort'),
           t('clientBitrateHelp'),
           BITRATE_OPTIONS.map((m) => ({ value: m, label: `${m}M` })),
@@ -460,6 +517,7 @@
           (value) => saveClient({ bitrateKbps: Number(value) * 1000 })
         ),
         makePillGroupCard(
+          'set-pill:hdr',
           t('clientHdr'),
           t('clientHdrHelp'),
           [{ value: true, label: t('bpOn') }, { value: false, label: t('bpOff') }],
@@ -467,6 +525,7 @@
           (value) => saveClient({ hdr: value === true })
         ),
         makePillGroupCard(
+          'set-pill:stats',
           t('clientStatsOverlay'),
           t('clientStatsOverlayHelp'),
           [{ value: true, label: t('bpOn') }, { value: false, label: t('bpOff') }],
@@ -477,6 +536,7 @@
     } else if (activeSettingsCat === 'controls') {
       content.append(
         makePillGroupCard(
+          'set-pill:mouseMode',
           t('clientMouseMode'),
           t('clientMouseModeHelp'),
           [{ value: 'relative', label: t('mouseModeRelative') }, { value: 'absolute', label: t('mouseModeAbsolute') }],
@@ -484,6 +544,7 @@
           (value) => saveClient({ mouseMode: value })
         ),
         makePillGroupCard(
+          'set-pill:windowMode',
           t('clientWindowMode'),
           t('clientWindowModeHelp'),
           [{ value: 'fullscreen', label: t('windowModeFullscreen') }, { value: 'windowed', label: t('windowModeWindowed') }],
@@ -491,6 +552,7 @@
           (value) => saveClient({ windowMode: value })
         ),
         makePillGroupCard(
+          'set-pill:captureKeys',
           t('clientCaptureKeys'),
           t('clientCaptureKeysHelp'),
           [{ value: true, label: t('bpOn') }, { value: false, label: t('bpOff') }],
@@ -498,6 +560,7 @@
           (value) => saveClient({ captureSystemKeys: value === true })
         ),
         makePillGroupCard(
+          'set-pill:clipboardSync',
           t('clientClipboardSync'),
           t('clientClipboardSyncHelp'),
           [{ value: true, label: t('bpOn') }, { value: false, label: t('bpOff') }],
@@ -505,6 +568,7 @@
           (value) => saveClient({ clipboardSync: value === true })
         ),
         makePillGroupCard(
+          'set-pill:micMode',
           t('clientMicMode'),
           t('clientMicModeHelp'),
           [
@@ -516,6 +580,7 @@
           (value) => saveClient({ micMode: value })
         ),
         makePillGroupCard(
+          'set-pill:hostAudio',
           t('clientHostAudio'),
           t('clientHostAudioHelp'),
           [{ value: true, label: t('bpOn') }, { value: false, label: t('bpOff') }],
@@ -526,8 +591,11 @@
     } else if (activeSettingsCat === 'network') {
       const ts = snapshot?.remoteAccess || {};
       const et = snapshot?.easytier || {};
+      const tsAvail = ts.available === true;
+      const etAvail = et.available === true;
       content.append(
         makePillGroupCard(
+          'set-pill:remoteBitrate',
           t('bpRemoteBitrateShort'),
           t('clientRemoteBitrateHelp'),
           BITRATE_OPTIONS.map((m) => ({ value: m, label: `${m}M` })),
@@ -535,23 +603,32 @@
           (value) => saveClient({ remoteBitrateKbps: Number(value) * 1000 })
         ),
         makePillGroupCard(
+          'set-pill:tailscale',
           'Tailscale',
-          ts.phase === 'running' ? (ts.displayAddress || ts.ip || t('remoteAccessRunning')) : t('remoteAccessStopped'),
+          !tsAvail
+            ? t('tailscaleNotAvailable')
+            : (ts.phase === 'running' ? (ts.displayAddress || ts.ip || t('remoteAccessRunning')) : t('remoteAccessStopped')),
           [{ value: true, label: t('bpOn') }, { value: false, label: t('bpOff') }],
           ts.enabled === true,
-          (value) => latestCtx?.onToggleTailscale?.(value === true)
+          (value) => { if (tsAvail) latestCtx?.onToggleTailscale?.(value === true); },
+          { disabled: !tsAvail }
         ),
         makePillGroupCard(
+          'set-pill:easytier',
           'EasyTier',
-          et.phase === 'running' ? (et.displayAddress || et.ip || t('easytierPhaseRunning')) : t('easytierPhaseStopped'),
+          !etAvail
+            ? t('easytierNotAvailable')
+            : (et.phase === 'running' ? (et.displayAddress || et.ip || t('easytierPhaseRunning')) : t('easytierPhaseStopped')),
           [{ value: true, label: t('bpOn') }, { value: false, label: t('bpOff') }],
           et.enabled === true,
-          (value) => latestCtx?.onToggleEasyTier?.(value === true)
+          (value) => { if (etAvail) latestCtx?.onToggleEasyTier?.(value === true); },
+          { disabled: !etAvail }
         )
       );
     } else {
       content.append(
         makePillGroupCard(
+          'set-pill:lang',
           t('language'),
           t('appliesImmediately'),
           [{ value: 'zh-CN', label: '简体中文' }, { value: 'en', label: 'English' }],
@@ -559,6 +636,7 @@
           (value) => savePrefs({ language: value })
         ),
         makePillGroupCard(
+          'set-pill:theme',
           t('theme'),
           t('appliesImmediately'),
           [
@@ -570,6 +648,7 @@
           (value) => savePrefs({ theme: value })
         ),
         makePillGroupCard(
+          'set-pill:handheldMode',
           t('handheldModeTitle'),
           t('handheldModeHelp'),
           [
@@ -587,37 +666,51 @@
       const group = el('div', 'bp-pill-group');
       const logsBtn = el('button', 'bp-btn-glass small', t('viewLogs'));
       logsBtn.type = 'button';
+      logsBtn.dataset.bpFocusKey = 'set-action:logs';
       logsBtn.addEventListener('click', () => latestCtx?.onViewLogs?.());
       const deskBtn = el('button', 'bp-btn-glass small', t('switchToDesktopMode'));
       deskBtn.type = 'button';
+      deskBtn.dataset.bpFocusKey = 'set-action:desktop';
       deskBtn.addEventListener('click', () => latestCtx?.onToggleDesktop?.());
       group.append(logsBtn, deskBtn);
       actionsCard.append(meta, group);
       content.append(actionsCard);
     }
+    restoreFocusKey(content, savedContentFocus);
   }
 
   function renderHostView(snapshot) {
     const grid = byId('bp-host-grid');
     if (!grid || snapshot?.clientOnly === true) return;
+    const savedFocus = captureFocusKey(grid);
     grid.replaceChildren();
     const allowRemote = snapshot?.allowRemoteControl === true || snapshot?.phase === 'running';
     const remoteOnly = snapshot?.remoteOnlyMode === true || snapshot?.preferences?.remoteOnlyMode === true;
 
     grid.append(
       makePillGroupCard(
+        'host-pill:allowRemote',
         t('allowRemoteControl'),
         snapshot?.address ? `${snapshot.hostname || 'SideLantern'} · ${snapshot.address}` : t(allowRemote ? 'hostSummaryOn' : 'hostSummaryOff'),
         [{ value: true, label: t('hostStatusOn') }, { value: false, label: t('hostStatusOff') }],
         allowRemote,
-        () => latestCtx?.onToggleAllowRemote?.()
+        (value) => {
+          const next = value === true;
+          if (next === allowRemote) return;
+          latestCtx?.onToggleAllowRemote?.(next);
+        }
       ),
       makePillGroupCard(
+        'host-pill:remoteOnly',
         t('remoteOnlyTitle'),
         t('remoteOnlyBadge'),
         [{ value: true, label: t('bpOn') }, { value: false, label: t('bpOff') }],
         remoteOnly,
-        () => latestCtx?.onToggleRemoteOnly?.()
+        (value) => {
+          const next = value === true;
+          if (next === remoteOnly) return;
+          latestCtx?.onToggleRemoteOnly?.(next);
+        }
       )
     );
 
@@ -626,12 +719,14 @@
     meta.append(el('strong', '', t('thisHost')), el('small', '', t('bpManageHostAdvanced')));
     const openBtn = el('button', 'bp-btn-glass small', t('manageThisHost'));
     openBtn.type = 'button';
+    openBtn.dataset.bpFocusKey = 'host-action:advanced';
     openBtn.addEventListener('click', () => {
       latestCtx?.onToggleDesktop?.();
       latestCtx?.onShowPage?.('host');
     });
     advCard.append(meta, openBtn);
     grid.append(advCard);
+    restoreFocusKey(grid, savedFocus);
   }
 
   function renderNetworkSheet(snapshot) {
@@ -643,9 +738,11 @@
 
     const ts = snapshot?.remoteAccess || {};
     const et = snapshot?.easytier || {};
+    const savedFocus = captureFocusKey(body);
     body.replaceChildren();
 
-    const makeNetCard = (name, obj, onToggle) => {
+    const makeNetCard = (key, name, obj, unavailableKey, onToggle) => {
+      const avail = obj?.available === true;
       const online = obj?.enabled === true && obj?.phase === 'running';
       const card = el('div', 'bp-net-card');
       const top = el('div', 'bp-net-card-top');
@@ -653,20 +750,28 @@
       title.append(el('span', `bp-dot${online ? ' on' : ''}`), document.createTextNode(name));
       const toggle = el('button', 'bp-btn-glass small', online ? t('bpOff') : t('bpOn'));
       toggle.type = 'button';
-      toggle.addEventListener('click', () => onToggle(!online));
+      toggle.disabled = !avail;
+      toggle.dataset.bpFocusKey = `net:${key}`;
+      toggle.addEventListener('click', () => {
+        if (!avail) return;
+        onToggle(!online);
+      });
       top.append(title, toggle);
       const peersOnline = Array.isArray(obj?.peers) ? obj.peers.filter((p) => p?.online).length : 0;
-      const metaText = online
-        ? [obj.displayAddress || obj.ip, peersOnline > 0 ? `${peersOnline} peers` : ''].filter(Boolean).join(' · ')
-        : t('remoteAccessStopped');
+      const metaText = !avail
+        ? t(unavailableKey)
+        : (online
+            ? [obj.displayAddress || obj.ip, peersOnline > 0 ? `${peersOnline} peers` : ''].filter(Boolean).join(' · ')
+            : t('remoteAccessStopped'));
       card.append(top, el('div', 'bp-net-card-meta', metaText));
       return card;
     };
 
     body.append(
-      makeNetCard('Tailscale', ts, (next) => latestCtx?.onToggleTailscale?.(next)),
-      makeNetCard('EasyTier', et, (next) => latestCtx?.onToggleEasyTier?.(next))
+      makeNetCard('tailscale', 'Tailscale', ts, 'tailscaleNotAvailable', (next) => latestCtx?.onToggleTailscale?.(next)),
+      makeNetCard('easytier', 'EasyTier', et, 'easytierNotAvailable', (next) => latestCtx?.onToggleEasyTier?.(next))
     );
+    restoreFocusKey(body, savedFocus);
   }
 
   function wireStaticListeners() {
@@ -696,6 +801,7 @@
         renderNetworkSheet(latestSnapshot);
       }
     });
+    byId('bp-notice-dismiss')?.addEventListener('click', () => latestCtx?.onDismissNotice?.());
   }
 
   function setActiveTab(tab) {
@@ -734,6 +840,8 @@
     const active = document.documentElement?.dataset?.handheld === 'true';
     if (!active) {
       networkSheetOpen = false;
+      const sheet = byId('bp-network-sheet');
+      if (sheet) sheet.hidden = true;
       stopClock();
       return;
     }
