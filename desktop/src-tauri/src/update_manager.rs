@@ -1855,7 +1855,11 @@ impl UpdateManager {
                 .map(|st| st.success())
                 .map_err(|e| e.to_string());
         }
-        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        #[cfg(target_os = "linux")]
+        {
+            return crate::platform_linux::open_external_url(OFFICIAL_DOWNLOAD_PAGE).map(|()| true);
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
         {
             Ok(false)
         }

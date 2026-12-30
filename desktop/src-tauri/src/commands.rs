@@ -148,6 +148,10 @@ pub const PAIRING_COMMAND_NAMES: &[&str] = &[
     "pairing_dismiss",
 ];
 
+/// Error returned by host-only commands when running in client-only mode (Linux / Steam Deck).
+pub const CLIENT_ONLY_HOST_ERROR: &str =
+    "Host mode is not supported in client-only builds (Linux / Steam Deck).";
+
 /// Snapshot returned to the main window (`window.sideLantern.getState`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -165,6 +169,10 @@ pub struct AppState {
     pub remote_only_mode: bool,
     pub pre_login_enabled: bool,
     pub prevent_sleep: bool,
+    #[serde(default)]
+    pub client_only: bool,
+    #[serde(default)]
+    pub handheld_detected: bool,
     pub display: Value,
     pub virtual_mic: Value,
     pub remote_access: Value,
@@ -1216,6 +1224,17 @@ fn apply_windows_probe_result(inner: &Arc<Mutex<RuntimeState>>, probe: ProbeResu
 
 /// Determines whether the executable is running inside an installed/packaged layout.
 pub fn detect_is_packaged_at(exe_path: &Path, is_release_build: bool, platform: &str) -> bool {
+    detect_is_packaged_at_with_appdir(exe_path, is_release_build, platform, None)
+}
+
+/// Determines whether the executable is running inside an installed/packaged layout,
+/// accounting for an optional Linux AppImage `$APPDIR` mount path.
+pub fn detect_is_packaged_at_with_appdir(
+    exe_path: &Path,
+    is_release_build: bool,
+    platform: &str,
+    appdir: Option<&str>,
+) -> bool {
     if !is_release_build {
         return false;
     }
@@ -1235,14 +1254,21 @@ pub fn detect_is_packaged_at(exe_path: &Path, is_release_build: bool, platform: 
                 && (resources.join("SideLanternService.exe").is_file()
                     || resources.join("engine").join("sunshine.exe").is_file())
         }),
+        "linux" => crate::platform_linux::is_appimage_packaged_at(exe_path, appdir),
         _ => false,
     }
 }
 
 /// Detects whether the current running binary is packaged/installed.
 pub fn is_packaged() -> bool {
+    let appdir = std::env::var(crate::platform_linux::ENV_APPDIR).ok();
     std::env::current_exe().ok().is_some_and(|exe| {
-        detect_is_packaged_at(&exe, cfg!(not(debug_assertions)), node_platform_name())
+        detect_is_packaged_at_with_appdir(
+            &exe,
+            cfg!(not(debug_assertions)),
+            node_platform_name(),
+            appdir.as_deref(),
+        )
     })
 }
 
@@ -1324,6 +1350,8 @@ pub struct RuntimeState {
     pub focus_nonce: u64,
     pub pending_main_pairing_prompt: Option<Value>,
     pub installed: bool,
+    pub client_only: bool,
+    pub handheld_detected: bool,
     pub remote_access_json: Value,
     pub easytier_json: Value,
     pub remote_devices_override: Option<Vec<Value>>,
@@ -1386,6 +1414,8 @@ impl RuntimeState {
             focus_nonce: 0,
             pending_main_pairing_prompt: None,
             installed,
+            client_only: crate::platform_linux::is_client_only(),
+            handheld_detected: crate::platform_linux::detect_handheld_environment(),
             remote_access_json: json!({
                 "available": false,
                 "enabled": false,
@@ -1484,6 +1514,8 @@ impl RuntimeState {
             remote_only_mode: resolve_remote_only_mode(Some(&self.preferences)),
             pre_login_enabled: resolve_pre_login_enabled(Some(&self.preferences)),
             prevent_sleep: resolve_prevent_sleep(Some(&self.preferences)),
+            client_only: self.client_only,
+            handheld_detected: self.handheld_detected,
             display: self.display.clone(),
             virtual_mic: self.virtual_mic.clone(),
             remote_access: self.remote_access_json.clone(),
@@ -1600,7 +1632,11 @@ fn open_external_url(url: &str) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
         return Ok(());
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        return crate::platform_linux::open_external_url(url);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         let _ = url;
         Ok(())
@@ -1881,17 +1917,29 @@ impl SharedState {
         let player = Arc::new(PlayerController::new(
             resolve_player_binary(None).unwrap_or_default(),
             Arc::new(move |player_state| {
-                let (active_sess, cb_enabled, identity_opt) = if let Ok(mut g) = inner_player.lock() {
-                    g.player_state = player_state.clone();
-                    let enabled = g.client_store.get_state().stream_settings.clipboard_sync;
-                    (
-                        g.active_remote_session.clone(),
-                        enabled,
-                        g.client_identity.clone(),
-                    )
-                } else {
-                    (None, false, None)
-                };
+                let (prev_phase, active_sess, cb_enabled, identity_opt) =
+                    if let Ok(mut g) = inner_player.lock() {
+                        let prev = std::mem::replace(
+                            &mut g.player_state,
+                            player_state.clone(),
+                        )
+                        .phase;
+                        let enabled = g.client_store.get_state().stream_settings.clipboard_sync;
+                        (
+                            prev,
+                            g.active_remote_session.clone(),
+                            enabled,
+                            g.client_identity.clone(),
+                        )
+                    } else {
+                        ("idle".to_owned(), None, false, None)
+                    };
+                let handoff_action = crate::player_controller::compute_window_handoff_action(
+                    cfg!(target_os = "linux"),
+                    crate::platform_linux::is_gamescope_session(),
+                    &prev_phase,
+                    &player_state.phase,
+                );
                 if player_state.phase == "streaming" && cb_enabled {
                     if let (Some(sess), Some(id)) = (active_sess, identity_opt) {
                         let key = format!("{}|{}|{}", sess.host_id, sess.endpoint.host, sess.endpoint.https_port);
@@ -1912,6 +1960,7 @@ impl SharedState {
                     });
                 }
                 if let Some(app) = app_player.lock().ok().and_then(|g| g.clone()) {
+                    crate::player_controller::apply_gamescope_window_handoff(&app, handoff_action);
                     if let Some(st) = app.try_state::<SharedState>() {
                         let _ = app.emit(EVENT_STATE, &st.build_snapshot());
                     }
@@ -2181,27 +2230,45 @@ impl SharedState {
         .await
     }
 
+    /// Returns `true` when running in client-only mode (Linux or `SIDELANTERN_CLIENT_ONLY=1`).
+    pub fn is_client_only(&self) -> bool {
+        self.inner.lock().map(|g| g.client_only).unwrap_or(false)
+    }
+
+    /// Rejects host-only mutations with a clear error in client-only mode.
+    pub fn ensure_host_supported(&self) -> Result<(), String> {
+        if self.is_client_only() {
+            Err(CLIENT_ONLY_HOST_ERROR.to_owned())
+        } else {
+            Ok(())
+        }
+    }
+
     /// Runs asynchronous startup parity tasks matching `desktop/main.cjs` `boot()`:
     /// logs startup metadata, eagerly loads client identity, applies persisted
     /// `allowRemoteControl` + `hostPort` to overlay hosting before `network_router.load()`,
-    /// restores enabled overlays, and auto-starts the host engine when `allowRemoteControl` is `true`.
+    /// restores enabled overlays, and auto-starts the host engine when `allowRemoteControl` is `true`
+    /// and `client_only` is `false`.
     pub async fn run_startup_services(&self) {
-        let (allow_remote_control, host_port, diagnostics) = {
+        let (allow_remote_control, host_port, client_only, diagnostics) = {
             let Ok(mut g) = self.inner.lock() else {
                 return;
             };
             let allow = g.client_store.get_state().allow_remote_control;
             let port = g.host_port;
             let inst = g.installed;
+            let client_only = g.client_only;
             let diag = Arc::clone(&g.diagnostics);
             diag.append(
                 "desktop",
                 &format!(
-                    "startup version={} platform={} arch={} packaged={} port={} allowRemoteControl={}",
+                    "startup version={} platform={} arch={} packaged={} clientOnly={} handheld={} port={} allowRemoteControl={}",
                     env!("CARGO_PKG_VERSION"),
                     node_platform_name(),
                     std::env::consts::ARCH,
                     inst,
+                    client_only,
+                    g.handheld_detected,
                     port,
                     allow
                 ),
@@ -2209,8 +2276,18 @@ impl SharedState {
             if let Err(err) = g.ensure_identity() {
                 diag.append("desktop", &format!("client identity init failed: {err}"));
             }
-            (allow, port, diag)
+            (allow, port, client_only, diag)
         };
+
+        if client_only {
+            self.network_router.set_hosting(false, host_port).await;
+            diagnostics.append(
+                "desktop",
+                "client-only mode active; skipping host engine auto-start",
+            );
+            self.network_router.load().await;
+            return;
+        }
 
         self.network_router
             .set_hosting(allow_remote_control, host_port)
@@ -2559,6 +2636,7 @@ impl SharedState {
     /// Updates `allowRemoteControl`, syncs management creds (before enabling), service policy,
     /// overlay hosting, sleep guard, and host engine — rolling back on failure.
     pub async fn set_allow_remote_control_core(&self, enabled: bool) -> Result<AppState, String> {
+        self.ensure_host_supported()?;
         let (prev_allow, host_port, prevent_sleep, creds_path) = {
             let mut guard = self
                 .inner
@@ -2637,6 +2715,7 @@ impl SharedState {
     /// Toggles Host remote-only mode atomically, syncing `sunshine.conf`, restarting the host
     /// engine with the effective pending target, updating EasyTier UPnP, and persisting preferences.
     pub async fn set_remote_only_mode_core(&self, enabled: bool) -> Result<AppState, String> {
+        self.ensure_host_supported()?;
         let (current_enabled, saved_bind, language, conf_path, pending_token) = {
             let mut guard = self
                 .inner
@@ -2817,6 +2896,12 @@ fn resolve_player_binary(resource_dir: Option<&Path>) -> Option<PathBuf> {
             candidates.push(PathBuf::from(env_bin));
         }
     }
+    let appdir = std::env::var(crate::platform_linux::ENV_APPDIR).ok();
+    candidates.extend(crate::platform_linux::resolve_appdir_sidecar_candidates(
+        appdir.as_deref(),
+        "player",
+        exe_name,
+    ));
     candidates.push(PathBuf::from("cmake-build-player").join(exe_name));
     candidates.push(PathBuf::from("..").join("cmake-build-player").join(exe_name));
     candidates.into_iter().find(|p| p.is_file())
@@ -3202,9 +3287,13 @@ fn default_user_data_dir() -> PathBuf {
     {
         platform_macos::default_user_data_dir()
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "windows")]
     {
         crate::platform_windows::default_user_data_dir()
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        crate::platform_linux::default_user_data_dir()
     }
 }
 
@@ -3324,6 +3413,7 @@ pub async fn start_host(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
 ) -> Result<AppState, String> {
+    state.ensure_host_supported()?;
     let host_port = {
         let mut guard = lock_state(&state)?;
         guard.diagnostics.append("desktop", "host start requested");
@@ -3375,6 +3465,7 @@ pub async fn restart_host(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
 ) -> Result<AppState, String> {
+    state.ensure_host_supported()?;
     if let Some(client) = state.service_client.lock().await.clone() {
         client.host_restart().await?;
     } else {
@@ -3395,6 +3486,7 @@ pub async fn set_allow_remote_control(
     state: State<'_, SharedState>,
     value: Option<bool>,
 ) -> Result<AppState, String> {
+    state.ensure_host_supported()?;
     let snapshot = state
         .set_allow_remote_control_core(value.unwrap_or(false))
         .await?;
@@ -3468,6 +3560,7 @@ pub async fn save_settings(
     state: State<'_, SharedState>,
     value: Option<Value>,
 ) -> Result<AppState, String> {
+    state.ensure_host_supported()?;
     let payload = value.ok_or_else(|| "串流设置无效。".to_owned())?;
     let source = payload.get("source").and_then(Value::as_str);
     let output_id = match source {
@@ -3504,6 +3597,7 @@ pub async fn set_host_port(
     state: State<'_, SharedState>,
     value: Option<Value>,
 ) -> Result<AppState, String> {
+    state.ensure_host_supported()?;
     let raw = match value.as_ref() {
         Some(Value::Object(map)) => map.get("port").cloned().unwrap_or(Value::Null),
         Some(v) => v.clone(),
@@ -3551,6 +3645,7 @@ pub async fn set_remote_only_mode(
     state: State<'_, SharedState>,
     value: Option<Value>,
 ) -> Result<AppState, String> {
+    state.ensure_host_supported()?;
     let enabled = match value.as_ref() {
         Some(Value::Bool(b)) => *b,
         Some(Value::Object(map)) => map.get("enabled").and_then(Value::as_bool).unwrap_or(false),
@@ -3567,6 +3662,7 @@ pub async fn apply_virtual_display(
     state: State<'_, SharedState>,
     value: Option<Value>,
 ) -> Result<AppState, String> {
+    state.ensure_host_supported()?;
     let payload = value.ok_or_else(|| "虚拟显示器开关参数无效。".to_owned())?;
     let updated = state.host.set_virtual_display(payload).await?;
     {
@@ -3588,6 +3684,7 @@ pub async fn install_virtual_mic(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
 ) -> Result<AppState, String> {
+    state.ensure_host_supported()?;
     let resource_dir = app.path().resource_dir().ok();
     let repo_root = PathBuf::from(".");
     let (needs_reboot, status) =
@@ -3664,6 +3761,7 @@ pub async fn uninstall_virtual_mic(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
 ) -> Result<AppState, String> {
+    state.ensure_host_supported()?;
     let resource_dir = app.path().resource_dir().ok();
     let repo_root = PathBuf::from(".");
     let (needs_reboot, status) =
@@ -4750,7 +4848,14 @@ pub fn open_permission_settings(
     id: Option<String>,
 ) -> Result<AppState, String> {
     let perm_id = id.ok_or_else(|| "Invalid permission ID".to_owned())?;
-    platform_macos::open_permission_settings(&perm_id)?;
+    #[cfg(target_os = "macos")]
+    {
+        platform_macos::open_permission_settings(&perm_id)?;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = perm_id;
+    }
     Ok(state.build_snapshot())
 }
 
@@ -4797,7 +4902,11 @@ pub fn open_logs(state: State<'_, SharedState>) -> Result<bool, String> {
     {
         return crate::platform_windows::open_path(&dir);
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "linux")]
+    {
+        return crate::platform_linux::open_path(&dir);
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
     {
         Ok(false)
     }
@@ -7292,5 +7401,75 @@ mod tests {
 
         client.close().await;
         let _ = server_task.await;
+    }
+
+    #[tokio::test]
+    async fn client_only_mode_exposes_contract_rejects_host_ops_and_skips_autostart() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("sl-client-only-test-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let shared = SharedState::new(dir.clone(), "en", false);
+        {
+            let mut g = shared.inner.lock().unwrap();
+            g.client_only = true;
+            g.handheld_detected = true;
+            g.client_store.set_allow_remote_control(true).unwrap();
+        }
+
+        let snap = shared.build_snapshot();
+        let json_snap = serde_json::to_value(&snap).unwrap();
+        assert_eq!(json_snap.get("clientOnly").and_then(Value::as_bool), Some(true));
+        assert_eq!(
+            json_snap.get("handheldDetected").and_then(Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            json_snap
+                .get("preferences")
+                .and_then(|p| p.get("handheldMode"))
+                .and_then(Value::as_str),
+            Some("auto")
+        );
+
+        assert_eq!(
+            shared.ensure_host_supported().unwrap_err(),
+            CLIENT_ONLY_HOST_ERROR
+        );
+        assert_eq!(
+            shared.set_allow_remote_control_core(false).await.unwrap_err(),
+            CLIENT_ONLY_HOST_ERROR
+        );
+        assert_eq!(
+            shared.set_remote_only_mode_core(true).await.unwrap_err(),
+            CLIENT_ONLY_HOST_ERROR
+        );
+
+        // Startup must NOT auto-start the host engine even with allowRemoteControl=true.
+        shared.run_startup_services().await;
+        assert_eq!(shared.host.get_state().await.phase, "stopped");
+
+        // AppImage $APPDIR packaged layout detection works when appdir is provided.
+        let appdir = dir.join("mount_appdir");
+        std::fs::create_dir_all(appdir.join("usr").join("lib").join("SideLantern")).unwrap();
+        let exe = appdir.join("usr").join("bin").join("side-lantern");
+        assert!(!detect_is_packaged_at(&exe, true, "linux"));
+        assert!(detect_is_packaged_at_with_appdir(
+            &exe,
+            true,
+            "linux",
+            Some(appdir.to_str().unwrap())
+        ));
+        assert!(!detect_is_packaged_at_with_appdir(
+            &exe,
+            false,
+            "linux",
+            Some(appdir.to_str().unwrap())
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

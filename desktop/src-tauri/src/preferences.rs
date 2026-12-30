@@ -143,6 +143,9 @@ impl PermissionGuide {
     }
 }
 
+/// Valid values for `Preferences::handheld_mode`.
+pub const VALID_HANDHELD_MODES: &[&str] = &["auto", "on", "off"];
+
 /// User preferences persisted in `preferences.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -165,10 +168,16 @@ pub struct Preferences {
     pub pre_login_enabled: bool,
     #[serde(default)]
     pub prevent_sleep: bool,
+    #[serde(default = "default_handheld_mode")]
+    pub handheld_mode: String,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_handheld_mode() -> String {
+    "auto".to_owned()
 }
 
 impl Default for Preferences {
@@ -184,6 +193,7 @@ impl Default for Preferences {
             remote_only_previous_bind_address: None,
             pre_login_enabled: true,
             prevent_sleep: false,
+            handheld_mode: default_handheld_mode(),
         }
     }
 }
@@ -202,6 +212,7 @@ pub struct PreferencesPatch {
     pub remote_only_previous_bind_address: Option<String>,
     pub pre_login_enabled: Option<bool>,
     pub prevent_sleep: Option<bool>,
+    pub handheld_mode: Option<String>,
 }
 
 /// Validates a complete `Preferences` struct, matching `desktop/lib/preferences.cjs`.
@@ -241,6 +252,14 @@ pub fn validate_preferences(value: &Preferences, default_language: &str) -> Resu
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
 
+    let handheld_mode = {
+        let normalized = value.handheld_mode.trim().to_ascii_lowercase();
+        if !VALID_HANDHELD_MODES.contains(&normalized.as_str()) {
+            return Err("无效的应用设置。".to_owned());
+        }
+        normalized
+    };
+
     Ok(Preferences {
         theme: value.theme.clone(),
         language: language.to_owned(),
@@ -252,6 +271,7 @@ pub fn validate_preferences(value: &Preferences, default_language: &str) -> Resu
         remote_only_previous_bind_address,
         pre_login_enabled: value.pre_login_enabled,
         prevent_sleep: value.prevent_sleep,
+        handheld_mode,
     })
 }
 
@@ -296,6 +316,9 @@ pub fn merge_and_validate_patch(
     }
     if let Some(prevent_sleep) = patch.prevent_sleep {
         candidate.prevent_sleep = prevent_sleep;
+    }
+    if let Some(handheld_mode) = patch.handheld_mode {
+        candidate.handheld_mode = handheld_mode;
     }
     validate_preferences(&candidate, default_language)
 }
@@ -586,6 +609,54 @@ mod tests {
         assert_eq!(loaded_minimal.host_port, Some(47989));
         assert!(loaded_minimal.pairing_popup_enabled);
         assert!(!loaded_minimal.remote_only_mode);
+        assert_eq!(loaded_minimal.handheld_mode, "auto");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn validates_and_roundtrips_handheld_mode_preference() {
+        let dir = temp_dir("handheld-mode");
+        let store = PreferencesStore::new(&dir, "en");
+        let initial = store.load();
+        assert_eq!(initial.handheld_mode, "auto");
+
+        for (raw, expected) in [("auto", "auto"), ("ON", "on"), (" off ", "off")] {
+            let patched = merge_and_validate_patch(
+                &initial,
+                PreferencesPatch {
+                    handheld_mode: Some(raw.to_owned()),
+                    ..Default::default()
+                },
+                "en",
+            )
+            .unwrap();
+            assert_eq!(patched.handheld_mode, expected);
+            let saved = store.save(&patched).unwrap();
+            assert_eq!(saved.handheld_mode, expected);
+            let json_val: Value =
+                serde_json::from_str(&fs::read_to_string(store.file_path()).unwrap()).unwrap();
+            assert_eq!(
+                json_val.get("handheldMode").and_then(Value::as_str),
+                Some(expected)
+            );
+            assert_eq!(store.load().handheld_mode, expected);
+        }
+
+        for invalid in ["", "   ", "steamdeck", "enabled"] {
+            assert!(
+                merge_and_validate_patch(
+                    &initial,
+                    PreferencesPatch {
+                        handheld_mode: Some(invalid.to_owned()),
+                        ..Default::default()
+                    },
+                    "en",
+                )
+                .is_err(),
+                "expected invalid handheldMode {invalid:?} to fail validation"
+            );
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }
