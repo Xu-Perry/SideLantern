@@ -1,0 +1,124 @@
+name: Cache Cleanup
+permissions: {}
+
+on:
+  pull_request:
+    types: [closed]
+    branches:
+      - master
+  workflow_dispatch:
+
+jobs:
+  cleanup-pr-caches:
+    name: Delete Closed PR Caches
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Delete Caches for Closed PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          target_ref="refs/pull/${PR_NUMBER}/merge"
+          encoded_ref="refs%2Fpull%2F${PR_NUMBER}%2Fmerge"
+          mapfile -t ids < <(
+            gh api --paginate "repos/${REPO}/actions/caches?per_page=100&ref=${encoded_ref}" --jq '.actions_caches[].id'
+          )
+          if (( ${#ids[@]} == 0 )); then
+            echo "No caches found for ${target_ref}."
+            exit 0
+          fi
+          for id in "${ids[@]}"; do
+            [[ -z "${id}" ]] && continue
+            echo "Deleting PR cache id=${id} (${target_ref})"
+            gh api --method DELETE "repos/${REPO}/actions/caches/${id}" >/dev/null || echo "::warning::Failed to delete cache id=${id}"
+          done
+
+  cleanup-master-caches:
+    name: Prune Superseded Master Caches
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Delete Superseded Branch Caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          caches_json="$(gh api --paginate "repos/${REPO}/actions/caches?per_page=100" --jq '.actions_caches[]' | jq -s '.')"
+
+          delete_ids() {
+            local label="$1"
+            shift
+            (( $# == 0 )) && return 0
+            local id
+            for id in "$@"; do
+              [[ -z "${id}" ]] && continue
+              echo "Deleting ${label} cache id=${id}"
+              gh api --method DELETE "repos/${REPO}/actions/caches/${id}" >/dev/null || echo "::warning::Failed to delete cache id=${id}"
+            done
+          }
+
+          keep_newest_one() {
+            local prefix="$1"
+            mapfile -t ids < <(
+              printf '%s' "${caches_json}" | jq -r --arg p "${prefix}" '
+                [ .[] | select(.ref == "refs/heads/master" and (.key | startswith($p))) ]
+                | sort_by(.created_at, .id)
+                | reverse
+                | .[1:]
+                | .[].id
+              '
+            )
+            if (( ${#ids[@]} > 0 )); then
+              delete_ids "${prefix} (superseded)" "${ids[@]}"
+            fi
+          }
+
+          delete_obsolete_if_replacement_exists() {
+            local old_prefix="$1"
+            local new_prefix="$2"
+            local has_new
+            has_new="$(printf '%s' "${caches_json}" | jq --arg p "${new_prefix}" '[ .[] | select(.ref == "refs/heads/master" and (.key | startswith($p))) ] | length')"
+            if (( has_new > 0 )); then
+              mapfile -t ids < <(
+                printf '%s' "${caches_json}" | jq -r --arg p "${old_prefix}" '
+                  [ .[] | select(.ref == "refs/heads/master" and (.key | startswith($p))) ]
+                  | .[].id
+                '
+              )
+              if (( ${#ids[@]} > 0 )); then
+                delete_ids "${old_prefix} (replaced by ${new_prefix})" "${ids[@]}"
+              fi
+            fi
+          }
+
+          for prefix in \
+            'ccache-v2-ci-macos-build-and-test-' \
+            'ccache-v2-ci-windows-build-' \
+            'v0-rust-easytier-tests-Windows_NT-x64-' \
+            'v0-rust-easytier-tests-Linux-x64-' \
+            'v0-rust-windows-tauri-Windows_NT-x64-' \
+            'v0-rust-macos-15-tauri-minos-15.0-Darwin-arm64-' \
+            'v0-rust-macos-15-minos-15.0-Darwin-arm64-' \
+            'brew-downloads-v2-ci-macos-15-' \
+            'msys2-pkgs-' \
+            'gradle-home-v1|' \
+            'gradle-groovy-dsl-v1-' \
+            'gradle-instrumented-jars-v1-'; do
+            keep_newest_one "${prefix}"
+          done
+
+          delete_obsolete_if_replacement_exists 'ccache-v1-ci-macos-build-and-test-' 'ccache-v2-ci-macos-build-and-test-'
+          delete_obsolete_if_replacement_exists 'ccache-v1-build-macos-installer-' 'ccache-v2-ci-macos-build-and-test-'
+          delete_obsolete_if_replacement_exists 'ccache-v1-ci-windows-build-' 'ccache-v2-ci-windows-build-'
+          delete_obsolete_if_replacement_exists 'ccache-v1-build-windows-installer-' 'ccache-v2-ci-windows-build-'
+          delete_obsolete_if_replacement_exists 'v0-rust-tauri-tests-Windows_NT-x64-' 'v0-rust-windows-tauri-Windows_NT-x64-'
+          delete_obsolete_if_replacement_exists 'brew-downloads-v1-ci-macos-15-' 'brew-downloads-v2-ci-macos-15-'
+          delete_obsolete_if_replacement_exists 'brew-downloads-v1-build-macos-installer-' 'brew-downloads-v2-ci-macos-15-'

@@ -26,9 +26,12 @@ jobs:
     permissions:
       contents: read
     env:
-      CCACHE_MAXSIZE: '2G'
+      CCACHE_MAXSIZE: '350M'
       CCACHE_COMPRESS: 'true'
       CCACHE_SLOPPINESS: 'time_macros'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -171,12 +174,13 @@ jobs:
             fi
           fi
 
-      - name: Cache Homebrew Downloads
-        uses: actions/cache@v4
+      - name: Restore Homebrew Downloads Cache
+        uses: actions/cache/restore@v4
         with:
           path: ~/Library/Caches/Homebrew/downloads
-          key: brew-downloads-v1-build-macos-installer-macos-15-${{ runner.arch }}-${{ hashFiles('.github/workflows/build-macos-installer.yml') }}
+          key: brew-downloads-v2-ci-macos-15-${{ runner.arch }}
           restore-keys: |
+            brew-downloads-v1-ci-macos-15-${{ runner.arch }}-
             brew-downloads-v1-build-macos-installer-macos-15-${{ runner.arch }}-
 
       - name: Install Homebrew Dependencies
@@ -239,6 +243,7 @@ jobs:
         with:
           workspaces: desktop/src-tauri
           shared-key: macos-15-tauri-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}
+          save-if: false
           cache-on-failure: false
 
       - name: Build Tauri v2 Desktop Binary (arm64, macOS 15.0+)
@@ -301,6 +306,8 @@ jobs:
         with:
           workspaces: desktop/native/easytier
           shared-key: macos-15-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/master' }}
           cache-on-failure: false
 
       - name: Test and Build Embedded EasyTier (side-lantern-easytier)
@@ -332,14 +339,15 @@ jobs:
           fi
           echo "Verified ${bin} (cache-hit=${EASYTIER_CACHE_HIT:-false}, size=$(stat -f%z "${bin}") bytes)"
 
-      - name: Cache ccache
+      - name: Restore ccache
         if: steps.sunshine_bin_cache.outputs.cache-hit != 'true' || steps.player_bin_cache.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: ~/.ccache
-          key: ccache-v1-build-macos-installer-macos-15-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ github.sha }}
+          key: ccache-v2-ci-macos-build-and-test-macos-15-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ github.sha }}
           restore-keys: |
-            ccache-v1-build-macos-installer-macos-15-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-
+            ccache-v2-ci-macos-build-and-test-macos-15-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-
+            ccache-v1-ci-macos-build-and-test-macos-15-${{ runner.os }}-${{ runner.arch }}-minos-${{ env.MACOSX_DEPLOYMENT_TARGET }}-
 
       - name: Build Trimmed Static FFmpeg Prefixes (arm64, macOS 15.0+)
         if: (steps.sunshine_bin_cache.outputs.cache-hit != 'true' || steps.player_bin_cache.outputs.cache-hit != 'true') && steps.trimmed_ffmpeg_cache.outputs.cache-hit != 'true'
