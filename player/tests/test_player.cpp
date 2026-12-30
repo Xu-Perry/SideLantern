@@ -2363,6 +2363,16 @@ namespace {
       decoder.set_zero_copy_enabled(true);
       CHECK(!decoder.zero_copy_enabled());
 #endif
+      CHECK(decoder.p010_output_supported());
+      CHECK(should_downconvert_p010_to_nv12(AV_PIX_FMT_P010LE, false));
+      CHECK(should_downconvert_p010_to_nv12(AV_PIX_FMT_YUV420P10LE, false));
+      CHECK(!should_downconvert_p010_to_nv12(AV_PIX_FMT_P010LE, true));
+      CHECK(!should_downconvert_p010_to_nv12(AV_PIX_FMT_NV12, false));
+      CHECK(!should_downconvert_p010_to_nv12(AV_PIX_FMT_YUV420P, false));
+      decoder.set_p010_output_supported(false);
+      CHECK(!decoder.p010_output_supported());
+      decoder.set_p010_output_supported(true);
+      CHECK(decoder.p010_output_supported());
       DecodedFrame sw;
       sw.format = FramePixelFormat::NV12;
       sw.width = 64;
@@ -2938,53 +2948,224 @@ namespace {
     }
     CHECK(closed_fds.size() == 2);
 
-    // DRM PRIME layer layout (must reject multi-plane / aux layers).
-    CHECK(is_valid_drm_prime_layer_layout(2, 1, 1));
-    CHECK(!is_valid_drm_prime_layer_layout(1, 2, 0));
-    CHECK(!is_valid_drm_prime_layer_layout(2, 2, 1));
-    CHECK(!is_valid_drm_prime_layer_layout(2, 1, 2));
-    CHECK(!is_valid_drm_prime_layer_layout(2, 0, 1));
-    CHECK(!is_valid_drm_prime_layer_layout(3, 1, 1));
+    // DRM PRIME export layout classification (composed single layer or flattenable separate layers).
+    CHECK(classify_drm_prime_export_layout(1, 2, 0) == LinuxVaapiExportLayout::ComposedSingleLayer);
+    CHECK(classify_drm_prime_export_layout(1, 3, 0) == LinuxVaapiExportLayout::ComposedSingleLayer);
+    CHECK(classify_drm_prime_export_layout(1, 4, 0) == LinuxVaapiExportLayout::ComposedSingleLayer);
+    CHECK(classify_drm_prime_export_layout(1, 1, 0) == LinuxVaapiExportLayout::Unsupported);
+    CHECK(classify_drm_prime_export_layout(1, 5, 0) == LinuxVaapiExportLayout::Unsupported);
+    CHECK(classify_drm_prime_export_layout(2, 1, 1) == LinuxVaapiExportLayout::SeparateTwoLayers);
+    CHECK(classify_drm_prime_export_layout(2, 2, 1) == LinuxVaapiExportLayout::Unsupported);
+    CHECK(classify_drm_prime_export_layout(2, 1, 2) == LinuxVaapiExportLayout::Unsupported);
+    CHECK(classify_drm_prime_export_layout(2, 0, 1) == LinuxVaapiExportLayout::Unsupported);
+    CHECK(classify_drm_prime_export_layout(3, 1, 1) == LinuxVaapiExportLayout::Unsupported);
+    CHECK(classify_drm_prime_export_layout(0, 0, 0) == LinuxVaapiExportLayout::Unsupported);
 
-    // DRM PRIME plane validation.
-    LinuxVaapiDrmPlane y_nv12 {10, 0, 1280, 1280, 800, kDrmFormatR8, kDrmFormatModInvalid};
-    LinuxVaapiDrmPlane uv_nv12 {11, 1024000, 1280, 640, 400, kDrmFormatGR88, kDrmFormatModInvalid};
+    // Separate Y/UV layers flatten into a composed NV12/P010 surface.
+    LinuxVaapiLayerPlane y_nv12 {10, 0, 1280, kDrmFormatR8, kDrmFormatModInvalid};
+    LinuxVaapiLayerPlane uv_nv12 {11, 1024000, 1280, kDrmFormatGR88, kDrmFormatModInvalid};
+    LinuxVaapiComposedSurface composed_nv12;
     std::string err;
-    CHECK(validate_drm_prime_planes(y_nv12, uv_nv12, kDrmFormatNV12, 1280, 800, &err));
+    CHECK(compose_separate_layers_surface(kDrmFormatNV12, 1280, 800, y_nv12, uv_nv12, composed_nv12, &err));
+    CHECK(composed_nv12.fourcc == kDrmFormatNV12);
+    CHECK(composed_nv12.width == 1280 && composed_nv12.height == 800);
+    CHECK(composed_nv12.num_planes == 2);
+    CHECK(composed_nv12.planes[0].fd == 10 && composed_nv12.planes[0].offset == 0 && composed_nv12.planes[0].pitch == 1280);
+    CHECK(composed_nv12.planes[1].fd == 11 && composed_nv12.planes[1].offset == 1024000 && composed_nv12.planes[1].pitch == 1280);
+    CHECK(composed_nv12.planes[0].modifier == kDrmFormatModInvalid);
+    CHECK(composed_nv12.planes[1].modifier == kDrmFormatModInvalid);
 
-    LinuxVaapiDrmPlane y_p010 {12, 0, 2560, 1280, 800, kDrmFormatR16, 0x0200000000001803ULL};
-    LinuxVaapiDrmPlane uv_p010 {13, 2048000, 2560, 640, 400, kDrmFormatGR1616, 0x0200000000001803ULL};
-    CHECK(validate_drm_prime_planes(y_p010, uv_p010, kDrmFormatP010, 1280, 800, &err));
+    constexpr uint64_t kP010Modifier = 0x0200000000001803ULL;
+    LinuxVaapiLayerPlane y_p010 {12, 0, 2560, kDrmFormatR16, kP010Modifier};
+    LinuxVaapiLayerPlane uv_p010 {13, 2048000, 2560, kDrmFormatGR1616, kP010Modifier};
+    LinuxVaapiComposedSurface composed_p010;
+    CHECK(compose_separate_layers_surface(kDrmFormatP010, 1280, 800, y_p010, uv_p010, composed_p010, &err));
+    CHECK(composed_p010.fourcc == kDrmFormatP010 && composed_p010.num_planes == 2);
+    CHECK(composed_p010.planes[0].pitch == 2560 && composed_p010.planes[1].pitch == 2560);
+    CHECK(composed_p010.planes[0].modifier == kP010Modifier && composed_p010.planes[1].modifier == kP010Modifier);
 
-    // Rejection cases.
-    CHECK(!validate_drm_prime_planes(y_nv12, uv_nv12, kDrmFormatR8, 1280, 800, &err));
-    CHECK(!validate_drm_prime_planes(y_nv12, uv_nv12, kDrmFormatNV12, 1279, 800, &err));
-    CHECK(!validate_drm_prime_planes(y_nv12, uv_p010, kDrmFormatNV12, 1280, 800, &err));
-    LinuxVaapiDrmPlane bad_fd = y_nv12;
+    // Separate-layer rejection cases.
+    LinuxVaapiComposedSurface rejected_surface;
+    CHECK(!compose_separate_layers_surface(kDrmFormatR8, 1280, 800, y_nv12, uv_nv12, rejected_surface, &err));
+    CHECK(!err.empty());
+    CHECK(!compose_separate_layers_surface(kDrmFormatNV12, 1279, 800, y_nv12, uv_nv12, rejected_surface, &err));
+    CHECK(!compose_separate_layers_surface(kDrmFormatNV12, 1280, 800, y_nv12, uv_p010, rejected_surface, &err));
+    LinuxVaapiLayerPlane bad_fd = y_nv12;
     bad_fd.fd = -1;
-    CHECK(!validate_drm_prime_planes(bad_fd, uv_nv12, kDrmFormatNV12, 1280, 800, &err));
-    LinuxVaapiDrmPlane bad_pitch = y_nv12;
+    CHECK(!compose_separate_layers_surface(kDrmFormatNV12, 1280, 800, bad_fd, uv_nv12, rejected_surface, &err));
+    LinuxVaapiLayerPlane bad_pitch = y_nv12;
     bad_pitch.pitch = 0;
-    CHECK(!validate_drm_prime_planes(bad_pitch, uv_nv12, kDrmFormatNV12, 1280, 800, &err));
-    LinuxVaapiDrmPlane small_uv = uv_nv12;
-    small_uv.width = 320;
-    CHECK(!validate_drm_prime_planes(y_nv12, small_uv, kDrmFormatNV12, 1280, 800, &err));
+    CHECK(!compose_separate_layers_surface(kDrmFormatNV12, 1280, 800, bad_pitch, uv_nv12, rejected_surface, &err));
+    LinuxVaapiLayerPlane mismatched_modifier = uv_nv12;
+    mismatched_modifier.modifier = kP010Modifier;
+    CHECK(!compose_separate_layers_surface(kDrmFormatNV12, 1280, 800, y_nv12, mismatched_modifier, rejected_surface, &err));
 
-    // EGL DMA-BUF attribute builder (without & with DRM format modifier).
+    // Composed surface validation (2-plane NV12/P010 plus optional aux plane with uniform modifier).
+    CHECK(validate_composed_vaapi_surface(composed_nv12, 1280, 800, &err));
+    CHECK(validate_composed_vaapi_surface(composed_p010, 1280, 800, &err));
+    LinuxVaapiComposedSurface aux_surface = composed_p010;
+    aux_surface.num_planes = 3;
+    aux_surface.planes[2] = LinuxVaapiComposedPlane {14, 4096000, 1280, kP010Modifier};
+    CHECK(validate_composed_vaapi_surface(aux_surface, 1280, 800, &err));
+
+    LinuxVaapiComposedSurface invalid_surface = composed_nv12;
+    invalid_surface.fourcc = kDrmFormatR8;
+    CHECK(!validate_composed_vaapi_surface(invalid_surface, 1280, 800, &err));
+    invalid_surface = composed_nv12;
+    invalid_surface.width = 1279;
+    CHECK(!validate_composed_vaapi_surface(invalid_surface, 1280, 800, &err));
+    invalid_surface = composed_nv12;
+    CHECK(!validate_composed_vaapi_surface(invalid_surface, 0, 800, &err));
+    CHECK(!validate_composed_vaapi_surface(invalid_surface, 1280, 801, &err));
+    invalid_surface = composed_nv12;
+    invalid_surface.num_planes = 1;
+    CHECK(!validate_composed_vaapi_surface(invalid_surface, 1280, 800, &err));
+    invalid_surface = composed_nv12;
+    invalid_surface.num_planes = 5;
+    CHECK(!validate_composed_vaapi_surface(invalid_surface, 1280, 800, &err));
+    invalid_surface = composed_nv12;
+    invalid_surface.planes[0].fd = -1;
+    CHECK(!validate_composed_vaapi_surface(invalid_surface, 1280, 800, &err));
+    invalid_surface = composed_nv12;
+    invalid_surface.planes[1].pitch = 0;
+    CHECK(!validate_composed_vaapi_surface(invalid_surface, 1280, 800, &err));
+    invalid_surface = composed_nv12;
+    invalid_surface.planes[0].modifier = kP010Modifier;
+    CHECK(!validate_composed_vaapi_surface(invalid_surface, 1280, 800, &err));
+    invalid_surface = composed_nv12;
+    invalid_surface.planes[0].modifier = kP010Modifier;
+    invalid_surface.planes[1].modifier = kP010Modifier + 1;
+    CHECK(!validate_composed_vaapi_surface(invalid_surface, 1280, 800, &err));
+
+    // SDL colorspace -> EGL YUV hint mapping (Mesa defaults to BT.601 unless hints are supplied).
+    LinuxVaapiYuvHints hints = make_vaapi_yuv_hints(SDL_COLORSPACE_BT709_LIMITED);
+    CHECK(hints.color_space == LinuxVaapiYuvColorSpace::BT709);
+    CHECK(!hints.full_range);
+    CHECK(hints.has_chroma_siting && !hints.chroma_h_center && hints.chroma_v_center);
+
+    hints = make_vaapi_yuv_hints(SDL_COLORSPACE_BT601_FULL);
+    CHECK(hints.color_space == LinuxVaapiYuvColorSpace::BT601 && hints.full_range);
+    hints = make_vaapi_yuv_hints(SDL_COLORSPACE_BT2020_LIMITED);
+    CHECK(hints.color_space == LinuxVaapiYuvColorSpace::BT2020 && !hints.full_range);
+    hints = make_vaapi_yuv_hints(SDL_COLORSPACE_UNKNOWN);
+    CHECK(hints.color_space == LinuxVaapiYuvColorSpace::Unspecified && !hints.has_chroma_siting);
+
+    const SDL_Colorspace center_chroma = static_cast<SDL_Colorspace>(SDL_DEFINE_COLORSPACE(
+      SDL_COLOR_TYPE_YCBCR,
+      SDL_COLOR_RANGE_LIMITED,
+      SDL_COLOR_PRIMARIES_BT709,
+      SDL_TRANSFER_CHARACTERISTICS_BT709,
+      SDL_MATRIX_COEFFICIENTS_BT709,
+      SDL_CHROMA_LOCATION_CENTER
+    ));
+    hints = make_vaapi_yuv_hints(center_chroma);
+    CHECK(hints.has_chroma_siting && hints.chroma_h_center && hints.chroma_v_center);
+    const SDL_Colorspace topleft_chroma = static_cast<SDL_Colorspace>(SDL_DEFINE_COLORSPACE(
+      SDL_COLOR_TYPE_YCBCR,
+      SDL_COLOR_RANGE_LIMITED,
+      SDL_COLOR_PRIMARIES_BT709,
+      SDL_TRANSFER_CHARACTERISTICS_BT709,
+      SDL_MATRIX_COEFFICIENTS_BT709,
+      SDL_CHROMA_LOCATION_TOPLEFT
+    ));
+    hints = make_vaapi_yuv_hints(topleft_chroma);
+    CHECK(hints.has_chroma_siting && !hints.chroma_h_center && !hints.chroma_v_center);
+
+    // EGL DMA-BUF attribute builder for composed NV12/P010 (without & with modifiers and hints).
+    const auto find_attr = [](const std::vector<intptr_t> &list, intptr_t key) -> const intptr_t * {
+      for (size_t i = 0; i + 1 < list.size(); i += 2) {
+        if (list[i] == kEglNone) {
+          break;
+        }
+        if (list[i] == key) {
+          return &list[i + 1];
+        }
+      }
+      return nullptr;
+    };
+
     std::vector<intptr_t> attrs;
-    build_egl_dmabuf_attribs(y_nv12, true, attrs);
+    build_egl_dmabuf_attribs(composed_nv12, make_vaapi_yuv_hints(SDL_COLORSPACE_BT709_LIMITED), true, attrs);
     CHECK(!attrs.empty() && attrs.back() == kEglNone);
-    CHECK(attrs.size() == 13);  // 6 key/value pairs + EGL_NONE
+    CHECK(find_attr(attrs, kEglWidth) != nullptr && *find_attr(attrs, kEglWidth) == 1280);
+    CHECK(find_attr(attrs, kEglHeight) != nullptr && *find_attr(attrs, kEglHeight) == 800);
+    CHECK(find_attr(attrs, kEglLinuxDrmFourccExt) != nullptr && *find_attr(attrs, kEglLinuxDrmFourccExt) == kDrmFormatNV12);
+    CHECK(find_attr(attrs, kEglDmaBufPlane0FdExt) != nullptr && *find_attr(attrs, kEglDmaBufPlane0FdExt) == 10);
+    CHECK(find_attr(attrs, kEglDmaBufPlane0OffsetExt) != nullptr && *find_attr(attrs, kEglDmaBufPlane0OffsetExt) == 0);
+    CHECK(find_attr(attrs, kEglDmaBufPlane0PitchExt) != nullptr && *find_attr(attrs, kEglDmaBufPlane0PitchExt) == 1280);
+    CHECK(find_attr(attrs, kEglDmaBufPlane1FdExt) != nullptr && *find_attr(attrs, kEglDmaBufPlane1FdExt) == 11);
+    CHECK(find_attr(attrs, kEglDmaBufPlane1OffsetExt) != nullptr && *find_attr(attrs, kEglDmaBufPlane1OffsetExt) == 1024000);
+    CHECK(find_attr(attrs, kEglDmaBufPlane1PitchExt) != nullptr && *find_attr(attrs, kEglDmaBufPlane1PitchExt) == 1280);
+    CHECK(find_attr(attrs, kEglDmaBufPlane0ModifierLoExt) == nullptr);
+    CHECK(find_attr(attrs, kEglYuvColorSpaceHintExt) != nullptr && *find_attr(attrs, kEglYuvColorSpaceHintExt) == kEglItuRec709Ext);
+    CHECK(find_attr(attrs, kEglSampleRangeHintExt) != nullptr && *find_attr(attrs, kEglSampleRangeHintExt) == kEglYuvNarrowRangeExt);
+    CHECK(find_attr(attrs, kEglYuvChromaHorizontalSitingHintExt) != nullptr && *find_attr(attrs, kEglYuvChromaHorizontalSitingHintExt) == kEglYuvChromaSiting0Ext);
+    CHECK(find_attr(attrs, kEglYuvChromaVerticalSitingHintExt) != nullptr && *find_attr(attrs, kEglYuvChromaVerticalSitingHintExt) == kEglYuvChromaSiting05Ext);
 
-    build_egl_dmabuf_attribs(y_p010, false, attrs);
-    CHECK(attrs.size() == 13 && attrs.back() == kEglNone);
+    LinuxVaapiYuvHints p010_hints;
+    p010_hints.color_space = LinuxVaapiYuvColorSpace::BT2020;
+    p010_hints.full_range = true;
+    p010_hints.has_chroma_siting = false;
+    build_egl_dmabuf_attribs(composed_p010, p010_hints, true, attrs);
+    CHECK(find_attr(attrs, kEglDmaBufPlane0ModifierLoExt) != nullptr);
+    CHECK(static_cast<uint64_t>(*find_attr(attrs, kEglDmaBufPlane0ModifierLoExt)) == 0x00001803ULL);
+    CHECK(find_attr(attrs, kEglDmaBufPlane0ModifierHiExt) != nullptr);
+    CHECK(static_cast<uint64_t>(*find_attr(attrs, kEglDmaBufPlane0ModifierHiExt)) == 0x02000000ULL);
+    CHECK(find_attr(attrs, kEglDmaBufPlane1ModifierLoExt) != nullptr);
+    CHECK(find_attr(attrs, kEglDmaBufPlane1ModifierHiExt) != nullptr);
+    CHECK(find_attr(attrs, kEglYuvColorSpaceHintExt) != nullptr && *find_attr(attrs, kEglYuvColorSpaceHintExt) == kEglItuRec2020Ext);
+    CHECK(find_attr(attrs, kEglSampleRangeHintExt) != nullptr && *find_attr(attrs, kEglSampleRangeHintExt) == kEglYuvFullRangeExt);
+    CHECK(find_attr(attrs, kEglYuvChromaHorizontalSitingHintExt) == nullptr);
+    CHECK(find_attr(attrs, kEglYuvChromaVerticalSitingHintExt) == nullptr);
 
-    build_egl_dmabuf_attribs(y_p010, true, attrs);
-    CHECK(attrs.size() == 17 && attrs.back() == kEglNone);
-    CHECK(attrs[12] == kEglDmaBufPlane0ModifierLoExt);
-    CHECK(static_cast<uint64_t>(attrs[13]) == 0x00001803ULL);
-    CHECK(attrs[14] == kEglDmaBufPlane0ModifierHiExt);
-    CHECK(static_cast<uint64_t>(attrs[15]) == 0x02000000ULL);
+    build_egl_dmabuf_attribs(composed_p010, p010_hints, false, attrs);
+    CHECK(find_attr(attrs, kEglDmaBufPlane0ModifierLoExt) == nullptr);
+    CHECK(find_attr(attrs, kEglDmaBufPlane1ModifierLoExt) == nullptr);
+
+    build_egl_dmabuf_attribs(aux_surface, p010_hints, true, attrs);
+    CHECK(find_attr(attrs, kEglDmaBufPlane2FdExt) != nullptr && *find_attr(attrs, kEglDmaBufPlane2FdExt) == 14);
+    CHECK(find_attr(attrs, kEglDmaBufPlane2OffsetExt) != nullptr && *find_attr(attrs, kEglDmaBufPlane2OffsetExt) == 4096000);
+    CHECK(find_attr(attrs, kEglDmaBufPlane2PitchExt) != nullptr && *find_attr(attrs, kEglDmaBufPlane2PitchExt) == 1280);
+    CHECK(find_attr(attrs, kEglDmaBufPlane2ModifierLoExt) != nullptr && *find_attr(attrs, kEglDmaBufPlane2ModifierLoExt) == 0x00001803ULL);
+
+    build_egl_dmabuf_attribs(composed_nv12, make_vaapi_yuv_hints(SDL_COLORSPACE_UNKNOWN), true, attrs);
+    CHECK(find_attr(attrs, kEglYuvColorSpaceHintExt) == nullptr);
+    CHECK(find_attr(attrs, kEglSampleRangeHintExt) != nullptr);
+
+    // Extension token matching, environment toggle, and renderer format list helpers.
+    CHECK(has_extension_name("EGL_EXT_image_dma_buf_import EGL_KHR_image", "EGL_EXT_image_dma_buf_import"));
+    CHECK(has_extension_name("EGL_KHR_image EGL_EXT_image_dma_buf_import_modifiers", "EGL_EXT_image_dma_buf_import_modifiers"));
+    CHECK(!has_extension_name("EGL_EXT_image_dma_buf_import_modifiers", "EGL_EXT_image_dma_buf_import"));
+    CHECK(has_extension_name("EGL_EXT_image_dma_buf_import", "EGL_EXT_image_dma_buf_import"));
+    CHECK(!has_extension_name(nullptr, "EGL_EXT_image_dma_buf_import"));
+    CHECK(!has_extension_name("", "EGL_EXT_image_dma_buf_import"));
+    CHECK(!has_extension_name("EGL_EXT_image_dma_buf_import", nullptr));
+    CHECK(!has_extension_name("EGL_EXT_image_dma_buf_import", ""));
+
+    CHECK(!vaapi_zerocopy_disabled_by_env(nullptr));
+    CHECK(!vaapi_zerocopy_disabled_by_env(""));
+    CHECK(!vaapi_zerocopy_disabled_by_env("   "));
+    CHECK(!vaapi_zerocopy_disabled_by_env("0"));
+    CHECK(!vaapi_zerocopy_disabled_by_env("false"));
+    CHECK(!vaapi_zerocopy_disabled_by_env("no"));
+    CHECK(!vaapi_zerocopy_disabled_by_env("off"));
+    CHECK(vaapi_zerocopy_disabled_by_env("1"));
+    CHECK(vaapi_zerocopy_disabled_by_env("true"));
+    CHECK(vaapi_zerocopy_disabled_by_env("TRUE"));
+    CHECK(vaapi_zerocopy_disabled_by_env("yes"));
+    CHECK(vaapi_zerocopy_disabled_by_env("on"));
+    CHECK(vaapi_zerocopy_disabled_by_env(" 1 "));
+
+    const SDL_PixelFormat format_list[] = {
+      SDL_PIXELFORMAT_BGRA32,
+      SDL_PIXELFORMAT_NV12,
+      SDL_PIXELFORMAT_EXTERNAL_OES,
+      SDL_PIXELFORMAT_UNKNOWN,
+    };
+    CHECK(pixel_format_list_contains(format_list, SDL_PIXELFORMAT_NV12));
+    CHECK(pixel_format_list_contains(format_list, SDL_PIXELFORMAT_EXTERNAL_OES));
+    CHECK(!pixel_format_list_contains(format_list, SDL_PIXELFORMAT_P010));
+    CHECK(!pixel_format_list_contains(nullptr, SDL_PIXELFORMAT_NV12));
 
     // 3-slot retention ring lifecycle.
     LinuxVaapiSlotRing ring;

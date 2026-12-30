@@ -16,6 +16,7 @@
 #include <cmath>
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <utility>
@@ -61,6 +62,26 @@ namespace sidelantern::player {
       }
       return static_cast<int16_t>(-axis_value);
     }
+
+#if defined(__linux__)
+    /**
+     * @brief Report whether `renderer` advertises `format` in its supported texture format list.
+     *
+     * @param renderer Active SDL3 renderer.
+     * @param format Pixel format to query.
+     * @return `true` when the renderer natively supports `format`.
+     */
+    bool renderer_supports_texture_format(SDL_Renderer *renderer, SDL_PixelFormat format) {
+      if (renderer == nullptr) {
+        return false;
+      }
+      const SDL_PropertiesID props = SDL_GetRendererProperties(renderer);
+      const auto *formats = static_cast<const SDL_PixelFormat *>(
+        SDL_GetPointerProperty(props, SDL_PROP_RENDERER_TEXTURE_FORMATS_POINTER, nullptr)
+      );
+      return pixel_format_list_contains(formats, format);
+    }
+#endif
 
   }  // namespace
 
@@ -479,10 +500,12 @@ namespace sidelantern::player {
     }
 
     const char *renderer_name = SDL_GetRendererName(renderer_);
+    const char *video_driver = SDL_GetCurrentVideoDriver();
     std::fprintf(
       stderr,
-      "[player] SDL3 renderer=%s colorspace=%s vsync=%s\n",
+      "[player] SDL3 renderer=%s video_driver=%s colorspace=%s vsync=%s\n",
       renderer_name != nullptr ? renderer_name : "unknown",
+      video_driver != nullptr ? video_driver : "unknown",
       renderer_colorspace_label,
       vsync_ ? "on" : "off"
     );
@@ -562,8 +585,16 @@ namespace sidelantern::player {
     logged_zero_copy_format_ = FramePixelFormat::None;
     logged_zero_copy_colorspace_ = SDL_COLORSPACE_UNKNOWN;
     logged_zero_copy_hdr_ = false;
+    logged_cpu_upload_failure_ = false;
     linux_vaapi_presenter_.reset();
-    if (renderer_name != nullptr && std::strcmp(renderer_name, "opengles2") == 0) {
+    const bool vaapi_zerocopy_disabled = vaapi_zerocopy_disabled_by_env(std::getenv("SIDELANTERN_DISABLE_VAAPI_ZEROCOPY"));
+    if (vaapi_zerocopy_disabled) {
+      std::fprintf(
+        stderr,
+        "[player] vaapi zero-copy disabled by SIDELANTERN_DISABLE_VAAPI_ZEROCOPY; using VA-API CPU transfer\n"
+      );
+      std::fflush(stderr);
+    } else if (renderer_name != nullptr && std::strcmp(renderer_name, "opengles2") == 0) {
       auto presenter = std::make_unique<LinuxVaapiPresenter>();
       std::string vaapi_err;
       if (presenter->initialize(renderer_, vaapi_err)) {
@@ -586,8 +617,33 @@ namespace sidelantern::player {
       std::fflush(stderr);
     }
     video_decoder_.set_zero_copy_enabled(linux_vaapi_zero_copy_enabled_);
+    std::fprintf(
+      stderr,
+      "[player] linux vaapi path: zerocopy=%s import_target=GL_TEXTURE_EXTERNAL_OES\n",
+      linux_vaapi_zero_copy_enabled_ ? "on" : "off"
+    );
+    std::fflush(stderr);
 #else
     video_decoder_.set_zero_copy_enabled(false);
+#endif
+
+#if defined(__linux__)
+    // SDL 3.2.x accepts only NV12/NV21 in SDL_UpdateNVTexture(); P010 upload support arrived in 3.4.
+    const int sdl_linked_version = SDL_GetVersion();
+    const bool sdl_supports_p010_update = sdl_linked_version >= SDL_VERSIONNUM(3, 4, 0);
+    const bool renderer_supports_p010 =
+      sdl_supports_p010_update && renderer_supports_texture_format(renderer_, SDL_PIXELFORMAT_P010);
+    video_decoder_.set_p010_output_supported(renderer_supports_p010);
+    std::fprintf(
+      stderr,
+      "[player] linux video path: renderer=%s SDL=%d.%d.%d p010_cpu_upload=%s\n",
+      renderer_name != nullptr ? renderer_name : "unknown",
+      SDL_VERSIONNUM_MAJOR(sdl_linked_version),
+      SDL_VERSIONNUM_MINOR(sdl_linked_version),
+      SDL_VERSIONNUM_MICRO(sdl_linked_version),
+      renderer_supports_p010 ? "p010" : "nv12-fallback"
+    );
+    std::fflush(stderr);
 #endif
 
     SDL_SetRenderDrawColor(renderer_, 0, 0, 0, 255);
@@ -631,6 +687,7 @@ namespace sidelantern::player {
     initial_gamepads_announced_ = false;
     hdr_active_.store(false, std::memory_order_release);
     texture_hdr_ = false;
+    logged_cpu_upload_failure_ = false;
     last_stats_ = PlayerStats {};
     last_stats_.width = cmd.width;
     last_stats_.height = cmd.height;
@@ -711,6 +768,7 @@ namespace sidelantern::player {
       texture_colorspace_ = SDL_COLORSPACE_UNKNOWN;
       texture_hdr_ = false;
       texture_is_zero_copy_ = false;
+      logged_cpu_upload_failure_ = false;
     }
 #if defined(_WIN32)
     video_decoder_.set_d3d11_presenter(nullptr);
@@ -1684,10 +1742,15 @@ namespace sidelantern::player {
               logged_zero_copy_format_ = render_frame_.format;
               logged_zero_copy_colorspace_ = desired_colorspace;
               logged_zero_copy_hdr_ = current_hdr;
+              const char *matrix_label = SDL_ISCOLORSPACE_MATRIX_BT2020_NCL(desired_colorspace)
+                                           ? "bt2020"
+                                           : (SDL_ISCOLORSPACE_MATRIX_BT601(desired_colorspace) ? "bt601" : "bt709");
               std::fprintf(
                 stderr,
-                "[player] vaapi egl dma-buf zero-copy active (format=%s, hdr=%s)\n",
+                "[player] vaapi egl dma-buf zero-copy active (target=GL_TEXTURE_EXTERNAL_OES, format=%s, range=%s, matrix=%s, hdr=%s)\n",
                 frame_pixel_format_label(render_frame_.format),
+                SDL_ISCOLORSPACE_FULL_RANGE(desired_colorspace) ? "full" : "limited",
+                matrix_label,
                 current_hdr ? "true" : "false"
               );
               std::fflush(stderr);
@@ -1695,7 +1758,7 @@ namespace sidelantern::player {
           } else {
             std::fprintf(
               stderr,
-              "[player] vaapi egl zero-copy import failed (%dx%d fmt=%s: %s); disabling zero-copy and falling back to CPU transfer\n",
+              "[player] vaapi egl zero-copy import failed (target=GL_TEXTURE_EXTERNAL_OES, %dx%d fmt=%s: %s); disabling zero-copy and falling back to CPU transfer\n",
               coded_w,
               coded_h,
               frame_pixel_format_label(pending_frame_.format),
@@ -1868,8 +1931,9 @@ namespace sidelantern::player {
         }
 
         if (texture_ != nullptr) {
+          bool uploaded = false;
           if (render_frame_.format == FramePixelFormat::P010 || render_frame_.format == FramePixelFormat::NV12) {
-            SDL_UpdateNVTexture(
+            uploaded = SDL_UpdateNVTexture(
               texture_,
               nullptr,
               render_frame_.y_plane.data(),
@@ -1878,7 +1942,7 @@ namespace sidelantern::player {
               render_frame_.uv_pitch
             );
           } else {
-            SDL_UpdateYUVTexture(
+            uploaded = SDL_UpdateYUVTexture(
               texture_,
               nullptr,
               render_frame_.y_plane.data(),
@@ -1888,6 +1952,20 @@ namespace sidelantern::player {
               render_frame_.v_plane.data(),
               render_frame_.uv_pitch
             );
+          }
+          if (!uploaded && !logged_cpu_upload_failure_) {
+            logged_cpu_upload_failure_ = true;
+            const char *cpu_renderer_name = SDL_GetRendererName(renderer_);
+            std::fprintf(
+              stderr,
+              "[player] SDL CPU texture upload failed (%dx%d fmt=%s renderer=%s): %s\n",
+              render_frame_.width,
+              render_frame_.height,
+              frame_pixel_format_label(render_frame_.format),
+              cpu_renderer_name != nullptr ? cpu_renderer_name : "unknown",
+              SDL_GetError()
+            );
+            std::fflush(stderr);
           }
         }
       }
@@ -1909,12 +1987,21 @@ namespace sidelantern::player {
       SDL_FRect src_f {};
       const SDL_FRect *src_ptr = nullptr;
       if (texture_is_zero_copy_) {
+#if defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI) && defined(SIDELANTERN_HAVE_LINUX_EGL_DMABUF)
+        const LinuxVaapiCropRect crop = compute_vaapi_crop_rect(
+          texture_width_,
+          texture_height_,
+          texture_coded_width_,
+          texture_coded_height_
+        );
+#else
         const WindowsD3D11CropRect crop = compute_d3d11_crop_rect(
           texture_width_,
           texture_height_,
           texture_coded_width_,
           texture_coded_height_
         );
+#endif
         if (crop.needs_crop) {
           src_f = SDL_FRect {
             static_cast<float>(crop.x),

@@ -63,6 +63,19 @@ namespace sidelantern::player {
   const char *frame_color_matrix_label(FrameColorMatrix matrix);
 
   /**
+   * @brief Report whether a software decoded frame must be downconverted from P010 to NV12.
+   *
+   * SDL3's `opengles2` renderer has no native `SDL_PIXELFORMAT_P010` texture support (and
+   * `SDL_UpdateNVTexture()` rejects P010), so 10-bit software fallback frames must be converted
+   * to 8-bit NV12 when the active renderer cannot present P010 directly.
+   *
+   * @param src_fmt Source software frame pixel format.
+   * @param p010_output_supported `true` when the active renderer supports P010 textures.
+   * @return `true` when `src_fmt` is high bit depth and P010 output is unsupported.
+   */
+  bool should_downconvert_p010_to_nv12(AVPixelFormat src_fmt, bool p010_output_supported);
+
+  /**
    * @brief Self-contained decoded video frame transferred from decoder thread to main thread.
    *
    * Holds either tightly packed CPU plane vectors (software / transferred HW path) or a retained
@@ -360,9 +373,9 @@ namespace sidelantern::player {
   /**
    * @brief FFmpeg-backed decoder consuming Annex B decode units from `moonlight-common-c`.
    *
-   * Attempts VideoToolbox on macOS and D3D11VA on Windows, transferring hardware surfaces to
-   * NV12 (8-bit) or P010 (10-bit HDR10), and falls back automatically to software decoding if
-   * hardware initialization or decoding fails.
+   * Attempts VideoToolbox on macOS, D3D11VA on Windows, and VA-API on Linux, transferring hardware
+   * surfaces to NV12 (8-bit) or P010 (10-bit HDR10) or handing them off zero-copy, and falls back
+   * automatically to software decoding if hardware initialization or decoding fails.
    */
   class VideoDecoder {
   public:
@@ -387,7 +400,7 @@ namespace sidelantern::player {
     void set_frame_ready_callback(std::function<void()> callback);
 
     /**
-     * @brief Enable or disable zero-copy hardware surface handoff (macOS Metal / Windows D3D11VA).
+     * @brief Enable or disable zero-copy hardware surface handoff (macOS Metal / Windows D3D11VA / Linux VA-API).
      *
      * When disabled (or on unsupported platforms), hardware frames fall back to CPU transfer via
      * `av_hwframe_transfer_data()` and packed plane copies.
@@ -395,6 +408,23 @@ namespace sidelantern::player {
      * @param enabled `true` to publish zero-copy hardware surfaces without CPU copying.
      */
     void set_zero_copy_enabled(bool enabled);
+
+    /**
+     * @brief Enable or disable native P010 software frame output for the active renderer.
+     *
+     * When disabled, 10-bit software frames are converted to 8-bit NV12 before handoff so
+     * renderers without native P010 texture support still present video instead of green/black.
+     *
+     * @param supported `true` when the active SDL renderer supports `SDL_PIXELFORMAT_P010`.
+     */
+    void set_p010_output_supported(bool supported);
+
+    /**
+     * @brief Report whether native P010 software frame output is currently enabled.
+     *
+     * @return `true` when 10-bit software frames are published as P010 instead of NV12.
+     */
+    bool p010_output_supported() const;
 
 #if defined(_WIN32)
     /**
@@ -581,7 +611,8 @@ namespace sidelantern::player {
 #else
       false
 #endif
-    };  ///< `true` when hardware zero-copy handoff (macOS Metal / Windows D3D11) is enabled.
+    };  ///< `true` when hardware zero-copy handoff (macOS Metal / Windows D3D11 / Linux VA-API external OES) is enabled.
+    std::atomic<bool> p010_output_supported_ {true};  ///< `true` when the active renderer supports P010 textures.
 #if defined(__APPLE__)
     bool logged_zero_copy_fallback_ = false;  ///< Rate-limits one-time notice when a VT buffer forces CPU fallback.
 #elif defined(_WIN32)
@@ -589,6 +620,8 @@ namespace sidelantern::player {
     std::shared_ptr<WindowsD3D11Presenter> d3d11_presenter_;  ///< Shared SDL3 D3D11 zero-copy presenter.
     std::shared_ptr<WindowsD3D11Presenter> active_d3d11_presenter_;  ///< Presenter kept alive while `hw_device_ctx_` borrows its lock_ctx.
     bool logged_zero_copy_fallback_ = false;  ///< Rate-limits one-time notice when D3D11VA forces CPU fallback.
+#elif defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI)
+    bool logged_vaapi_cpu_transfer_ = false;  ///< Logs one-time diagnostic when VA-API transfers frames to CPU.
 #endif
     bool has_decoded_hw_frame_ = false;  ///< Tracks whether HW decode has produced at least one frame.
     DecoderRecoveryTracker recovery_;  ///< Tracks zero-output stalls and mid-stream decode error escalation.

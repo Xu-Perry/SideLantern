@@ -361,7 +361,8 @@ namespace sidelantern::player {
     FramePixelFormat texture_format_ = FramePixelFormat::None;  ///< Current texture pixel format.
     SDL_Colorspace texture_colorspace_ = SDL_COLORSPACE_UNKNOWN;  ///< Colorspace configured on `texture_`.
     bool texture_hdr_ = false;  ///< Whether `texture_` was created for active HDR10 output.
-    bool texture_is_zero_copy_ = false;  ///< `true` when `texture_` wraps a macOS `CVPixelBufferRef`.
+    bool texture_is_zero_copy_ = false;  ///< `true` when `texture_` wraps a hardware zero-copy surface.
+    bool logged_cpu_upload_failure_ = false;  ///< Rate-limits one-time SDL CPU texture upload failure diagnostics.
 #if defined(__APPLE__)
     bool metal_zero_copy_enabled_ = false;  ///< `true` when SDL3 Metal zero-copy presentation is active.
     bool logged_zero_copy_active_ = false;  ///< Tracks whether the active zero-copy config was logged.

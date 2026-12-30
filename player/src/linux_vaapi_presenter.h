@@ -1,7 +1,7 @@
 /**
  * @file player/src/linux_vaapi_presenter.h
  * @brief Linux VA-API DMA-BUF validation, FD ownership helpers, 3-slot retention ring,
- *        and EGL DMA-BUF -> SDL3 opengles2 zero-copy presenter.
+ *        and EGL DMA-BUF -> SDL3 opengles2 external-OES zero-copy presenter.
  */
 #pragma once
 
@@ -12,6 +12,8 @@
 #include <string>
 #include <utility>
 #include <vector>
+
+#include <SDL3/SDL.h>
 
 #if defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI)
   #include <va/va.h>
@@ -38,7 +40,6 @@ extern "C" {
   #else
     #error "Missing drm_fourcc.h header for Linux EGL DMA-BUF support"
   #endif
-  #include <SDL3/SDL.h>
 #endif
 
 namespace sidelantern::player {
@@ -79,8 +80,34 @@ namespace sidelantern::player {
   inline constexpr intptr_t kEglDmaBufPlane0FdExt = 0x3272;
   inline constexpr intptr_t kEglDmaBufPlane0OffsetExt = 0x3273;
   inline constexpr intptr_t kEglDmaBufPlane0PitchExt = 0x3274;
+  inline constexpr intptr_t kEglDmaBufPlane1FdExt = 0x3275;
+  inline constexpr intptr_t kEglDmaBufPlane1OffsetExt = 0x3276;
+  inline constexpr intptr_t kEglDmaBufPlane1PitchExt = 0x3277;
+  inline constexpr intptr_t kEglDmaBufPlane2FdExt = 0x3278;
+  inline constexpr intptr_t kEglDmaBufPlane2OffsetExt = 0x3279;
+  inline constexpr intptr_t kEglDmaBufPlane2PitchExt = 0x327A;
+  inline constexpr intptr_t kEglYuvColorSpaceHintExt = 0x327B;
+  inline constexpr intptr_t kEglSampleRangeHintExt = 0x327C;
+  inline constexpr intptr_t kEglYuvChromaHorizontalSitingHintExt = 0x327D;
+  inline constexpr intptr_t kEglYuvChromaVerticalSitingHintExt = 0x327E;
+  inline constexpr intptr_t kEglItuRec601Ext = 0x327F;
+  inline constexpr intptr_t kEglItuRec709Ext = 0x3280;
+  inline constexpr intptr_t kEglItuRec2020Ext = 0x3281;
+  inline constexpr intptr_t kEglYuvFullRangeExt = 0x3282;
+  inline constexpr intptr_t kEglYuvNarrowRangeExt = 0x3283;
+  inline constexpr intptr_t kEglYuvChromaSiting0Ext = 0x3284;
+  inline constexpr intptr_t kEglYuvChromaSiting05Ext = 0x3285;
+  inline constexpr intptr_t kEglDmaBufPlane3FdExt = 0x3440;
+  inline constexpr intptr_t kEglDmaBufPlane3OffsetExt = 0x3441;
+  inline constexpr intptr_t kEglDmaBufPlane3PitchExt = 0x3442;
   inline constexpr intptr_t kEglDmaBufPlane0ModifierLoExt = 0x3443;
   inline constexpr intptr_t kEglDmaBufPlane0ModifierHiExt = 0x3444;
+  inline constexpr intptr_t kEglDmaBufPlane1ModifierLoExt = 0x3445;
+  inline constexpr intptr_t kEglDmaBufPlane1ModifierHiExt = 0x3446;
+  inline constexpr intptr_t kEglDmaBufPlane2ModifierLoExt = 0x3447;
+  inline constexpr intptr_t kEglDmaBufPlane2ModifierHiExt = 0x3448;
+  inline constexpr intptr_t kEglDmaBufPlane3ModifierLoExt = 0x3449;
+  inline constexpr intptr_t kEglDmaBufPlane3ModifierHiExt = 0x344A;
 
 #if defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_EGL_DMABUF)
   static_assert(DRM_FORMAT_R8 == kDrmFormatR8, "DRM_FORMAT_R8 mismatch");
@@ -98,30 +125,107 @@ namespace sidelantern::player {
   static_assert(EGL_DMA_BUF_PLANE0_FD_EXT == kEglDmaBufPlane0FdExt, "EGL_DMA_BUF_PLANE0_FD_EXT mismatch");
   static_assert(EGL_DMA_BUF_PLANE0_OFFSET_EXT == kEglDmaBufPlane0OffsetExt, "EGL_DMA_BUF_PLANE0_OFFSET_EXT mismatch");
   static_assert(EGL_DMA_BUF_PLANE0_PITCH_EXT == kEglDmaBufPlane0PitchExt, "EGL_DMA_BUF_PLANE0_PITCH_EXT mismatch");
+  static_assert(EGL_DMA_BUF_PLANE1_FD_EXT == kEglDmaBufPlane1FdExt, "EGL_DMA_BUF_PLANE1_FD_EXT mismatch");
+  static_assert(EGL_DMA_BUF_PLANE1_OFFSET_EXT == kEglDmaBufPlane1OffsetExt, "EGL_DMA_BUF_PLANE1_OFFSET_EXT mismatch");
+  static_assert(EGL_DMA_BUF_PLANE1_PITCH_EXT == kEglDmaBufPlane1PitchExt, "EGL_DMA_BUF_PLANE1_PITCH_EXT mismatch");
+  static_assert(EGL_DMA_BUF_PLANE2_FD_EXT == kEglDmaBufPlane2FdExt, "EGL_DMA_BUF_PLANE2_FD_EXT mismatch");
+  static_assert(EGL_DMA_BUF_PLANE2_OFFSET_EXT == kEglDmaBufPlane2OffsetExt, "EGL_DMA_BUF_PLANE2_OFFSET_EXT mismatch");
+  static_assert(EGL_DMA_BUF_PLANE2_PITCH_EXT == kEglDmaBufPlane2PitchExt, "EGL_DMA_BUF_PLANE2_PITCH_EXT mismatch");
+  static_assert(EGL_DMA_BUF_PLANE3_FD_EXT == kEglDmaBufPlane3FdExt, "EGL_DMA_BUF_PLANE3_FD_EXT mismatch");
+  static_assert(EGL_DMA_BUF_PLANE3_OFFSET_EXT == kEglDmaBufPlane3OffsetExt, "EGL_DMA_BUF_PLANE3_OFFSET_EXT mismatch");
+  static_assert(EGL_DMA_BUF_PLANE3_PITCH_EXT == kEglDmaBufPlane3PitchExt, "EGL_DMA_BUF_PLANE3_PITCH_EXT mismatch");
+  static_assert(EGL_YUV_COLOR_SPACE_HINT_EXT == kEglYuvColorSpaceHintExt, "EGL_YUV_COLOR_SPACE_HINT_EXT mismatch");
+  static_assert(EGL_SAMPLE_RANGE_HINT_EXT == kEglSampleRangeHintExt, "EGL_SAMPLE_RANGE_HINT_EXT mismatch");
+  static_assert(EGL_YUV_CHROMA_HORIZONTAL_SITING_HINT_EXT == kEglYuvChromaHorizontalSitingHintExt, "EGL_YUV_CHROMA_HORIZONTAL_SITING_HINT_EXT mismatch");
+  static_assert(EGL_YUV_CHROMA_VERTICAL_SITING_HINT_EXT == kEglYuvChromaVerticalSitingHintExt, "EGL_YUV_CHROMA_VERTICAL_SITING_HINT_EXT mismatch");
+  static_assert(EGL_ITU_REC601_EXT == kEglItuRec601Ext, "EGL_ITU_REC601_EXT mismatch");
+  static_assert(EGL_ITU_REC709_EXT == kEglItuRec709Ext, "EGL_ITU_REC709_EXT mismatch");
+  static_assert(EGL_ITU_REC2020_EXT == kEglItuRec2020Ext, "EGL_ITU_REC2020_EXT mismatch");
+  static_assert(EGL_YUV_FULL_RANGE_EXT == kEglYuvFullRangeExt, "EGL_YUV_FULL_RANGE_EXT mismatch");
+  static_assert(EGL_YUV_NARROW_RANGE_EXT == kEglYuvNarrowRangeExt, "EGL_YUV_NARROW_RANGE_EXT mismatch");
+  static_assert(EGL_YUV_CHROMA_SITING_0_EXT == kEglYuvChromaSiting0Ext, "EGL_YUV_CHROMA_SITING_0_EXT mismatch");
+  static_assert(EGL_YUV_CHROMA_SITING_0_5_EXT == kEglYuvChromaSiting05Ext, "EGL_YUV_CHROMA_SITING_0_5_EXT mismatch");
   static_assert(EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT == kEglDmaBufPlane0ModifierLoExt, "EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT mismatch");
   static_assert(EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT == kEglDmaBufPlane0ModifierHiExt, "EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT mismatch");
+  static_assert(EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT == kEglDmaBufPlane1ModifierLoExt, "EGL_DMA_BUF_PLANE1_MODIFIER_LO_EXT mismatch");
+  static_assert(EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT == kEglDmaBufPlane1ModifierHiExt, "EGL_DMA_BUF_PLANE1_MODIFIER_HI_EXT mismatch");
+  static_assert(EGL_DMA_BUF_PLANE2_MODIFIER_LO_EXT == kEglDmaBufPlane2ModifierLoExt, "EGL_DMA_BUF_PLANE2_MODIFIER_LO_EXT mismatch");
+  static_assert(EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT == kEglDmaBufPlane2ModifierHiExt, "EGL_DMA_BUF_PLANE2_MODIFIER_HI_EXT mismatch");
+  static_assert(EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT == kEglDmaBufPlane3ModifierLoExt, "EGL_DMA_BUF_PLANE3_MODIFIER_LO_EXT mismatch");
+  static_assert(EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT == kEglDmaBufPlane3ModifierHiExt, "EGL_DMA_BUF_PLANE3_MODIFIER_HI_EXT mismatch");
 #endif
 
   /**
    * @brief Cross-platform classification of a VA-API / DRM PRIME surface format.
    */
   enum class LinuxVaapiFormatKind {
-    Unsupported,  ///< Format cannot be imported as a bi-planar NV12/P010 texture.
-    NV12,  ///< 8-bit bi-planar 4:2:0 (`R8` Y + `GR88` UV).
-    P010,  ///< 10-bit bi-planar 4:2:0 (`R16` Y + `GR1616` UV).
+    Unsupported,  ///< Format cannot be imported as a composed NV12/P010 EGL image.
+    NV12,  ///< 8-bit bi-planar 4:2:0 (`DRM_FORMAT_NV12`).
+    P010,  ///< 10-bit bi-planar 4:2:0 (`DRM_FORMAT_P010`).
   };
 
   /**
-   * @brief Single exported DRM PRIME plane metadata ready for `eglCreateImageKHR`.
+   * @brief Cross-platform YCbCr color space matrix hint for `EGL_YUV_COLOR_SPACE_HINT_EXT`.
    */
-  struct LinuxVaapiDrmPlane {
-    int fd = -1;  ///< Borrowed DMA-BUF file descriptor (closed by `BasicScopedFd` after import).
+  enum class LinuxVaapiYuvColorSpace {
+    Unspecified,  ///< Omit color space hint and let EGL use its default.
+    BT601,  ///< `EGL_ITU_REC601_EXT`.
+    BT709,  ///< `EGL_ITU_REC709_EXT`.
+    BT2020,  ///< `EGL_ITU_REC2020_EXT`.
+  };
+
+  /**
+   * @brief YUV sampling hints attached to composed `DRM_FORMAT_NV12`/`P010` EGL images.
+   */
+  struct LinuxVaapiYuvHints {
+    LinuxVaapiYuvColorSpace color_space = LinuxVaapiYuvColorSpace::BT709;  ///< YCbCr matrix hint.
+    bool full_range = false;  ///< `true` for `EGL_YUV_FULL_RANGE_EXT`, `false` for narrow range.
+    bool has_chroma_siting = false;  ///< `true` when chroma siting hints should be emitted.
+    bool chroma_h_center = false;  ///< `false` = `0.0`, `true` = `0.5`.
+    bool chroma_v_center = true;  ///< `false` = `0.0`, `true` = `0.5`.
+  };
+
+  /**
+   * @brief Single plane inside a composed multi-plane DRM PRIME surface descriptor.
+   */
+  struct LinuxVaapiComposedPlane {
+    int fd = -1;  ///< Borrowed DMA-BUF file descriptor (closed by `ScopedDrmFd` after import).
     uint32_t offset = 0;  ///< Byte offset within the backing object.
     uint32_t pitch = 0;  ///< Row stride in bytes.
-    int width = 0;  ///< Plane width in pixels.
-    int height = 0;  ///< Plane height in pixels.
+    uint64_t modifier = kDrmFormatModInvalid;  ///< DRM format modifier (`kDrmFormatModInvalid` if absent).
+  };
+
+  /**
+   * @brief Composed multi-plane DRM PRIME surface ready for `eglCreateImageKHR` -> `GL_TEXTURE_EXTERNAL_OES`.
+   */
+  struct LinuxVaapiComposedSurface {
+    static constexpr size_t kMaxPlanes = 4;  ///< Maximum EGL DMA-BUF planes supported by `EGL_EXT_image_dma_buf_import`.
+
+    uint32_t fourcc = 0;  ///< Composite DRM FourCC (`kDrmFormatNV12` or `kDrmFormatP010`).
+    int width = 0;  ///< Even coded surface width in pixels.
+    int height = 0;  ///< Even coded surface height in pixels.
+    uint32_t num_planes = 0;  ///< Active plane count in `[2, kMaxPlanes]` (2 for NV12/P010, 3+ with DCC aux).
+    std::array<LinuxVaapiComposedPlane, kMaxPlanes> planes {};  ///< Ordered plane descriptors.
+  };
+
+  /**
+   * @brief Single exported plane from a separate-layer VA-API descriptor.
+   */
+  struct LinuxVaapiLayerPlane {
+    int fd = -1;  ///< Borrowed DMA-BUF file descriptor.
+    uint32_t offset = 0;  ///< Byte offset within the backing object.
+    uint32_t pitch = 0;  ///< Row stride in bytes.
     uint32_t drm_format = 0;  ///< Single-plane DRM FourCC (`R8`, `GR88`, `R16`, `GR1616`).
     uint64_t modifier = kDrmFormatModInvalid;  ///< DRM format modifier (`kDrmFormatModInvalid` if absent).
+  };
+
+  /**
+   * @brief Classification of `VADRMPRIMESurfaceDescriptor` layer layouts returned by libva/Mesa.
+   */
+  enum class LinuxVaapiExportLayout {
+    Unsupported,  ///< Layout cannot be flattened into a composed NV12/P010 EGL image.
+    ComposedSingleLayer,  ///< `num_layers == 1` with 2-4 planes on layer 0.
+    SeparateTwoLayers,  ///< `num_layers == 2` with one plane on each layer (Y, UV).
   };
 
   /**
@@ -276,57 +380,109 @@ namespace sidelantern::player {
   LinuxVaapiCropRect compute_vaapi_crop_rect(int display_w, int display_h, int coded_w, int coded_h);
 
   /**
-   * @brief Report whether an exported DRM PRIME surface descriptor has exactly two single-plane layers.
-   *
-   * Multi-plane layers (e.g. compressed auxiliary planes) cannot be bound as plain Y/UV GL textures
-   * and must fall back cleanly to CPU transfer.
+   * @brief Classify a libva DRM PRIME layer layout for composed NV12/P010 EGL import.
    *
    * @param num_layers `VADRMPRIMESurfaceDescriptor::num_layers`.
    * @param layer0_num_planes `VADRMPRIMESurfaceDescriptor::layers[0].num_planes`.
-   * @param layer1_num_planes `VADRMPRIMESurfaceDescriptor::layers[1].num_planes`.
-   * @return `true` only when `num_layers == 2` and both layers contain exactly 1 plane.
+   * @param layer1_num_planes `VADRMPRIMESurfaceDescriptor::layers[1].num_planes` (`0` if only one layer).
+   * @return Layout classification.
    */
-  bool is_valid_drm_prime_layer_layout(
+  LinuxVaapiExportLayout classify_drm_prime_export_layout(
     uint32_t num_layers,
     uint32_t layer0_num_planes,
     uint32_t layer1_num_planes
   );
 
   /**
-   * @brief Validate separate Y and UV DRM PRIME planes for NV12 or P010 EGL import.
+   * @brief Validate a composed multi-plane DRM PRIME surface before `eglCreateImageKHR`.
    *
-   * @param y_plane Plane 0 descriptor (`R8` for NV12, `R16` for P010).
-   * @param uv_plane Plane 1 descriptor (`GR88` for NV12, `GR1616` for P010).
-   * @param surface_fourcc Composite surface FourCC (`kDrmFormatNV12` or `kDrmFormatP010`).
-   * @param coded_w Expected even surface width in pixels.
-   * @param coded_h Expected even surface height in pixels.
+   * @param surface Composed surface descriptor.
+   * @param coded_w Expected even coded surface width in pixels.
+   * @param coded_h Expected even coded surface height in pixels.
    * @param error_out Optional output receiving a concise validation failure message.
-   * @return `true` if both planes are valid for `eglCreateImageKHR`.
+   * @return `true` when the surface can be imported as a composed NV12/P010 EGLImage.
    */
-  bool validate_drm_prime_planes(
-    const LinuxVaapiDrmPlane &y_plane,
-    const LinuxVaapiDrmPlane &uv_plane,
-    uint32_t surface_fourcc,
+  bool validate_composed_vaapi_surface(
+    const LinuxVaapiComposedSurface &surface,
     int coded_w,
     int coded_h,
     std::string *error_out = nullptr
   );
 
   /**
+   * @brief Flatten a separate-layer (Y `R8`/`R16` + UV `GR88`/`GR1616`) export into a composed surface.
+   *
+   * @param surface_fourcc Composite surface FourCC (`kDrmFormatNV12` or `kDrmFormatP010`).
+   * @param coded_w Even coded surface width in pixels.
+   * @param coded_h Even coded surface height in pixels.
+   * @param y_layer Exported Y plane descriptor.
+   * @param uv_layer Exported UV plane descriptor.
+   * @param out Receives the composed two-plane surface on success.
+   * @param error_out Optional output receiving a concise validation failure message.
+   * @return `true` when the separate layers are valid and `out` was populated.
+   */
+  bool compose_separate_layers_surface(
+    uint32_t surface_fourcc,
+    int coded_w,
+    int coded_h,
+    const LinuxVaapiLayerPlane &y_layer,
+    const LinuxVaapiLayerPlane &uv_layer,
+    LinuxVaapiComposedSurface &out,
+    std::string *error_out = nullptr
+  );
+
+  /**
    * @brief Build a `EGL_NONE`-terminated attribute list for `eglCreateImageKHR(EGL_LINUX_DMA_BUF_EXT)`.
    *
-   * Includes `EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT` / `HI_EXT` whenever `plane.modifier` is valid
-   * (not `kDrmFormatModInvalid`) and `include_modifier` is `true`.
+   * Emits plane attributes for every active plane, modifier attributes for every plane when
+   * `include_modifier` is `true` and the surface carries a valid modifier, plus YUV colorspace,
+   * range, and optional chroma-siting hints.
    *
-   * @param plane Validated single-plane DMA-BUF descriptor.
+   * @param surface Validated composed DMA-BUF surface descriptor.
+   * @param hints YUV matrix/range/chroma-siting hints.
    * @param include_modifier Whether EGL driver advertises `EGL_EXT_image_dma_buf_import_modifiers`.
    * @param attribs_out Receives the generated attribute list.
    */
   void build_egl_dmabuf_attribs(
-    const LinuxVaapiDrmPlane &plane,
+    const LinuxVaapiComposedSurface &surface,
+    const LinuxVaapiYuvHints &hints,
     bool include_modifier,
     std::vector<intptr_t> &attribs_out
   );
+
+  /**
+   * @brief Map an SDL3 YCbCr colorspace into EGL DMA-BUF import hints.
+   *
+   * @param colorspace Colorspace selected by `select_video_colorspace()`.
+   * @return Populated `LinuxVaapiYuvHints`.
+   */
+  LinuxVaapiYuvHints make_vaapi_yuv_hints(SDL_Colorspace colorspace);
+
+  /**
+   * @brief Report whether a space-separated extension list contains the exact extension token.
+   *
+   * @param extensions Extension string (e.g. `EGL_EXTENSIONS`), or `nullptr`.
+   * @param name Exact extension name to find.
+   * @return `true` if the exact token is present.
+   */
+  bool has_extension_name(const char *extensions, const char *name);
+
+  /**
+   * @brief Parse the `SIDELANTERN_DISABLE_VAAPI_ZEROCOPY` environment toggle value.
+   *
+   * @param env_value Raw environment value, or `nullptr`.
+   * @return `true` for `1`, `true`, `yes`, or `on` (case-insensitive, surrounding whitespace ignored).
+   */
+  bool vaapi_zerocopy_disabled_by_env(const char *env_value);
+
+  /**
+   * @brief Report whether a null-terminated SDL renderer texture-format list contains `target`.
+   *
+   * @param formats Null-terminated list from `SDL_PROP_RENDERER_TEXTURE_FORMATS_POINTER`.
+   * @param target Pixel format to search for.
+   * @return `true` if present.
+   */
+  bool pixel_format_list_contains(const SDL_PixelFormat *formats, SDL_PixelFormat target);
 
   /**
    * @brief Return whether a numeric `VAProfile` enum value decodes `codec`.
@@ -450,8 +606,8 @@ namespace sidelantern::player {
   };
 
   /**
-   * @brief Exports VA-API decoded frames via `DRM_PRIME_2`, imports Y/UV planes through
-   *        `EGL_LINUX_DMA_BUF_EXT`, and wraps them into SDL3 `opengles2` textures.
+   * @brief Exports VA-API decoded frames via `DRM_PRIME_2`, imports a composed NV12/P010 EGLImage,
+   *        and binds it to a `GL_TEXTURE_EXTERNAL_OES` wrapped in SDL3 `opengles2`.
    */
   class LinuxVaapiPresenter {
   public:
@@ -469,13 +625,13 @@ namespace sidelantern::player {
     LinuxVaapiPresenter &operator=(const LinuxVaapiPresenter &) = delete;
 
     /**
-     * @brief Verify SDL3 uses `opengles2` and resolve required EGL DMA-BUF extension procs.
+     * @brief Verify SDL3 uses `opengles2` with external-OES support and resolve EGL entry points.
      *
      * Must be invoked on the main thread while `renderer` has its EGL context active.
      *
      * @param renderer Active SDL3 renderer.
      * @param error_out Receives a diagnostic message on failure.
-     * @return `true` when EGL DMA-BUF zero-copy is ready, `false` to fall back to CPU transfer.
+     * @return `true` when EGL DMA-BUF external-OES zero-copy is ready, `false` to fall back to CPU transfer.
      */
     bool initialize(SDL_Renderer *renderer, std::string &error_out);
 
@@ -487,17 +643,20 @@ namespace sidelantern::player {
     }
 
     /**
-     * @brief Export `vaapi_frame`, import Y/UV planes via EGL, and return a wrapped `SDL_Texture *`.
+     * @brief Export `vaapi_frame`, import a composed EGLImage, and return a wrapped `SDL_Texture *`.
      *
-     * Must be called on the main thread while SDL3's `opengles2` context is current.
-     * Always closes every exported DRM PRIME FD immediately after `eglCreateImageKHR`.
+     * Uses `VA_EXPORT_SURFACE_COMPOSED_LAYERS` (with separate-layer flattening fallback), binds the
+     * composed `DRM_FORMAT_NV12`/`P010` EGLImage to `GL_TEXTURE_EXTERNAL_OES`, and wraps that
+     * texture as `SDL_PIXELFORMAT_EXTERNAL_OES`. Must be called on the main thread while SDL3's
+     * `opengles2` context is current. Always closes every exported DRM PRIME FD immediately after
+     * `eglCreateImageKHR`.
      *
      * @param renderer Active SDL3 `opengles2` renderer.
      * @param vaapi_frame Decoded `AV_PIX_FMT_VAAPI` frame (internally ref-counted by the 3-slot ring).
      * @param coded_w Even coded surface width in pixels.
      * @param coded_h Even coded surface height in pixels.
      * @param format Target `FramePixelFormat` (`NV12` or `P010`).
-     * @param colorspace Target SDL3 YCbCr colorspace.
+     * @param colorspace Target SDL3 YCbCr colorspace (mapped to EGL YUV matrix/range hints).
      * @return Acquisition result containing the wrapped `SDL_Texture *` or error description.
      */
     LinuxVaapiAcquireResult acquire_sdl_texture(
@@ -522,11 +681,9 @@ namespace sidelantern::player {
   private:
     struct TextureSlot {
       AVFrame *retained_frame = nullptr;  ///< Ref-counted VA-API surface kept alive while GPU samples it.
-      EGLImageKHR y_image = EGL_NO_IMAGE_KHR;  ///< Imported EGL image for Y plane.
-      EGLImageKHR uv_image = EGL_NO_IMAGE_KHR;  ///< Imported EGL image for UV plane.
-      GLuint y_tex = 0;  ///< Owned GLES2 texture bound to `y_image`.
-      GLuint uv_tex = 0;  ///< Owned GLES2 texture bound to `uv_image`.
-      SDL_Texture *sdl_texture = nullptr;  ///< Wrapped SDL3 `opengles2` texture referencing `y_tex`/`uv_tex`.
+      EGLImageKHR image = EGL_NO_IMAGE_KHR;  ///< Imported composed NV12/P010 EGL image.
+      GLuint external_tex = 0;  ///< Owned `GL_TEXTURE_EXTERNAL_OES` texture bound to `image`.
+      SDL_Texture *sdl_texture = nullptr;  ///< Wrapped SDL3 `opengles2` `EXTERNAL_OES` texture referencing `external_tex`.
       int tex_w = 0;  ///< Width used when creating `sdl_texture`.
       int tex_h = 0;  ///< Height used when creating `sdl_texture`.
       FramePixelFormat tex_format = static_cast<FramePixelFormat>(0);  ///< Format used for `sdl_texture`.
@@ -537,6 +694,7 @@ namespace sidelantern::player {
 
     bool ready_ = false;  ///< `true` once EGL display, extensions, and procs are resolved.
     bool has_modifier_ext_ = false;  ///< `true` if `EGL_EXT_image_dma_buf_import_modifiers` is supported.
+    bool logged_first_import_ = false;  ///< Rate-limits one-time successful import diagnostics.
     EGLDisplay egl_display_ = EGL_NO_DISPLAY;  ///< Active EGL display borrowed from SDL3.
     PFNEGLCREATEIMAGEKHRPROC create_image_khr_ = nullptr;  ///< Resolved `eglCreateImageKHR`.
     PFNEGLDESTROYIMAGEKHRPROC destroy_image_khr_ = nullptr;  ///< Resolved `eglDestroyImageKHR`.
