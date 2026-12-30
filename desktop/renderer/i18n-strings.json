@@ -2531,6 +2531,10 @@
     "LAN Only",
     "仅局域网"
   ],
+  "bpNetworkPill": [
+    "Remote",
+    "远程"
+  ],
   "bpHintConfirmLaunch": [
     "Launch / Confirm",
     "确认启动"

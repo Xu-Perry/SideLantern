@@ -175,14 +175,18 @@
 
     const tsOn = isOverlayOnline(snapshot, 'tailscale');
     const etOn = isOverlayOnline(snapshot, 'easytier');
+    const tsConnecting = snapshot?.remoteAccess?.enabled === true &&
+      ['starting', 'reconnecting', 'needs_login', 'needs_machine_auth'].includes(snapshot?.remoteAccess?.phase);
+    const etConnecting = snapshot?.easytier?.enabled === true &&
+      ['starting', 'reconnecting'].includes(snapshot?.easytier?.phase);
     const dot = byId('bp-net-dot');
     const label = byId('bp-net-label');
-    if (dot) dot.className = `bp-dot${tsOn || etOn ? ' on' : ''}`;
+    if (dot) {
+      const tone = tsOn || etOn ? ' on' : (tsConnecting || etConnecting ? ' warn' : '');
+      dot.className = `bp-dot${tone}`;
+    }
     if (label) {
-      if (tsOn && etOn) label.textContent = 'Tailscale · EasyTier';
-      else if (tsOn) label.textContent = 'Tailscale';
-      else if (etOn) label.textContent = 'EasyTier';
-      else label.textContent = t('bpNetworkLanOnly');
+      label.textContent = t('bpNetworkPill');
     }
   }
 

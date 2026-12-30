@@ -685,6 +685,7 @@
     bpOff: ['Off', '关闭'],
     bpNetworkSheetTitle: ['Network Status', '网络与组网状态'],
     bpNetworkLanOnly: ['LAN Only', '仅局域网'],
+    bpNetworkPill: ['Remote', '远程'],
     bpHintConfirmLaunch: ['Launch / Confirm', '确认启动'],
     bpHintAppsMode: ['Apps & Mode', '应用与模式'],
     bpManageHostAdvanced: ['Open advanced host settings in Desktop Mode', '在桌面模式中管理高级主机设置'],

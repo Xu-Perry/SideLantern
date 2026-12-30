@@ -424,6 +424,53 @@ test('Big-Picture shell traps focus in #bigpicture-shell / #bp-network-sheet and
   assert.equal(bpTab, 'host');
 });
 
+test('Big-Picture top-bar network pill uses concise Remote/远程 copy with status dot states', () => {
+  const i18n = require('../renderer/i18n.js');
+  const indexHtml = fs.readFileSync(path.join(rendererDir, 'index.html'), 'utf8');
+  assert.match(indexHtml, /<span id="bp-net-label" data-i18n="bpNetworkPill">远程<\/span>/);
+  assert.equal(i18n.translate('zh-CN', 'bpNetworkPill'), '远程');
+  assert.equal(i18n.translate('en', 'bpNetworkPill'), 'Remote');
+
+  const dotEl = { className: 'bp-dot' };
+  const labelEl = { textContent: '' };
+  const shellEl = { dataset: {}, style: {}, querySelectorAll: () => [] };
+  const origDoc = global.document;
+  const origWin = global.window;
+  global.window = { sideLanternI18n: i18n };
+  global.document = {
+    documentElement: { dataset: { handheld: 'true' } },
+    querySelectorAll: () => [],
+    getElementById: (id) => {
+      if (id === 'bigpicture-shell') return shellEl;
+      if (id === 'bp-net-dot') return dotEl;
+      if (id === 'bp-net-label') return labelEl;
+      return null;
+    }
+  };
+  const bpPath = require.resolve('../renderer/bigpicture.js');
+  delete require.cache[bpPath];
+  const bigpicture = require(bpPath);
+  try {
+    bigpicture.render({ clientOnly: true, remoteAccess: { enabled: true, phase: 'running' }, easytier: { enabled: false, phase: 'stopped' } }, { language: 'zh-CN' });
+    assert.equal(labelEl.textContent, '远程');
+    assert.equal(dotEl.className, 'bp-dot on');
+
+    bigpicture.render({ clientOnly: true, remoteAccess: { enabled: true, phase: 'starting' }, easytier: { enabled: false, phase: 'stopped' } }, { language: 'en' });
+    assert.equal(labelEl.textContent, 'Remote');
+    assert.equal(dotEl.className, 'bp-dot warn');
+
+    bigpicture.render({ clientOnly: true, remoteAccess: { enabled: false, phase: 'stopped' }, easytier: { enabled: false, phase: 'stopped' } }, { language: 'zh-CN' });
+    assert.equal(labelEl.textContent, '远程');
+    assert.equal(dotEl.className, 'bp-dot');
+  } finally {
+    global.document.documentElement.dataset.handheld = 'false';
+    bigpicture.render(null);
+    delete require.cache[bpPath];
+    global.document = origDoc;
+    global.window = origWin;
+  }
+});
+
 test('sidebar mode switch button is focusable and activatable via gamepad A when no modal is open', () => {
   const clicked = [];
   const modeBtn = makeEl('BUTTON', 'toggle-handheld-mode', rect(1080, 12, 140, 44), {
