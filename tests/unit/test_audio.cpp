@@ -6,6 +6,10 @@
 // test includes
 #include "../tests_common.h"
 
+// standard includes
+#include <cmath>
+#include <numbers>
+
 // local includes
 #include <src/audio.h>
 #include <src/rtsp.h>
@@ -59,11 +63,9 @@ struct AudioTest: PlatformTestSuite, testing::WithParamInterface<std::tuple<std:
   void SetUp() override {
     BaseTest::SetUp();
     m_config = std::get<1>(GetParam());
-    m_mail = std::make_shared<safe::mail_raw_t>();
   }
 
   config_t m_config;
-  safe::mail_t m_mail;
 };
 
 constexpr std::bitset<config_t::MAX_FLAGS> config_flags(const int flag = -1) {
@@ -89,28 +91,43 @@ INSTANTIATE_TEST_SUITE_P(
 );
 
 TEST_P(AudioTest, TestEncode) {
-  std::jthread timer([this] {
-    // Terminate the audio capture after 100 ms
-    std::this_thread::sleep_for(100ms);
-    const auto shutdown_event = m_mail->event<bool>(mail::shutdown);
-    const auto audio_packets = m_mail->queue<packet_t>(mail::audio_packets);
-    shutdown_event->raise(true);
-    audio_packets->stop();
+  // Drive encodeThread directly instead of audio::capture() so Opus encoding is
+  // actually verified for every configuration without hitting CoreAudio system
+  // audio taps that stall for 180-390s per test on headless macOS CI runners.
+  constexpr int sample_rate = 48000;
+  constexpr int num_frames = 4;
+  const int channels = m_config.flags[config_t::CUSTOM_SURROUND_PARAMS] ? m_config.customStreamParams.channelCount : m_config.channels;
+  const int frame_size = m_config.packetDuration * sample_rate / 1000;
+
+  auto packets = mail::man->queue<packet_t>(mail::audio_packets);
+  ASSERT_TRUE(packets->running());
+  while (packets->pop(0ms)) {
+  }
+
+  auto samples = std::make_shared<safe::queue_t<std::vector<float>>>();
+  std::jthread worker([&samples, this] {
+    audio::encodeThread(samples, m_config, nullptr);
   });
-  std::jthread capture([this] {
-    const auto packets = m_mail->queue<packet_t>(mail::audio_packets);
-    const auto shutdown_event = m_mail->event<bool>(mail::shutdown);
-    while (const auto packet = packets->pop()) {
-      if (shutdown_event->peek()) {
-        break;
-      }
-      if (auto packet_data = packet->second; packet_data.size() == 0) {
-        FAIL() << "Empty packet data";
+  auto stop_worker = util::fail_guard([&samples] {
+    samples->stop();
+  });
+
+  for (int frame = 0; frame < num_frames; ++frame) {
+    std::vector<float> pcm(static_cast<std::size_t>(frame_size * channels));
+    for (int i = 0; i < frame_size; ++i) {
+      const float t = static_cast<float>(frame * frame_size + i) / static_cast<float>(sample_rate);
+      for (int ch = 0; ch < channels; ++ch) {
+        const float freq = 220.0F * static_cast<float>(ch + 1);
+        pcm[static_cast<std::size_t>(i * channels + ch)] = 0.25F * std::sin(2.0F * std::numbers::pi_v<float> * freq * t);
       }
     }
-  });
-  audio::capture(m_mail, m_config, nullptr);
+    ASSERT_TRUE(samples->raise(std::move(pcm)));
+  }
 
-  timer.join();
-  capture.join();
+  for (int frame = 0; frame < num_frames; ++frame) {
+    auto packet = packets->pop(2s);
+    ASSERT_TRUE(packet) << "Timed out waiting for encoded Opus packet " << frame;
+    EXPECT_EQ(packet->first, nullptr);
+    EXPECT_GT(packet->second.size(), 0U);
+  }
 }
