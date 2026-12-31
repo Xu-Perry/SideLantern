@@ -261,6 +261,27 @@ pub extern "system" fn Java_com_limelight_easytier_EasyTierNative_nativeSelectTa
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_com_limelight_easytier_EasyTierNative_nativeRebindLoopback<'local>(
+    mut env: JNIEnv<'local>,
+    _class: JClass<'local>,
+    handle: jlong,
+) -> jstring {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if handle == 0 {
+            return ptr::null_mut();
+        }
+        // SAFETY: `handle` is a valid non-zero pointer returned by `nativeCreate`.
+        let engine = unsafe { &*(handle as *const MobileEngine) };
+        match engine.rebind_loopback() {
+            Ok(_) => ptr::null_mut(),
+            Err(err) => string_to_jstring(&mut env, &format!("{err:#}")),
+        }
+    }));
+
+    res.unwrap_or_else(|_| string_to_jstring(&mut env, "internal panic in nativeRebindLoopback"))
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_com_limelight_easytier_EasyTierNative_nativeClearTarget<'local>(
     _env: JNIEnv<'local>,
     _class: JClass<'local>,

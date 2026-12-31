@@ -25,6 +25,119 @@ const MIN_PROBE_TIMEOUT: Duration = Duration::from_millis(200);
 const MAX_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 const DEFAULT_DISCOVERY_TIMEOUT: Duration = Duration::from_millis(1500);
 const MAX_UNIQUE_ID_LENGTH: usize = 128;
+const MAX_CONSECUTIVE_LISTENER_ERRORS: u32 = 8;
+const TRANSIENT_ERROR_BACKOFF: Duration = Duration::from_millis(50);
+const DIAL_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(2);
+
+/// Classification of local loopback socket errors (`accept` / `recv_from`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SocketLoopErrorAction {
+    /// Interrupt or temporary backpressure; loop may continue safely (with bounded backoff).
+    RetryTransient,
+    /// Fatal or OS-revoked socket (e.g. iOS TN2277 background reclamation); exit loop immediately.
+    Fatal,
+}
+
+/// Classifies a local TCP `accept()` or UDP `recv_from()` error as transient vs fatal/revoked.
+///
+/// On iOS/macOS, background suspension can revoke listening sockets with `EBADF`, `EINVAL`,
+/// `ECONNABORTED`, `ENOTSOCK`, `ENOTCONN`, or `ESHUTDOWN`. Those MUST break out of the loop so
+/// `alive` flips to `false` and callers rebind fresh sockets instead of spinning forever.
+pub fn classify_listener_error(err: &std::io::Error) -> SocketLoopErrorAction {
+    use std::io::ErrorKind;
+
+    match err.kind() {
+        ErrorKind::Interrupted | ErrorKind::WouldBlock => {
+            return SocketLoopErrorAction::RetryTransient;
+        }
+        ErrorKind::ConnectionAborted
+        | ErrorKind::BrokenPipe
+        | ErrorKind::NotConnected
+        | ErrorKind::InvalidInput
+        | ErrorKind::PermissionDenied
+        | ErrorKind::UnexpectedEof => {
+            return SocketLoopErrorAction::Fatal;
+        }
+        _ => {}
+    }
+
+    if let Some(code) = err.raw_os_error() {
+        if is_fatal_listener_errno(code) {
+            return SocketLoopErrorAction::Fatal;
+        }
+        if is_transient_listener_errno(code) {
+            return SocketLoopErrorAction::RetryTransient;
+        }
+    }
+
+    // Unknown error kinds are treated as transient up to MAX_CONSECUTIVE_LISTENER_ERRORS.
+    SocketLoopErrorAction::RetryTransient
+}
+
+fn is_transient_listener_errno(code: i32) -> bool {
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+    {
+        // EINTR=4, ENOMEM=12, ENFILE=23, EMFILE=24, EAGAIN/EWOULDBLOCK=35, ENOBUFS=55
+        matches!(code, 4 | 12 | 23 | 24 | 35 | 55)
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        // EINTR=4, EAGAIN/EWOULDBLOCK=11, ENOMEM=12, ENFILE=23, EMFILE=24, ENOBUFS=105
+        matches!(code, 4 | 11 | 12 | 23 | 24 | 105)
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "linux",
+        target_os = "android"
+    )))]
+    {
+        let _ = code;
+        false
+    }
+}
+
+fn is_fatal_listener_errno(code: i32) -> bool {
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+    {
+        // EBADF=9, EINVAL=22, ENOTSOCK=38, ECONNABORTED=53, ENOTCONN=57, ESHUTDOWN=58
+        matches!(code, 9 | 22 | 38 | 53 | 57 | 58)
+    }
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        // EBADF=9, EINVAL=22, ENOTSOCK=88, ECONNABORTED=103, ENOTCONN=107, ESHUTDOWN=108
+        matches!(code, 9 | 22 | 88 | 103 | 107 | 108)
+    }
+    #[cfg(not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "tvos",
+        target_os = "linux",
+        target_os = "android"
+    )))]
+    {
+        matches!(code, 9 | 22)
+    }
+}
+
+struct AliveGuard(Arc<AtomicBool>);
+
+impl Drop for AliveGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn should_log_rate_limited(last_log: &std::sync::Mutex<Option<Instant>>, interval: Duration) -> bool {
+    let now = Instant::now();
+    let mut guard = last_log.lock().unwrap_or_else(|e| e.into_inner());
+    let due = guard.is_none_or(|prev| now.saturating_duration_since(prev) >= interval);
+    if due {
+        *guard = Some(now);
+    }
+    due
+}
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -123,6 +236,20 @@ impl MobileLoopbackProxy {
         target_ip: Ipv4Addr,
         base_port: u16,
     ) -> Result<()> {
+        self.select_target_with_options(instance, target_ip, base_port, false)
+            .await
+    }
+
+    /// Same as [`Self::select_target`], optionally forcing a full teardown and rebind of all 6
+    /// local loopback listeners even if `alive_flags` still report `true` (e.g. after iOS silent
+    /// background socket reclamation per Apple TN2277).
+    pub async fn select_target_with_options(
+        &self,
+        instance: Arc<NativeCoreInstance>,
+        target_ip: Ipv4Addr,
+        base_port: u16,
+        force_rebind: bool,
+    ) -> Result<()> {
         if target_ip.is_unspecified() {
             bail!("invalid target IP address {target_ip}");
         }
@@ -135,7 +262,8 @@ impl MobileLoopbackProxy {
         let key = (Arc::as_ptr(&instance) as usize, target_ip, effective_base);
 
         let mut guard = self.inner.lock().await;
-        if guard.bound_key == Some(key)
+        if !force_rebind
+            && guard.bound_key == Some(key)
             && guard.alive_flags.len() == 6
             && guard.alive_flags.iter().all(|f| f.load(Ordering::Acquire))
         {
@@ -146,7 +274,41 @@ impl MobileLoopbackProxy {
             return Ok(());
         }
 
-        Self::stop_locked(&mut guard).await;
+        Self::bind_and_spawn_locked(&mut guard, instance, target_ip, effective_base, spec).await
+    }
+
+    /// Unconditionally tears down and rebinds all 6 loopback listeners for the currently selected
+    /// target (even if `alive_flags` are still `true` or already `false`). Does not restart the
+    /// EasyTier instance or disturb active mesh/P2P tunnels.
+    ///
+    /// Returns `Ok(true)` if an active target was rebound, or `Ok(false)` if no target is set.
+    pub async fn rebind_active_target(&self, instance: Arc<NativeCoreInstance>) -> Result<bool> {
+        let mut guard = self.inner.lock().await;
+        let Some((target_ip, effective_base)) = guard.target else {
+            return Ok(false);
+        };
+        let spec = allowed_ports(effective_base)?;
+        if let Err(err) =
+            Self::bind_and_spawn_locked(&mut guard, instance, target_ip, effective_base, spec).await
+        {
+            // Keep target so a subsequent rebind_active_target retries instead of returning
+            // Ok(false) (idle), while bound_key and alive_flags stay cleared so is_active() and
+            // active_target() continue to report false / None until binding succeeds.
+            guard.target = Some((target_ip, effective_base));
+            return Err(err);
+        }
+        Ok(true)
+    }
+
+    async fn bind_and_spawn_locked(
+        guard: &mut MobileLoopbackProxyInner,
+        instance: Arc<NativeCoreInstance>,
+        target_ip: Ipv4Addr,
+        effective_base: u16,
+        spec: crate::protocol::PortSpec,
+    ) -> Result<()> {
+        let key = (Arc::as_ptr(&instance) as usize, target_ip, effective_base);
+        Self::stop_locked(guard).await;
 
         // Bind all 3 UDP sockets and 3 TCP listeners on exact fixed ports before spawning tasks
         // so any port collision fails cleanly without leaking partial sockets.
@@ -260,7 +422,10 @@ async fn run_mobile_tcp_forwarder(
     cancel: CancellationToken,
     alive: Arc<AtomicBool>,
 ) {
+    let _alive_guard = AliveGuard(alive.clone());
+    let last_dial_err_log = Arc::new(std::sync::Mutex::new(None::<Instant>));
     let mut conns = JoinSet::new();
+    let mut consecutive_errors = 0u32;
     loop {
         let accepted = tokio::select! {
             biased;
@@ -269,15 +434,38 @@ async fn run_mobile_tcp_forwarder(
             res = listener.accept() => res,
         };
         let (mut src, _) = match accepted {
-            Ok(pair) => pair,
-            Err(_) => {
+            Ok(pair) => {
+                consecutive_errors = 0;
+                pair
+            }
+            Err(err) => {
                 if cancel.is_cancelled() {
                     break;
                 }
+                let action = classify_listener_error(&err);
+                let count_toward_limit = !matches!(
+                    err.kind(),
+                    std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
+                );
+                if count_toward_limit {
+                    consecutive_errors = consecutive_errors.saturating_add(1);
+                }
+                if action == SocketLoopErrorAction::Fatal
+                    || consecutive_errors > MAX_CONSECUTIVE_LISTENER_ERRORS
+                {
+                    eprintln!(
+                        "[easytier-mobile] tcp loopback listener for {target_addr} hit fatal accept error ({err}, raw_os_error={:?}, consecutive={consecutive_errors}); exiting forwarder for rebind",
+                        err.raw_os_error()
+                    );
+                    break;
+                }
+                eprintln!(
+                    "[easytier-mobile] tcp loopback listener for {target_addr} transient accept error ({err}, consecutive={consecutive_errors}); backing off"
+                );
                 tokio::select! {
                     biased;
                     _ = cancel.cancelled() => break,
-                    _ = tokio::time::sleep(Duration::from_millis(50)) => continue,
+                    _ = tokio::time::sleep(TRANSIENT_ERROR_BACKOFF) => continue,
                 }
             }
         };
@@ -285,14 +473,24 @@ async fn run_mobile_tcp_forwarder(
         let _ = src.set_nodelay(true);
         let inst = instance.clone();
         let conn_cancel = cancel.child_token();
+        let err_log = last_dial_err_log.clone();
         conns.spawn(async move {
             let dst_res = tokio::select! {
                 biased;
                 _ = conn_cancel.cancelled() => return,
                 res = inst.data_plane_tcp_connect(target_addr, OUTBOUND_DIAL_TIMEOUT) => res,
             };
-            let Ok(mut dst) = dst_res else {
-                return;
+            let mut dst = match dst_res {
+                Ok(stream) => stream,
+                Err(err) => {
+                    if should_log_rate_limited(&err_log, DIAL_ERROR_LOG_INTERVAL) {
+                        eprintln!(
+                            "[easytier-mobile] data_plane_tcp_connect({target_addr}) failed: kind={:?} err={err}",
+                            err.kind()
+                        );
+                    }
+                    return;
+                }
             };
             tokio::select! {
                 biased;
@@ -324,6 +522,8 @@ async fn run_mobile_udp_forwarder(
     cancel: CancellationToken,
     alive: Arc<AtomicBool>,
 ) {
+    let _alive_guard = AliveGuard(alive.clone());
+    let last_bind_err_log = std::sync::Mutex::new(None::<Instant>);
     let epoch = Instant::now();
     let sessions: Arc<Mutex<HashMap<SocketAddr, Arc<MobileUdpSession>>>> =
         Arc::new(Mutex::new(HashMap::new()));
@@ -359,6 +559,7 @@ async fn run_mobile_udp_forwarder(
     });
 
     let mut buf = vec![0u8; UDP_BUFFER_SIZE];
+    let mut consecutive_errors = 0u32;
     loop {
         let recv_res = tokio::select! {
             biased;
@@ -376,12 +577,36 @@ async fn run_mobile_udp_forwarder(
             res = local_sock.recv_from(&mut buf) => res,
         };
         let (n, client_addr) = match recv_res {
-            Ok(pair) => pair,
-            Err(_) => {
+            Ok(pair) => {
+                consecutive_errors = 0;
+                pair
+            }
+            Err(err) => {
                 if cancel.is_cancelled() {
                     break;
                 }
-                continue;
+                let action = classify_listener_error(&err);
+                let count_toward_limit = !matches!(
+                    err.kind(),
+                    std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock
+                );
+                if count_toward_limit {
+                    consecutive_errors = consecutive_errors.saturating_add(1);
+                }
+                if action == SocketLoopErrorAction::Fatal
+                    || consecutive_errors > MAX_CONSECUTIVE_LISTENER_ERRORS
+                {
+                    eprintln!(
+                        "[easytier-mobile] udp loopback forwarder for {target_addr} hit fatal recv_from error ({err}, raw_os_error={:?}, consecutive={consecutive_errors}); exiting forwarder for rebind",
+                        err.raw_os_error()
+                    );
+                    break;
+                }
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break,
+                    _ = tokio::time::sleep(TRANSIENT_ERROR_BACKOFF) => continue,
+                }
             }
         };
         if n == 0 {
@@ -397,10 +622,18 @@ async fn run_mobile_udp_forwarder(
                     _ = cancel.cancelled() => break,
                     res = instance.data_plane_udp_bind(0, OUTBOUND_DIAL_TIMEOUT) => res,
                 };
-                let Ok(dp_sock) = dp_res else {
-                    continue;
+                let dp_sock = match dp_res {
+                    Ok(sock) => Arc::new(sock),
+                    Err(err) => {
+                        if should_log_rate_limited(&last_bind_err_log, DIAL_ERROR_LOG_INTERVAL) {
+                            eprintln!(
+                                "[easytier-mobile] data_plane_udp_bind(0) for {target_addr} failed: kind={:?} err={err}",
+                                err.kind()
+                            );
+                        }
+                        continue;
+                    }
                 };
-                let dp_sock = Arc::new(dp_sock);
                 let mut guard = sessions.lock().await;
                 if let Some(race) = guard.get(&client_addr) {
                     race.clone()
@@ -618,5 +851,234 @@ mod tests {
         let control_uid = b"HTTP/1.1 200 OK\r\n\r\n{\"basePort\":47989,\"version\":1,\"uniqueId\":\"abc\\ndef\"}\n";
         let res_ctrl = parse_discovery_response(control_uid).unwrap();
         assert_eq!(res_ctrl.unique_id, None);
+    }
+
+    #[test]
+    fn classify_listener_error_distinguishes_transient_and_fatal_os_errors() {
+        assert_eq!(
+            classify_listener_error(&std::io::Error::new(
+                std::io::ErrorKind::Interrupted,
+                "interrupted"
+            )),
+            SocketLoopErrorAction::RetryTransient
+        );
+        assert_eq!(
+            classify_listener_error(&std::io::Error::new(
+                std::io::ErrorKind::WouldBlock,
+                "would block"
+            )),
+            SocketLoopErrorAction::RetryTransient
+        );
+        assert_eq!(
+            classify_listener_error(&std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                "aborted"
+            )),
+            SocketLoopErrorAction::Fatal
+        );
+        assert_eq!(
+            classify_listener_error(&std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid"
+            )),
+            SocketLoopErrorAction::Fatal
+        );
+        assert_eq!(
+            classify_listener_error(&std::io::Error::new(
+                std::io::ErrorKind::NotConnected,
+                "not connected"
+            )),
+            SocketLoopErrorAction::Fatal
+        );
+        assert_eq!(
+            classify_listener_error(&std::io::Error::from_raw_os_error(9)),
+            SocketLoopErrorAction::Fatal
+        );
+        assert_eq!(
+            classify_listener_error(&std::io::Error::from_raw_os_error(22)),
+            SocketLoopErrorAction::Fatal
+        );
+        assert_eq!(
+            classify_listener_error(&std::io::Error::from_raw_os_error(24)),
+            SocketLoopErrorAction::RetryTransient
+        );
+
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "tvos"))]
+        {
+            for fatal in [38, 53, 57, 58] {
+                assert_eq!(
+                    classify_listener_error(&std::io::Error::from_raw_os_error(fatal)),
+                    SocketLoopErrorAction::Fatal,
+                    "expected darwin errno {fatal} to be fatal"
+                );
+            }
+            for transient in [4, 12, 23, 24, 35, 55] {
+                assert_eq!(
+                    classify_listener_error(&std::io::Error::from_raw_os_error(transient)),
+                    SocketLoopErrorAction::RetryTransient,
+                    "expected darwin errno {transient} to be transient"
+                );
+            }
+        }
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        {
+            for fatal in [88, 103, 107, 108] {
+                assert_eq!(
+                    classify_listener_error(&std::io::Error::from_raw_os_error(fatal)),
+                    SocketLoopErrorAction::Fatal,
+                    "expected linux errno {fatal} to be fatal"
+                );
+            }
+            for transient in [4, 11, 12, 23, 24, 105] {
+                assert_eq!(
+                    classify_listener_error(&std::io::Error::from_raw_os_error(transient)),
+                    SocketLoopErrorAction::RetryTransient,
+                    "expected linux errno {transient} to be transient"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn alive_guard_flips_flag_false_on_drop() {
+        let alive = Arc::new(AtomicBool::new(true));
+        {
+            let _guard = AliveGuard(alive.clone());
+            assert!(alive.load(Ordering::Acquire));
+        }
+        assert!(!alive.load(Ordering::Acquire));
+    }
+
+    fn find_free_base_port(start: u16) -> u16 {
+        (start..=65514)
+            .find(|&p| {
+                let Ok(spec) = allowed_ports(p) else {
+                    return false;
+                };
+                let udp_ok: Vec<_> = spec
+                    .udp
+                    .iter()
+                    .filter_map(|&u| std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, u)).ok())
+                    .collect();
+                let tcp_ok: Vec<_> = spec
+                    .tcp
+                    .iter()
+                    .filter_map(|&t| std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, t)).ok())
+                    .collect();
+                udp_ok.len() == 3 && tcp_ok.len() == 3
+            })
+            .expect("find free 6-port GameStream base_port")
+    }
+
+    static LOOPBACK_TEST_LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+
+    #[tokio::test]
+    async fn select_target_rebinds_when_alive_flag_is_false_and_rebind_active_target_works() {
+        let _test_guard = LOOPBACK_TEST_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .await;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let raw_addr = format!("127.0.0.1:{port}");
+        drop(listener);
+        assert!(TcpListener::bind(&raw_addr).await.is_ok());
+
+        let base_port = find_free_base_port(1029);
+
+        let cfg = crate::engine::build_mobile_easytier_config(
+            "sl-rebind-test",
+            "secret123456",
+            "rebind-test-mobile",
+            &["tcp://127.0.0.1:1".parse().unwrap()],
+            None,
+            "",
+        )
+        .unwrap();
+        let inst = easytier::instance::factory::create_native_instance(cfg).unwrap();
+
+        let proxy = MobileLoopbackProxy::new();
+        assert!(!proxy.rebind_active_target(inst.clone()).await.unwrap());
+
+        let target = Ipv4Addr::new(10, 126, 126, 1);
+        proxy
+            .select_target(inst.clone(), target, base_port)
+            .await
+            .unwrap();
+        assert!(proxy.is_active().await);
+
+        // Simulate one listener exiting with a fatal socket error: select_target MUST rebind
+        // instead of hitting the idempotent fast-path.
+        {
+            let guard = proxy.inner.lock().await;
+            guard.alive_flags[0].store(false, Ordering::Release);
+        }
+        assert!(!proxy.is_active().await);
+        proxy
+            .select_target(inst.clone(), target, base_port)
+            .await
+            .unwrap();
+        assert!(proxy.is_active().await);
+
+        // Simulate silent iOS TN2277 revocation where all 6 alive_flags remain true:
+        // explicit rebind_active_target MUST tear down and bind fresh sockets cleanly.
+        let old_cancel = proxy.inner.lock().await.cancel.clone().unwrap();
+        assert!(proxy.rebind_active_target(inst.clone()).await.unwrap());
+        assert!(old_cancel.is_cancelled());
+        assert!(proxy.is_active().await);
+
+        proxy.clear().await;
+        assert!(!proxy.is_active().await);
+    }
+
+    #[tokio::test]
+    async fn rebind_active_target_bind_failure_preserves_target_for_retry() {
+        let _test_guard = LOOPBACK_TEST_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .await;
+        let base_port = find_free_base_port(30000);
+
+        let cfg = crate::engine::build_mobile_easytier_config(
+            "sl-rebind-fail-test",
+            "secret123456",
+            "rebind-fail-mobile",
+            &["tcp://127.0.0.1:1".parse().unwrap()],
+            None,
+            "",
+        )
+        .unwrap();
+        let inst = easytier::instance::factory::create_native_instance(cfg).unwrap();
+
+        let proxy = MobileLoopbackProxy::new();
+        let target = Ipv4Addr::new(10, 126, 126, 1);
+        proxy
+            .select_target(inst.clone(), target, base_port)
+            .await
+            .unwrap();
+        assert!(proxy.is_active().await);
+
+        // Stop current listeners while keeping guard.target set, then occupy base_port so
+        // rebind_active_target hits EADDRINUSE while binding.
+        {
+            let mut guard = proxy.inner.lock().await;
+            MobileLoopbackProxy::stop_locked(&mut guard).await;
+            guard.target = Some((target, base_port));
+        }
+        assert!(!proxy.is_active().await);
+        let blocker = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, base_port)).unwrap();
+
+        let err = proxy.rebind_active_target(inst.clone()).await;
+        assert!(err.is_err(), "expected rebind to fail while port is occupied");
+        assert!(!proxy.is_active().await);
+        assert!(proxy.active_target().await.is_none());
+
+        // Release the conflicting listener: retry must still know the target and succeed.
+        drop(blocker);
+        assert!(proxy.rebind_active_target(inst.clone()).await.unwrap());
+        assert!(proxy.is_active().await);
+        assert_eq!(proxy.active_target().await, Some((target, base_port)));
+
+        proxy.clear().await;
     }
 }

@@ -351,11 +351,37 @@ static NSMutableSet* hostList;
 - (void)connectToEasyTierPeer:(SLEasyTierPeer *)peer loopbackAddress:(NSString *)loopbackAddress {
     [self showLoadingFrame:^{
         dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
+            SLEasyTierManager *etManager = SLEasyTierManager.sharedManager;
             HttpManager *http = [[HttpManager alloc] initWithAddress:loopbackAddress httpsPort:0 serverCert:nil];
             ServerInfoResponse *serverInfo = [[ServerInfoResponse alloc] init];
             [http executeRequestSynchronously:[HttpRequest requestForResponse:serverInfo
                                                                withUrlRequest:[http newHttpServerInfoRequest:false]]];
             if (![serverInfo isStatusOk]) {
+                Log(LOG_W, @"EasyTier /serverinfo failed for %@ (%@) via %@ (status=%d %@)",
+                    peer.displayName, peer.ip, loopbackAddress, serverInfo.statusCode, serverInfo.statusMessage ?: @"");
+                if (!etManager.isStreamBackgroundGraceActive) {
+                    NSError *rebindError = nil;
+                    BOOL rebound = [etManager rebindLoopbackForce:YES error:&rebindError];
+                    if (rebound) {
+                        Log(LOG_I, @"EasyTier loopback rebound for %@ (%@); retrying /serverinfo", peer.displayName, peer.ip);
+                        http = [[HttpManager alloc] initWithAddress:loopbackAddress httpsPort:0 serverCert:nil];
+                        serverInfo = [[ServerInfoResponse alloc] init];
+                        [http executeRequestSynchronously:[HttpRequest requestForResponse:serverInfo
+                                                                           withUrlRequest:[http newHttpServerInfoRequest:false]]];
+                        if (![serverInfo isStatusOk]) {
+                            Log(LOG_W, @"EasyTier /serverinfo retry failed for %@ (%@) via %@ (status=%d %@)",
+                                peer.displayName, peer.ip, loopbackAddress, serverInfo.statusCode, serverInfo.statusMessage ?: @"");
+                        }
+                    } else if (rebindError != nil) {
+                        Log(LOG_W, @"EasyTier loopback rebind failed for %@ (%@): %@",
+                            peer.displayName, peer.ip, rebindError.localizedDescription);
+                    }
+                }
+            }
+            if (![serverInfo isStatusOk]) {
+                if (peer.ip.length > 0 && [etManager.activeTargetIP isEqualToString:peer.ip]) {
+                    [etManager clearTarget];
+                }
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [self hideLoadingFrame:^{
                         UIAlertController *alert = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"easytier.title", @"Devices", nil)
@@ -454,6 +480,12 @@ static NSMutableSet* hostList;
             [http executeRequestSynchronously:[HttpRequest requestForResponse:serverInfo
                                                                withUrlRequest:[http newHttpServerInfoRequest:false]]];
             if (![serverInfo isStatusOk]) {
+                TailscaleManager *tsManager = TailscaleManager.sharedManager;
+                Log(LOG_W, @"Tailscale /serverinfo failed for %@ (%@) via %@ (status=%d %@)",
+                    peer.displayName, peer.ip, loopbackAddress, serverInfo.statusCode, serverInfo.statusMessage ?: @"");
+                if (peer.ip.length > 0 && [tsManager.activeTargetIP isEqualToString:peer.ip]) {
+                    [tsManager clearTarget];
+                }
                 dispatch_async(dispatch_get_main_queue(), ^{
                     [self hideLoadingFrame:^{
                         UIAlertController *alert = [UIAlertController alertControllerWithTitle:NSLocalizedStringFromTable(@"tailscale.title", @"Devices", nil)

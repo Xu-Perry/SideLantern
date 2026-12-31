@@ -55,6 +55,8 @@ public final class EasyTierNative {
 
     public static native String nativeSelectTarget(long handle, String targetIp, int basePort);
 
+    public static native String nativeRebindLoopback(long handle);
+
     public static native void nativeClearTarget(long handle);
 
     public static native boolean nativeIsProxyingLoopback(long handle);

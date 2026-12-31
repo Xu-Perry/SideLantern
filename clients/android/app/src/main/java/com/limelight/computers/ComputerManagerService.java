@@ -1005,13 +1005,19 @@ public class ComputerManagerService extends Service {
                         ComputerDetails.AddressTuple loopbackAddr = new ComputerDetails.AddressTuple(
                                 EasyTierState.LOOPBACK_HOST, EasyTierManager.getActiveTargetBasePort());
                         ComputerDetails polled = tryPollIp(details, loopbackAddr);
+                        if (polled == null && et.trySelfHealActiveTargetBlocking()) {
+                            polled = tryPollIp(details, loopbackAddr);
+                        }
                         if (polled != null) {
                             polled.activeAddress = loopbackAddr;
                             polled.manualAddress = null;
                             etLoopbackPolled = polled;
                             reachable = true;
                         } else {
-                            reachable = false;
+                            int fallbackPort = refreshedEtBinding != null
+                                    ? refreshedEtBinding.basePort : EasyTierState.DEFAULT_BASE_PORT;
+                            int basePort = etPeer.resolveBasePort(fallbackPort);
+                            reachable = et.probeHost(etPeer.ip, basePort, TAILSCALE_PROBE_TIMEOUT_MS);
                         }
                     } else {
                         int fallbackPort = refreshedEtBinding != null

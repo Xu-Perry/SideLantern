@@ -246,6 +246,25 @@ pub unsafe extern "C" fn sl_et_select_target(
 /// # Safety
 /// `handle` must be a handle returned by `sl_et_create` (or NULL).
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn sl_et_rebind_loopback(handle: *mut c_void) -> *mut c_char {
+    let res = catch_unwind(AssertUnwindSafe(|| {
+        if handle.is_null() {
+            return ptr::null_mut();
+        }
+        // SAFETY: `handle` is a valid non-null `MobileEngine` created by `sl_et_create`.
+        let engine = unsafe { &*(handle as *const MobileEngine) };
+        match engine.rebind_loopback() {
+            Ok(_) => ptr::null_mut(),
+            Err(err) => into_c_string(format!("{err:#}")),
+        }
+    }));
+
+    res.unwrap_or_else(|_| into_c_string("internal panic in sl_et_rebind_loopback".to_string()))
+}
+
+/// # Safety
+/// `handle` must be a handle returned by `sl_et_create` (or NULL).
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn sl_et_clear_target(handle: *mut c_void) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if handle.is_null() {
@@ -317,6 +336,7 @@ mod tests {
             assert_eq!(sl_et_probe_host(ptr::null_mut(), ptr::null(), 47989, 500), 0);
             sl_et_stop(ptr::null_mut());
             sl_et_clear_target(ptr::null_mut());
+            assert!(sl_et_rebind_loopback(ptr::null_mut()).is_null());
             sl_et_refresh_peers(ptr::null_mut());
             sl_et_warmup_peers(ptr::null_mut(), ptr::null());
             sl_et_destroy(ptr::null_mut());

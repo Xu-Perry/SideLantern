@@ -1,6 +1,8 @@
 #ifndef SL_EASYTIER_MOBILE_H
 #define SL_EASYTIER_MOBILE_H
 
+#define SL_ET_HAS_REBIND_LOOPBACK 1
+
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -15,8 +17,9 @@ extern "C" {
  *   MUST NOT retain `state_json` after returning (copy it if dispatching
  *   asynchronously) and MUST NOT synchronously call blocking control functions
  *   (`sl_et_start`, `sl_et_stop`, `sl_et_destroy`, `sl_et_select_target`,
- *   `sl_et_clear_target`, `sl_et_refresh_peers`, `sl_et_warmup_peers`,
- *   `sl_et_wait_for_direct`, `sl_et_probe_host`, `sl_et_is_proxying_loopback`)
+ *   `sl_et_rebind_loopback`, `sl_et_clear_target`, `sl_et_refresh_peers`,
+ *   `sl_et_warmup_peers`, `sl_et_wait_for_direct`, `sl_et_probe_host`,
+ *   `sl_et_is_proxying_loopback`)
  *   from inside this callback; always dispatch asynchronously to your own
  *   thread/queue. Only `sl_et_state_json` (and `sl_et_string_free`) is safe to
  *   call synchronously from inside this callback.
@@ -114,6 +117,17 @@ int32_t sl_et_probe_host(void *handle,
  *         caller MUST free with `sl_et_string_free`.
  */
 char *sl_et_select_target(void *handle, const char *target_ip, int32_t base_port);
+
+/**
+ * Tears down and rebinds all 6 local 127.0.0.1 loopback listeners for the
+ * currently selected target without restarting EasyTier or disturbing active
+ * mesh/P2P tunnels. Useful after iOS silent background socket reclamation.
+ * No-op (returns NULL) when handle is NULL or no target is active.
+ *
+ * @return NULL on success, or a newly allocated UTF-8 error string that the
+ *         caller MUST free with `sl_et_string_free`.
+ */
+char *sl_et_rebind_loopback(void *handle);
 
 /**
  * Closes all active 127.0.0.1 loopback forwarders and clears target state.

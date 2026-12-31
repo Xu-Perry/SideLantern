@@ -76,6 +76,9 @@ FOUNDATION_EXPORT NSString *const SLEasyTierProviderId;
             completion:(void (^)(NSString * _Nullable loopbackAddress, NSError * _Nullable error))completion;
 - (void)selectPeer:(SLEasyTierPeer *)peer
         completion:(void (^)(NSString * _Nullable loopbackAddress, NSError * _Nullable error))completion;
+- (BOOL)rebindLoopbackWithError:(NSError * _Nullable * _Nullable)error;
+- (BOOL)rebindLoopbackForce:(BOOL)force error:(NSError * _Nullable * _Nullable)error;
+- (void)rebindLoopbackIfIdleWithCompletion:(nullable void (^)(NSError * _Nullable error))completion;
 - (void)clearTarget;
 - (void)clearTargetWithCompletion:(nullable dispatch_block_t)completion;
 
