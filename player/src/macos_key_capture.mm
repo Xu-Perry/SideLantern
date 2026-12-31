@@ -6,6 +6,8 @@
 
 #if defined(__APPLE__)
 
+  #import <AppKit/AppKit.h>
+
   #include <cstdio>
   #include <utility>
 
@@ -117,7 +119,8 @@ namespace sidelantern::player {
     const CGEventMask mask =
       CGEventMaskBit(kCGEventKeyDown) |
       CGEventMaskBit(kCGEventKeyUp) |
-      CGEventMaskBit(kCGEventFlagsChanged);
+      CGEventMaskBit(kCGEventFlagsChanged) |
+      CGEventMaskBit(static_cast<CGEventType>(kMacosEventSysDefined));
 
     CFMachPortRef tap = CGEventTapCreate(
       kCGSessionEventTap,
@@ -188,6 +191,37 @@ namespace sidelantern::player {
     CFRelease(rl);
   }
 
+  CGEventRef MacosKeyCapture::handle_key_event(
+    CGEventRef event,
+    SDL_Scancode scancode,
+    bool is_down,
+    bool is_autorepeat,
+    uint16_t sdl_mod
+  ) {
+    if (!is_down) {
+      if (intercepted_scancodes_.take(scancode)) {
+        if (push_fn_) {
+          push_fn_({scancode, CapturedKeyAction::Up, sdl_mod});
+        }
+        return nullptr;
+      }
+      return event;
+    }
+
+    const TapKeyDownDecision decision = decide_macos_tap_key_down(scancode, sdl_mod, is_autorepeat);
+    if (decision == TapKeyDownDecision::PassThrough) {
+      return event;
+    }
+    if (decision == TapKeyDownDecision::SwallowRepeat) {
+      return nullptr;
+    }
+    intercepted_scancodes_.mark(scancode);
+    if (push_fn_) {
+      push_fn_({scancode, CapturedKeyAction::Down, sdl_mod});
+    }
+    return nullptr;
+  }
+
   CGEventRef MacosKeyCapture::tap_callback(
     CGEventTapProxy /*proxy*/,
     CGEventType type,
@@ -219,6 +253,29 @@ namespace sidelantern::player {
       self->intercepted_scancodes_.clear();
     }
 
+    if (type == static_cast<CGEventType>(kMacosEventSysDefined)) {
+      MacosSysDefinedKeyEvent aux {};
+      bool decoded = false;
+      if (event != nullptr) {
+        @autoreleasepool {
+          NSEvent *ns_event = [NSEvent eventWithCGEvent:event];
+          if (ns_event != nil && [ns_event type] == NSEventTypeSystemDefined) {
+            decoded = decode_macos_sysdefined_aux_key(
+              static_cast<int16_t>([ns_event subtype]),
+              static_cast<int64_t>([ns_event data1]),
+              aux
+            );
+          }
+        }
+      }
+      if (!decoded) {
+        return event;
+      }
+      const uint64_t cg_flags = static_cast<uint64_t>(CGEventGetFlags(event));
+      const uint16_t sdl_mod = macos_flags_to_sdl_mod(cg_flags);
+      return self->handle_key_event(event, aux.scancode, aux.pressed, aux.is_repeat, sdl_mod);
+    }
+
     const bool is_key_down = (type == kCGEventKeyDown);
     const bool is_key_up = (type == kCGEventKeyUp);
     const bool is_flags_changed = (type == kCGEventFlagsChanged);
@@ -248,30 +305,9 @@ namespace sidelantern::player {
       return nullptr;
     }
 
-    if (is_key_up) {
-      if (self->intercepted_scancodes_.take(scancode)) {
-        if (self->push_fn_) {
-          self->push_fn_({scancode, CapturedKeyAction::Up, sdl_mod});
-        }
-        return nullptr;
-      }
-      return event;
-    }
-
-    if (is_key_down) {
-      const bool is_autorepeat = CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0;
-      const TapKeyDownDecision decision = decide_macos_tap_key_down(scancode, sdl_mod, is_autorepeat);
-      if (decision == TapKeyDownDecision::PassThrough) {
-        return event;
-      }
-      if (decision == TapKeyDownDecision::SwallowRepeat) {
-        return nullptr;
-      }
-      self->intercepted_scancodes_.mark(scancode);
-      if (self->push_fn_) {
-        self->push_fn_({scancode, CapturedKeyAction::Down, sdl_mod});
-      }
-      return nullptr;
+    if (is_key_up || is_key_down) {
+      const bool is_autorepeat = is_key_down && (CGEventGetIntegerValueField(event, kCGKeyboardEventAutorepeat) != 0);
+      return self->handle_key_event(event, scancode, is_key_down, is_autorepeat, sdl_mod);
     }
 
     // Other FlagsChanged events (Shift/Ctrl/Alt/Cmd) pass through so SDL keeps accurate modifier state.

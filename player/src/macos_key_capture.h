@@ -87,6 +87,25 @@ namespace sidelantern::player {
     void run_loop_thread();
 
     /**
+     * @brief Forward or swallow a mapped key-down/key-up transition (shared by standard
+     *        keyboard events and decoded `NX_SYSDEFINED` top-row aux button events).
+     *
+     * @param event Raw CoreGraphics event reference returned when passing through.
+     * @param scancode Mapped physical SDL scancode.
+     * @param is_down `true` for key-down, `false` for key-up.
+     * @param is_autorepeat `true` when the event is a key autorepeat.
+     * @param sdl_mod Active SDL `SDL_KMOD_*` modifier bitmask.
+     * @return `nullptr` to swallow the event, or `event` to pass it through to macOS.
+     */
+    CGEventRef handle_key_event(
+      CGEventRef event,
+      SDL_Scancode scancode,
+      bool is_down,
+      bool is_autorepeat,
+      uint16_t sdl_mod
+    );
+
+    /**
      * @brief CoreGraphics `CGEventTap` C callback trampoline.
      *
      * @param proxy Event tap proxy.

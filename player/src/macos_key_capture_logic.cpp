@@ -248,7 +248,27 @@ namespace sidelantern::player {
       case 0x5C:
         return SDL_SCANCODE_KP_9;
 
-      // Media / volume
+      // Apple special top-row CGKeyCodes emitted when standard F-keys mode is OFF.
+      // Mapped to standard F1-F6 so remote hosts receive VK_F1..VK_F6 instead of local macOS actions.
+      case 0x91:  // 145: Brightness Down
+        return SDL_SCANCODE_F1;
+      case 0x90:  // 144: Brightness Up
+        return SDL_SCANCODE_F2;
+      case 0xA0:  // 160: Mission Control
+        return SDL_SCANCODE_F3;
+      case 0x82:  // 130: Dashboard
+      case 0x83:  // 131: Launchpad
+      case 0xB1:  // 177: Spotlight
+        return SDL_SCANCODE_F4;
+      case 0xB0:  // 176: Dictation
+        return SDL_SCANCODE_F5;
+      case 0xB2:  // 178: Do Not Disturb / Focus
+        return SDL_SCANCODE_F6;
+
+      // Legacy HIToolbox volume/mute keycodes (kVK_VolumeUp/Down/Mute).
+      // Retained for backward compatibility; top-row F10-F12 media keys in default
+      // macOS mode arrive as NX_SYSDEFINED subtype 8 and are mapped via
+      // decode_macos_sysdefined_aux_key().
       case 0x48:
         return SDL_SCANCODE_VOLUMEUP;
       case 0x49:
@@ -259,6 +279,71 @@ namespace sidelantern::player {
       default:
         return SDL_SCANCODE_UNKNOWN;
     }
+  }
+
+  bool decode_macos_sysdefined_aux_key(int16_t subtype, int64_t data1, MacosSysDefinedKeyEvent &out) {
+    out = {};
+    if (subtype != kMacosSysDefinedSubtypeAuxControlButtons) {
+      return false;
+    }
+
+    const uint32_t payload = static_cast<uint32_t>(data1);
+    const uint16_t key_type = static_cast<uint16_t>((payload >> 16) & 0xFFFFU);
+    const uint16_t key_flags = static_cast<uint16_t>(payload & 0xFFFFU);
+    const uint8_t key_state = static_cast<uint8_t>((key_flags & 0xFF00U) >> 8);
+    const bool is_repeat = (key_flags & 0x0001U) != 0;
+
+    bool pressed = false;
+    if (key_state == kMacosAuxKeyStateDown) {
+      pressed = true;
+    } else if (key_state == kMacosAuxKeyStateUp) {
+      pressed = false;
+    } else {
+      return false;
+    }
+
+    SDL_Scancode scancode = SDL_SCANCODE_UNKNOWN;
+    switch (key_type) {
+      case 3:  // NX_KEYTYPE_BRIGHTNESS_DOWN
+        scancode = SDL_SCANCODE_F1;
+        break;
+      case 2:  // NX_KEYTYPE_BRIGHTNESS_UP
+        scancode = SDL_SCANCODE_F2;
+        break;
+      case 22:  // NX_KEYTYPE_ILLUMINATION_DOWN
+        scancode = SDL_SCANCODE_F5;
+        break;
+      case 21:  // NX_KEYTYPE_ILLUMINATION_UP
+        scancode = SDL_SCANCODE_F6;
+        break;
+      case 18:  // NX_KEYTYPE_PREVIOUS
+      case 20:  // NX_KEYTYPE_REWIND
+        scancode = SDL_SCANCODE_F7;
+        break;
+      case 16:  // NX_KEYTYPE_PLAY
+        scancode = SDL_SCANCODE_F8;
+        break;
+      case 17:  // NX_KEYTYPE_NEXT
+      case 19:  // NX_KEYTYPE_FAST
+        scancode = SDL_SCANCODE_F9;
+        break;
+      case 7:  // NX_KEYTYPE_MUTE
+        scancode = SDL_SCANCODE_F10;
+        break;
+      case 1:  // NX_KEYTYPE_SOUND_DOWN
+        scancode = SDL_SCANCODE_F11;
+        break;
+      case 0:  // NX_KEYTYPE_SOUND_UP
+        scancode = SDL_SCANCODE_F12;
+        break;
+      default:
+        return false;
+    }
+
+    out.scancode = scancode;
+    out.pressed = pressed;
+    out.is_repeat = is_repeat;
+    return true;
   }
 
   uint16_t macos_flags_to_sdl_mod(uint64_t cg_flags) {
@@ -352,14 +437,19 @@ namespace sidelantern::player {
       return true;
     }
 
+    // Intercept all top-row function keys F1-F12 (unmodified or with any modifiers)
+    // so macOS local bindings never steal them while capture is active.
+    if (scancode >= SDL_SCANCODE_F1 && scancode <= SDL_SCANCODE_F12) {
+      return true;
+    }
+
     // Intercept macOS Control shortcuts (input-source switch, Spaces/Mission Control, keyboard nav).
     if ((sdl_mod & SDL_KMOD_CTRL) != 0) {
       if (scancode == SDL_SCANCODE_SPACE ||
           scancode == SDL_SCANCODE_LEFT ||
           scancode == SDL_SCANCODE_RIGHT ||
           scancode == SDL_SCANCODE_UP ||
-          scancode == SDL_SCANCODE_DOWN ||
-          (scancode >= SDL_SCANCODE_F1 && scancode <= SDL_SCANCODE_F8)) {
+          scancode == SDL_SCANCODE_DOWN) {
         return true;
       }
     }
@@ -369,14 +459,6 @@ namespace sidelantern::player {
       if (scancode == SDL_SCANCODE_TAB || scancode == SDL_SCANCODE_SPACE || scancode == SDL_SCANCODE_ESCAPE) {
         return true;
       }
-    }
-
-    // Intercept system-bound macOS function keys (Mission Control, Launchpad, Show Desktop, Dashboard).
-    if (scancode == SDL_SCANCODE_F3 ||
-        scancode == SDL_SCANCODE_F4 ||
-        scancode == SDL_SCANCODE_F11 ||
-        scancode == SDL_SCANCODE_F12) {
-      return true;
     }
 
     return false;

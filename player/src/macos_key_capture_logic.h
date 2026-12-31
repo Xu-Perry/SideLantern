@@ -47,6 +47,24 @@ namespace sidelantern::player {
   /// Windows Virtual-Key code for CapsLock (`VK_CAPITAL`).
   inline constexpr short kVkCapital = 0x14;
 
+  /// Portable mirror of macOS `NX_SYSDEFINED` `CGEventType` (14).
+  inline constexpr uint32_t kMacosEventSysDefined = 14U;
+  /// Portable mirror of macOS `NX_SUBTYPE_AUX_CONTROL_BUTTONS` (8).
+  inline constexpr int16_t kMacosSysDefinedSubtypeAuxControlButtons = 8;
+  /// Portable mirror of macOS aux-button key-down state byte in `data1`.
+  inline constexpr uint8_t kMacosAuxKeyStateDown = 0x0AU;
+  /// Portable mirror of macOS aux-button key-up state byte in `data1`.
+  inline constexpr uint8_t kMacosAuxKeyStateUp = 0x0BU;
+
+  /**
+   * @brief Decoded top-row function-key action from a macOS `NX_SYSDEFINED` aux control event.
+   */
+  struct MacosSysDefinedKeyEvent {
+    SDL_Scancode scancode = SDL_SCANCODE_UNKNOWN;  ///< Mapped standard `F1`-`F12` scancode.
+    bool pressed = false;  ///< `true` on key-down (`0x0A`), `false` on key-up (`0x0B`).
+    bool is_repeat = false;  ///< `true` when the aux event repeat bit (`0x01`) is set.
+  };
+
   /**
    * @brief Action associated with a keyboard event intercepted by the macOS `CGEventTap`.
    */
@@ -68,10 +86,20 @@ namespace sidelantern::player {
   /**
    * @brief Translate a macOS HIToolbox/CoreGraphics `CGKeyCode` into its `SDL_Scancode`.
    *
-   * @param keycode macOS hardware virtual keycode (`kVK_*`).
+   * @param keycode macOS hardware virtual keycode (`kVK_*` or Apple special top-row keycode).
    * @return Matching `SDL_Scancode`, or `SDL_SCANCODE_UNKNOWN` if unmapped.
    */
   SDL_Scancode macos_keycode_to_sdl_scancode(uint16_t keycode);
+
+  /**
+   * @brief Decode a macOS `NX_SYSDEFINED` event payload into a top-row `F1`-`F12` key event.
+   *
+   * @param subtype Event subtype (`NSEvent.subtype`; only `NX_SUBTYPE_AUX_CONTROL_BUTTONS == 8` is decoded).
+   * @param data1 Raw `NSEvent.data1` bitfield encoding key type, key state byte, and repeat flag.
+   * @param out Populated decoded event when returning `true`; zeroed otherwise.
+   * @return `true` if the payload maps to a supported `F1`-`F12` event, `false` to pass through untouched.
+   */
+  bool decode_macos_sysdefined_aux_key(int16_t subtype, int64_t data1, MacosSysDefinedKeyEvent &out);
 
   /**
    * @brief Convert macOS `CGEventFlags` into an SDL `SDL_KMOD_*` modifier bitmask.
