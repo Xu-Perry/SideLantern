@@ -45,6 +45,16 @@ typedef struct {
 @property (nonatomic)                   GCRotationRate lastGyroSample;
 @property (nonatomic)                   BOOL hasLoggedFirstGyroSample;
 
+@property (nonatomic)                   BOOL usesDeviceMotionFallback;
+@property (nonatomic)                   BOOL hasLastDeviceAccelSample;
+@property (nonatomic)                   double lastDeviceAccelX;
+@property (nonatomic)                   double lastDeviceAccelY;
+@property (nonatomic)                   double lastDeviceAccelZ;
+@property (nonatomic)                   BOOL hasLastDeviceGyroSample;
+@property (nonatomic)                   double lastDeviceGyroX;
+@property (nonatomic)                   double lastDeviceGyroY;
+@property (nonatomic)                   double lastDeviceGyroZ;
+
 @property (nonatomic)                   NSTimer* _Nullable batteryTimer;
 @property (nonatomic)                   GCDeviceBatteryState lastBatteryState;
 @property (nonatomic)                   float lastBatteryLevel;
