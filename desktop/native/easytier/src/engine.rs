@@ -405,10 +405,11 @@ impl EasyTierHelper {
                                         let matches_fixed = !g.listen_port_explicit
                                             && !g.listen_port_fallback
                                             && !g.listen_port_toctou_retried
-                                            && g.listen_port > 0
-                                            && matches!(url.scheme(), "udp" | "tcp")
-                                            && url.port() == Some(g.listen_port)
-                                            && is_listener_bind_error(&err_msg);
+                                            && should_trigger_listen_port_fallback(
+                                                &url,
+                                                g.listen_port,
+                                                &err_msg,
+                                            );
                                         if matches_active && matches_fixed {
                                             g.listen_port_toctou_retried = true;
                                             g.last_start_cmd
@@ -1505,6 +1506,23 @@ fn apply_peer_discovery_outcome(
         Err(err) if err.is_active_refusal() => cache.remove(&ip).is_some(),
         Err(_) => false,
     }
+}
+
+/// Reports whether a `ListenerAddFailed` event represents a bind failure on the primary
+/// IPv4 listener for `listen_port` and should trigger fallback to ephemeral port `0`.
+/// Returns `false` for IPv6 shadow listeners (e.g. `[::]:<port>`), which are non-fatal
+/// (`must_succeed = false`) and routinely fail on IPv6-less networks or dual-stack sockets.
+pub fn should_trigger_listen_port_fallback(url: &Url, listen_port: u16, err_msg: &str) -> bool {
+    if listen_port == 0 {
+        return false;
+    }
+    if !matches!(url.scheme(), "udp" | "tcp") || url.port() != Some(listen_port) {
+        return false;
+    }
+    if matches!(url.host(), Some(url::Host::Ipv6(_))) {
+        return false;
+    }
+    is_listener_bind_error(err_msg)
 }
 
 /// Extracts the active bound listener port from EasyTier's running listener URLs.
@@ -2783,5 +2801,84 @@ mod tests {
         assert!(!flags.disable_p2p);
         assert!(!flags.disable_udp_hole_punching);
         assert!(!flags.disable_tcp_hole_punching);
+    }
+
+    #[test]
+    fn should_trigger_listen_port_fallback_filters_ipv6_shadow_and_non_bind_errors() {
+        for (url_str, err_msg) in [
+            ("udp://0.0.0.0:11012", "Address already in use (os error 48)"),
+            ("tcp://0.0.0.0:11012", "Address already in use (os error 98)"),
+            (
+                "udp://0.0.0.0:11012",
+                "Only one usage of each socket address (protocol/network address/port) is normally permitted.",
+            ),
+            (
+                "tcp://0.0.0.0:11012",
+                "failed to bind tcp://0.0.0.0:11012: Permission denied",
+            ),
+            ("udp://127.0.0.1:11012", "AddrInUse: udp://127.0.0.1:11012"),
+            ("tcp://localhost:11012", "Address already in use"),
+        ] {
+            let url = Url::parse(url_str).unwrap();
+            assert!(
+                should_trigger_listen_port_fallback(&url, 11012, err_msg),
+                "expected fallback=true for {url_str} ({err_msg})"
+            );
+        }
+
+        for (url_str, listen_port, err_msg) in [
+            (
+                "udp://[::]:11012",
+                11012,
+                "Cannot assign requested address (os error 49)",
+            ),
+            (
+                "tcp://[::]:11012",
+                11012,
+                "Cannot assign requested address (os error 99)",
+            ),
+            (
+                "udp://[::]:11012",
+                11012,
+                "Address already in use (os error 48)",
+            ),
+            (
+                "tcp://[::]:11012",
+                11012,
+                "Address already in use (os error 98)",
+            ),
+            (
+                "udp://[::1]:11012",
+                11012,
+                "Address already in use (os error 48)",
+            ),
+            (
+                "udp://0.0.0.0:11013",
+                11012,
+                "Address already in use (os error 48)",
+            ),
+            (
+                "udp://0.0.0.0:11012",
+                0,
+                "Address already in use (os error 48)",
+            ),
+            (
+                "ring://00000000-0000-0000-0000-000000000000",
+                11012,
+                "Address already in use",
+            ),
+            ("udp://0.0.0.0:11012", 11012, "dns resolution failed"),
+            (
+                "udp://0.0.0.0:11012",
+                11012,
+                "create stateDir /var/lib/easytier: Permission denied (os error 13)",
+            ),
+        ] {
+            let url = Url::parse(url_str).unwrap();
+            assert!(
+                !should_trigger_listen_port_fallback(&url, listen_port, err_msg),
+                "expected fallback=false for {url_str} (port={listen_port}, err={err_msg})"
+            );
+        }
     }
 }
