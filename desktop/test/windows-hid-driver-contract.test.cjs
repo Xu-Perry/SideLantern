@@ -224,7 +224,71 @@ test('CI workflows wire build_hid, Gate 0 VHF checks, and windows_cpp filtering'
   assert.match(installerWf, /VirtualHidArchive\s*=\s*\$hidZips\[0\]\.FullName/);
   assert.match(ciWf, /drivers\/windows-hid\/\*/);
   assert.match(ciWf, /desktop\\installer\\InstallVirtualHid\.cs/);
-  // Note: full drivers/windows-hid/src/SideLanternHID.inf contract assertions will be added once WS1 merges.
+});
+
+test('SideLanternHID driver package enforces INF, SDDL, IOCTL, clean-room, and inbox VHF contracts', () => {
+  const inf = readText('drivers/windows-hid/src/SideLanternHID.inf');
+  const ioctl = readText('drivers/windows-hid/include/sidelantern_hid_ioctl.h');
+  const buildDriver = readText('drivers/windows-hid/scripts/build-driver.ps1');
+  const pkgs = readText('drivers/windows-hid/packages.config');
+  const vddPkgs = readText('drivers/windows-vdd/packages.config');
+  const notice = readText('drivers/windows-hid/NOTICE.txt');
+  const license = readText('drivers/windows-hid/LICENSE.txt');
+  const vcxproj = readText('drivers/windows-hid/src/SideLanternHID.vcxproj');
+
+  // Exact WDK NuGet parity with SideLanternVDD.
+  assert.equal(pkgs, vddPkgs, 'SideLanternHID packages.config must match SideLanternVDD WDK NuGet versions');
+
+  // INF class, lockdown, dual HWIDs, and UMDF 2 + VHF policies.
+  assert.match(inf, /^PnpLockdown=1$/m);
+  assert.match(inf, /^Class=HIDClass$/m);
+  assert.match(inf, /^ClassGUID=\{745a17a0-74d3-11d0-b6fe-00a0c90f57da\}$/m);
+  assert.match(inf, /^CatalogFile=sidelanternhid\.cat$/m);
+  assert.match(inf, /SideLanternHID_Ctrl_Install,\s*Root\\SideLantern\\HID/);
+  assert.match(inf, /SideLanternHID_Slot_Install,\s*SWD\\SideLantern\\HID_Slot/);
+  assert.match(inf, /UmdfKernelModeClientPolicy=AllowKernelModeClients/);
+  assert.match(inf, /UmdfFileObjectPolicy=AllowNullAndUnknownFileObjects/);
+  assert.match(inf, /"DeviceGroupId",\s*%REG_SZ%,\s*"SideLanternHIDGroup"/);
+  assert.match(inf, /"DeviceCharacteristics",\s*%REG_DWORD%,\s*0x00000100/);
+
+  // Strict SDDL on both nodes: SYSTEM + Administrators only (never AU or WD).
+  const sddlMatches = inf.match(/"Security",,\s*"[^"]+"/g) || [];
+  assert.equal(sddlMatches.length, 2, 'Both control and slot nodes must define explicit Security SDDL');
+  for (const entry of sddlMatches) {
+    assert.match(entry, /"D:P\(A;;GA;;;SY\)\(A;;GA;;;BA\)"/);
+  }
+  assert.doesNotMatch(inf, /;;;AU|;;;WD/);
+
+  // LowerFilters = vhf MUST appear only on the slot node, never on the control node.
+  const ctrlSection = inf.slice(inf.indexOf('[SideLanternHID_Ctrl_HardwareDeviceSettings]'), inf.indexOf('[SideLanternHID_Ctrl_Install.NT.Services]'));
+  const slotSection = inf.slice(inf.indexOf('[SideLanternHID_Slot_HardwareDeviceSettings]'), inf.indexOf('[SideLanternHID_Slot_Install.NT.Services]'));
+  assert.doesNotMatch(ctrlSection, /LowerFilters/i);
+  assert.match(slotSection, /"LowerFilters",\s*%REG_MULTI_SZ_APPEND%,\s*"vhf"/);
+
+  // IOCTL header matches control path, slot HWID, protocol version, and limits.
+  assert.match(ioctl, /SLHID_IOCTL_GET_CAPABILITIES\s+CTL_CODE\(FILE_DEVICE_UNKNOWN,\s*0x800,\s*METHOD_BUFFERED,\s*FILE_ANY_ACCESS\)/);
+  assert.match(ioctl, /SLHID_IOCTL_GET_PROTOCOL_VERSION\s+CTL_CODE\(FILE_DEVICE_UNKNOWN,\s*0x8FF,\s*METHOD_BUFFERED,\s*FILE_ANY_ACCESS\)/);
+  assert.match(ioctl, /SLHID_CTRL_HARDWARE_ID_W\[\]\s*=\s*L"Root\\\\SideLantern\\\\HID"/);
+  assert.match(ioctl, /SLHID_SLOT_HARDWARE_ID_W\[\]\s*=\s*L"SWD\\\\SideLantern\\\\HID_Slot"/);
+  assert.match(ioctl, /SLHID_CTRL_DEVICE_PATH_W\[\]\s*=\s*L"\\\\\\\\\.\\\\SideLanternHID"/);
+  assert.match(ioctl, /SLHID_CURRENT_PROTOCOL_VERSION\s*=\s*\{1,\s*0,\s*0,\s*0\}/);
+
+  // Build script enforces Gate 0, forbids bundling inbox VHF binaries, and emits matching manifest.json.
+  assert.match(buildDriver, /Find-WdkArtifact\s+-FileName\s+'vhf\.h'/);
+  assert.match(buildDriver, /Find-WdkArtifact\s+-FileName\s+'VhfUm\.lib'/);
+  assert.match(buildDriver, /foreach\s*\(\$forbidden\s+in\s+@\('VhfUm\.dll',\s*'vhf\.sys'\)\)/);
+  assert.match(buildDriver, /-u\s+'2\.25\.0'/);
+  assert.match(buildDriver, /name\s*=\s*'SideLanternHID'/);
+  assert.match(buildDriver, /hardwareId\s*=\s*'Root\\SideLantern\\HID'/);
+  assert.match(buildDriver, /slotHardwareId\s*=\s*'SWD\\SideLantern\\HID_Slot'/);
+  assert.match(buildDriver, /SideLanternHID-x64\.zip/);
+  assert.match(buildDriver, /SHA256SUMS-sidelantern-hid\.txt/);
+  assert.match(vcxproj, /VhfUm\.lib/);
+
+  // Clean-room MIT notice.
+  assert.match(license, /MIT License/);
+  assert.match(notice, /100% clean-room/i);
+  assert.match(notice, /NOT redistributed/i);
 });
 
 test('gamepad driver card stays hidden on macOS/Linux and reflects Windows driver states', async () => {
