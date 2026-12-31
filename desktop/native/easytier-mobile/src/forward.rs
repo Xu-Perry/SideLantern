@@ -288,7 +288,15 @@ impl MobileLoopbackProxy {
             return Ok(false);
         };
         let spec = allowed_ports(effective_base)?;
-        Self::bind_and_spawn_locked(&mut guard, instance, target_ip, effective_base, spec).await?;
+        if let Err(err) =
+            Self::bind_and_spawn_locked(&mut guard, instance, target_ip, effective_base, spec).await
+        {
+            // Keep target so a subsequent rebind_active_target retries instead of returning
+            // Ok(false) (idle), while bound_key and alive_flags stay cleared so is_active() and
+            // active_target() continue to report false / None until binding succeeds.
+            guard.target = Some((target_ip, effective_base));
+            return Err(err);
+        }
         Ok(true)
     }
 
@@ -414,7 +422,7 @@ async fn run_mobile_tcp_forwarder(
     cancel: CancellationToken,
     alive: Arc<AtomicBool>,
 ) {
-    let _alive_guard = AliveGuard(alive);
+    let _alive_guard = AliveGuard(alive.clone());
     let last_dial_err_log = Arc::new(std::sync::Mutex::new(None::<Instant>));
     let mut conns = JoinSet::new();
     let mut consecutive_errors = 0u32;
@@ -491,6 +499,7 @@ async fn run_mobile_tcp_forwarder(
             }
         });
     }
+    alive.store(false, Ordering::Release);
     cancel.cancel();
     while conns.join_next().await.is_some() {}
 }
@@ -513,7 +522,7 @@ async fn run_mobile_udp_forwarder(
     cancel: CancellationToken,
     alive: Arc<AtomicBool>,
 ) {
-    let _alive_guard = AliveGuard(alive);
+    let _alive_guard = AliveGuard(alive.clone());
     let last_bind_err_log = std::sync::Mutex::new(None::<Instant>);
     let epoch = Instant::now();
     let sessions: Arc<Mutex<HashMap<SocketAddr, Arc<MobileUdpSession>>>> =
@@ -692,6 +701,7 @@ async fn run_mobile_udp_forwarder(
         drop(send_guard);
     }
 
+    alive.store(false, Ordering::Release);
     cancel.cancel();
     let _ = reaper_handle.await;
     while session_tasks.join_next().await.is_some() {}
@@ -939,15 +949,8 @@ mod tests {
         assert!(!alive.load(Ordering::Acquire));
     }
 
-    #[tokio::test]
-    async fn select_target_rebinds_when_alive_flag_is_false_and_rebind_active_target_works() {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let raw_addr = format!("127.0.0.1:{port}");
-        drop(listener);
-        assert!(TcpListener::bind(&raw_addr).await.is_ok());
-
-        let base_port = (1029u16..=65514)
+    fn find_free_base_port(start: u16) -> u16 {
+        (start..=65514)
             .find(|&p| {
                 let Ok(spec) = allowed_ports(p) else {
                     return false;
@@ -964,7 +967,24 @@ mod tests {
                     .collect();
                 udp_ok.len() == 3 && tcp_ok.len() == 3
             })
-            .expect("find free 6-port GameStream base_port");
+            .expect("find free 6-port GameStream base_port")
+    }
+
+    static LOOPBACK_TEST_LOCK: std::sync::OnceLock<Mutex<()>> = std::sync::OnceLock::new();
+
+    #[tokio::test]
+    async fn select_target_rebinds_when_alive_flag_is_false_and_rebind_active_target_works() {
+        let _test_guard = LOOPBACK_TEST_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .await;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let raw_addr = format!("127.0.0.1:{port}");
+        drop(listener);
+        assert!(TcpListener::bind(&raw_addr).await.is_ok());
+
+        let base_port = find_free_base_port(1029);
 
         let cfg = crate::engine::build_mobile_easytier_config(
             "sl-rebind-test",
@@ -1009,5 +1029,56 @@ mod tests {
 
         proxy.clear().await;
         assert!(!proxy.is_active().await);
+    }
+
+    #[tokio::test]
+    async fn rebind_active_target_bind_failure_preserves_target_for_retry() {
+        let _test_guard = LOOPBACK_TEST_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .await;
+        let base_port = find_free_base_port(30000);
+
+        let cfg = crate::engine::build_mobile_easytier_config(
+            "sl-rebind-fail-test",
+            "secret123456",
+            "rebind-fail-mobile",
+            &["tcp://127.0.0.1:1".parse().unwrap()],
+            None,
+            "",
+        )
+        .unwrap();
+        let inst = easytier::instance::factory::create_native_instance(cfg).unwrap();
+
+        let proxy = MobileLoopbackProxy::new();
+        let target = Ipv4Addr::new(10, 126, 126, 1);
+        proxy
+            .select_target(inst.clone(), target, base_port)
+            .await
+            .unwrap();
+        assert!(proxy.is_active().await);
+
+        // Stop current listeners while keeping guard.target set, then occupy base_port so
+        // rebind_active_target hits EADDRINUSE while binding.
+        {
+            let mut guard = proxy.inner.lock().await;
+            MobileLoopbackProxy::stop_locked(&mut guard).await;
+            guard.target = Some((target, base_port));
+        }
+        assert!(!proxy.is_active().await);
+        let blocker = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, base_port)).unwrap();
+
+        let err = proxy.rebind_active_target(inst.clone()).await;
+        assert!(err.is_err(), "expected rebind to fail while port is occupied");
+        assert!(!proxy.is_active().await);
+        assert!(proxy.active_target().await.is_none());
+
+        // Release the conflicting listener: retry must still know the target and succeed.
+        drop(blocker);
+        assert!(proxy.rebind_active_target(inst.clone()).await.unwrap());
+        assert!(proxy.is_active().await);
+        assert_eq!(proxy.active_target().await, Some((target, base_port)));
+
+        proxy.clear().await;
     }
 }

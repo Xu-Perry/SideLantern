@@ -117,9 +117,15 @@ static NSString * _Nullable SLEasyTierConsumeCString(char *ptr) {
 static NSString * _Nullable SLEasyTierRebindNativeLoopback(void *handle,
                                                            NSString *targetIP,
                                                            NSInteger basePort) {
-    (void)targetIP;
-    (void)basePort;
-    return SLEasyTierConsumeCString(sl_et_rebind_loopback(handle));
+    NSString *err = SLEasyTierConsumeCString(sl_et_rebind_loopback(handle));
+    if (err.length == 0 && targetIP.length > 0 && sl_et_is_proxying_loopback(handle) == 0) {
+        NSInteger resolvedPort = (basePort >= 1029 && basePort <= 65514) ? basePort : SLEasyTierDefaultBasePort;
+        err = SLEasyTierConsumeCString(sl_et_select_target(handle, targetIP.UTF8String, (int32_t)resolvedPort));
+        if (err.length == 0 && sl_et_is_proxying_loopback(handle) == 0) {
+            return @"EasyTier loopback proxy failed to activate.";
+        }
+    }
+    return err;
 }
 #else
 static NSString * _Nullable SLEasyTierRebindNativeLoopback(void *handle,
@@ -130,7 +136,11 @@ static NSString * _Nullable SLEasyTierRebindNativeLoopback(void *handle,
         return nil;
     }
     NSInteger resolvedPort = (basePort >= 1029 && basePort <= 65514) ? basePort : SLEasyTierDefaultBasePort;
-    return SLEasyTierConsumeCString(sl_et_select_target(handle, targetIP.UTF8String, (int32_t)resolvedPort));
+    NSString *err = SLEasyTierConsumeCString(sl_et_select_target(handle, targetIP.UTF8String, (int32_t)resolvedPort));
+    if (err.length == 0 && sl_et_is_proxying_loopback(handle) == 0) {
+        return @"EasyTier loopback proxy failed to activate.";
+    }
+    return err;
 }
 #endif
 #endif
@@ -1505,9 +1515,11 @@ static void SLEasyTierStateCallback(void *user_data, const char *state_json) {
         savedTargetIP = _activeTargetIP.length > 0 ? [_activeTargetIP copy] : [_lastActiveTargetIP copy];
         savedTargetUuid = _activeTargetUuid.length > 0 ? [_activeTargetUuid copy] : [_lastActiveTargetUuid copy];
         recoveryTargetGeneration = _targetGeneration;
-        if (savedTargetUuid.length > 0) {
+        if (_state.targetBasePort >= 1029 && _state.targetBasePort <= 65514) {
+            savedBasePort = _state.targetBasePort;
+        } else if (savedTargetUuid.length > 0) {
             SLMeshHostBinding *binding = [_router bindingForHostUUID:savedTargetUuid providerId:SLEasyTierProviderId];
-            if (binding != nil && binding.basePort > 0) {
+            if (binding != nil && binding.basePort >= 1029 && binding.basePort <= 65514) {
                 savedBasePort = binding.basePort;
             }
         }
@@ -1553,9 +1565,11 @@ static void SLEasyTierStateCallback(void *user_data, const char *state_json) {
                     }
                     pthread_rwlock_unlock(&self->_handleLock);
                     if (rebindErr.length > 0) {
-                        error = [NSError errorWithDomain:SLEasyTierErrorDomain
-                                                    code:500
-                                                userInfo:@{NSLocalizedDescriptionKey: rebindErr}];
+#ifdef Limelight_Logger_h
+                        Log(LOG_W, @"EasyTier foreground loopback rebind failed: %@", rebindErr);
+#else
+                        NSLog(@"[SideLantern] EasyTier foreground loopback rebind failed: %@", rebindErr);
+#endif
                     }
                 }
                 pthread_rwlock_rdlock(&self->_handleLock);

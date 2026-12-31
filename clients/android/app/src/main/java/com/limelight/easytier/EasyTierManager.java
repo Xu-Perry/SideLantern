@@ -107,7 +107,7 @@ public final class EasyTierManager {
         String waitForDirect(long handle, String targetIp, int timeoutMs);
         boolean probeHost(long handle, String targetIp, int basePort, int timeoutMs);
         String selectTarget(long handle, String targetIp, int basePort);
-        default String rebindLoopback(long handle) { return null; }
+        default String rebindLoopback(long handle, String targetIp, int basePort) { return null; }
         void clearTarget(long handle);
         boolean isProxyingLoopback(long handle);
     }
@@ -123,6 +123,45 @@ public final class EasyTierManager {
                     : EasyTierState.DEFAULT_BASE_PORT;
         }
     }
+
+    interface RebindPrimitives {
+        String rebind(long handle);
+        void clear(long handle);
+        String select(long handle, String targetIp, int basePort);
+    }
+
+    private static int resolveValidBasePort(int basePort) {
+        return (basePort >= EasyTierState.MIN_BASE_PORT && basePort <= EasyTierState.MAX_BASE_PORT)
+                ? basePort
+                : EasyTierState.DEFAULT_BASE_PORT;
+    }
+
+    static String rebindLoopbackWithFallback(RebindPrimitives ops, long handle, String targetIp, int basePort) {
+        int resolvedPort = resolveValidBasePort(basePort);
+        try {
+            return ops.rebind(handle);
+        } catch (UnsatisfiedLinkError e) {
+            LimeLog.warning("EasyTier nativeRebindLoopback unavailable; falling back to clear+select: "
+                    + e.getMessage());
+            ops.clear(handle);
+            if (targetIp == null || targetIp.isEmpty()) {
+                return null;
+            }
+            return ops.select(handle, targetIp, resolvedPort);
+        }
+    }
+
+    private static final RebindPrimitives JNI_REBIND_PRIMITIVES = new RebindPrimitives() {
+        @Override public String rebind(long handle) {
+            return EasyTierNative.nativeRebindLoopback(handle);
+        }
+        @Override public void clear(long handle) {
+            EasyTierNative.nativeClearTarget(handle);
+        }
+        @Override public String select(long handle, String targetIp, int basePort) {
+            return EasyTierNative.nativeSelectTarget(handle, targetIp, basePort);
+        }
+    };
 
     private static final NativeBackend JNI_BACKEND = new NativeBackend() {
         @Override public boolean isAvailable() { return EasyTierNative.isNativeAvailable(); }
@@ -149,8 +188,8 @@ public final class EasyTierManager {
         @Override public String selectTarget(long handle, String targetIp, int basePort) {
             return EasyTierNative.nativeSelectTarget(handle, targetIp, basePort);
         }
-        @Override public String rebindLoopback(long handle) {
-            return EasyTierNative.nativeRebindLoopback(handle);
+        @Override public String rebindLoopback(long handle, String targetIp, int basePort) {
+            return rebindLoopbackWithFallback(JNI_REBIND_PRIMITIVES, handle, targetIp, basePort);
         }
         @Override public void clearTarget(long handle) { EasyTierNative.nativeClearTarget(handle); }
         @Override public boolean isProxyingLoopback(long handle) {
@@ -1023,7 +1062,8 @@ public final class EasyTierManager {
     }
 
     private static final long LOOPBACK_SELF_HEAL_COOLDOWN_MS = 2_000L;
-    private volatile long lastLoopbackRebindMs;
+    private boolean hasLoopbackRebind = false;
+    private long lastLoopbackRebindMs = 0L;
 
     /**
      * Rebinds the 6 local 127.0.0.1 loopback listeners for the active target without restarting
@@ -1033,14 +1073,23 @@ public final class EasyTierManager {
         if (!backend.isAvailable() || !isEnabled()) {
             return false;
         }
-        long now = android.os.SystemClock.elapsedRealtime();
-        if (!force && now - lastLoopbackRebindMs < LOOPBACK_SELF_HEAL_COOLDOWN_MS) {
-            return false;
-        }
+        long nowMs = System.nanoTime() / 1_000_000L;
+        String targetIp;
+        int targetBasePort;
         synchronized (engineLock) {
             if (activeTargetIp == null || activeTargetIp.isEmpty()) {
                 return false;
             }
+            if (nativeHandle == 0L || !state.isConnected()) {
+                return false;
+            }
+            if (!force && hasLoopbackRebind && nowMs - lastLoopbackRebindMs < LOOPBACK_SELF_HEAL_COOLDOWN_MS) {
+                return false;
+            }
+            hasLoopbackRebind = true;
+            lastLoopbackRebindMs = nowMs;
+            targetIp = activeTargetIp;
+            targetBasePort = resolveValidBasePort(activeTargetBasePort);
         }
         handleLock.readLock().lock();
         try {
@@ -1048,11 +1097,21 @@ public final class EasyTierManager {
             if (handle == 0L || !state.isConnected()) {
                 return false;
             }
-            lastLoopbackRebindMs = now;
-            String err = backend.rebindLoopback(handle);
+            String err = backend.rebindLoopback(handle, targetIp, targetBasePort);
             if (err != null && !err.isEmpty()) {
                 LimeLog.warning("EasyTier rebindLoopback failed: " + err);
                 return false;
+            }
+            if (!backend.isProxyingLoopback(handle)) {
+                err = backend.selectTarget(handle, targetIp, targetBasePort);
+                if (err != null && !err.isEmpty()) {
+                    LimeLog.warning("EasyTier rebindLoopback fallback selectTarget failed: " + err);
+                    return false;
+                }
+                if (!backend.isProxyingLoopback(handle)) {
+                    LimeLog.warning("EasyTier rebindLoopback left loopback proxy inactive");
+                    return false;
+                }
             }
             return true;
         } finally {
