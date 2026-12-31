@@ -1,0 +1,105 @@
+;
+; SideLanternHID.inf
+; Clean-room UMDF 2 + Microsoft inbox VHF virtual gamepad driver.
+;
+
+[Version]
+PnpLockdown=1
+Signature="$Windows NT$"
+Class=HIDClass
+ClassGUID={745a17a0-74d3-11d0-b6fe-00a0c90f57da}
+Provider=%ManufacturerName%
+CatalogFile=sidelanternhid.cat
+DriverVer= ; Set by stampinf
+
+[Manufacturer]
+%ManufacturerName%=Standard,NT$ARCH$
+
+[Standard.NT$ARCH$]
+%CtrlDeviceName%=SideLanternHID_Ctrl_Install, Root\SideLantern\HID
+%SlotDeviceName%=SideLanternHID_Slot_Install, SWD\SideLantern\HID_Slot
+
+[SourceDisksFiles]
+SideLanternHID.dll=1
+
+[SourceDisksNames]
+1 = %DiskName%
+
+; =================== Control Node (NO VHF filter) ============================
+
+[SideLanternHID_Ctrl_Install.NT]
+CopyFiles=UMDriverCopy
+
+[SideLanternHID_Ctrl_Install.NT.hw]
+AddReg=SideLanternHID_Ctrl_HardwareDeviceSettings
+
+[SideLanternHID_Ctrl_HardwareDeviceSettings]
+HKR, "WUDF", "DeviceGroupId", %REG_SZ%, "SideLanternHIDGroup"
+HKR,, "DeviceCharacteristics", %REG_DWORD%, 0x00000100 ; FILE_DEVICE_SECURE_OPEN
+; Restrict strictly to SYSTEM and Administrators (sunshine.exe runs under duplicated SYSTEM token).
+HKR,, "Security",, "D:P(A;;GA;;;SY)(A;;GA;;;BA)"
+
+[SideLanternHID_Ctrl_Install.NT.Services]
+AddService=WUDFRd,0x000001fa,WUDFRD_ServiceInstall
+
+[SideLanternHID_Ctrl_Install.NT.Wdf]
+UmdfService=SideLanternHID,SideLanternHID_WdfInstall
+UmdfServiceOrder=SideLanternHID
+UmdfKernelModeClientPolicy=AllowKernelModeClients
+UmdfFileObjectPolicy=AllowNullAndUnknownFileObjects
+
+; =================== Dynamic Slot Node (1:1 VHF lower filter) ================
+
+[SideLanternHID_Slot_Install.NT]
+CopyFiles=UMDriverCopy
+
+[SideLanternHID_Slot_Install.NT.hw]
+AddReg=SideLanternHID_Slot_HardwareDeviceSettings
+
+[SideLanternHID_Slot_HardwareDeviceSettings]
+HKR,, "LowerFilters", %REG_MULTI_SZ_APPEND%, "vhf"
+HKR, "WUDF", "DeviceGroupId", %REG_SZ%, "SideLanternHIDGroup"
+HKR,, "DeviceCharacteristics", %REG_DWORD%, 0x00000100 ; FILE_DEVICE_SECURE_OPEN
+; Restrict strictly to SYSTEM and Administrators to prevent unprivileged input injection.
+HKR,, "Security",, "D:P(A;;GA;;;SY)(A;;GA;;;BA)"
+
+[SideLanternHID_Slot_Install.NT.Services]
+AddService=WUDFRd,0x000001fa,WUDFRD_ServiceInstall
+
+[SideLanternHID_Slot_Install.NT.Wdf]
+UmdfService=SideLanternHID,SideLanternHID_WdfInstall
+UmdfServiceOrder=SideLanternHID
+UmdfKernelModeClientPolicy=AllowKernelModeClients
+UmdfFileObjectPolicy=AllowNullAndUnknownFileObjects
+
+; =================== Shared UMDF Service Definition ==========================
+
+[SideLanternHID_WdfInstall]
+UmdfLibraryVersion=$UMDFVERSION$
+ServiceBinary=%12%\UMDF\SideLanternHID.dll
+
+[WUDFRD_ServiceInstall]
+DisplayName=%WudfRdDisplayName%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\WUDFRd.sys
+
+[DestinationDirs]
+UMDriverCopy=12,UMDF ; copy to drivers\umdf
+
+[UMDriverCopy]
+SideLanternHID.dll
+
+; =================== Strings =================================================
+
+[Strings]
+ManufacturerName="SideLantern"
+DiskName="SideLanternHID Installation Disk"
+CtrlDeviceName="SideLantern Virtual Gamepad Control"
+SlotDeviceName="SideLantern Virtual Gamepad"
+WudfRdDisplayName="Windows Driver Foundation - User-mode Driver Framework Reflector"
+
+REG_SZ              = 0x00000000
+REG_DWORD           = 0x00010001
+REG_MULTI_SZ_APPEND = 0x00010008

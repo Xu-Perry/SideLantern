@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project>
+  <Import Project="$(SlhidPackagesDir)\Microsoft.Windows.SDK.CPP.$(SlhidSdkCppVersion)\build\native\Microsoft.Windows.SDK.cpp.targets"
+          Condition="'$(MSBuildProjectExtension)' == '.vcxproj' and Exists('$(SlhidPackagesDir)\Microsoft.Windows.SDK.CPP.$(SlhidSdkCppVersion)\build\native\Microsoft.Windows.SDK.cpp.targets')" />
+  <Import Project="$(SlhidPackagesDir)\Microsoft.Windows.WDK.x64.$(SlhidWdkVersion)\build\native\Microsoft.Windows.WDK.x64.targets"
+          Condition="'$(MSBuildProjectExtension)' == '.vcxproj' and '$(Platform)' == 'x64' and Exists('$(SlhidPackagesDir)\Microsoft.Windows.WDK.x64.$(SlhidWdkVersion)\build\native\Microsoft.Windows.WDK.x64.targets')" />
+
+  <!-- Ensure WDK/SDK NuGet tool directories (stampinf.exe, inf2cat.exe, signtool.exe) are on ExecutablePath for Tracker/StampInf. -->
+  <PropertyGroup Condition="'$(MSBuildProjectExtension)' == '.vcxproj' and '$(Platform)' == 'x64'">
+    <SlhidWdkBinRoot>$(SlhidPackagesDir)\Microsoft.Windows.WDK.x64.$(SlhidWdkVersion)\c\bin\10.0.26100.0</SlhidWdkBinRoot>
+    <SlhidSdkBinRoot>$(SlhidPackagesDir)\Microsoft.Windows.SDK.CPP.$(SlhidSdkCppVersion)\c\bin\10.0.26100.0</SlhidSdkBinRoot>
+    <ExecutablePath Condition="Exists('$(SlhidWdkBinRoot)\x64')">$(SlhidWdkBinRoot)\x64;$(ExecutablePath)</ExecutablePath>
+    <ExecutablePath Condition="Exists('$(SlhidWdkBinRoot)\x86')">$(SlhidWdkBinRoot)\x86;$(ExecutablePath)</ExecutablePath>
+    <ExecutablePath Condition="Exists('$(SlhidPackagesDir)\Microsoft.Windows.WDK.x64.$(SlhidWdkVersion)\c\bin\x86')">$(SlhidPackagesDir)\Microsoft.Windows.WDK.x64.$(SlhidWdkVersion)\c\bin\x86;$(ExecutablePath)</ExecutablePath>
+    <ExecutablePath Condition="Exists('$(SlhidPackagesDir)\Microsoft.Windows.WDK.x64.$(SlhidWdkVersion)\c\bin\x64')">$(SlhidPackagesDir)\Microsoft.Windows.WDK.x64.$(SlhidWdkVersion)\c\bin\x64;$(ExecutablePath)</ExecutablePath>
+    <ExecutablePath Condition="Exists('$(SlhidSdkBinRoot)\x64')">$(SlhidSdkBinRoot)\x64;$(ExecutablePath)</ExecutablePath>
+    <ExecutablePath Condition="Exists('$(SlhidSdkBinRoot)\x86')">$(SlhidSdkBinRoot)\x86;$(ExecutablePath)</ExecutablePath>
+  </PropertyGroup>
+</Project>
