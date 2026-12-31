@@ -202,6 +202,15 @@ namespace sidelantern::player {
     return vsync_requested ? 1 : SDL_RENDERER_VSYNC_DISABLED;
   }
 
+  void apply_system_key_capture_hints(bool capture_system_keys) {
+    const char *value = capture_system_keys ? "0" : "1";
+    // Both hints are checked dynamically by SDL3 (SDL_windowsevents.c and SDL_keyboard.c) and
+    // exist since SDL 3.2.0. Use SDL_HINT_OVERRIDE so toggling captureSystemKeys always takes
+    // effect even if an environment variable was previously set.
+    SDL_SetHintWithPriority(SDL_HINT_WINDOWS_CLOSE_ON_ALT_F4, value, SDL_HINT_OVERRIDE);
+    SDL_SetHintWithPriority(SDL_HINT_ALLOW_ALT_TAB_WHILE_GRABBED, value, SDL_HINT_OVERRIDE);
+  }
+
   PlayerApp::PlayerApp(
     std::istream &input,
     std::ostream &output,
@@ -441,6 +450,7 @@ namespace sidelantern::player {
   }
 
   bool PlayerApp::init_sdl_session(const StartCommand &cmd, std::string &error_out) {
+    apply_system_key_capture_hints(cmd.capture_system_keys);
 #if defined(__APPLE__)
     SDL_SetHint(SDL_HINT_MAC_CTRL_CLICK_EMULATE_RIGHT_CLICK, "0");
 #elif defined(__linux__) && defined(SIDELANTERN_HAVE_LINUX_VAAPI) && defined(SIDELANTERN_HAVE_LINUX_EGL_DMABUF)
@@ -1196,6 +1206,7 @@ namespace sidelantern::player {
     }
     // Only grab OS system shortcuts (Alt+Tab, Win, Alt+F4) when captureSystemKeys is explicitly enabled;
     // relative mouse capture must never trap Windows users who left captureSystemKeys disabled.
+    apply_system_key_capture_hints(capture_system_keys_);
     SDL_SetWindowKeyboardGrab(window_, capture_system_keys_);
     SDL_SetWindowRelativeMouseMode(window_, mouse_captured_);
     if (!mouse_captured_) {

@@ -3982,6 +3982,65 @@ namespace {
     }
   }
 
+  /**
+   * @brief Verify Alt+F4 and fullscreen Alt+Tab SDL3 hints follow captureSystemKeys state cleanly.
+   */
+  void test_system_key_capture_hints() {
+    SDL_Environment *sdl_env = SDL_GetEnvironment();
+    const auto save_env = [&](const char *name) {
+      const char *raw = SDL_GetEnvironmentVariable(sdl_env, name);
+      return std::pair<bool, std::string>(raw != nullptr, raw != nullptr ? raw : "");
+    };
+    const auto restore_env_and_hint = [&](const char *name, const std::pair<bool, std::string> &saved) {
+      if (saved.first) {
+        SDL_SetEnvironmentVariable(sdl_env, name, saved.second.c_str(), true);
+      } else {
+        SDL_UnsetEnvironmentVariable(sdl_env, name);
+      }
+      SDL_ResetHint(name);
+    };
+
+    const auto saved_alt_f4 = save_env(SDL_HINT_WINDOWS_CLOSE_ON_ALT_F4);
+    const auto saved_alt_tab = save_env(SDL_HINT_ALLOW_ALT_TAB_WHILE_GRABBED);
+
+    const auto check_hints = [](const char *expected) {
+      const char *alt_f4 = SDL_GetHint(SDL_HINT_WINDOWS_CLOSE_ON_ALT_F4);
+      const char *alt_tab = SDL_GetHint(SDL_HINT_ALLOW_ALT_TAB_WHILE_GRABBED);
+      CHECK(alt_f4 != nullptr && std::strcmp(alt_f4, expected) == 0);
+      CHECK(alt_tab != nullptr && std::strcmp(alt_tab, expected) == 0);
+    };
+
+    SDL_UnsetEnvironmentVariable(sdl_env, SDL_HINT_WINDOWS_CLOSE_ON_ALT_F4);
+    SDL_UnsetEnvironmentVariable(sdl_env, SDL_HINT_ALLOW_ALT_TAB_WHILE_GRABBED);
+    SDL_ResetHint(SDL_HINT_WINDOWS_CLOSE_ON_ALT_F4);
+    SDL_ResetHint(SDL_HINT_ALLOW_ALT_TAB_WHILE_GRABBED);
+
+    apply_system_key_capture_hints(true);
+    check_hints("0");
+
+    apply_system_key_capture_hints(false);
+    check_hints("1");
+
+    // Verify dynamic toggling true -> false -> true updates both hints reliably.
+    apply_system_key_capture_hints(true);
+    check_hints("0");
+    apply_system_key_capture_hints(false);
+    check_hints("1");
+    apply_system_key_capture_hints(true);
+    check_hints("0");
+
+    // Verify explicit override still updates both hints even if environment variables are set.
+    SDL_SetEnvironmentVariable(sdl_env, SDL_HINT_WINDOWS_CLOSE_ON_ALT_F4, "1", true);
+    SDL_SetEnvironmentVariable(sdl_env, SDL_HINT_ALLOW_ALT_TAB_WHILE_GRABBED, "1", true);
+    apply_system_key_capture_hints(true);
+    check_hints("0");
+    apply_system_key_capture_hints(false);
+    check_hints("1");
+
+    restore_env_and_hint(SDL_HINT_WINDOWS_CLOSE_ON_ALT_F4, saved_alt_f4);
+    restore_env_and_hint(SDL_HINT_ALLOW_ALT_TAB_WHILE_GRABBED, saved_alt_tab);
+  }
+
 }  // namespace
 
 /**
@@ -4014,6 +4073,7 @@ int main() {
   test_renderer_candidate_plan();
   test_gamepad_overlay_and_chords();
   test_gamepad_types_capabilities_motion_and_touchpad();
+  test_system_key_capture_hints();
 
   if (g_failures == 0) {
     std::cout << "All sidelantern-player unit tests passed.\n";
