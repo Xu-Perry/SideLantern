@@ -130,7 +130,7 @@ extern "C" NTSTATUS SideLanternHid_EvtDeviceAdd(
   }
 
   WDF_OBJECT_ATTRIBUTES deviceAttributes;
-  WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&deviceAttributes, SideLantern::Hid::DEVICE_CONTEXT);
+  WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&deviceAttributes, SLHID_DEVICE_CONTEXT);
 
   WDFDEVICE device = nullptr;
   NTSTATUS status = WdfDeviceCreate(&deviceInit, &deviceAttributes, &device);
@@ -139,7 +139,7 @@ extern "C" NTSTATUS SideLanternHid_EvtDeviceAdd(
     return status;
   }
 
-  auto *context = SideLantern::Hid::GetDeviceContext(device);
+  auto *context = GetDeviceContext(device);
   context->device = device;
   context->isControlNode = isControl;
 

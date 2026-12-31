@@ -259,7 +259,7 @@ namespace SideLantern::Hid {
       }
       if (context->vhfHandle) {
         WdfWaitLockRelease(context->stateLock);
-        return STATUS_ALREADY_EXISTS;
+        return STATUS_OBJECT_NAME_COLLISION;
       }
 
       WDFIOTARGET localTarget = nullptr;

@@ -127,6 +127,7 @@
       <AdditionalOptions>/D_ATL_NO_WIN_SUPPORT /DUMDF_DRIVER %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
+      <AdditionalLibraryDirectories>$(SlhidPackagesDir)\Microsoft.Windows.WDK.x64.$(SlhidWdkVersion)\c\Lib\10.0.26100.0\um\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <AdditionalDependencies>%(AdditionalDependencies);VhfUm.lib;OneCoreUAP.lib</AdditionalDependencies>
     </Link>
     <DriverSign>
@@ -146,6 +147,7 @@
       <AdditionalOptions>/D_ATL_NO_WIN_SUPPORT /DUMDF_DRIVER %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
+      <AdditionalLibraryDirectories>$(SlhidPackagesDir)\Microsoft.Windows.WDK.x64.$(SlhidWdkVersion)\c\Lib\10.0.26100.0\um\x64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <AdditionalDependencies>%(AdditionalDependencies);VhfUm.lib;OneCoreUAP.lib</AdditionalDependencies>
     </Link>
     <DriverSign>

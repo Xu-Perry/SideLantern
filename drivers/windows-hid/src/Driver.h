@@ -10,7 +10,12 @@
 #include <stdint.h>
 
 // platform includes
+#ifndef WIN32_NO_STATUS
+  #define WIN32_NO_STATUS
+#endif
 #include <windows.h>
+#undef WIN32_NO_STATUS
+#include <ntstatus.h>
 #include <wudfwdm.h>
 #include <wdf.h>
 #include <vhf.h>
@@ -58,8 +63,6 @@ namespace SideLantern::Hid {
     FeatureReportEntry featureCache[SLHID_MAX_FEATURE_REPORTS] {};  ///< Per-slot cached Feature Report responses.
   };
 
-  WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(DEVICE_CONTEXT, GetDeviceContext);
-
   /** @brief Increment global active slot counter (called when a slot starts VHF). */
   void IncrementActiveSlots() noexcept;
   /** @brief Decrement global active slot counter (called when a slot deletes VHF). */
@@ -105,6 +108,10 @@ namespace SideLantern::Hid {
   EVT_WDF_DEVICE_RELEASE_HARDWARE SlotDevice_EvtReleaseHardware;
 
 }  // namespace SideLantern::Hid
+
+/** @brief Unqualified context alias required by WDF macro token pasting (`_WDF_##type`). */
+using SLHID_DEVICE_CONTEXT = SideLantern::Hid::DEVICE_CONTEXT;
+WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(SLHID_DEVICE_CONTEXT, GetDeviceContext);
 
 extern "C" {
   DRIVER_INITIALIZE DriverEntry;
