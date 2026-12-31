@@ -9,8 +9,10 @@
 #include "sidelantern_hid_client.h"
 
 // standard includes
+#include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstring>
 #include <random>
 
@@ -429,7 +431,7 @@ namespace platf::windows::slhid {
     m_slots.resize(MAX_GAMEPADS);
     m_ready = true;
     BOOST_LOG(info) << "SideLanternHID UMDF 2 + VHF driver ready (protocol "sv
-                    << static_cast<int>(driver_ver.major) << '.' << static_cast<int>(driver_ver.minor) << ')'sv;
+                    << static_cast<int>(driver_ver.major) << '.' << static_cast<int>(driver_ver.minor) << ')';
     return 0;
   }
 
@@ -582,7 +584,7 @@ namespace platf::windows::slhid {
       schedule_ds4_keepalive(id.globalIndex);
     }
 
-    BOOST_LOG(info) << "Allocated SideLanternHID slot "sv << id.globalIndex << " (profile="sv << static_cast<int>(profile) << ')'sv;
+    BOOST_LOG(info) << "Allocated SideLanternHID slot "sv << id.globalIndex << " (profile="sv << static_cast<int>(profile) << ')';
     return 0;
   }
 
