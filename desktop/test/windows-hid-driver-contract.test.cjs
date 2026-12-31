@@ -10,7 +10,7 @@ const desktopDir = path.resolve(__dirname, '..');
 const repoRoot = path.resolve(desktopDir, '..');
 
 function readText(relPath) {
-  return fs.readFileSync(path.join(repoRoot, relPath), 'utf8');
+  return fs.readFileSync(path.join(repoRoot, relPath), 'utf8').replace(/\r\n/g, '\n');
 }
 
 function createElement() {
