@@ -286,7 +286,19 @@ foreach ($forbidden in @('VhfUm.dll', 'vhf.sys')) {
 # Step 3: Stamp INF version/date/architecture.
 $infPath = Join-Path $stageDir 'SideLanternHID.inf'
 $infArch = if ($Platform -ieq 'x64') { 'amd64' } elseif ($Platform -ieq 'ARM64') { 'arm64' } else { $Platform }
-$infVer = if ($Version -match '^\d+\.\d+\.\d+\.\d+$') { $Version } elseif ($Version -match '^\d+\.\d+\.\d+$') { "$Version.0" } else { '1.0.0.0' }
+$infVer = if ($Version -match '^\d+\.\d+\.\d+\.\d+$') {
+  $Version
+} elseif ($Version -match '^\d+\.\d+\.\d+$') {
+  $runNum = 0
+  if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_RUN_NUMBER) -and [int]::TryParse($env:GITHUB_RUN_NUMBER, [ref]$runNum) -and $runNum -gt 0) {
+    $buildNum = 1 + ($runNum % 65534)
+    "$Version.$buildNum"
+  } else {
+    "$Version.0"
+  }
+} else {
+  '1.0.0.0'
+}
 $stampDate = (Get-Date).ToString('MM/dd/yyyy')
 
 Write-Host "Running stampinf ($stampinf) -a $infArch -d $stampDate -v $infVer -u 2.25.0..."

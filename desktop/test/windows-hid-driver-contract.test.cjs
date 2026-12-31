@@ -187,7 +187,14 @@ test('InstallVirtualHid.cs obeys strict C# 5.0 syntax and enforces cert, manifes
   assert.match(hidCs, /CleanupStaleOemInfs\(installedInf\)/);
   assert.match(hidCs, /RemoveDevicesMatchingHardwareIds\(new\[\]\s*\{\s*SideLanternSlotHardwareId\s*\}/);
   assert.match(hidCs, /RemoveDevicesMatchingHardwareIds\(ControlHardwareIds/);
-  assert.match(hidCs, /return reboot \? 3010 : 0;/);
+  assert.match(hidCs, /IsInstalledDllMatching\(expectedDllSha\)/);
+  assert.match(hidCs, /Path\.Combine\(sysDir,\s*"drivers",\s*"UMDF",\s*DllFileName\)/);
+  assert.match(hidCs, /needsCleanReimport\s*&&\s*hadExistingInstall/);
+  const installBody = hidCs.slice(hidCs.indexOf('internal static int Install(string package)'), hidCs.indexOf('internal static int Uninstall()'));
+  const purgeIdx = installBody.indexOf('UninstallOemInfPackages(existingOemInfs');
+  const updateIdx = installBody.indexOf('UpdateDriverForPlugAndPlayDevicesW(');
+  assert.ok(purgeIdx > 0 && updateIdx > purgeIdx, 'Install must purge stale OEM INFs before UpdateDriverForPlugAndPlayDevicesW');
+  assert.match(hidCs, /return rebootRequired \? 3010 : 0;/);
 
   assert.match(setupCs, /case "hid-status": return InstallVirtualHid\.Status\(\);/);
   assert.match(setupCs, /case "hid-install": return InstallHid\(\);/);
@@ -289,6 +296,9 @@ test('SideLanternHID driver package enforces INF, SDDL, IOCTL, clean-room, and i
   assert.match(buildDriver, /Find-WdkArtifact\s+-FileName\s+'VhfUm\.lib'/);
   assert.match(buildDriver, /foreach\s*\(\$forbidden\s+in\s+@\('VhfUm\.dll',\s*'vhf\.sys'\)\)/);
   assert.match(buildDriver, /-u\s+'2\.25\.0'/);
+  assert.match(buildDriver, /\$env:GITHUB_RUN_NUMBER/);
+  assert.match(buildDriver, /1 \+ \(\$runNum % 65534\)/);
+  assert.match(buildDriver, /"\$Version\.\$buildNum"/);
   assert.match(buildDriver, /name\s*=\s*'SideLanternHID'/);
   assert.match(buildDriver, /hardwareId\s*=\s*'Root\\SideLantern\\HID'/);
   assert.match(buildDriver, /slotHardwareId\s*=\s*'SWD\\SideLantern\\HID_Slot'/);

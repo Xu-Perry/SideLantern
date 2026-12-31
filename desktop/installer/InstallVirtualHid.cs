@@ -943,6 +943,31 @@ internal static class InstallVirtualHid
         return 10;
     }
 
+    private static bool IsInstalledDllMatching(string expectedSha256)
+    {
+        if (String.IsNullOrEmpty(expectedSha256))
+            return false;
+        try
+        {
+            string sysDir = Environment.GetFolderPath(Environment.SpecialFolder.System);
+            if (String.IsNullOrEmpty(sysDir))
+                return false;
+            string installedDll = Path.Combine(sysDir, "drivers", "UMDF", DllFileName);
+            if (!File.Exists(installedDll))
+                return false;
+            string actual = ComputeSha256Hex(installedDll);
+            return String.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase);
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     internal static int Install(string package)
     {
         if (String.IsNullOrWhiteSpace(package) || !Directory.Exists(package))
@@ -963,6 +988,29 @@ internal static class InstallVirtualHid
             addedToTrustedPublisher = ImportCertIntoStore(StoreName.TrustedPublisher, cert);
 
             bool deviceAlreadyExists = AnyDeviceMatchingHardwareIds(ControlHardwareIds, 0);
+            bool hasProblem;
+            ProbeControlNode(DigcfPresent, out hasProblem);
+            string expectedDllSha;
+            manifest.Sha256.TryGetValue(DllFileName, out expectedDllSha);
+            bool needsCleanReimport = hasProblem || !IsInstalledDllMatching(expectedDllSha);
+            string[] existingOemInfs = FindMatchingOemInfFiles(
+                AllHidHardwareIds,
+                new[] { SideLanternHardwareId, DllFileName, CatFileName },
+                null);
+            bool hadExistingInstall = deviceAlreadyExists || existingOemInfs.Length > 0;
+            bool rebootRequired = false;
+
+            if (needsCleanReimport && hadExistingInstall)
+            {
+                int purgeFailures = 0;
+                RemoveDevicesMatchingHardwareIds(new[] { SideLanternSlotHardwareId }, ref rebootRequired, ref purgeFailures);
+                RemoveDevicesMatchingHardwareIds(ControlHardwareIds, ref rebootRequired, ref purgeFailures);
+                UninstallOemInfPackages(existingOemInfs, ref purgeFailures);
+                if (purgeFailures > 0)
+                    Console.Error.WriteLine("Clean DriverStore purge completed with " + purgeFailures + " warning(s); proceeding with forced driver install.");
+                deviceAlreadyExists = AnyDeviceMatchingHardwareIds(ControlHardwareIds, 0);
+            }
+
             IntPtr createdDevices = InvalidHandle;
             var createdDevice = new DeviceInfo { Size = (uint)Marshal.SizeOf(typeof(DeviceInfo)) };
             bool registeredNew = false;
@@ -990,13 +1038,15 @@ internal static class InstallVirtualHid
                 bool reboot;
                 if (!UpdateDriverForPlugAndPlayDevicesW(IntPtr.Zero, SideLanternHardwareId, infPath, InstallFlagForce, out reboot))
                     throw new Win32Exception(Marshal.GetLastWin32Error());
+                if (reboot)
+                    rebootRequired = true;
                 registeredNew = false;
 
                 string[] infPaths = CollectDeviceDriverInfPaths(ControlHardwareIds);
                 string installedInf = infPaths.Length > 0 ? infPaths[0] : null;
                 RecordInstalledMetadata(manifest, installedInf);
                 CleanupStaleOemInfs(installedInf);
-                return reboot ? 3010 : 0;
+                return rebootRequired ? 3010 : 0;
             }
             catch
             {
@@ -1005,7 +1055,7 @@ internal static class InstallVirtualHid
                     if (!SetupDiCallClassInstaller(RemoveDevice, createdDevices, ref createdDevice))
                         Console.Error.WriteLine("Could not remove the newly created SideLanternHID device after install failed.");
                 }
-                if (!deviceAlreadyExists)
+                if (!hadExistingInstall)
                 {
                     if (addedToTrustedPublisher) RemoveCertFromStore(StoreName.TrustedPublisher, manifest.CertThumbprint);
                     if (addedToRoot) RemoveCertFromStore(StoreName.Root, manifest.CertThumbprint);
