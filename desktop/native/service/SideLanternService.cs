@@ -100,6 +100,7 @@ namespace SideLantern.HostService
         internal int HostPort = HostProtocol.DefaultHostPort;
         internal bool RemoteOnlyMode;
         internal string RemoteOnlyPreviousBindAddress = "";
+        internal string GamepadDriver = "vigembus";
         internal string OwnerSid = "";
 
         internal Dictionary<string, object> ToDictionary()
@@ -111,6 +112,7 @@ namespace SideLantern.HostService
             dict["hostPort"] = HostPort;
             dict["remoteOnlyMode"] = RemoteOnlyMode;
             dict["remoteOnlyPreviousBindAddress"] = RemoteOnlyPreviousBindAddress ?? "";
+            dict["gamepadDriver"] = DataMigration.NormalizeGamepadDriver(GamepadDriver);
             return dict;
         }
 
@@ -124,6 +126,7 @@ namespace SideLantern.HostService
                 HostPort = HostPort,
                 RemoteOnlyMode = RemoteOnlyMode,
                 RemoteOnlyPreviousBindAddress = RemoteOnlyPreviousBindAddress ?? "",
+                GamepadDriver = DataMigration.NormalizeGamepadDriver(GamepadDriver),
                 OwnerSid = OwnerSid ?? ""
             };
         }
@@ -823,9 +826,27 @@ namespace SideLantern.HostService
             }
         }
 
+        private static string LoadGamepadDriverFromSunshineConf(string confPath)
+        {
+            try
+            {
+                long len;
+                if (ProtectedDataPath.IsSafeLeafFile(confPath, out len) && len > 0 && len <= 1024 * 1024)
+                {
+                    string existing = Encoding.UTF8.GetString(ProtectedDataPath.ReadFileNoFollowBounded(confPath, 1024 * 1024));
+                    string parsed = DataMigration.ReadGamepadDriverFromSunshineConf(existing);
+                    if (parsed != null)
+                        return parsed;
+                }
+            }
+            catch (IOException) { }
+            return "vigembus";
+        }
+
         private void LoadServicePolicy()
         {
             var loaded = new ServicePolicy { OwnerSid = owner.Value };
+            bool hasGamepadDriver = false;
             try
             {
                 long len;
@@ -839,11 +860,23 @@ namespace SideLantern.HostService
                     loaded.HostPort = HostProtocol.IsValidHostPort(port) ? port : HostProtocol.DefaultHostPort;
                     loaded.RemoteOnlyMode = SimpleJson.GetBool(obj, "remoteOnlyMode", false);
                     loaded.RemoteOnlyPreviousBindAddress = SimpleJson.GetString(obj, "remoteOnlyPreviousBindAddress", "").Trim();
+                    if (obj.ContainsKey("gamepadDriver"))
+                    {
+                        string parsedDriver;
+                        loaded.GamepadDriver = DataMigration.TryParseGamepadDriver(SimpleJson.GetString(obj, "gamepadDriver", ""), out parsedDriver)
+                            ? parsedDriver
+                            : "vigembus";
+                        hasGamepadDriver = true;
+                    }
                 }
             }
             catch (Exception error)
             {
                 serviceLog.Append("failed to load service-config.json: " + error.Message);
+            }
+            if (!hasGamepadDriver)
+            {
+                loaded.GamepadDriver = LoadGamepadDriverFromSunshineConf(Path.Combine(HostConfigDirectory, "sunshine.conf"));
             }
             lock (stateLock) { policy = loaded; }
             EnsureSunshineConfMatchesPolicy(loaded);
@@ -875,7 +908,8 @@ namespace SideLantern.HostService
                 active.HostPort,
                 active.RemoteOnlyMode,
                 active.RemoteOnlyPreviousBindAddress,
-                true);
+                true,
+                DataMigration.NormalizeGamepadDriver(active.GamepadDriver));
             if (!String.Equals(existing, sanitized, StringComparison.Ordinal))
             {
                 ProtectedDataPath.EnsureDirectory(HostConfigDirectory, null);
@@ -1032,6 +1066,7 @@ namespace SideLantern.HostService
                         p.HostPort,
                         p.RemoteOnlyMode,
                         p.RemoteOnlyPreviousBindAddress,
+                        p.GamepadDriver,
                         serviceLog.Append);
                 }, out aclRepaired, out aclDetail);
                 if (aclRepaired)
@@ -1368,6 +1403,16 @@ namespace SideLantern.HostService
                 {
                     string prevBind = SimpleJson.GetString(p, "remoteOnlyPreviousBindAddress", "").Trim();
                     next.RemoteOnlyPreviousBindAddress = (prevBind.Length == 0 || DataMigration.IsValidStrictIpAddress(prevBind)) ? prevBind : "";
+                }
+                if (p.ContainsKey("gamepadDriver"))
+                {
+                    string rawDriver = SimpleJson.GetString(p, "gamepadDriver", "");
+                    string normalizedDriver;
+                    if (!DataMigration.TryParseGamepadDriver(rawDriver, out normalizedDriver))
+                        throw new ArgumentException("Invalid gamepadDriver.");
+                    if (!String.Equals(next.GamepadDriver, normalizedDriver, StringComparison.OrdinalIgnoreCase))
+                        needHostRestart = true;
+                    next.GamepadDriver = normalizedDriver;
                 }
                 SaveServicePolicy(next);
                 EnsureSunshineConfMatchesPolicy(next);

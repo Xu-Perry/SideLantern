@@ -51,10 +51,13 @@ use crate::virtual_display::{
     format_mac_status, format_windows_managed_status, is_device_uuid_braced,
     is_windows_display_name, merge_windows_managed_with_probe, supported_modes, ProbeResult,
 };
+#[cfg(any(target_os = "windows", test))]
+use crate::virtual_hid::parse_gamepad_driver;
 use crate::virtual_hid::{
     apply_gamepad_driver_change, get_gamepad_driver_status as probe_gamepad_driver_status,
-    read_configured_gamepad_driver, resolve_setup_support_path, GamepadDriverHooks,
-    GamepadDriverStatus, GAMEPAD_DRIVER_SIDELANTERN_HID, GAMEPAD_DRIVER_VIGEMBUS,
+    read_configured_gamepad_driver, resolve_setup_support_path, status_from_probe,
+    GamepadDriverHooks, GamepadDriverStatus, GAMEPAD_DRIVER_SIDELANTERN_HID,
+    GAMEPAD_DRIVER_VIGEMBUS,
 };
 use crate::windows_service::{ControlClient, ServiceSession};
 use crate::virtual_mic::{get_virtual_mic_status, DEFAULT_INSTALL_PATH};
@@ -559,6 +562,44 @@ pub(crate) fn apply_service_event_to_controllers(
 }
 
 #[cfg(any(target_os = "windows", test))]
+fn authoritative_gamepad_driver_conf_path(local_conf_path: &Path) -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(program_data) = std::env::var("ProgramData") {
+            let trimmed = program_data.trim();
+            if !trimmed.is_empty() {
+                let svc_conf = PathBuf::from(trimmed)
+                    .join("SideLantern")
+                    .join("host")
+                    .join("config")
+                    .join("sunshine.conf");
+                if svc_conf.is_file() && std::fs::File::open(&svc_conf).is_ok() {
+                    return svc_conf;
+                }
+            }
+        }
+    }
+    local_conf_path.to_path_buf()
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn apply_service_policy_gamepad_driver(
+    g: &mut RuntimeState,
+    driver: &str,
+    is_windows: bool,
+) {
+    g.service_gamepad_driver = Some(driver.to_owned());
+    let conf_path = g.sunshine_config_path();
+    let _ = sync_gamepad_driver(&conf_path, driver);
+    g.gamepad_driver = status_from_probe(
+        is_windows,
+        g.gamepad_driver.installed,
+        g.gamepad_driver.needs_reboot,
+        driver,
+    );
+}
+
+#[cfg(any(target_os = "windows", test))]
 fn apply_service_policy_to_runtime(policy: &Value, inner: &Arc<Mutex<RuntimeState>>) {
     let Ok(mut g) = inner.lock() else {
         return;
@@ -566,6 +607,11 @@ fn apply_service_policy_to_runtime(policy: &Value, inner: &Arc<Mutex<RuntimeStat
     if let Some(allow) = policy.get("allowRemoteControl").and_then(Value::as_bool) {
         if g.client_store.get_state().allow_remote_control != allow {
             let _ = g.client_store.set_allow_remote_control(allow);
+        }
+    }
+    if let Some(raw_driver) = policy.get("gamepadDriver").and_then(Value::as_str) {
+        if let Ok(driver) = parse_gamepad_driver(raw_driver) {
+            apply_service_policy_gamepad_driver(&mut g, driver, cfg!(target_os = "windows"));
         }
     }
     let pre_login = policy.get("preLoginEnabled").and_then(Value::as_bool);
@@ -1355,6 +1401,7 @@ pub struct RuntimeState {
     pub virtual_mic: Value,
     pub virtual_mic_needs_reboot: bool,
     pub gamepad_driver: GamepadDriverStatus,
+    pub service_gamepad_driver: Option<String>,
     pub last_copied_text: Option<String>,
     pub focus_pairing_id: Option<String>,
     pub focus_nonce: u64,
@@ -1387,8 +1434,13 @@ impl RuntimeState {
             Path::new(DEFAULT_INSTALL_PATH),
             false,
         );
+        let local_conf_path = data_dir.join("host").join("config").join("sunshine.conf");
+        #[cfg(any(target_os = "windows", test))]
+        let probe_conf_path = authoritative_gamepad_driver_conf_path(&local_conf_path);
+        #[cfg(not(any(target_os = "windows", test)))]
+        let probe_conf_path = local_conf_path;
         let gamepad_driver = probe_gamepad_driver_status(
-            &data_dir.join("host").join("sunshine.conf"),
+            &probe_conf_path,
             resolve_setup_support_path(None).as_deref(),
             false,
         );
@@ -1426,6 +1478,7 @@ impl RuntimeState {
             virtual_mic,
             virtual_mic_needs_reboot: false,
             gamepad_driver,
+            service_gamepad_driver: None,
             last_copied_text: None,
             focus_pairing_id: None,
             focus_nonce: 0,
@@ -2062,12 +2115,25 @@ impl SharedState {
                 Path::new(DEFAULT_INSTALL_PATH),
                 needs_reboot,
             );
-            let conf_path = g.sunshine_config_path();
-            g.gamepad_driver = probe_gamepad_driver_status(
+            let local_conf_path = g.sunshine_config_path();
+            #[cfg(any(target_os = "windows", test))]
+            let conf_path = authoritative_gamepad_driver_conf_path(&local_conf_path);
+            #[cfg(not(any(target_os = "windows", test)))]
+            let conf_path = local_conf_path;
+            let probed = probe_gamepad_driver_status(
                 &conf_path,
                 resolve_setup_support_path(res_ref).as_deref(),
                 false,
             );
+            g.gamepad_driver = match g.service_gamepad_driver.as_deref() {
+                Some(driver) => status_from_probe(
+                    probed.supported,
+                    probed.installed,
+                    probed.needs_reboot,
+                    driver,
+                ),
+                None => probed,
+            };
         }
         #[cfg(target_os = "windows")]
         if let Some(probe_exe) = resolve_probe_binary(res_ref) {
@@ -2797,9 +2863,22 @@ impl SharedState {
             .inner
             .lock()
             .map_err(|_| "Application state lock poisoned.".to_owned())?;
-        let conf_path = guard.sunshine_config_path();
+        let local_conf_path = guard.sunshine_config_path();
+        #[cfg(any(target_os = "windows", test))]
+        let conf_path = authoritative_gamepad_driver_conf_path(&local_conf_path);
+        #[cfg(not(any(target_os = "windows", test)))]
+        let conf_path = local_conf_path;
         let setup_exe = resolve_setup_support_path(res_dir.as_deref());
-        let status = probe_gamepad_driver_status(&conf_path, setup_exe.as_deref(), false);
+        let probed = probe_gamepad_driver_status(&conf_path, setup_exe.as_deref(), false);
+        let status = match guard.service_gamepad_driver.as_deref() {
+            Some(driver) => status_from_probe(
+                probed.supported,
+                probed.installed,
+                probed.needs_reboot,
+                driver,
+            ),
+            None => probed,
+        };
         guard.gamepad_driver = status.clone();
         Ok(status)
     }
@@ -2814,7 +2893,13 @@ impl SharedState {
                 .lock()
                 .map_err(|_| "Application state lock poisoned.".to_owned())?;
             let path = guard.sunshine_config_path();
-            let prev = read_configured_gamepad_driver(&path);
+            let prev = guard.service_gamepad_driver.clone().unwrap_or_else(|| {
+                #[cfg(any(target_os = "windows", test))]
+                let auth_path = authoritative_gamepad_driver_conf_path(&path);
+                #[cfg(not(any(target_os = "windows", test)))]
+                let auth_path = path.clone();
+                read_configured_gamepad_driver(&auth_path)
+            });
             (guard.preferences.language.clone(), path, prev)
         };
         let res_dir = self
@@ -2829,6 +2914,7 @@ impl SharedState {
             network_router: Arc::clone(&self.network_router),
             resource_dir: Arc::clone(&self.resource_dir),
             display_refresh_lock: Arc::clone(&self.display_refresh_lock),
+            service_client: Arc::clone(&self.service_client),
             conf_path,
             setup_support_path: resolve_setup_support_path(res_dir.as_deref()),
             initial_phase,
@@ -2836,6 +2922,9 @@ impl SharedState {
         };
         let applied = apply_gamepad_driver_change(&hooks, raw_driver, &previous_driver).await?;
         if let Ok(mut guard) = self.inner.lock() {
+            if guard.service_gamepad_driver.is_some() {
+                guard.service_gamepad_driver = Some(applied.driver.clone());
+            }
             guard.gamepad_driver = applied.status;
         }
         Ok(self.build_snapshot())
@@ -3373,6 +3462,7 @@ struct AppGamepadDriverHooks {
     network_router: Arc<NetworkRouter>,
     resource_dir: Arc<Mutex<Option<PathBuf>>>,
     display_refresh_lock: Arc<tokio::sync::Mutex<()>>,
+    service_client: Arc<tokio::sync::Mutex<Option<Arc<ControlClient>>>>,
     conf_path: PathBuf,
     setup_support_path: Option<PathBuf>,
     initial_phase: String,
@@ -3396,10 +3486,34 @@ impl GamepadDriverHooks for AppGamepadDriverHooks {
             .ok_or_else(|| self.translate("gamepadDriverChangeCheck"))
     }
     fn probe_status(&self) -> GamepadDriverStatus {
-        probe_gamepad_driver_status(&self.conf_path, self.setup_support_path.as_deref(), false)
+        #[cfg(any(target_os = "windows", test))]
+        let auth_conf = authoritative_gamepad_driver_conf_path(&self.conf_path);
+        #[cfg(not(any(target_os = "windows", test)))]
+        let auth_conf = self.conf_path.clone();
+        let probed = probe_gamepad_driver_status(&auth_conf, self.setup_support_path.as_deref(), false);
+        let override_driver = self
+            .inner
+            .lock()
+            .ok()
+            .and_then(|g| g.service_gamepad_driver.clone());
+        match override_driver {
+            Some(driver) => status_from_probe(
+                probed.supported,
+                probed.installed,
+                probed.needs_reboot,
+                &driver,
+            ),
+            None => probed,
+        }
     }
     async fn sync_driver_config(&self, driver: &str) -> Result<bool, String> {
-        sync_gamepad_driver(&self.conf_path, driver)
+        let changed = sync_gamepad_driver(&self.conf_path, driver)?;
+        if let Some(client) = self.service_client.lock().await.clone() {
+            client
+                .set_policy(json!({ "gamepadDriver": driver }))
+                .await?;
+        }
+        Ok(changed)
     }
     async fn stop_host(&self) -> Result<(), String> {
         let st = self.host.stop().await?;
@@ -7736,5 +7850,154 @@ mod tests {
         assert!(resolve_launch_fullscreen("fullscreen", false));
         assert!(resolve_launch_fullscreen("windowed", true));
         assert!(resolve_launch_fullscreen("fullscreen", true));
+    }
+
+    #[test]
+    fn runtime_state_uses_host_config_sunshine_conf_for_gamepad_driver() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("sl-hid-rt-conf-{nanos}"));
+        let stale_path = dir.join("host").join("sunshine.conf");
+        let real_path = dir.join("host").join("config").join("sunshine.conf");
+        std::fs::create_dir_all(real_path.parent().unwrap()).unwrap();
+        std::fs::write(&stale_path, "gamepad_driver = sidelantern_hid\n").unwrap();
+        std::fs::write(&real_path, "gamepad_driver = vigembus\n").unwrap();
+
+        let rt = RuntimeState::new(dir.clone(), "en", true);
+        assert_eq!(rt.sunshine_config_path(), real_path);
+        assert_ne!(rt.sunshine_config_path(), stale_path);
+        assert_eq!(read_configured_gamepad_driver(&rt.sunshine_config_path()), GAMEPAD_DRIVER_VIGEMBUS);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn apply_service_policy_hydrates_and_mirrors_gamepad_driver() {
+        let (dir, rt) = temp_runtime("svc-hid-policy");
+        let inner = Arc::new(Mutex::new(rt));
+
+        apply_service_policy_to_runtime(
+            &json!({ "gamepadDriver": "sidelantern_hid" }),
+            &inner,
+        );
+        {
+            let g = inner.lock().unwrap();
+            assert_eq!(g.service_gamepad_driver.as_deref(), Some(GAMEPAD_DRIVER_SIDELANTERN_HID));
+            assert_eq!(
+                read_configured_gamepad_driver(&g.sunshine_config_path()),
+                GAMEPAD_DRIVER_SIDELANTERN_HID
+            );
+        }
+
+        // Verify status mapping transitions vigembus <-> sidelantern_hid when running on Windows.
+        {
+            let mut g = inner.lock().unwrap();
+            g.gamepad_driver.installed = true;
+            apply_service_policy_gamepad_driver(&mut g, GAMEPAD_DRIVER_SIDELANTERN_HID, true);
+            assert!(g.gamepad_driver.supported);
+            assert_eq!(g.gamepad_driver.active_driver, GAMEPAD_DRIVER_SIDELANTERN_HID);
+            assert!(!g.gamepad_driver.fallback_active);
+
+            g.gamepad_driver.installed = false;
+            apply_service_policy_gamepad_driver(&mut g, GAMEPAD_DRIVER_SIDELANTERN_HID, true);
+            assert_eq!(g.gamepad_driver.active_driver, GAMEPAD_DRIVER_VIGEMBUS);
+            assert!(g.gamepad_driver.fallback_active);
+
+            apply_service_policy_gamepad_driver(&mut g, GAMEPAD_DRIVER_VIGEMBUS, true);
+            assert_eq!(g.gamepad_driver.active_driver, GAMEPAD_DRIVER_VIGEMBUS);
+            assert!(!g.gamepad_driver.fallback_active);
+            assert_eq!(
+                read_configured_gamepad_driver(&g.sunshine_config_path()),
+                GAMEPAD_DRIVER_VIGEMBUS
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn app_gamepad_driver_hooks_syncs_and_rolls_back_on_start_failure() {
+        struct WindowsInstalledProbeHooks(AppGamepadDriverHooks);
+
+        impl GamepadDriverHooks for WindowsInstalledProbeHooks {
+            fn host_phase(&self) -> String {
+                self.0.host_phase()
+            }
+            async fn refresh_active_session_count(&self) -> Result<usize, String> {
+                self.0.refresh_active_session_count().await
+            }
+            fn probe_status(&self) -> GamepadDriverStatus {
+                let driver = self
+                    .0
+                    .inner
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.service_gamepad_driver.clone())
+                    .unwrap_or_else(|| read_configured_gamepad_driver(&self.0.conf_path));
+                status_from_probe(true, true, false, &driver)
+            }
+            async fn sync_driver_config(&self, driver: &str) -> Result<bool, String> {
+                self.0.sync_driver_config(driver).await
+            }
+            async fn stop_host(&self) -> Result<(), String> {
+                self.0.stop_host().await
+            }
+            async fn start_host(&self) -> Result<(), String> {
+                self.0.start_host().await
+            }
+            async fn sync_remote_access(&self) -> Result<(), String> {
+                self.0.sync_remote_access().await
+            }
+            async fn refresh_display(&self, force: bool) -> Result<(), String> {
+                self.0.refresh_display(force).await
+            }
+            fn translate(&self, key: &str) -> String {
+                self.0.translate(key)
+            }
+        }
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("sl-hid-hooks-{nanos}"));
+        let (shared, conf_path, _launch_confs, fail_start) = setup_shared_with_prepare_opener(
+            &base,
+            "port = 47989\ngamepad_driver = vigembus\n",
+        );
+
+        shared.host.start().await.unwrap();
+        let hooks = WindowsInstalledProbeHooks(AppGamepadDriverHooks {
+            inner: Arc::clone(&shared.inner),
+            host: Arc::clone(&shared.host),
+            network_router: Arc::clone(&shared.network_router),
+            resource_dir: Arc::clone(&shared.resource_dir),
+            display_refresh_lock: Arc::clone(&shared.display_refresh_lock),
+            service_client: Arc::clone(&shared.service_client),
+            conf_path: conf_path.clone(),
+            setup_support_path: None,
+            initial_phase: "running".to_owned(),
+            language: "en".to_owned(),
+        });
+
+        // Happy path: switches vigembus -> sidelantern_hid.
+        let ok = apply_gamepad_driver_change(&hooks, GAMEPAD_DRIVER_SIDELANTERN_HID, GAMEPAD_DRIVER_VIGEMBUS)
+            .await
+            .unwrap();
+        assert_eq!(ok.driver, GAMEPAD_DRIVER_SIDELANTERN_HID);
+        assert_eq!(read_configured_gamepad_driver(&conf_path), GAMEPAD_DRIVER_SIDELANTERN_HID);
+
+        // Start failure while switching back rolls config back to sidelantern_hid.
+        fail_start.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            apply_gamepad_driver_change(&hooks, GAMEPAD_DRIVER_VIGEMBUS, GAMEPAD_DRIVER_SIDELANTERN_HID)
+                .await
+                .is_err()
+        );
+        assert_eq!(read_configured_gamepad_driver(&conf_path), GAMEPAD_DRIVER_SIDELANTERN_HID);
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

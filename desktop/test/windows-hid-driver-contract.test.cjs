@@ -333,6 +333,35 @@ test('SideLanternHID driver package enforces INF, SDDL, IOCTL, clean-room, and i
   assert.match(notice, /NOT redistributed/i);
 });
 
+test('Windows service mode wires gamepadDriver across ServicePolicy, DataMigration, and commands.rs', () => {
+  const serviceCs = readText('desktop/native/service/SideLanternService.cs');
+  const migrationCs = readText('desktop/native/DataMigration.cs');
+  const selfTestCs = readText('desktop/native/service/SelfTest.cs');
+  const commandsRs = readText('desktop/src-tauri/src/commands.rs');
+
+  assert.match(serviceCs, /internal string GamepadDriver = "vigembus";/);
+  assert.match(serviceCs, /dict\["gamepadDriver"\] = DataMigration\.NormalizeGamepadDriver\(GamepadDriver\);/);
+  assert.match(serviceCs, /LoadGamepadDriverFromSunshineConf\(Path\.Combine\(HostConfigDirectory, "sunshine\.conf"\)\)/);
+  assert.match(serviceCs, /if \(p\.ContainsKey\("gamepadDriver"\)\)/);
+  assert.match(serviceCs, /Invalid gamepadDriver\./);
+  assert.match(migrationCs, /ReadGamepadDriverFromSunshineConf/);
+  assert.match(migrationCs, /string gamepadDriver\)/);
+
+  // Strict C# 5.0 syntax check for DataMigration.cs and SelfTest.cs.
+  for (const [label, src] of [['DataMigration.cs', migrationCs], ['SelfTest.cs', selfTestCs]]) {
+    assert.doesNotMatch(src, /\$\"/, `${label} must avoid C# 6 string interpolation`);
+    assert.doesNotMatch(src, /\?\./, `${label} must avoid C# 6 null-conditional operator`);
+    assert.doesNotMatch(src, /\bnameof\s*\(/, `${label} must avoid C# 6 nameof`);
+    assert.doesNotMatch(src, /\bout\s+var\b/, `${label} must avoid C# 7 out var`);
+  }
+
+  // RuntimeState::new uses host/config/sunshine.conf and AppGamepadDriverHooks pushes host.set_policy.
+  assert.doesNotMatch(commandsRs, /data_dir\.join\("host"\)\.join\("sunshine\.conf"\)/);
+  assert.match(commandsRs, /data_dir\.join\("host"\)\.join\("config"\)\.join\("sunshine\.conf"\)/);
+  assert.match(commandsRs, /\.set_policy\(json!\(\{\s*"gamepadDriver":\s*driver\s*\}\)\)/);
+  assert.match(commandsRs, /policy\.get\("gamepadDriver"\)/);
+});
+
 test('gamepad driver card stays hidden on macOS/Linux and reflects Windows driver states', async () => {
   const indexHtml = readText('desktop/renderer/index.html');
   assert.match(indexHtml, /id="host-gamepad-driver-card"[^>]*hidden/);
