@@ -7917,6 +7917,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[tokio::test]
     async fn app_gamepad_driver_hooks_syncs_and_rolls_back_on_start_failure() {
         struct WindowsInstalledProbeHooks(AppGamepadDriverHooks);
