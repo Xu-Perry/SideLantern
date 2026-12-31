@@ -259,6 +259,7 @@ target_link_libraries(sidelantern_player_core
 
 if(APPLE)
     target_link_libraries(sidelantern_player_core PUBLIC
+        "-framework AppKit"
         "-framework VideoToolbox"
         "-framework CoreMedia"
         "-framework CoreVideo"

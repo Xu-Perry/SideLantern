@@ -1338,6 +1338,19 @@ namespace {
     CHECK(macos_keycode_to_sdl_scancode(0x6D) == SDL_SCANCODE_F10);
     CHECK(macos_keycode_to_sdl_scancode(0x67) == SDL_SCANCODE_F11);
     CHECK(macos_keycode_to_sdl_scancode(0x6F) == SDL_SCANCODE_F12);
+    // Apple special top-row CGKeyCodes emitted when standard F-keys is OFF.
+    CHECK(macos_keycode_to_sdl_scancode(145) == SDL_SCANCODE_F1);  // 0x91 Brightness Down
+    CHECK(macos_keycode_to_sdl_scancode(144) == SDL_SCANCODE_F2);  // 0x90 Brightness Up
+    CHECK(macos_keycode_to_sdl_scancode(160) == SDL_SCANCODE_F3);  // 0xA0 Mission Control
+    CHECK(macos_keycode_to_sdl_scancode(131) == SDL_SCANCODE_F4);  // 0x83 Launchpad
+    CHECK(macos_keycode_to_sdl_scancode(177) == SDL_SCANCODE_F4);  // 0xB1 Spotlight
+    CHECK(macos_keycode_to_sdl_scancode(130) == SDL_SCANCODE_F4);  // 0x82 Dashboard
+    CHECK(macos_keycode_to_sdl_scancode(176) == SDL_SCANCODE_F5);  // 0xB0 Dictation
+    CHECK(macos_keycode_to_sdl_scancode(178) == SDL_SCANCODE_F6);  // 0xB2 Do Not Disturb / Focus
+    // Legacy HIToolbox volume/mute keycodes remain backward-compatible.
+    CHECK(macos_keycode_to_sdl_scancode(0x48) == SDL_SCANCODE_VOLUMEUP);
+    CHECK(macos_keycode_to_sdl_scancode(0x49) == SDL_SCANCODE_VOLUMEDOWN);
+    CHECK(macos_keycode_to_sdl_scancode(0x4A) == SDL_SCANCODE_MUTE);
     CHECK(macos_keycode_to_sdl_scancode(0x1B) == SDL_SCANCODE_MINUS);
     CHECK(macos_keycode_to_sdl_scancode(0x18) == SDL_SCANCODE_EQUALS);
     CHECK(macos_keycode_to_sdl_scancode(0x21) == SDL_SCANCODE_LEFTBRACKET);
@@ -1382,10 +1395,36 @@ namespace {
     CHECK(should_macos_tap_intercept_key(SDL_SCANCODE_TAB, SDL_KMOD_LALT, false));
     CHECK(should_macos_tap_intercept_key(SDL_SCANCODE_SPACE, SDL_KMOD_LALT, false));
     CHECK(should_macos_tap_intercept_key(SDL_SCANCODE_ESCAPE, SDL_KMOD_RALT, false));
-    CHECK(should_macos_tap_intercept_key(SDL_SCANCODE_F3, SDL_KMOD_NONE, false));
-    CHECK(should_macos_tap_intercept_key(SDL_SCANCODE_F4, SDL_KMOD_NONE, false));
-    CHECK(should_macos_tap_intercept_key(SDL_SCANCODE_F11, SDL_KMOD_NONE, false));
-    CHECK(should_macos_tap_intercept_key(SDL_SCANCODE_F12, SDL_KMOD_NONE, false));
+    // All standard top-row F1-F12 keys (unmodified or with Shift/Alt/Ctrl/Cmd) must be intercepted.
+    const std::array<uint16_t, 5> fkey_mods {
+      SDL_KMOD_NONE,
+      SDL_KMOD_LSHIFT,
+      SDL_KMOD_LALT,
+      SDL_KMOD_LCTRL,
+      SDL_KMOD_LGUI,
+    };
+    for (int sc = static_cast<int>(SDL_SCANCODE_F1); sc <= static_cast<int>(SDL_SCANCODE_F12); ++sc) {
+      const auto f_scancode = static_cast<SDL_Scancode>(sc);
+      for (const uint16_t mod : fkey_mods) {
+        CHECK(should_macos_tap_intercept_key(f_scancode, mod, false));
+      }
+      CHECK(
+        should_macos_tap_intercept_key(
+          f_scancode,
+          static_cast<uint16_t>(SDL_KMOD_LCTRL | SDL_KMOD_LALT | SDL_KMOD_LSHIFT),
+          false
+        )
+      );
+    }
+    // Apple special top-row keycodes also resolve to F1-F6 and are intercepted.
+    for (const uint16_t special_kc : {130U, 131U, 144U, 145U, 160U, 176U, 177U, 178U}) {
+      const SDL_Scancode mapped = macos_keycode_to_sdl_scancode(special_kc);
+      CHECK(mapped >= SDL_SCANCODE_F1 && mapped <= SDL_SCANCODE_F6);
+      CHECK(should_macos_tap_intercept_key(mapped, SDL_KMOD_NONE, false));
+      CHECK(should_macos_tap_intercept_key(mapped, SDL_KMOD_LSHIFT, false));
+      CHECK(decide_macos_tap_key_down(mapped, SDL_KMOD_NONE, false) == TapKeyDownDecision::InterceptAndForward);
+      CHECK(decide_macos_tap_key_down(mapped, SDL_KMOD_NONE, true) == TapKeyDownDecision::SwallowRepeat);
+    }
     CHECK(should_macos_tap_intercept_key(SDL_SCANCODE_CAPSLOCK, SDL_KMOD_NONE, false));
     CHECK(should_macos_tap_intercept_key(SDL_SCANCODE_CAPSLOCK, SDL_KMOD_NONE, true));
 
@@ -1409,8 +1448,69 @@ namespace {
     CHECK(!should_macos_tap_intercept_key(SDL_SCANCODE_A, SDL_KMOD_LSHIFT, false));
     CHECK(!should_macos_tap_intercept_key(SDL_SCANCODE_RETURN, SDL_KMOD_NONE, false));
     CHECK(!should_macos_tap_intercept_key(SDL_SCANCODE_C, SDL_KMOD_LCTRL, false));
-    CHECK(!should_macos_tap_intercept_key(SDL_SCANCODE_F1, SDL_KMOD_NONE, false));
     CHECK(!should_macos_tap_intercept_key(SDL_SCANCODE_UNKNOWN, SDL_KMOD_LGUI, false));
+
+    // 3b. NX_SYSDEFINED (type 14) subtype 8 aux control button decoder.
+    {
+      const auto make_data1 = [](uint16_t key_type, uint8_t key_state, bool is_repeat) -> int64_t {
+        const uint32_t flags = (static_cast<uint32_t>(key_state) << 8) | (is_repeat ? 1U : 0U);
+        return static_cast<int64_t>((static_cast<uint32_t>(key_type) << 16) | flags);
+      };
+
+      const std::array<std::pair<uint16_t, SDL_Scancode>, 12> aux_map {{
+        {3, SDL_SCANCODE_F1},   // NX_KEYTYPE_BRIGHTNESS_DOWN
+        {2, SDL_SCANCODE_F2},   // NX_KEYTYPE_BRIGHTNESS_UP
+        {22, SDL_SCANCODE_F5},  // NX_KEYTYPE_ILLUMINATION_DOWN
+        {21, SDL_SCANCODE_F6},  // NX_KEYTYPE_ILLUMINATION_UP
+        {18, SDL_SCANCODE_F7},  // NX_KEYTYPE_PREVIOUS
+        {20, SDL_SCANCODE_F7},  // NX_KEYTYPE_REWIND
+        {16, SDL_SCANCODE_F8},  // NX_KEYTYPE_PLAY
+        {17, SDL_SCANCODE_F9},  // NX_KEYTYPE_NEXT
+        {19, SDL_SCANCODE_F9},  // NX_KEYTYPE_FAST
+        {7, SDL_SCANCODE_F10},  // NX_KEYTYPE_MUTE
+        {1, SDL_SCANCODE_F11},  // NX_KEYTYPE_SOUND_DOWN
+        {0, SDL_SCANCODE_F12},  // NX_KEYTYPE_SOUND_UP
+      }};
+
+      for (const auto &[key_type, expected_scancode] : aux_map) {
+        MacosSysDefinedKeyEvent ev {};
+        // Key down (0x0A), non-repeat
+        CHECK(decode_macos_sysdefined_aux_key(8, make_data1(key_type, 0x0A, false), ev));
+        CHECK(ev.scancode == expected_scancode);
+        CHECK(ev.pressed);
+        CHECK(!ev.is_repeat);
+
+        // Key down (0x0A), repeat
+        CHECK(decode_macos_sysdefined_aux_key(8, make_data1(key_type, 0x0A, true), ev));
+        CHECK(ev.scancode == expected_scancode);
+        CHECK(ev.pressed);
+        CHECK(ev.is_repeat);
+
+        // Key up (0x0B), non-repeat
+        CHECK(decode_macos_sysdefined_aux_key(8, make_data1(key_type, 0x0B, false), ev));
+        CHECK(ev.scancode == expected_scancode);
+        CHECK(!ev.pressed);
+        CHECK(!ev.is_repeat);
+      }
+
+      // Non-aux subtype must be ignored.
+      MacosSysDefinedKeyEvent ignored {};
+      CHECK(!decode_macos_sysdefined_aux_key(7, make_data1(0, 0x0A, false), ignored));
+      CHECK(!decode_macos_sysdefined_aux_key(0, make_data1(3, 0x0A, false), ignored));
+      CHECK(ignored.scancode == SDL_SCANCODE_UNKNOWN);
+
+      // Unknown key types (power=6, eject=14, illumination_toggle=23, high-bit=0x8001) must be ignored.
+      for (const uint16_t unknown_key : {6U, 14U, 23U, 0x8001U, 0xFFFFU}) {
+        CHECK(!decode_macos_sysdefined_aux_key(8, make_data1(unknown_key, 0x0A, false), ignored));
+        CHECK(ignored.scancode == SDL_SCANCODE_UNKNOWN);
+      }
+
+      // Invalid key states must be ignored.
+      for (const uint8_t bad_state : {0x00U, 0x01U, 0x09U, 0x0CU, 0xFFU}) {
+        CHECK(!decode_macos_sysdefined_aux_key(8, make_data1(0, bad_state, false), ignored));
+        CHECK(ignored.scancode == SDL_SCANCODE_UNKNOWN);
+      }
+    }
 
     // 4. Tap-intercepted KeyUp consistency when modifier is released before the main key.
     {

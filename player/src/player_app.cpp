@@ -1134,6 +1134,14 @@ namespace sidelantern::player {
       pending.pop();
       switch (cmd.type) {
         case IpcCommandType::SetCaptureKeys:
+#if defined(__APPLE__)
+          if (cmd.capture_keys_enabled && !macos_key_capture_) {
+            // Allow an explicit mid-stream re-enable to retry CGEventTap creation
+            // (e.g. after Accessibility permission is granted) without spamming retries
+            // on focus events.
+            macos_key_capture_attempted_ = false;
+          }
+#endif
           apply_capture_keys_toggle(
             capture_system_keys_,
             cmd.capture_keys_enabled,
@@ -1385,6 +1393,18 @@ namespace sidelantern::player {
   }
 
   void PlayerApp::handle_captured_key_event(const CapturedKeyEvent &key_ev) {
+#if defined(__APPLE__)
+    if (key_ev.action != CapturedKeyAction::Up &&
+        !macos_should_capture_system_keys(
+          streaming_.load(std::memory_order_acquire),
+          capture_system_keys_,
+          window_focused_,
+          absolute_mouse_mode_,
+          mouse_captured_
+        )) {
+      return;
+    }
+#endif
     if (key_ev.action == CapturedKeyAction::CapsLockTap) {
       send_capslock_tap_pulse();
       return;
