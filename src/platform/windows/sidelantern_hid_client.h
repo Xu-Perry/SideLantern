@@ -105,6 +105,7 @@ namespace platf::windows::slhid {
 
     int send_input_report_locked(slot_t &slot);
     void schedule_ds4_keepalive(int nr);
+    void schedule_ds4_keepalive_locked(int nr);
     void output_reader_loop(int nr, slot_t *slot);
 
     bool m_ready {false};  ///< True after successful control-node probe.

@@ -324,6 +324,16 @@ try {
 
   $stagedCerPath = Join-Path $stageDir 'SideLanternHID.cer'
   if (-not [string]::IsNullOrWhiteSpace($CerPath) -and (Test-Path -LiteralPath $CerPath -PathType Leaf)) {
+    $cerCert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($CerPath)
+    try {
+      Assert-CodeSigningOnlyCert -Cert $cerCert
+      $cerThumbprint = $cerCert.Thumbprint.ToUpperInvariant()
+      if ($cerThumbprint -ne $thumbprint) {
+        throw "Provided CerPath thumbprint ($cerThumbprint) does not match PFX thumbprint ($thumbprint)."
+      }
+    } finally {
+      $cerCert.Dispose()
+    }
     Copy-Item -LiteralPath $CerPath -Destination $stagedCerPath -Force
   } else {
     Export-Certificate -Cert $pfxCert -FilePath $stagedCerPath -Type CERT | Out-Null

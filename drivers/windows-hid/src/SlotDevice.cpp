@@ -19,14 +19,19 @@ namespace SideLantern::Hid {
 
   namespace {
 
-    /** @brief Return monotonic host timestamp in 100-nanosecond intervals. */
+    /** @brief Return monotonic host timestamp in 100-nanosecond intervals without overflow. */
     uint64_t QueryMonotonic100ns() noexcept {
       LARGE_INTEGER counter {};
       LARGE_INTEGER freq {};
-      if (!QueryPerformanceCounter(&counter) || !QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0) {
+      if (!QueryPerformanceCounter(&counter) || !QueryPerformanceFrequency(&freq) ||
+          counter.QuadPart < 0 || freq.QuadPart <= 0) {
         return 0;
       }
-      return static_cast<uint64_t>((counter.QuadPart * 10000000LL) / freq.QuadPart);
+      const uint64_t ticks = static_cast<uint64_t>(counter.QuadPart);
+      const uint64_t hz = static_cast<uint64_t>(freq.QuadPart);
+      const uint64_t q = ticks / hz;
+      const uint64_t r = ticks % hz;
+      return (q * 10000000ULL) + ((r * 10000000ULL) / hz);
     }
 
     /**
@@ -55,18 +60,22 @@ namespace SideLantern::Hid {
       }
       for (;;) {
         WDFREQUEST pending = nullptr;
+        if (context->ioLock) {
+          WdfSpinLockAcquire(context->ioLock);
+        }
         NTSTATUS status = WdfIoQueueRetrieveNextRequest(context->outputReadQueue, &pending);
         if (!NT_SUCCESS(status) || !pending) {
+          context->ringHead = 0;
+          context->ringCount = 0;
+          if (context->ioLock) {
+            WdfSpinLockRelease(context->ioLock);
+          }
           break;
         }
+        if (context->ioLock) {
+          WdfSpinLockRelease(context->ioLock);
+        }
         WdfRequestCompleteWithInformation(pending, STATUS_CANCELLED, 0);
-      }
-
-      if (context->ioLock) {
-        WdfSpinLockAcquire(context->ioLock);
-        context->ringHead = 0;
-        context->ringCount = 0;
-        WdfSpinLockRelease(context->ioLock);
       }
     }
 
@@ -100,6 +109,7 @@ namespace SideLantern::Hid {
     ) {
       auto *context = static_cast<DEVICE_CONTEXT *>(vhfClientContext);
       if (!context || !context->vhfHandle) {
+        VhfAsyncOperationComplete(vhfOperationHandle, STATUS_CANCELLED);
         return;
       }
 
@@ -116,19 +126,27 @@ namespace SideLantern::Hid {
         }
 
         WDFREQUEST pending = nullptr;
-        if (context->outputReadQueue && NT_SUCCESS(WdfIoQueueRetrieveNextRequest(context->outputReadQueue, &pending)) && pending) {
-          CompleteOutputReadRequest(pending, evt);
-        } else if (context->ioLock) {
+        if (context->ioLock) {
+          // Coordinate queue retrieve and ring push under ioLock to prevent missed wakeups.
           WdfSpinLockAcquire(context->ioLock);
-          if (context->ringCount == kOutputRingCapacity) {
-            // Drop oldest report so VHF is never stalled and freshest feedback wins.
-            context->ringHead = (context->ringHead + 1) % kOutputRingCapacity;
-            context->ringCount--;
+          if (context->outputReadQueue &&
+              NT_SUCCESS(WdfIoQueueRetrieveNextRequest(context->outputReadQueue, &pending)) &&
+              pending) {
+            // Complete outside ioLock below.
+          } else {
+            if (context->ringCount == kOutputRingCapacity) {
+              // Drop oldest report so VHF is never stalled and freshest feedback wins.
+              context->ringHead = (context->ringHead + 1) % kOutputRingCapacity;
+              context->ringCount--;
+            }
+            const uint32_t tail = (context->ringHead + context->ringCount) % kOutputRingCapacity;
+            context->outputRing[tail] = evt;
+            context->ringCount++;
           }
-          const uint32_t tail = (context->ringHead + context->ringCount) % kOutputRingCapacity;
-          context->outputRing[tail] = evt;
-          context->ringCount++;
           WdfSpinLockRelease(context->ioLock);
+        }
+        if (pending) {
+          CompleteOutputReadRequest(pending, evt);
         }
       }
 
@@ -190,6 +208,11 @@ namespace SideLantern::Hid {
      * @brief Destroy VHF handle and release local I/O target (caller must hold `stateLock`).
      */
     void DestroyVhfLocked(_Inout_ DEVICE_CONTEXT *context) {
+      if (context->destroying) {
+        return;
+      }
+      context->destroying = true;
+
       if (context->vhfHandle) {
         SubmitNeutralReport(context);
         VHFHANDLE handleToDelete = context->vhfHandle;
@@ -212,6 +235,7 @@ namespace SideLantern::Hid {
       context->maxInputBytes = 0;
       context->maxOutputBytes = 0;
       memset(context->featureCache, 0, sizeof(context->featureCache));
+      context->destroying = false;
     }
 
     /**
@@ -229,6 +253,10 @@ namespace SideLantern::Hid {
       }
 
       WdfWaitLockAcquire(context->stateLock, nullptr);
+      if (context->destroying) {
+        WdfWaitLockRelease(context->stateLock);
+        return STATUS_DELETE_PENDING;
+      }
       if (context->vhfHandle) {
         WdfWaitLockRelease(context->stateLock);
         return STATUS_ALREADY_EXISTS;
@@ -300,10 +328,16 @@ namespace SideLantern::Hid {
         context->vhfHandle = nullptr;
         context->localTarget = nullptr;
         context->activeProfile = SLHID::SLHID_PROFILE_UNKNOWN;
+        context->maxInputBytes = 0;
+        context->maxOutputBytes = 0;
+        context->destroying = true;
         WdfWaitLockRelease(context->stateLock);
         VhfDelete(vhfHandle, TRUE);
         WdfIoTargetClose(localTarget);
         WdfObjectDelete(localTarget);
+        WdfWaitLockAcquire(context->stateLock, nullptr);
+        context->destroying = false;
+        WdfWaitLockRelease(context->stateLock);
         return status;
       }
 
@@ -446,10 +480,15 @@ namespace SideLantern::Hid {
     WDFDEVICE device = WdfIoQueueGetDevice(queue);
     auto *context = GetDeviceContext(device);
 
-    // Reject calls from non-owning file handles when an owner is bound.
+    // Enforce strict exclusive-owner authorization on slot mutation and output-read IOCTLs.
+    const bool isReadOnlyInfo =
+      ioControlCode == SLHID_IOCTL_GET_PROTOCOL_VERSION ||
+      ioControlCode == SLHID_IOCTL_GET_CAPABILITIES;
     WDFFILEOBJECT caller = WdfRequestGetFileObject(request);
     WdfSpinLockAcquire(context->ioLock);
-    const bool authorized = (context->ownerFile == nullptr || caller == context->ownerFile);
+    const bool authorized = isReadOnlyInfo
+      ? (context->ownerFile == nullptr || caller == context->ownerFile)
+      : (caller != nullptr && caller == context->ownerFile);
     WdfSpinLockRelease(context->ioLock);
     if (!authorized) {
       WdfRequestCompleteWithInformation(request, STATUS_ACCESS_DENIED, 0);
@@ -560,6 +599,9 @@ namespace SideLantern::Hid {
           context->ringHead = (context->ringHead + 1) % kOutputRingCapacity;
           context->ringCount--;
           haveQueued = true;
+        } else {
+          // Forward under ioLock so EvtVhfAsyncWriteReport cannot miss this waiter.
+          status = WdfRequestForwardToIoQueue(request, context->outputReadQueue);
         }
         WdfSpinLockRelease(context->ioLock);
 
@@ -567,8 +609,6 @@ namespace SideLantern::Hid {
           CompleteOutputReadRequest(request, queued);
           return;
         }
-
-        status = WdfRequestForwardToIoQueue(request, context->outputReadQueue);
         if (NT_SUCCESS(status)) {
           // Request stays pending until EvtVhfAsyncWriteReport or teardown completes it.
           return;

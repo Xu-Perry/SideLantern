@@ -3,7 +3,9 @@ SideLanternHID Clean-Room Notices & Attributions
 
 SideLanternHID is a 100% clean-room Windows UMDF 2 + Microsoft inbox Virtual
 HID Framework (VHF) virtual gamepad driver written for SideLantern under the
-MIT License.
+GNU General Public License v3.0 or later (GPL-3.0-or-later).
+
+SPDX-License-Identifier: GPL-3.0-or-later
 
 Clean-Room Statement
 --------------------

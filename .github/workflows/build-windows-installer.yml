@@ -912,7 +912,7 @@ jobs:
           }
           $hidDir = Join-Path $env:RUNNER_TEMP 'sidelantern-hid'
           New-Item -ItemType Directory -Path $hidDir -Force | Out-Null
-          gh release download $env:HID_RELEASE_TAG --repo $env:GITHUB_REPOSITORY --pattern 'sidelantern-hid-*-x64.zip' --dir $hidDir
+          gh release download $env:HID_RELEASE_TAG --repo $env:GITHUB_REPOSITORY --pattern 'SideLanternHID-x64.zip' --dir $hidDir
           $zips = @(Get-ChildItem -LiteralPath $hidDir -Filter '*.zip' -File)
           if ($zips.Count -ne 1) {
             throw "Expected exactly one SideLanternHID zip in release $env:HID_RELEASE_TAG, found $($zips.Count)."

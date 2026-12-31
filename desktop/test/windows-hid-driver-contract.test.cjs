@@ -285,8 +285,10 @@ test('SideLanternHID driver package enforces INF, SDDL, IOCTL, clean-room, and i
   assert.match(buildDriver, /SHA256SUMS-sidelantern-hid\.txt/);
   assert.match(vcxproj, /VhfUm\.lib/);
 
-  // Clean-room MIT notice.
-  assert.match(license, /MIT License/);
+  // Clean-room GPL-3.0-or-later notice.
+  assert.match(license, /GNU GENERAL PUBLIC LICENSE/);
+  assert.match(license, /Version 3/);
+  assert.match(notice, /GPL-3\.0-or-later/);
   assert.match(notice, /100% clean-room/i);
   assert.match(notice, /NOT redistributed/i);
 });

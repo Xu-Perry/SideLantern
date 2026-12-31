@@ -45,6 +45,7 @@ namespace SideLantern::Hid {
     WDFIOTARGET localTarget {nullptr};  ///< Open local I/O target supplying the handle to `VhfCreate`.
     VHFHANDLE vhfHandle {nullptr};  ///< Active 1:1 Virtual HID Framework device handle.
     bool vhfStarted {false};  ///< True once `VhfStart` has succeeded.
+    bool destroying {false};  ///< True while `DestroyVhfLocked` or failed-start cleanup executes unlocked.
     SLHID::SLHID_PROFILE activeProfile {SLHID::SLHID_PROFILE_UNKNOWN};  ///< Active controller profile.
     uint32_t maxInputBytes {0};  ///< Effective input report limit for this slot.
     uint32_t maxOutputBytes {0};  ///< Effective output report limit for this slot.

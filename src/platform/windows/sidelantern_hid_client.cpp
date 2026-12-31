@@ -666,6 +666,10 @@ namespace platf::windows::slhid {
 
   void sidelantern_hid_t::schedule_ds4_keepalive(int nr) {
     std::lock_guard lock(m_mutex);
+    schedule_ds4_keepalive_locked(nr);
+  }
+
+  void sidelantern_hid_t::schedule_ds4_keepalive_locked(int nr) {
     if (nr < 0 || nr >= static_cast<int>(m_slots.size()) || !m_slots[nr]) {
       return;
     }
@@ -687,7 +691,7 @@ namespace platf::windows::slhid {
         static_cast<void>(send_input_report_locked(s));
       }
       s.repeat_task = nullptr;
-      schedule_ds4_keepalive(nr);
+      schedule_ds4_keepalive_locked(nr);
     }, 100ms).task_id;
   }
 
@@ -791,6 +795,9 @@ namespace platf::windows::slhid {
         const DWORD wait_rc = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
         if (wait_rc == WAIT_OBJECT_0 || slot->stopping.load(std::memory_order_acquire)) {
           CancelIoEx(slot->device_handle.get(), &ov);
+          // Drain cancelled IRP before unwinding stack-allocated OVERLAPPED and event buffer.
+          DWORD cancel_bytes = 0;
+          static_cast<void>(GetOverlappedResult(slot->device_handle.get(), &ov, &cancel_bytes, TRUE));
           break;
         }
         if (!GetOverlappedResult(slot->device_handle.get(), &ov, &returned, FALSE)) {
