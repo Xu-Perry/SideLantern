@@ -374,13 +374,13 @@ namespace platf::windows::slhid {
           .vendor_id = 0x045E,
           .product_id = 0x0B13,
           .version_number = 0x0509,
-          .input_report_bytes = 17,
+          .input_report_bytes = 16,
           .output_report_bytes = 9,
           .supports_motion = false,
           .supports_touchpad = false,
           .supports_rgb_led = false,
           .supports_player_led = false,
-          .supports_battery = false,
+          .supports_battery = true,
           .supports_adaptive_triggers = false,
         };
       case profile_e::ds4:
@@ -540,37 +540,50 @@ namespace platf::windows::slhid {
       buttons |= (1U << 1);
     }
     if (f & X) {
-      buttons |= (1U << 3);
+      buttons |= (1U << 2);
     }
     if (f & Y) {
-      buttons |= (1U << 4);
+      buttons |= (1U << 3);
     }
     if (f & LEFT_BUTTON) {
-      buttons |= (1U << 6);
+      buttons |= (1U << 4);
     }
     if (f & RIGHT_BUTTON) {
-      buttons |= (1U << 7);
+      buttons |= (1U << 5);
     }
     if (f & BACK) {
-      buttons |= (1U << 10);
+      buttons |= (1U << 6);
     }
     if (f & START) {
-      buttons |= (1U << 11);
-    }
-    if (f & HOME) {
-      buttons |= (1U << 12);
+      buttons |= (1U << 7);
     }
     if (f & LEFT_STICK) {
-      buttons |= (1U << 13);
+      buttons |= (1U << 8);
     }
     if (f & RIGHT_STICK) {
-      buttons |= (1U << 14);
+      buttons |= (1U << 9);
     }
     write_le16(&out[14], buttons);
+    return 16;
+  }
 
-    // Share button bit (Consumer Record usage).
-    out[16] = (f & MISC_BUTTON) ? 0x01U : 0x00U;
-    return 17;
+  std::size_t encode_xbox_one_guide_input(bool guide_pressed, std::array<std::uint8_t, MAX_REPORT_BYTES> &out) noexcept {
+    out.fill(0);
+    out[0] = 0x02;
+    out[1] = guide_pressed ? 0x01U : 0x00U;
+    return 2;
+  }
+
+  std::size_t encode_xbox_one_battery_input(std::uint8_t percentage, std::array<std::uint8_t, MAX_REPORT_BYTES> &out) noexcept {
+    out.fill(0);
+    out[0] = 0x04;
+    if (percentage == LI_BATTERY_PERCENTAGE_UNKNOWN) {
+      out[1] = 0xFFU;
+    } else {
+      const auto clamped = std::min<std::uint32_t>(percentage, 100U);
+      out[1] = static_cast<std::uint8_t>((clamped * 255U + 50U) / 100U);
+    }
+    return 2;
   }
 
   std::size_t encode_ds4_input(const report_state_t &state, std::array<std::uint8_t, MAX_REPORT_BYTES> &out) noexcept {

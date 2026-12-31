@@ -273,8 +273,12 @@ namespace platf::windows::slhid {
    */
   [[nodiscard]] std::uint16_t scale_rumble_u8_to_u16(std::uint8_t strength) noexcept;
 
-  /** @brief Encode an Xbox Series BT HID input report (`0x01`, 17 bytes). */
+  /** @brief Encode a Windows XInput-compatible Xbox Series BT HID input report (`0x01`, 16 bytes). */
   std::size_t encode_xbox_one_input(const report_state_t &state, std::array<std::uint8_t, MAX_REPORT_BYTES> &out) noexcept;
+  /** @brief Encode an Xbox Series BT Guide button input report (`0x02`, 2 bytes). */
+  std::size_t encode_xbox_one_guide_input(bool guide_pressed, std::array<std::uint8_t, MAX_REPORT_BYTES> &out) noexcept;
+  /** @brief Encode an Xbox Series BT battery strength input report (`0x04`, 2 bytes). */
+  std::size_t encode_xbox_one_battery_input(std::uint8_t percentage, std::array<std::uint8_t, MAX_REPORT_BYTES> &out) noexcept;
   /** @brief Encode a DualShock 4 USB HID input report (`0x01`, 64 bytes). */
   std::size_t encode_ds4_input(const report_state_t &state, std::array<std::uint8_t, MAX_REPORT_BYTES> &out) noexcept;
   /** @brief Encode a DualSense USB HID input report (`0x01`, 64 bytes). */

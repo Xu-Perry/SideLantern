@@ -281,6 +281,17 @@ test('SideLanternHID driver package enforces INF, SDDL, IOCTL, clean-room, and i
 
   const descriptors = readText('drivers/windows-hid/src/HidDescriptors.h');
   assert.match(descriptors, /L"VHF\\\\VID_045E&PID_0B13&IG_00\\0"/);
+  const xboxDesc = descriptors.slice(descriptors.indexOf('kXboxOneReportDescriptor[]'), descriptors.indexOf('kDs4ReportDescriptor[]'));
+  assert.match(xboxDesc, /static_assert\(sizeof\(kXboxOneReportDescriptor\)\s*==\s*306/);
+  assert.match(xboxDesc, /0x09,\s*0x33,.*Usage \(Rx\)/);
+  assert.match(xboxDesc, /0x09,\s*0x34,.*Usage \(Ry\)/);
+  assert.match(xboxDesc, /0x09,\s*0x32,.*Usage \(Z\)/);
+  assert.match(xboxDesc, /0x09,\s*0x35,.*Usage \(Rz\)/);
+  assert.match(xboxDesc, /0x85,\s*0x02,/);
+  assert.match(xboxDesc, /0x09,\s*0x85,/);
+  assert.match(xboxDesc, /0x09,\s*0x70,/);
+  assert.match(xboxDesc, /0x85,\s*0x04,/);
+  assert.match(xboxDesc, /0xC0\s*\/\/ End Collection\s*\n\s*\};/);
 
   // IOCTL header matches control path, slot HWID, protocol version, and limits.
   assert.match(ioctl, /SLHID_IOCTL_GET_CAPABILITIES\s+CTL_CODE\(FILE_DEVICE_UNKNOWN,\s*0x800,\s*METHOD_BUFFERED,\s*FILE_ANY_ACCESS\)/);

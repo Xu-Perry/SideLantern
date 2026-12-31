@@ -373,6 +373,7 @@ namespace platf::windows::slhid {
     feedback_queue_t feedback_queue;
     report_state_t state;
     rumble_led_dedup_t dedup;
+    bool last_xbox_guide {false};
 
     sw_device_handle_t sw_device;
     win_handle_t device_handle;
@@ -702,6 +703,17 @@ namespace platf::windows::slhid {
     return ioctl_sync(slot.device_handle.get(), SLHID_IOCTL_SUBMIT_INPUT_REPORT, &req, sizeof(req), nullptr, 0) ? 0 : -1;
   }
 
+  /** @brief Submit an already-encoded auxiliary input report (e.g. Xbox Guide or Battery). */
+  static int submit_aux_input_report(HANDLE device_handle, const std::array<std::uint8_t, MAX_REPORT_BYTES> &encoded, std::size_t len) {
+    if (!device_handle || device_handle == INVALID_HANDLE_VALUE || len == 0 || len > SLHID_MAX_REPORT_BYTES) {
+      return -1;
+    }
+    SLHID::SLHID_INPUT_REPORT req {};
+    req.Length = static_cast<UINT32>(len);
+    std::memcpy(req.Data, encoded.data(), len);
+    return ioctl_sync(device_handle, SLHID_IOCTL_SUBMIT_INPUT_REPORT, &req, sizeof(req), nullptr, 0) ? 0 : -1;
+  }
+
   void sidelantern_hid_t::schedule_ds4_keepalive(int nr) {
     std::lock_guard lock(m_mutex);
     schedule_ds4_keepalive_locked(nr);
@@ -743,6 +755,15 @@ namespace platf::windows::slhid {
     slot.state.buttons = state;
     slot.state.ds4_back_as_touchpad_click = config::input.ds4_back_as_touchpad_click;
     static_cast<void>(send_input_report_locked(slot));
+    if (slot.profile == profile_e::xbox_one) {
+      const bool guide_now = (state.buttonFlags & HOME) != 0;
+      if (guide_now != slot.last_xbox_guide) {
+        slot.last_xbox_guide = guide_now;
+        std::array<std::uint8_t, MAX_REPORT_BYTES> guide_buf {};
+        const std::size_t guide_len = encode_xbox_one_guide_input(guide_now, guide_buf);
+        static_cast<void>(submit_aux_input_report(slot.device_handle.get(), guide_buf, guide_len));
+      }
+    }
   }
 
   void sidelantern_hid_t::gamepad_touch(const gamepad_touch_t &touch) {
@@ -788,6 +809,12 @@ namespace platf::windows::slhid {
     std::lock_guard state_lock(slot.state_mutex);
     slot.state.battery_state = battery.state;
     slot.state.battery_percentage = battery.percentage;
+    if (slot.profile == profile_e::xbox_one) {
+      std::array<std::uint8_t, MAX_REPORT_BYTES> battery_buf {};
+      const std::size_t battery_len = encode_xbox_one_battery_input(battery.percentage, battery_buf);
+      static_cast<void>(submit_aux_input_report(slot.device_handle.get(), battery_buf, battery_len));
+      return;
+    }
     static_cast<void>(send_input_report_locked(slot));
   }
 

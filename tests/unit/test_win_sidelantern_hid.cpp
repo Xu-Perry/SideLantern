@@ -94,7 +94,12 @@ TEST(WinSideLanternHidTest, ProfileSelectionAndCapabilities) {
 
 TEST(WinSideLanternHidTest, XboxOneEncodeAndOutputRumbleDecode) {
   slhid::report_state_t state;
-  state.buttons.buttonFlags = platf::A | platf::B | platf::X | platf::Y | platf::DPAD_UP | platf::DPAD_RIGHT | platf::MISC_BUTTON | platf::HOME;
+  state.buttons.buttonFlags =
+    platf::A | platf::B | platf::X | platf::Y |
+    platf::LEFT_BUTTON | platf::RIGHT_BUTTON |
+    platf::BACK | platf::START |
+    platf::LEFT_STICK | platf::RIGHT_STICK |
+    platf::DPAD_UP | platf::DPAD_RIGHT | platf::HOME;
   state.buttons.lt = 255;
   state.buttons.rt = 128;
   state.buttons.lsX = 32767;
@@ -104,7 +109,7 @@ TEST(WinSideLanternHidTest, XboxOneEncodeAndOutputRumbleDecode) {
 
   std::array<std::uint8_t, slhid::MAX_REPORT_BYTES> buf {};
   const auto len = slhid::encode_input_report(slhid::profile_e::xbox_one, state, buf);
-  ASSERT_EQ(len, 17U);
+  ASSERT_EQ(len, 16U);
   EXPECT_EQ(buf[0], 0x01);
   EXPECT_EQ(read_le16(&buf[1]), 65535U);
   EXPECT_EQ(read_le16(&buf[3]), 0U);
@@ -113,8 +118,32 @@ TEST(WinSideLanternHidTest, XboxOneEncodeAndOutputRumbleDecode) {
   EXPECT_EQ(read_le16(&buf[9]), 1023U);
   EXPECT_GT(read_le16(&buf[11]), 500U);
   EXPECT_EQ(buf[13], 2U);  // Up + Right
-  EXPECT_EQ(read_le16(&buf[14]), (1U << 0) | (1U << 1) | (1U << 3) | (1U << 4) | (1U << 12));
-  EXPECT_EQ(buf[16], 0x01);  // Share
+  EXPECT_EQ(read_le16(&buf[14]), 0x03FFU);  // All 10 XInput buttons (HOME uses Report ID 0x02)
+
+  const auto meta = slhid::get_profile_metadata(slhid::profile_e::xbox_one);
+  EXPECT_EQ(meta.input_report_bytes, 16U);
+  EXPECT_EQ(meta.output_report_bytes, 9U);
+  EXPECT_TRUE(meta.supports_battery);
+
+  ASSERT_EQ(slhid::encode_xbox_one_guide_input(true, buf), 2U);
+  EXPECT_EQ(buf[0], 0x02);
+  EXPECT_EQ(buf[1], 0x01);
+  ASSERT_EQ(slhid::encode_xbox_one_guide_input(false, buf), 2U);
+  EXPECT_EQ(buf[0], 0x02);
+  EXPECT_EQ(buf[1], 0x00);
+
+  ASSERT_EQ(slhid::encode_xbox_one_battery_input(0, buf), 2U);
+  EXPECT_EQ(buf[0], 0x04);
+  EXPECT_EQ(buf[1], 0x00);
+  ASSERT_EQ(slhid::encode_xbox_one_battery_input(50, buf), 2U);
+  EXPECT_EQ(buf[0], 0x04);
+  EXPECT_EQ(buf[1], 128U);
+  ASSERT_EQ(slhid::encode_xbox_one_battery_input(100, buf), 2U);
+  EXPECT_EQ(buf[0], 0x04);
+  EXPECT_EQ(buf[1], 0xFF);
+  ASSERT_EQ(slhid::encode_xbox_one_battery_input(LI_BATTERY_PERCENTAGE_UNKNOWN, buf), 2U);
+  EXPECT_EQ(buf[0], 0x04);
+  EXPECT_EQ(buf[1], 0xFF);
 
   const std::array<std::uint8_t, 9> rumble_out {0x03, 0x03, 0x00, 0x00, 0x80, 0xFF, 0x05, 0x00, 0x00};
   const auto decoded = slhid::decode_output_report(slhid::profile_e::xbox_one, 0x03, rumble_out, state);
