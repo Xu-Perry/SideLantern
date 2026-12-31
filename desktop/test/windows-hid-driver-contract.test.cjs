@@ -272,8 +272,17 @@ test('SideLanternHID driver package enforces INF, SDDL, IOCTL, clean-room, and i
   assert.match(ioctl, /SLHID_IOCTL_GET_PROTOCOL_VERSION\s+CTL_CODE\(FILE_DEVICE_UNKNOWN,\s*0x8FF,\s*METHOD_BUFFERED,\s*FILE_ANY_ACCESS\)/);
   assert.match(ioctl, /SLHID_CTRL_HARDWARE_ID_W\[\]\s*=\s*L"Root\\\\SideLantern\\\\HID"/);
   assert.match(ioctl, /SLHID_SLOT_HARDWARE_ID_W\[\]\s*=\s*L"SWD\\\\SideLantern\\\\HID_Slot"/);
+  assert.match(ioctl, /SLHID_CTRL_SYMLINK_W\[\]\s*=\s*L"\\\\DosDevices\\\\Global\\\\SideLanternHID"/);
   assert.match(ioctl, /SLHID_CTRL_DEVICE_PATH_W\[\]\s*=\s*L"\\\\\\\\\.\\\\SideLanternHID"/);
   assert.match(ioctl, /SLHID_CURRENT_PROTOCOL_VERSION\s*=\s*\{1,\s*0,\s*0,\s*0\}/);
+
+  const ctrlCpp = readText('drivers/windows-hid/src/ControlDevice.cpp');
+  const ifaceIdx = ctrlCpp.indexOf('WdfDeviceCreateDeviceInterface');
+  const linkIdx = ctrlCpp.indexOf('WdfDeviceCreateSymbolicLink');
+  assert.ok(ifaceIdx > 0 && linkIdx > ifaceIdx, 'ControlDevice must register SLHID_CTRL_INTERFACE_GUID before best-effort Global symlink');
+
+  const clientCpp = readText('src/platform/windows/sidelantern_hid_client.cpp');
+  assert.match(clientCpp, /find_device_interface\(SLHID::SLHID_CTRL_INTERFACE_GUID\)/);
 
   // Build script enforces Gate 0, forbids bundling inbox VHF binaries, and emits matching manifest.json.
   assert.match(buildDriver, /Find-WdkArtifact\s+-FileName\s+'vhf\.h'/);

@@ -218,36 +218,80 @@ namespace platf::windows::slhid {
       }
     }
 
+    /** @brief Query the first present device interface path for a GUID. */
+    std::wstring find_device_interface(const GUID &interface_guid, const wchar_t *instance_id = nullptr) {
+      GUID iface = interface_guid;
+      ULONG buf_len = 0;
+      const CONFIGRET cr_sz = CM_Get_Device_Interface_List_SizeW(
+        &buf_len,
+        &iface,
+        const_cast<PWSTR>(instance_id),
+        CM_GET_DEVICE_INTERFACE_LIST_PRESENT
+      );
+      if (cr_sz == CR_SUCCESS && buf_len > 1) {
+        std::vector<wchar_t> buffer(buf_len, L'\0');
+        const CONFIGRET cr = CM_Get_Device_Interface_ListW(
+          &iface,
+          const_cast<PWSTR>(instance_id),
+          buffer.data(),
+          buf_len,
+          CM_GET_DEVICE_INTERFACE_LIST_PRESENT
+        );
+        if (cr == CR_SUCCESS && buffer[0] != L'\0') {
+          return std::wstring(buffer.data());
+        }
+      }
+      return {};
+    }
+
     /** @brief Query the symbolic interface path exposed by a newly created slot instance. */
     std::wstring wait_for_slot_interface(const std::wstring &instance_id, std::chrono::milliseconds timeout) {
       const auto deadline = std::chrono::steady_clock::now() + timeout;
-      GUID iface = SLHID::SLHID_SLOT_INTERFACE_GUID;
 
       while (std::chrono::steady_clock::now() < deadline) {
-        ULONG buf_len = 0;
-        const CONFIGRET cr_sz = CM_Get_Device_Interface_List_SizeW(
-          &buf_len,
-          &iface,
-          const_cast<PWSTR>(instance_id.c_str()),
-          CM_GET_DEVICE_INTERFACE_LIST_PRESENT
-        );
-        if (cr_sz == CR_SUCCESS && buf_len > 1) {
-          std::vector<wchar_t> buffer(buf_len, L'\0');
-          const CONFIGRET cr = CM_Get_Device_Interface_ListW(
-            &iface,
-            const_cast<PWSTR>(instance_id.c_str()),
-            buffer.data(),
-            buf_len,
-            CM_GET_DEVICE_INTERFACE_LIST_PRESENT
-          );
-          if (cr == CR_SUCCESS && buffer[0] != L'\0') {
-            return std::wstring(buffer.data());
-          }
+        if (auto path = find_device_interface(SLHID::SLHID_SLOT_INTERFACE_GUID, instance_id.c_str()); !path.empty()) {
+          return path;
         }
         Sleep(25);
       }
 
       return {};
+    }
+
+    /** @brief Open the SideLanternHID control node via interface GUID, falling back to `\\.\SideLanternHID`. */
+    win_handle_t open_control_device(DWORD *out_error = nullptr) {
+      const std::wstring iface_path = find_device_interface(SLHID::SLHID_CTRL_INTERFACE_GUID);
+      if (!iface_path.empty()) {
+        win_handle_t h {CreateFileW(
+          iface_path.c_str(),
+          GENERIC_READ | GENERIC_WRITE,
+          FILE_SHARE_READ | FILE_SHARE_WRITE,
+          nullptr,
+          OPEN_EXISTING,
+          FILE_FLAG_OVERLAPPED,
+          nullptr
+        )};
+        if (h.valid()) {
+          return h;
+        }
+        if (out_error) {
+          *out_error = GetLastError();
+        }
+      }
+
+      win_handle_t fallback {CreateFileW(
+        SLHID::SLHID_CTRL_DEVICE_PATH_W,
+        GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_OVERLAPPED,
+        nullptr
+      )};
+      if (!fallback.valid() && out_error) {
+        *out_error = GetLastError();
+      }
+      return fallback;
     }
 
     /** @brief Run a synchronous `DeviceIoControl` call on an overlapped handle. */
@@ -382,18 +426,10 @@ namespace platf::windows::slhid {
       return -1;
     }
 
-    win_handle_t ctrl {CreateFileW(
-      SLHID::SLHID_CTRL_DEVICE_PATH_W,
-      GENERIC_READ | GENERIC_WRITE,
-      FILE_SHARE_READ | FILE_SHARE_WRITE,
-      nullptr,
-      OPEN_EXISTING,
-      FILE_FLAG_OVERLAPPED,
-      nullptr
-    )};
+    DWORD open_err = 0;
+    win_handle_t ctrl = open_control_device(&open_err);
     if (!ctrl.valid()) {
-      const DWORD err = GetLastError();
-      BOOST_LOG(warning) << "SideLanternHID control device unavailable (error "sv << err << "); falling back to ViGEmBus"sv;
+      BOOST_LOG(warning) << "SideLanternHID control device unavailable (error "sv << open_err << "); falling back to ViGEmBus"sv;
       return -1;
     }
 

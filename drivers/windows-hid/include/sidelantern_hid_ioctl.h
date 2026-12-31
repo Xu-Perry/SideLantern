@@ -84,8 +84,8 @@ static const wchar_t SLHID_CTRL_HARDWARE_ID_W[] = L"Root\\SideLantern\\HID";
 static const char SLHID_SLOT_HARDWARE_ID[] = "SWD\\SideLantern\\HID_Slot";
 /** @brief Wide-character dynamic slot node Hardware ID registered by SideLanternHID.inf. */
 static const wchar_t SLHID_SLOT_HARDWARE_ID_W[] = L"SWD\\SideLantern\\HID_Slot";
-/** @brief Control node NT symbolic link path. */
-static const wchar_t SLHID_CTRL_SYMLINK_W[] = L"\\DosDevices\\SideLanternHID";
+/** @brief Control node NT global symbolic link path (UMDF 2 requires `\Global\`). */
+static const wchar_t SLHID_CTRL_SYMLINK_W[] = L"\\DosDevices\\Global\\SideLanternHID";
 /** @brief Control node Win32 device path. */
 static const wchar_t SLHID_CTRL_DEVICE_PATH_W[] = L"\\\\.\\SideLanternHID";
 /** @brief Registry configuration path under HKLM. */

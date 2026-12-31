@@ -32,16 +32,17 @@ namespace {
     size_t bufferSize = 0;
     const wchar_t *hwids = static_cast<const wchar_t *>(WdfMemoryGetBuffer(memory, &bufferSize));
     bool isControl = false;
+    const size_t ctrlLen = wcslen(SLHID::SLHID_CTRL_HARDWARE_ID_W);
     if (hwids && bufferSize >= sizeof(wchar_t) * 2) {
       const size_t maxChars = bufferSize / sizeof(wchar_t);
       size_t pos = 0;
       while (pos < maxChars && hwids[pos] != L'\0') {
         const size_t remaining = maxChars - pos;
-        if (_wcsnicmp(&hwids[pos], SLHID::SLHID_CTRL_HARDWARE_ID_W, remaining) == 0) {
+        const size_t len = wcsnlen(&hwids[pos], remaining);
+        if (len == ctrlLen && _wcsnicmp(&hwids[pos], SLHID::SLHID_CTRL_HARDWARE_ID_W, ctrlLen) == 0) {
           isControl = true;
           break;
         }
-        const size_t len = wcsnlen(&hwids[pos], remaining);
         pos += len + 1;
       }
     }

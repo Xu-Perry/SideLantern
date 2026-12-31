@@ -12,7 +12,17 @@ pub const GAMEPAD_DRIVER_VIGEMBUS: &str = "vigembus";
 /// Next-gen UMDF 2 + inbox VHF virtual gamepad driver identifier.
 pub const GAMEPAD_DRIVER_SIDELANTERN_HID: &str = "sidelantern_hid";
 
-/// Control-node symbolic link exposed by `SideLanternHID.dll`.
+/// Control-node device interface GUID exposed by `SideLanternHID.dll`:
+/// `{6A3C2E81-5D4B-4F19-9E72-1C8B4A0D3F56}`.
+#[cfg(any(target_os = "windows", test))]
+pub const CONTROL_INTERFACE_GUID_BYTES: [u8; 16] = [
+    0x81, 0x2e, 0x3c, 0x6a, // Data1 LE: 0x6a3c2e81
+    0x4b, 0x5d,             // Data2 LE: 0x5d4b
+    0x19, 0x4f,             // Data3 LE: 0x4f19
+    0x9e, 0x72, 0x1c, 0x8b, 0x4a, 0x0d, 0x3f, 0x56,
+];
+
+/// Fallback control-node symbolic link exposed by `SideLanternHID.dll`.
 #[cfg(any(target_os = "windows", test))]
 pub const CONTROL_DEVICE_PATH: &str = r"\\.\SideLanternHID";
 
@@ -124,9 +134,10 @@ pub fn interpret_setup_support_exit_code(code: Option<i32>) -> Option<(bool, boo
 /// Locates `SetupSupport.exe` relative to Tauri's `resource_dir` or the running executable.
 pub fn resolve_setup_support_path(resource_dir: Option<&Path>) -> Option<PathBuf> {
     if let Some(dir) = resource_dir {
-        let candidate = dir.join("SetupSupport.exe");
-        if candidate.is_file() {
-            return Some(candidate);
+        for candidate in [dir.join("SetupSupport.exe"), dir.join("resources").join("SetupSupport.exe")] {
+            if candidate.is_file() {
+                return Some(candidate);
+            }
         }
     }
     if let Ok(exe) = std::env::current_exe() {
@@ -150,7 +161,61 @@ fn probe_via_setup_support(exe_path: &Path) -> Option<(bool, bool)> {
 }
 
 #[cfg(target_os = "windows")]
+fn probe_via_control_interface() -> bool {
+    use windows_sys::Win32::Foundation::FreeLibrary;
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+
+    type CmGetSizeFn = unsafe extern "system" fn(*mut u32, *const [u8; 16], *const u16, u32) -> u32;
+    type CmGetListFn = unsafe extern "system" fn(*const [u8; 16], *const u16, *mut u16, u32, u32) -> u32;
+    const CR_SUCCESS: u32 = 0;
+    const CM_GET_DEVICE_INTERFACE_LIST_PRESENT: u32 = 0;
+
+    let dll: Vec<u16> = "cfgmgr32.dll\0".encode_utf16().collect();
+    unsafe {
+        let module = LoadLibraryW(dll.as_ptr());
+        if module.is_null() {
+            return false;
+        }
+        let found = (|| -> bool {
+            let Some(size_sym) = GetProcAddress(module, b"CM_Get_Device_Interface_List_SizeW\0".as_ptr()) else {
+                return false;
+            };
+            let Some(list_sym) = GetProcAddress(module, b"CM_Get_Device_Interface_ListW\0".as_ptr()) else {
+                return false;
+            };
+            let get_size: CmGetSizeFn = std::mem::transmute(size_sym);
+            let get_list: CmGetListFn = std::mem::transmute(list_sym);
+            let mut needed: u32 = 0;
+            if get_size(
+                &mut needed,
+                &CONTROL_INTERFACE_GUID_BYTES,
+                std::ptr::null(),
+                CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+            ) != CR_SUCCESS
+                || needed <= 1
+            {
+                return false;
+            }
+            let mut buf: Vec<u16> = vec![0; needed as usize];
+            get_list(
+                &CONTROL_INTERFACE_GUID_BYTES,
+                std::ptr::null(),
+                buf.as_mut_ptr(),
+                needed,
+                CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+            ) == CR_SUCCESS
+                && buf.first().copied().unwrap_or(0) != 0
+        })();
+        let _ = FreeLibrary(module);
+        found
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn probe_via_device_path() -> bool {
+    if probe_via_control_interface() {
+        return true;
+    }
     match fs::OpenOptions::new().read(true).open(CONTROL_DEVICE_PATH) {
         Ok(_) => true,
         // SDDL restricts \\.\SideLanternHID to SYSTEM/Administrators, so ACCESS_DENIED (5)

@@ -14,16 +14,18 @@
 namespace SideLantern::Hid {
 
   NTSTATUS ControlDevice_Initialize(_In_ WDFDEVICE device, _Inout_ DEVICE_CONTEXT * /*context*/) {
-    UNICODE_STRING symLink;
-    RtlInitUnicodeString(&symLink, SLHID::SLHID_CTRL_SYMLINK_W);
-    NTSTATUS status = WdfDeviceCreateSymbolicLink(device, &symLink);
+    // Primary UMDF 2 discovery mechanism (matches SideLanternVDD).
+    NTSTATUS status = WdfDeviceCreateDeviceInterface(device, &SLHID::SLHID_CTRL_INTERFACE_GUID, nullptr);
     if (!NT_SUCCESS(status)) {
       return status;
     }
 
-    status = WdfDeviceCreateDeviceInterface(device, &SLHID::SLHID_CTRL_INTERFACE_GUID, nullptr);
-    if (!NT_SUCCESS(status)) {
-      return status;
+    // Best-effort global symbolic link convenience (`\\.\SideLanternHID` requires `\Global\` in UMDF 2).
+    UNICODE_STRING symLink;
+    RtlInitUnicodeString(&symLink, SLHID::SLHID_CTRL_SYMLINK_W);
+    const NTSTATUS symStatus = WdfDeviceCreateSymbolicLink(device, &symLink);
+    if (!NT_SUCCESS(symStatus)) {
+      RecordLastError(symStatus);
     }
 
     WDF_IO_QUEUE_CONFIG queueConfig;
