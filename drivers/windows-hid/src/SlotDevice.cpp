@@ -303,6 +303,10 @@ namespace SideLantern::Hid {
       vhfConfig.VersionNumber = effectiveVer;
       vhfConfig.HardwareIDs = const_cast<PWSTR>(defaults.hardwareIds);
       vhfConfig.HardwareIDsLength = static_cast<USHORT>(defaults.hardwareIdsBytes);
+      constexpr GUID kZeroGuid {};
+      if (memcmp(&params.ContainerGuid, &kZeroGuid, sizeof(GUID)) != 0) {
+        vhfConfig.ContainerID = params.ContainerGuid;
+      }
       vhfConfig.EvtVhfAsyncOperationWriteReport = EvtVhfAsyncWriteReport;
       vhfConfig.EvtVhfAsyncOperationGetFeature = EvtVhfAsyncGetFeature;
       vhfConfig.EvtVhfAsyncOperationSetFeature = EvtVhfAsyncSetFeature;

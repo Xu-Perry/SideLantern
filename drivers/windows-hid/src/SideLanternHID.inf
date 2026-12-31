@@ -58,6 +58,8 @@ AddReg=SideLanternHID_Slot_HardwareDeviceSettings
 
 [SideLanternHID_Slot_HardwareDeviceSettings]
 HKR,, "LowerFilters", %REG_MULTI_SZ_APPEND%, "vhf"
+; Required by inbox vhf.sys to enable User-Mode VHF (VhfUm.dll) IOCTL handling.
+HKR,, "VhfMode", %REG_DWORD%, 0x00000001
 HKR, "WUDF", "DeviceGroupId", %REG_SZ%, "SideLanternHIDGroup"
 HKR,, "DeviceCharacteristics", %REG_DWORD%, 0x00000100 ; FILE_DEVICE_SECURE_OPEN
 ; Restrict strictly to SYSTEM and Administrators to prevent unprivileged input injection.
@@ -71,6 +73,8 @@ UmdfService=SideLanternHID,SideLanternHID_WdfInstall
 UmdfServiceOrder=SideLanternHID
 UmdfKernelModeClientPolicy=AllowKernelModeClients
 UmdfFileObjectPolicy=AllowNullAndUnknownFileObjects
+UmdfMethodNeitherAction=Copy
+UmdfFsContextUsePolicy=CanUseFsContext2
 
 ; =================== Shared UMDF Service Definition ==========================
 
@@ -89,7 +93,7 @@ ServiceBinary=%12%\WUDFRd.sys
 UMDriverCopy=12,UMDF ; copy to drivers\umdf
 
 [UMDriverCopy]
-SideLanternHID.dll
+SideLanternHID.dll,,,0x00004000 ; COPYFLG_IN_USE_RENAME
 
 ; =================== Strings =================================================
 

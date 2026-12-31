@@ -330,29 +330,21 @@ namespace SideLantern::Hid {
     uint32_t hardwareIdsBytes;  ///< Byte size of `hardwareIds` including terminating double NUL.
   };
 
-  /** @brief Double-NUL-terminated multi-SZ matching inbox `xinputhid.sys` compatible IDs. */
+  /** @brief Double-NUL-terminated VHF bus HardwareID matching inbox `xinputhid.inf` (`HID\VID_045E&PID_0B13&IG_00`). */
   inline constexpr wchar_t kXboxHardwareIds[] =
-    L"HID\\VID_045E&PID_0B13\0"
-    L"HID_DEVICE_SYSTEM_GAME\0"
-    L"HID_DEVICE\0";
+    L"VHF\\VID_045E&PID_0B13&IG_00\0";
 
-  /** @brief Double-NUL-terminated multi-SZ for Sony DualShock 4. */
+  /** @brief Double-NUL-terminated VHF bus HardwareID for Sony DualShock 4. */
   inline constexpr wchar_t kDs4HardwareIds[] =
-    L"HID\\VID_054C&PID_09CC\0"
-    L"HID_DEVICE_SYSTEM_GAME\0"
-    L"HID_DEVICE\0";
+    L"VHF\\VID_054C&PID_09CC\0";
 
-  /** @brief Double-NUL-terminated multi-SZ for Sony DualSense. */
+  /** @brief Double-NUL-terminated VHF bus HardwareID for Sony DualSense. */
   inline constexpr wchar_t kDualSenseHardwareIds[] =
-    L"HID\\VID_054C&PID_0CE6\0"
-    L"HID_DEVICE_SYSTEM_GAME\0"
-    L"HID_DEVICE\0";
+    L"VHF\\VID_054C&PID_0CE6\0";
 
-  /** @brief Double-NUL-terminated multi-SZ for Nintendo Switch Pro. */
+  /** @brief Double-NUL-terminated VHF bus HardwareID for Nintendo Switch Pro. */
   inline constexpr wchar_t kSwitchProHardwareIds[] =
-    L"HID\\VID_057E&PID_2009\0"
-    L"HID_DEVICE_SYSTEM_GAME\0"
-    L"HID_DEVICE\0";
+    L"VHF\\VID_057E&PID_2009\0";
 
   /**
    * @brief Resolve default descriptors and identifiers for a profile.

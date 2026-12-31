@@ -273,6 +273,14 @@ test('SideLanternHID driver package enforces INF, SDDL, IOCTL, clean-room, and i
   const slotSection = inf.slice(inf.indexOf('[SideLanternHID_Slot_HardwareDeviceSettings]'), inf.indexOf('[SideLanternHID_Slot_Install.NT.Services]'));
   assert.doesNotMatch(ctrlSection, /LowerFilters/i);
   assert.match(slotSection, /"LowerFilters",\s*%REG_MULTI_SZ_APPEND%,\s*"vhf"/);
+  assert.match(slotSection, /"VhfMode",\s*%REG_DWORD%,\s*0x00000001/);
+  const slotWdfSection = inf.slice(inf.indexOf('[SideLanternHID_Slot_Install.NT.Wdf]'), inf.indexOf('[SideLanternHID_WdfInstall]'));
+  assert.match(slotWdfSection, /^UmdfMethodNeitherAction=Copy$/m);
+  assert.match(slotWdfSection, /^UmdfFsContextUsePolicy=CanUseFsContext2$/m);
+  assert.match(inf, /SideLanternHID\.dll,,,0x00004000/);
+
+  const descriptors = readText('drivers/windows-hid/src/HidDescriptors.h');
+  assert.match(descriptors, /L"VHF\\\\VID_045E&PID_0B13&IG_00\\0"/);
 
   // IOCTL header matches control path, slot HWID, protocol version, and limits.
   assert.match(ioctl, /SLHID_IOCTL_GET_CAPABILITIES\s+CTL_CODE\(FILE_DEVICE_UNKNOWN,\s*0x800,\s*METHOD_BUFFERED,\s*FILE_ANY_ACCESS\)/);
