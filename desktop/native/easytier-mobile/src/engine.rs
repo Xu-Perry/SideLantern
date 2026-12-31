@@ -29,7 +29,7 @@ use crate::protocol::{
     MAX_WAIT_DIRECT_TIMEOUT_MS, MobilePeer, MobileState, StartConfig, allowed_ports,
     direct_addr_ip_family, is_listener_bind_error, is_sidelantern_hostname,
     probe_udp_and_tcp_available, resolve_listen_port_with_probe, sanitize_hostname, sort_peers,
-    validate_credential_field, validate_peer_urls,
+    validate_credential_field, validate_listen_port, validate_peer_urls,
 };
 
 const POLL_INTERVAL_STARTING: Duration = Duration::from_millis(250);
@@ -351,7 +351,7 @@ impl EngineCore {
         force_ephemeral_fallback: bool,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
         Box::pin(async move {
-        // Validate BYO Node config BEFORE tearing down any existing running instance.
+        // Validate BYO Node config and listen port range BEFORE tearing down any existing running instance.
         let network_name =
             validate_credential_field(&cfg.network_name, "networkName", MAX_NETWORK_NAME_LEN)?;
         let network_secret = validate_credential_field(
@@ -361,7 +361,25 @@ impl EngineCore {
         )?;
         let peer_urls = validate_peer_urls(&cfg.peers)?;
         let hostname = sanitize_hostname(&cfg.hostname);
+        let validated_listen_port = if force_ephemeral_fallback {
+            0u16
+        } else {
+            validate_listen_port(cfg.listen_port, DEFAULT_LISTEN_PORT)?
+        };
 
+        let mut toml_cfg = build_mobile_easytier_config_with_port(
+            &network_name,
+            &network_secret,
+            &hostname,
+            &peer_urls,
+            cfg.ipv4.as_deref(),
+            &self.state_dir,
+            validated_listen_port,
+        )?;
+
+        self.stop_locked(false).await;
+
+        // Probe listen port only AFTER stop_locked has released the previous instance's sockets.
         let (mut effective_listen_port, mut listen_port_fallback) = if force_ephemeral_fallback {
             (0u16, true)
         } else {
@@ -372,17 +390,17 @@ impl EngineCore {
             )?
         };
 
-        let toml_cfg = build_mobile_easytier_config_with_port(
-            &network_name,
-            &network_secret,
-            &hostname,
-            &peer_urls,
-            cfg.ipv4.as_deref(),
-            &self.state_dir,
-            effective_listen_port,
-        )?;
-
-        self.stop_locked(false).await;
+        if effective_listen_port != validated_listen_port {
+            toml_cfg = build_mobile_easytier_config_with_port(
+                &network_name,
+                &network_secret,
+                &hostname,
+                &peer_urls,
+                cfg.ipv4.as_deref(),
+                &self.state_dir,
+                effective_listen_port,
+            )?;
+        }
 
         let mut starting_state = MobileState::starting(&hostname);
         starting_state.listen_port = effective_listen_port;
@@ -509,10 +527,11 @@ impl EngineCore {
                                         let matches_active = g.instance.as_ref().is_some_and(|cur| Arc::ptr_eq(cur, &ev_inst));
                                         let matches_fixed = !g.listen_port_fallback
                                             && !g.listen_port_toctou_retried
-                                            && g.listen_port > 0
-                                            && matches!(url.scheme(), "udp" | "tcp")
-                                            && url.port() == Some(g.listen_port)
-                                            && is_listener_bind_error(&err_msg);
+                                            && should_trigger_listen_port_fallback(
+                                                &url,
+                                                g.listen_port,
+                                                &err_msg,
+                                            );
                                         if matches_active && matches_fixed {
                                             g.listen_port_toctou_retried = true;
                                             g.last_start_config.clone()
@@ -1212,6 +1231,23 @@ impl EngineCore {
             });
         }
     }
+}
+
+/// Reports whether a `ListenerAddFailed` event represents a bind failure on the primary
+/// IPv4 listener for `listen_port` and should trigger fallback to ephemeral port `0`.
+/// Returns `false` for IPv6 shadow listeners (e.g. `[::]:<port>`), which are non-fatal
+/// (`must_succeed = false`) and routinely fail on IPv6-less networks or dual-stack sockets.
+pub fn should_trigger_listen_port_fallback(url: &Url, listen_port: u16, err_msg: &str) -> bool {
+    if listen_port == 0 {
+        return false;
+    }
+    if !matches!(url.scheme(), "udp" | "tcp") || url.port() != Some(listen_port) {
+        return false;
+    }
+    if matches!(url.host(), Some(url::Host::Ipv6(_))) {
+        return false;
+    }
+    is_listener_bind_error(err_msg)
 }
 
 /// Extracts the active bound listener port from EasyTier's running listener URLs.
@@ -2214,5 +2250,270 @@ mod tests {
             Url::parse("udp://0.0.0.0:11013").unwrap(),
         ];
         assert_eq!(extract_listen_port_from_urls(&urls), 11013);
+    }
+
+    fn find_free_udp_tcp_port() -> u16 {
+        for _ in 0..64 {
+            let udp = std::net::UdpSocket::bind(("0.0.0.0", 0)).expect("bind ephemeral udp");
+            let port = udp.local_addr().expect("udp local addr").port();
+            if port >= 1024 && std::net::TcpListener::bind(("0.0.0.0", port)).is_ok() {
+                return port;
+            }
+        }
+        panic!("could not find a free UDP+TCP port pair");
+    }
+
+    #[test]
+    fn start_validates_config_before_stopping_running_instance() {
+        let ln = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let unused_peer_port = ln.local_addr().unwrap().port();
+        drop(ln);
+
+        let fixed_port = find_free_udp_tcp_port();
+        let dir = tempfile::tempdir().unwrap();
+        let engine = MobileEngine::new(dir.path().to_string_lossy().to_string(), None).unwrap();
+
+        let valid_cfg = serde_json::json!({
+            "networkName": "sl-validate-order",
+            "networkSecret": "sl-validate-secret-123456",
+            "peers": [format!("tcp://127.0.0.1:{unused_peer_port}")],
+            "hostname": "iOS-Validate-Order",
+            "listenPort": fixed_port
+        })
+        .to_string();
+        engine.start(&valid_cfg).expect("initial start");
+
+        let initial_ptr = engine.rt().block_on(async {
+            engine
+                .core
+                .inner
+                .lock()
+                .await
+                .instance
+                .as_ref()
+                .map(Arc::as_ptr)
+        });
+        assert!(initial_ptr.is_some());
+
+        for bad_cfg in [
+            serde_json::json!({
+                "networkName": "",
+                "networkSecret": "sl-validate-secret-123456",
+                "peers": [format!("tcp://127.0.0.1:{unused_peer_port}")],
+                "listenPort": fixed_port
+            }),
+            serde_json::json!({
+                "networkName": "sl-validate-order",
+                "networkSecret": "sl-validate-secret-123456",
+                "peers": [format!("tcp://127.0.0.1:{unused_peer_port}")],
+                "listenPort": 80
+            }),
+            serde_json::json!({
+                "networkName": "sl-validate-order",
+                "networkSecret": "sl-validate-secret-123456",
+                "peers": [format!("tcp://127.0.0.1:{unused_peer_port}")],
+                "ipv4": "not-a-cidr",
+                "listenPort": fixed_port
+            }),
+        ] {
+            assert!(
+                engine.start(&bad_cfg.to_string()).is_err(),
+                "expected validation error for {bad_cfg}"
+            );
+        }
+
+        let after_ptr = engine.rt().block_on(async {
+            engine
+                .core
+                .inner
+                .lock()
+                .await
+                .instance
+                .as_ref()
+                .map(Arc::as_ptr)
+        });
+        assert_eq!(
+            after_ptr, initial_ptr,
+            "invalid config must not tear down the running instance"
+        );
+        let state: MobileState = serde_json::from_str(&engine.state_json()).unwrap();
+        assert_eq!(state.listen_port, fixed_port);
+        assert!(!state.listen_port_fallback);
+
+        engine.destroy();
+    }
+
+    #[test]
+    fn restart_releases_fixed_port_before_probing_and_avoids_self_collision() {
+        let ln = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let unused_peer_port = ln.local_addr().unwrap().port();
+        drop(ln);
+
+        let fixed_port = find_free_udp_tcp_port();
+        let dir = tempfile::tempdir().unwrap();
+        let engine = MobileEngine::new(dir.path().to_string_lossy().to_string(), None).unwrap();
+
+        let cfg_json = serde_json::json!({
+            "networkName": "sl-restart-port",
+            "networkSecret": "sl-restart-secret-123456",
+            "peers": [format!("tcp://127.0.0.1:{unused_peer_port}")],
+            "hostname": "iOS-Restart-Port",
+            "listenPort": fixed_port
+        })
+        .to_string();
+
+        engine.start(&cfg_json).expect("first start");
+        let first_state: MobileState = serde_json::from_str(&engine.state_json()).unwrap();
+        assert_eq!(first_state.listen_port, fixed_port);
+        assert!(!first_state.listen_port_fallback);
+        assert!(
+            !probe_udp_and_tcp_available(fixed_port),
+            "first instance should be actively holding the fixed port"
+        );
+
+        engine
+            .start(&cfg_json)
+            .expect("restart with same fixed port");
+        let second_state: MobileState = serde_json::from_str(&engine.state_json()).unwrap();
+        assert_eq!(second_state.listen_port, fixed_port);
+        assert!(
+            !second_state.listen_port_fallback,
+            "restart must stop previous instance before probing to avoid self-collision fallback"
+        );
+
+        let (recorded_port, recorded_fallback) = engine.rt().block_on(async {
+            let g = engine.core.inner.lock().await;
+            (g.listen_port, g.listen_port_fallback)
+        });
+        assert_eq!(recorded_port, fixed_port);
+        assert!(!recorded_fallback);
+
+        engine.destroy();
+    }
+
+    #[test]
+    fn external_port_occupation_still_falls_back_to_ephemeral_port() {
+        let ln = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let unused_peer_port = ln.local_addr().unwrap().port();
+        drop(ln);
+
+        let occupied_udp = std::net::UdpSocket::bind(("0.0.0.0", 0)).unwrap();
+        let occupied_port = occupied_udp.local_addr().unwrap().port();
+
+        let dir = tempfile::tempdir().unwrap();
+        let engine = MobileEngine::new(dir.path().to_string_lossy().to_string(), None).unwrap();
+
+        let cfg_json = serde_json::json!({
+            "networkName": "sl-external-conflict",
+            "networkSecret": "sl-conflict-secret-123456",
+            "peers": [format!("tcp://127.0.0.1:{unused_peer_port}")],
+            "hostname": "Android-Conflict",
+            "listenPort": occupied_port
+        })
+        .to_string();
+
+        engine
+            .start(&cfg_json)
+            .expect("start should fall back cleanly when port is occupied externally");
+        let state: MobileState = serde_json::from_str(&engine.state_json()).unwrap();
+        assert!(
+            state.listen_port_fallback,
+            "external occupation must trigger ephemeral fallback"
+        );
+        assert_ne!(state.listen_port, occupied_port);
+
+        let (recorded_port, recorded_fallback) = engine.rt().block_on(async {
+            let g = engine.core.inner.lock().await;
+            (g.listen_port, g.listen_port_fallback)
+        });
+        assert_eq!(recorded_port, 0);
+        assert!(recorded_fallback);
+
+        engine.destroy();
+        drop(occupied_udp);
+    }
+
+    #[test]
+    fn should_trigger_listen_port_fallback_filters_ipv6_shadow_and_non_bind_errors() {
+        for (url_str, err_msg) in [
+            ("udp://0.0.0.0:11013", "Address already in use (os error 48)"),
+            ("tcp://0.0.0.0:11013", "Address already in use (os error 98)"),
+            (
+                "udp://0.0.0.0:11013",
+                "Only one usage of each socket address (protocol/network address/port) is normally permitted.",
+            ),
+            (
+                "tcp://0.0.0.0:11013",
+                "failed to bind tcp://0.0.0.0:11013: Permission denied",
+            ),
+            ("udp://127.0.0.1:11013", "AddrInUse: udp://127.0.0.1:11013"),
+            ("tcp://localhost:11013", "Address already in use"),
+        ] {
+            let url = Url::parse(url_str).unwrap();
+            assert!(
+                should_trigger_listen_port_fallback(&url, 11013, err_msg),
+                "expected fallback=true for {url_str} ({err_msg})"
+            );
+        }
+
+        for (url_str, listen_port, err_msg) in [
+            (
+                "udp://[::]:11013",
+                11013,
+                "Cannot assign requested address (os error 49)",
+            ),
+            (
+                "tcp://[::]:11013",
+                11013,
+                "Cannot assign requested address (os error 99)",
+            ),
+            (
+                "udp://[::]:11013",
+                11013,
+                "Address already in use (os error 48)",
+            ),
+            (
+                "tcp://[::]:11013",
+                11013,
+                "Address already in use (os error 98)",
+            ),
+            (
+                "udp://[::1]:11013",
+                11013,
+                "Address already in use (os error 48)",
+            ),
+            (
+                "udp://0.0.0.0:11012",
+                11013,
+                "Address already in use (os error 48)",
+            ),
+            (
+                "tcp://0.0.0.0:11099",
+                11013,
+                "Address already in use (os error 48)",
+            ),
+            (
+                "udp://0.0.0.0:11013",
+                0,
+                "Address already in use (os error 48)",
+            ),
+            (
+                "ring://00000000-0000-0000-0000-000000000000",
+                11013,
+                "Address already in use",
+            ),
+            ("udp://0.0.0.0:11013", 11013, "dns resolution failed"),
+            (
+                "udp://0.0.0.0:11013",
+                11013,
+                "create stateDir /var/lib/easytier: Permission denied (os error 13)",
+            ),
+        ] {
+            let url = Url::parse(url_str).unwrap();
+            assert!(
+                !should_trigger_listen_port_fallback(&url, listen_port, err_msg),
+                "expected fallback=false for {url_str} (port={listen_port}, err={err_msg})"
+            );
+        }
     }
 }
