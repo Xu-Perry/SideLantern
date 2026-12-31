@@ -1939,9 +1939,11 @@ impl SharedState {
                     } else {
                         ("idle".to_owned(), None, false, None)
                     };
-                let handoff_action = crate::player_controller::compute_window_handoff_action(
+                let handoff_action = crate::player_controller::resolve_window_handoff_action(
                     cfg!(target_os = "linux"),
                     crate::platform_linux::is_gamescope_session(),
+                    crate::tray::has_tray(),
+                    crate::player_controller::is_destroyed_for_player(),
                     &prev_phase,
                     &player_state.phase,
                 );
@@ -1965,9 +1967,15 @@ impl SharedState {
                     });
                 }
                 if let Some(app) = app_player.lock().ok().and_then(|g| g.clone()) {
-                    crate::player_controller::apply_gamescope_window_handoff(&app, handoff_action);
-                    if let Some(st) = app.try_state::<SharedState>() {
-                        let _ = app.emit(EVENT_STATE, &st.build_snapshot());
+                    crate::player_controller::apply_window_handoff(&app, handoff_action);
+                    if crate::player_controller::should_emit_player_state_event(
+                        &prev_phase,
+                        &player_state.phase,
+                        is_main_window_visible(&app),
+                    ) {
+                        if let Some(st) = app.try_state::<SharedState>() {
+                            let _ = app.emit(EVENT_STATE, &st.build_snapshot());
+                        }
                     }
                 }
             }),

@@ -18,7 +18,58 @@ use tokio::sync::{mpsc, oneshot, watch, Mutex};
 
 static HIDDEN_FOR_PLAYER: AtomicBool = AtomicBool::new(false);
 
-/// Window visibility transition requested for Gamescope/Linux player focus handoff.
+/// Generation-guarded state tracking whether the main window was destroyed to the tray
+/// specifically for an active player session (macOS/Windows).
+#[derive(Debug, Default)]
+struct TrayHandoffState {
+    destroyed_for_player: bool,
+    generation: u64,
+}
+
+impl TrayHandoffState {
+    const fn new() -> Self {
+        Self {
+            destroyed_for_player: false,
+            generation: 0,
+        }
+    }
+
+    /// Starts a pending destroy-to-tray transition and returns its generation token.
+    fn begin_destroy(&mut self) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.generation
+    }
+
+    /// Marks the main window as destroyed for the player if `gen` is still current.
+    fn commit_destroy(&mut self, gen: u64) -> bool {
+        if self.generation != gen {
+            return false;
+        }
+        self.destroyed_for_player = true;
+        true
+    }
+
+    /// Invalidates any pending destroy transition and atomically consumes the restore flag.
+    fn take_restore(&mut self) -> bool {
+        self.generation = self.generation.wrapping_add(1);
+        std::mem::take(&mut self.destroyed_for_player)
+    }
+
+    /// Clears the restore flag and invalidates any pending destroy transition (e.g., manual tray open).
+    fn clear_destroyed(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.destroyed_for_player = false;
+    }
+
+    fn is_destroyed(&self) -> bool {
+        self.destroyed_for_player
+    }
+}
+
+static TRAY_HANDOFF_STATE: std::sync::Mutex<TrayHandoffState> =
+    std::sync::Mutex::new(TrayHandoffState::new());
+
+/// Window visibility transition requested for player focus and WebView memory handoff.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WindowHandoffAction {
     /// Leave main window state unchanged.
@@ -27,6 +78,15 @@ pub enum WindowHandoffAction {
     HideForPlayer,
     /// Restore and focus the main window after the player exits back to idle/error.
     RestoreAfterPlayer,
+    /// Destroy the main window to the tray once streaming starts to free WebView memory.
+    DestroyToTrayForPlayer,
+    /// Recreate and focus the main window from the tray after streaming ends or errors out.
+    RestoreFromTrayAfterPlayer,
+}
+
+/// Returns `true` when `phase` represents an active connecting or streaming player session.
+pub fn is_phase_active(phase: &str) -> bool {
+    phase == "connecting" || phase == "streaming"
 }
 
 /// Returns `true` while the main window is temporarily hidden for an active player session.
@@ -34,31 +94,100 @@ pub fn is_hidden_for_player() -> bool {
     HIDDEN_FOR_PLAYER.load(Ordering::SeqCst)
 }
 
+/// Returns `true` when this controller destroyed the main window to the tray for an active stream.
+pub fn is_destroyed_for_player() -> bool {
+    TRAY_HANDOFF_STATE
+        .lock()
+        .map(|st| st.is_destroyed())
+        .unwrap_or(false)
+}
+
+/// Clears the destroy-to-tray restore flag and cancels any pending destroy transition.
+///
+/// Called when the user manually reopens the main window from the tray while streaming so
+/// stream teardown will not redundantly steal focus.
+pub fn clear_destroyed_for_player() {
+    if let Ok(mut st) = TRAY_HANDOFF_STATE.lock() {
+        st.clear_destroyed();
+    }
+}
+
+/// Returns `true` when a player state callback should assemble and emit `EVENT_STATE`.
+///
+/// Always emits on phase transitions. Skips stats-only ticks (unchanged phase) while the main
+/// window is hidden or destroyed to avoid background snapshot building and hidden WebView work.
+pub fn should_emit_player_state_event(
+    prev_phase: &str,
+    next_phase: &str,
+    main_window_visible: bool,
+) -> bool {
+    prev_phase != next_phase || main_window_visible
+}
+
 /// Pure helper determining main-window handoff behavior across player phase transitions.
 ///
-/// Active only on Linux or Gamescope sessions.
+/// - On Linux or Gamescope sessions, never destroys the main window (which would trigger app exit
+///   when no tray exists or inside Gamescope); hides on active start and restores on exit/error.
+/// - On macOS and Windows with an active tray icon, destroys the main window only after the
+///   player reaches `"streaming"` (keeping `"connecting"` failures visible) and restores it when
+///   leaving `"streaming"` to an inactive phase (`"idle"` or `"error"`).
+/// - On macOS and Windows without a tray icon, never destroys or hides the main window.
 pub fn compute_window_handoff_action(
     is_linux: bool,
     is_gamescope: bool,
+    has_tray: bool,
     prev_phase: &str,
     next_phase: &str,
 ) -> WindowHandoffAction {
-    if !is_linux && !is_gamescope {
+    let prev_active = is_phase_active(prev_phase);
+    let next_active = is_phase_active(next_phase);
+    if is_linux || is_gamescope {
+        return if !prev_active && next_active {
+            WindowHandoffAction::HideForPlayer
+        } else if prev_active && !next_active {
+            WindowHandoffAction::RestoreAfterPlayer
+        } else {
+            WindowHandoffAction::None
+        };
+    }
+    if !has_tray {
         return WindowHandoffAction::None;
     }
-    let prev_active = prev_phase == "connecting" || prev_phase == "streaming";
-    let next_active = next_phase == "connecting" || next_phase == "streaming";
-    if !prev_active && next_active {
-        WindowHandoffAction::HideForPlayer
-    } else if prev_active && !next_active {
-        WindowHandoffAction::RestoreAfterPlayer
+    if prev_phase != "streaming" && next_phase == "streaming" {
+        WindowHandoffAction::DestroyToTrayForPlayer
+    } else if prev_phase == "streaming" && !next_active {
+        WindowHandoffAction::RestoreFromTrayAfterPlayer
     } else {
         WindowHandoffAction::None
     }
 }
 
-/// Applies a [`WindowHandoffAction`] to the main Tauri window on the UI thread without destroying it.
-pub fn apply_gamescope_window_handoff(app: &tauri::AppHandle, action: WindowHandoffAction) {
+/// Computes the handoff action and ensures a previously destroyed main window is still restored
+/// when streaming exits even if tray availability changed mid-stream.
+pub fn resolve_window_handoff_action(
+    is_linux: bool,
+    is_gamescope: bool,
+    has_tray: bool,
+    was_destroyed_for_player: bool,
+    prev_phase: &str,
+    next_phase: &str,
+) -> WindowHandoffAction {
+    let action = compute_window_handoff_action(is_linux, is_gamescope, has_tray, prev_phase, next_phase);
+    if action == WindowHandoffAction::None
+        && !is_linux
+        && !is_gamescope
+        && was_destroyed_for_player
+        && prev_phase == "streaming"
+        && !is_phase_active(next_phase)
+    {
+        WindowHandoffAction::RestoreFromTrayAfterPlayer
+    } else {
+        action
+    }
+}
+
+/// Applies a [`WindowHandoffAction`] to the main Tauri window on the UI thread.
+pub fn apply_window_handoff(app: &tauri::AppHandle, action: WindowHandoffAction) {
     use tauri::Manager;
     match action {
         WindowHandoffAction::None => {}
@@ -73,13 +202,63 @@ pub fn apply_gamescope_window_handoff(app: &tauri::AppHandle, action: WindowHand
         }
         WindowHandoffAction::RestoreAfterPlayer => {
             HIDDEN_FOR_PLAYER.store(false, Ordering::SeqCst);
+            if crate::managed_process::global_registry().is_shutting_down() {
+                return;
+            }
             let app_clone = app.clone();
             let _ = app.run_on_main_thread(move || {
+                if crate::managed_process::global_registry().is_shutting_down() {
+                    return;
+                }
                 if let Some(window) = app_clone.get_webview_window(crate::tray::MAIN_WINDOW_LABEL) {
                     let _ = window.unminimize();
                     let _ = window.show();
                     let _ = window.set_focus();
                 }
+            });
+        }
+        WindowHandoffAction::DestroyToTrayForPlayer => {
+            if crate::managed_process::global_registry().is_shutting_down() {
+                return;
+            }
+            let gen = match TRAY_HANDOFF_STATE.lock() {
+                Ok(mut st) => st.begin_destroy(),
+                Err(_) => return,
+            };
+            let app_clone = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if crate::managed_process::global_registry().is_shutting_down()
+                    || !crate::tray::can_live_in_tray()
+                    || app_clone
+                        .get_webview_window(crate::tray::MAIN_WINDOW_LABEL)
+                        .is_none()
+                {
+                    return;
+                }
+                let committed = TRAY_HANDOFF_STATE
+                    .lock()
+                    .map(|mut st| st.commit_destroy(gen))
+                    .unwrap_or(false);
+                if !committed {
+                    return;
+                }
+                crate::tray::destroy_main_window_to_tray(&app_clone);
+            });
+        }
+        WindowHandoffAction::RestoreFromTrayAfterPlayer => {
+            let should_restore = TRAY_HANDOFF_STATE
+                .lock()
+                .map(|mut st| st.take_restore())
+                .unwrap_or(false);
+            if !should_restore || crate::managed_process::global_registry().is_shutting_down() {
+                return;
+            }
+            let app_clone = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if crate::managed_process::global_registry().is_shutting_down() {
+                    return;
+                }
+                let _ = crate::tray::show_main_window(&app_clone);
             });
         }
     }
@@ -951,39 +1130,161 @@ mod tests {
     }
 
     #[test]
-    fn computes_gamescope_window_handoff_transitions() {
-        // Non-Linux desktop without Gamescope never hides or restores.
+    fn computes_macos_windows_tray_handoff_transitions() {
+        // With tray on macOS/Windows: stay visible while connecting, destroy only on streaming,
+        // and restore when leaving streaming to idle/error.
         assert_eq!(
-            compute_window_handoff_action(false, false, "idle", "connecting"),
+            compute_window_handoff_action(false, false, true, "idle", "connecting"),
             WindowHandoffAction::None
         );
         assert_eq!(
-            compute_window_handoff_action(false, false, "streaming", "idle"),
+            compute_window_handoff_action(false, false, true, "connecting", "streaming"),
+            WindowHandoffAction::DestroyToTrayForPlayer
+        );
+        assert_eq!(
+            compute_window_handoff_action(false, false, true, "idle", "streaming"),
+            WindowHandoffAction::DestroyToTrayForPlayer
+        );
+        assert_eq!(
+            compute_window_handoff_action(false, false, true, "streaming", "streaming"),
             WindowHandoffAction::None
         );
+        assert_eq!(
+            compute_window_handoff_action(false, false, true, "streaming", "idle"),
+            WindowHandoffAction::RestoreFromTrayAfterPlayer
+        );
+        assert_eq!(
+            compute_window_handoff_action(false, false, true, "streaming", "error"),
+            WindowHandoffAction::RestoreFromTrayAfterPlayer
+        );
+        // Connecting failures must leave the main window visible so the user sees the error.
+        assert_eq!(
+            compute_window_handoff_action(false, false, true, "connecting", "error"),
+            WindowHandoffAction::None
+        );
+        assert_eq!(
+            compute_window_handoff_action(false, false, true, "connecting", "idle"),
+            WindowHandoffAction::None
+        );
+        assert_eq!(
+            compute_window_handoff_action(false, false, true, "idle", "error"),
+            WindowHandoffAction::None
+        );
+        assert_eq!(
+            compute_window_handoff_action(false, false, true, "error", "streaming"),
+            WindowHandoffAction::DestroyToTrayForPlayer
+        );
+        assert_eq!(
+            compute_window_handoff_action(false, false, true, "streaming", "connecting"),
+            WindowHandoffAction::None
+        );
+    }
 
-        // Linux / Gamescope hides on launch and restores cleanly on exit/error.
-        for (is_linux, is_gamescope) in [(true, false), (false, true), (true, true)] {
-            assert_eq!(
-                compute_window_handoff_action(is_linux, is_gamescope, "idle", "connecting"),
-                WindowHandoffAction::HideForPlayer
-            );
-            assert_eq!(
-                compute_window_handoff_action(is_linux, is_gamescope, "connecting", "streaming"),
-                WindowHandoffAction::None
-            );
-            assert_eq!(
-                compute_window_handoff_action(is_linux, is_gamescope, "streaming", "idle"),
-                WindowHandoffAction::RestoreAfterPlayer
-            );
-            assert_eq!(
-                compute_window_handoff_action(is_linux, is_gamescope, "connecting", "error"),
-                WindowHandoffAction::RestoreAfterPlayer
-            );
-            assert_eq!(
-                compute_window_handoff_action(is_linux, is_gamescope, "idle", "error"),
-                WindowHandoffAction::None
-            );
+    #[test]
+    fn disables_destroy_to_tray_without_tray_and_recovers_if_previously_destroyed() {
+        let phases = ["idle", "connecting", "streaming", "error"];
+        for prev in phases {
+            for next in phases {
+                let action = compute_window_handoff_action(false, false, false, prev, next);
+                assert_eq!(
+                    action,
+                    WindowHandoffAction::None,
+                    "unexpected action for {prev}->{next} without tray"
+                );
+            }
         }
+        // If tray availability drops mid-stream after the window was already destroyed for the
+        // player, resolve_window_handoff_action still restores it when streaming ends/errors.
+        assert_eq!(
+            resolve_window_handoff_action(false, false, false, true, "streaming", "idle"),
+            WindowHandoffAction::RestoreFromTrayAfterPlayer
+        );
+        assert_eq!(
+            resolve_window_handoff_action(false, false, false, true, "streaming", "error"),
+            WindowHandoffAction::RestoreFromTrayAfterPlayer
+        );
+        assert_eq!(
+            resolve_window_handoff_action(false, false, false, false, "streaming", "idle"),
+            WindowHandoffAction::None
+        );
+        assert_eq!(
+            resolve_window_handoff_action(false, false, false, true, "idle", "streaming"),
+            WindowHandoffAction::None
+        );
+    }
+
+    #[test]
+    fn preserves_linux_and_gamescope_hide_restore_handoff_transitions() {
+        for has_tray in [false, true] {
+            for (is_linux, is_gamescope) in [(true, false), (false, true), (true, true)] {
+                assert_eq!(
+                    compute_window_handoff_action(is_linux, is_gamescope, has_tray, "idle", "connecting"),
+                    WindowHandoffAction::HideForPlayer
+                );
+                assert_eq!(
+                    compute_window_handoff_action(is_linux, is_gamescope, has_tray, "connecting", "streaming"),
+                    WindowHandoffAction::None
+                );
+                assert_eq!(
+                    compute_window_handoff_action(is_linux, is_gamescope, has_tray, "streaming", "idle"),
+                    WindowHandoffAction::RestoreAfterPlayer
+                );
+                assert_eq!(
+                    compute_window_handoff_action(is_linux, is_gamescope, has_tray, "connecting", "error"),
+                    WindowHandoffAction::RestoreAfterPlayer
+                );
+                assert_eq!(
+                    compute_window_handoff_action(is_linux, is_gamescope, has_tray, "idle", "error"),
+                    WindowHandoffAction::None
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn guards_tray_handoff_state_against_races_and_manual_reopen() {
+        let mut st = TrayHandoffState::new();
+        assert!(!st.is_destroyed());
+
+        // Normal destroy -> restore cycle consumes the flag once.
+        let gen1 = st.begin_destroy();
+        assert!(st.commit_destroy(gen1));
+        assert!(st.is_destroyed());
+        assert!(st.take_restore());
+        assert!(!st.is_destroyed());
+        assert!(!st.take_restore());
+
+        // Restore arriving before a queued destroy commits cancels the destroy.
+        let gen2 = st.begin_destroy();
+        assert!(!st.take_restore());
+        assert!(!st.commit_destroy(gen2));
+        assert!(!st.is_destroyed());
+
+        // Manual reopen from tray clears flag and cancels any pending destroy.
+        let gen3 = st.begin_destroy();
+        st.clear_destroyed();
+        assert!(!st.commit_destroy(gen3));
+        assert!(!st.is_destroyed());
+
+        let gen4 = st.begin_destroy();
+        assert!(st.commit_destroy(gen4));
+        st.clear_destroyed();
+        assert!(!st.take_restore());
+    }
+
+    #[test]
+    fn emits_player_state_events_only_on_phase_change_or_visible_window() {
+        // Phase transitions always emit regardless of window visibility.
+        assert!(should_emit_player_state_event("idle", "connecting", false));
+        assert!(should_emit_player_state_event("connecting", "streaming", false));
+        assert!(should_emit_player_state_event("streaming", "idle", false));
+        assert!(should_emit_player_state_event("streaming", "error", false));
+        assert!(should_emit_player_state_event("idle", "connecting", true));
+
+        // Stats-only ticks (unchanged phase) emit only when the main window is visible.
+        assert!(should_emit_player_state_event("streaming", "streaming", true));
+        assert!(!should_emit_player_state_event("streaming", "streaming", false));
+        assert!(!should_emit_player_state_event("connecting", "connecting", false));
+        assert!(!should_emit_player_state_event("idle", "idle", false));
     }
 }

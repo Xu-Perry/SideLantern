@@ -571,6 +571,7 @@ pub fn show_main_window(app: &AppHandle) -> tauri::Result<()> {
         builder.build().map(|_| ())
     };
     if shown.is_ok() {
+        crate::player_controller::clear_destroyed_for_player();
         schedule_tray_recovery(app, "show_main_window", 0);
         if let Some(state) = app.try_state::<SharedState>() {
             state.trigger_resume_update_check(app);
