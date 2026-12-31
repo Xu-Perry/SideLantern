@@ -15,9 +15,9 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  EASYTIER_MOBILE_VERSION: 'easytier-mobile-v0.2.0'
+  EASYTIER_MOBILE_VERSION: 'easytier-mobile-v0.2.1'
   EASYTIER_MOBILE_ANDROID_ARCHIVE: 'easytier-mobile-android-jniLibs.zip'
-  EASYTIER_MOBILE_ANDROID_SHA256: '6c99dbd6298cba4b7613d10400fdf1a736e71e6d98105bfbe51f81372e7b3a67'
+  EASYTIER_MOBILE_ANDROID_SHA256: '23f20a9b9e36c52170e19beaaccbde719ec93e6d9ec6b7311ff1d35fe1baf8b9'
 
 jobs:
   build_android_apk:
