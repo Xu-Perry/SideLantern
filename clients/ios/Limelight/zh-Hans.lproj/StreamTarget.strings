@@ -33,6 +33,9 @@
 "settings.optimize" = "优化游戏设置";
 "settings.controllers" = "多手柄模式";
 "settings.swap" = "交换 A/B 和 X/Y 按钮";
+"settings.gamepad_motion_fallback" = "模拟游戏手柄运动传感器支持";
+"settings.gamepad_motion_fallback.description" = "如果已连接的手柄或屏幕控制器不支持运动传感器，则使用设备内置的运动传感器。\n注意：启用此选项可能会导致手柄在主机上被识别为 PlayStation 控制器。";
+"settings.gamepad_motion_fallback.unavailable" = "此设备不支持内置运动传感器。";
 "settings.audio" = "在主机播放声音";
 "settings.codec" = "优先编码格式";
 "settings.hdr" = "HDR";

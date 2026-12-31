@@ -18,7 +18,9 @@
 #import <VideoToolbox/VideoToolbox.h>
 #import <AVFoundation/AVFoundation.h>
 #if !TARGET_OS_TV
+#import <CoreMotion/CoreMotion.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import "ControllerSupport.h"
 #import "VirtualGamepadLayout.h"
 #endif
 
@@ -78,6 +80,7 @@
     UISlider *_trackpadPointerSpeedSlider;
     CGFloat _trackpadPointerSpeed;
     UIButton *_gamepadPresetPickerButton;
+    UISwitch *_gamepadMotionFallbackSwitch;
 #endif
 }
 
@@ -737,6 +740,11 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
         if (!self.streaming) [row addArrangedSubview:[self effectLabelForControl:source identifier:identifier]];
         [_allSettingRows addObject:row];
         [_rowControls setObject:source forKey:row];
+#if !TARGET_OS_TV
+        if (!self.streaming && source == self.swapABXYButtonsSelector) {
+            [self appendGamepadMotionFallbackRow];
+        }
+#endif
         if (source == self.touchModeSelector) {
             [self appendTrackpadPreferenceRows];
         }
@@ -838,6 +846,7 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
                        control == _trackpadScrollDirectionSelector ||
 #if !TARGET_OS_TV
                        control == _trackpadPointerSpeedSlider ||
+                       control == _gamepadMotionFallbackSwitch ||
 #endif
                        control == self.onscreenControlSelector ||
                        control == self.multiControllerSelector || control == self.swapABXYButtonsSelector) {
@@ -1666,6 +1675,57 @@ static UILabel *CreateSettingsDetailLabel(NSString *text) {
     _micToggleButton.configuration = updatedConfig;
     _micToggleButton.enabled = buttonEnabled;
 }
+
+#if !TARGET_OS_TV
+- (void)appendGamepadMotionFallbackRow {
+    UILabel *titleLabel = [[UILabel alloc] init];
+    titleLabel.text = NSLocalizedStringFromTable(@"settings.gamepad_motion_fallback", @"StreamTarget", nil);
+    titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
+    titleLabel.adjustsFontForContentSizeCategory = YES;
+    titleLabel.textColor = UIColor.labelColor;
+
+    CMMotionManager *motionManager = [[CMMotionManager alloc] init];
+    BOOL hasDeviceMotionSensors = motionManager.accelerometerAvailable || motionManager.gyroAvailable;
+
+    _gamepadMotionFallbackSwitch = [[UISwitch alloc] init];
+    _gamepadMotionFallbackSwitch.onTintColor = SettingsPineAccentColor();
+    _gamepadMotionFallbackSwitch.enabled = hasDeviceMotionSensors;
+    _gamepadMotionFallbackSwitch.on = hasDeviceMotionSensors ? SLGamepadMotionFallbackLoadPreference(nil) : NO;
+    _gamepadMotionFallbackSwitch.accessibilityIdentifier = @"setting-gamepad-motion-fallback";
+    _gamepadMotionFallbackSwitch.accessibilityLabel = titleLabel.text;
+    [_gamepadMotionFallbackSwitch addTarget:self action:@selector(gamepadMotionFallbackSwitchChanged:) forControlEvents:UIControlEventValueChanged];
+
+    UIStackView *header = CreateSettingsSwitchHeader(titleLabel, _gamepadMotionFallbackSwitch);
+
+    NSString *descriptionText = hasDeviceMotionSensors
+        ? NSLocalizedStringFromTable(@"settings.gamepad_motion_fallback.description", @"StreamTarget", nil)
+        : NSLocalizedStringFromTable(@"settings.gamepad_motion_fallback.unavailable", @"StreamTarget", nil);
+    UILabel *descriptionLabel = CreateSettingsDetailLabel(descriptionText);
+    descriptionLabel.accessibilityIdentifier = @"setting-gamepad-motion-fallback-description";
+
+    UILabel *effectLabel = [[UILabel alloc] init];
+    effectLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    effectLabel.adjustsFontForContentSizeCategory = YES;
+    effectLabel.numberOfLines = 0;
+    effectLabel.textColor = UIColor.secondaryLabelColor;
+    effectLabel.text = NSLocalizedStringFromTable(@"settings.effect.restart", @"StreamTarget", nil);
+    effectLabel.accessibilityIdentifier = @"setting-gamepad-motion-fallback-effect";
+
+    NSMutableArray<UIView *> *subviews = [NSMutableArray arrayWithObjects:header, descriptionLabel, nil];
+    if (hasDeviceMotionSensors) {
+        [subviews addObject:effectLabel];
+    }
+    UIStackView *row = [[UIStackView alloc] initWithArrangedSubviews:subviews];
+    row.axis = UILayoutConstraintAxisVertical;
+    row.spacing = 8;
+    [_allSettingRows addObject:row];
+    [_rowControls setObject:_gamepadMotionFallbackSwitch forKey:row];
+}
+
+- (void)gamepadMotionFallbackSwitchChanged:(UISwitch *)sender {
+    SLGamepadMotionFallbackSavePreference(sender.isOn, nil);
+}
+#endif
 
 - (void)appendPreStreamClipboardRow {
     UILabel *titleLabel = [[UILabel alloc] init];

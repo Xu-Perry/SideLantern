@@ -33,6 +33,9 @@
 "settings.optimize" = "Optimize Game Settings";
 "settings.controllers" = "Multi-Controller Mode";
 "settings.swap" = "Swap A/B and X/Y Buttons";
+"settings.gamepad_motion_fallback" = "Emulate gamepad motion sensor support";
+"settings.gamepad_motion_fallback.description" = "Uses your device's built-in motion sensors if gamepad sensors are not supported by your connected gamepad or on-screen controls.\nNote: Enabling this option may cause your gamepad to appear as a PlayStation controller on the host.";
+"settings.gamepad_motion_fallback.unavailable" = "Built-in motion sensors are unavailable on this device.";
 "settings.audio" = "Play Audio on PC";
 "settings.codec" = "Preferred Codec";
 "settings.hdr" = "HDR";

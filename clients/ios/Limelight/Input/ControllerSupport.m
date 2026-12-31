@@ -17,11 +17,18 @@
 
 @import GameController;
 @import AudioToolbox;
+#if !TARGET_OS_TV
+#import <CoreMotion/CoreMotion.h>
+#endif
 
 static const double MOUSE_SPEED_DIVISOR = 1.25;
 
 _Static_assert(LI_TOUCH_EVENT_UP == 0x02, "LI_TOUCH_EVENT_UP mismatch");
 _Static_assert(LI_TOUCH_EVENT_CANCEL == 0x04, "LI_TOUCH_EVENT_CANCEL mismatch");
+_Static_assert(LI_CTYPE_UNKNOWN == 0x00, "LI_CTYPE_UNKNOWN mismatch");
+_Static_assert(LI_CTYPE_XBOX == 0x01, "LI_CTYPE_XBOX mismatch");
+_Static_assert(LI_CTYPE_PS == 0x02, "LI_CTYPE_PS mismatch");
+_Static_assert(LI_CTYPE_NINTENDO == 0x03, "LI_CTYPE_NINTENDO mismatch");
 
 static inline void SLRunOnMainQueue(dispatch_block_t block) {
     if (block == nil) {
@@ -61,6 +68,21 @@ static inline void SLRunOnMainQueue(dispatch_block_t block) {
     char _controllerNumbers;
     bool _multiController;
     bool _swapABXYButtons;
+#if !TARGET_OS_TV
+    CMMotionManager *_deviceMotionManager;
+    BOOL _deviceMotionFallbackEnabled;
+    BOOL _deviceHasAccelerometer;
+    BOOL _deviceHasGyroscope;
+    BOOL _deviceAccelStarted;
+    BOOL _deviceGyroStarted;
+    BOOL _appInBackground;
+    uint16_t _deviceAccelReportRateHz;
+    uint16_t _deviceGyroReportRateHz;
+    uint16_t _deviceMotionControllerNumber;
+    Controller *_deviceMotionController;
+    id _enterBackgroundObserver;
+    id _enterForegroundObserver;
+#endif
 }
 
 // UPDATE_BUTTON_FLAG(controller, flag, pressed)
@@ -99,6 +121,230 @@ static inline void SLRunOnMainQueue(dispatch_block_t block) {
     [controller.rightTriggerMotor setMotorAmplitude:rightTrigger];
 }
 
+#if !TARGET_OS_TV
+- (UIInterfaceOrientation)currentInterfaceOrientation {
+    if (@available(iOS 13.0, *)) {
+        UIWindowScene *fallbackScene = nil;
+        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) {
+                continue;
+            }
+            UIWindowScene *windowScene = (UIWindowScene *)scene;
+            UIInterfaceOrientation orientation = windowScene.interfaceOrientation;
+            if (windowScene.activationState == UISceneActivationStateForegroundActive &&
+                orientation != UIInterfaceOrientationUnknown) {
+                return orientation;
+            }
+            if (fallbackScene == nil && orientation != UIInterfaceOrientationUnknown) {
+                fallbackScene = windowScene;
+            }
+        }
+        if (fallbackScene != nil) {
+            return fallbackScene.interfaceOrientation;
+        }
+    }
+    return UIInterfaceOrientationPortrait;
+}
+
+- (void)stopDeviceMotionUpdatesForController:(Controller *)controller clearRequest:(BOOL)clearRequest {
+    if (controller != nil) {
+        [controller.accelTimer invalidate];
+        controller.accelTimer = nil;
+        [controller.gyroTimer invalidate];
+        controller.gyroTimer = nil;
+    }
+
+    if (controller == nil || controller == _deviceMotionController) {
+        if (_deviceAccelStarted) {
+            [_deviceMotionManager stopAccelerometerUpdates];
+            _deviceAccelStarted = NO;
+        }
+        if (_deviceGyroStarted) {
+            [_deviceMotionManager stopGyroUpdates];
+            _deviceGyroStarted = NO;
+            LiSendControllerMotionEvent((uint8_t)_deviceMotionControllerNumber, LI_MOTION_TYPE_GYRO, 0.f, 0.f, 0.f);
+        }
+        if (clearRequest) {
+            _deviceAccelReportRateHz = 0;
+            _deviceGyroReportRateHz = 0;
+            _deviceMotionController = nil;
+            _deviceMotionControllerNumber = 0;
+        }
+    }
+}
+
+- (void)applyDeviceMotionSensorState:(Controller *)controller
+                    controllerNumber:(uint16_t)controllerNumber
+                          motionType:(uint8_t)motionType
+                        reportRateHz:(uint16_t)reportRateHz {
+    __weak typeof(self) weakSelf = self;
+    switch (motionType) {
+        case LI_MOTION_TYPE_ACCEL: {
+            [controller.accelTimer invalidate];
+            controller.accelTimer = nil;
+            if (_deviceAccelStarted) {
+                [_deviceMotionManager stopAccelerometerUpdates];
+                _deviceAccelStarted = NO;
+            }
+
+            if (reportRateHz > 0 && !_appInBackground && _deviceHasAccelerometer) {
+                controller.hasLastDeviceAccelSample = NO;
+                controller.hasLoggedFirstAccelSample = NO;
+                _deviceMotionManager.accelerometerUpdateInterval = 1.0 / reportRateHz;
+                [_deviceMotionManager startAccelerometerUpdates];
+                _deviceAccelStarted = YES;
+
+                NSTimer *timer = [NSTimer timerWithTimeInterval:1.0 / reportRateHz repeats:YES block:^(NSTimer * _Nonnull t) {
+                    ControllerSupport *timerSelf = weakSelf;
+                    if (timerSelf == nil || timerSelf->_appInBackground || timerSelf->_deviceMotionController != controller) {
+                        [t invalidate];
+                        return;
+                    }
+                    if (controller != timerSelf->_oscController &&
+                        [timerSelf->_controllers objectForKey:@(controllerNumber)] != controller) {
+                        [t invalidate];
+                        return;
+                    }
+                    CMAccelerometerData *data = timerSelf->_deviceMotionManager.accelerometerData;
+                    if (data == nil) {
+                        return;
+                    }
+                    CMAcceleration sample = data.acceleration;
+                    if (controller.hasLastDeviceAccelSample &&
+                        sample.x == controller.lastDeviceAccelX &&
+                        sample.y == controller.lastDeviceAccelY &&
+                        sample.z == controller.lastDeviceAccelZ) {
+                        return;
+                    }
+                    controller.hasLastDeviceAccelSample = YES;
+                    controller.lastDeviceAccelX = sample.x;
+                    controller.lastDeviceAccelY = sample.y;
+                    controller.lastDeviceAccelZ = sample.z;
+
+                    UIInterfaceOrientation orientation = [timerSelf currentInterfaceOrientation];
+                    SLMotionVector3 converted = SLConvertDeviceAccelerationToMoonlight(sample.x, sample.y, sample.z, orientation);
+                    if (!controller.hasLoggedFirstAccelSample) {
+                        controller.hasLoggedFirstAccelSample = YES;
+                        Log(LOG_I, @"Controller %u first device-emulated accel: raw=(%.3f, %.3f, %.3f) g -> sent=(%.3f, %.3f, %.3f) m/s^2 (orientation=%ld rate=%uHz)",
+                            controllerNumber,
+                            sample.x, sample.y, sample.z,
+                            converted.x, converted.y, converted.z,
+                            (long)orientation,
+                            reportRateHz);
+                    }
+
+                    LiSendControllerMotionEvent((uint8_t)controllerNumber,
+                                                LI_MOTION_TYPE_ACCEL,
+                                                converted.x,
+                                                converted.y,
+                                                converted.z);
+                }];
+                controller.accelTimer = timer;
+                [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+            }
+            break;
+        }
+
+        case LI_MOTION_TYPE_GYRO: {
+            [controller.gyroTimer invalidate];
+            controller.gyroTimer = nil;
+            BOOL wasGyroStarted = _deviceGyroStarted;
+            if (_deviceGyroStarted) {
+                [_deviceMotionManager stopGyroUpdates];
+                _deviceGyroStarted = NO;
+            }
+
+            if (reportRateHz > 0 && !_appInBackground && _deviceHasGyroscope) {
+                controller.hasLastDeviceGyroSample = NO;
+                controller.hasLoggedFirstGyroSample = NO;
+                _deviceMotionManager.gyroUpdateInterval = 1.0 / reportRateHz;
+                [_deviceMotionManager startGyroUpdates];
+                _deviceGyroStarted = YES;
+
+                NSTimer *timer = [NSTimer timerWithTimeInterval:1.0 / reportRateHz repeats:YES block:^(NSTimer * _Nonnull t) {
+                    ControllerSupport *timerSelf = weakSelf;
+                    if (timerSelf == nil || timerSelf->_appInBackground || timerSelf->_deviceMotionController != controller) {
+                        [t invalidate];
+                        return;
+                    }
+                    if (controller != timerSelf->_oscController &&
+                        [timerSelf->_controllers objectForKey:@(controllerNumber)] != controller) {
+                        [t invalidate];
+                        return;
+                    }
+                    CMGyroData *data = timerSelf->_deviceMotionManager.gyroData;
+                    if (data == nil) {
+                        return;
+                    }
+                    CMRotationRate sample = data.rotationRate;
+                    if (controller.hasLastDeviceGyroSample &&
+                        sample.x == controller.lastDeviceGyroX &&
+                        sample.y == controller.lastDeviceGyroY &&
+                        sample.z == controller.lastDeviceGyroZ) {
+                        return;
+                    }
+                    controller.hasLastDeviceGyroSample = YES;
+                    controller.lastDeviceGyroX = sample.x;
+                    controller.lastDeviceGyroY = sample.y;
+                    controller.lastDeviceGyroZ = sample.z;
+
+                    UIInterfaceOrientation orientation = [timerSelf currentInterfaceOrientation];
+                    SLMotionVector3 converted = SLConvertDeviceRotationRateToMoonlight(sample.x, sample.y, sample.z, orientation);
+                    if (!controller.hasLoggedFirstGyroSample) {
+                        controller.hasLoggedFirstGyroSample = YES;
+                        Log(LOG_I, @"Controller %u first device-emulated gyro: raw=(%.3f, %.3f, %.3f) rad/s -> sent=(%.3f, %.3f, %.3f) deg/s (orientation=%ld rate=%uHz)",
+                            controllerNumber,
+                            sample.x, sample.y, sample.z,
+                            converted.x, converted.y, converted.z,
+                            (long)orientation,
+                            reportRateHz);
+                    }
+
+                    LiSendControllerMotionEvent((uint8_t)controllerNumber,
+                                                LI_MOTION_TYPE_GYRO,
+                                                converted.x,
+                                                converted.y,
+                                                converted.z);
+                }];
+                controller.gyroTimer = timer;
+                [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+            } else if (wasGyroStarted && reportRateHz == 0) {
+                LiSendControllerMotionEvent((uint8_t)controllerNumber, LI_MOTION_TYPE_GYRO, 0.f, 0.f, 0.f);
+            }
+            break;
+        }
+    }
+}
+
+- (void)setDeviceMotionEventStateForController:(Controller *)controller
+                              controllerNumber:(uint16_t)controllerNumber
+                                    motionType:(uint8_t)motionType
+                                  reportRateHz:(uint16_t)reportRateHz {
+    uint16_t clampedHz = SLClampDeviceMotionReportRateHz(reportRateHz);
+    if (_deviceMotionController != nil && _deviceMotionController != controller) {
+        [self stopDeviceMotionUpdatesForController:_deviceMotionController clearRequest:YES];
+    }
+
+    _deviceMotionController = controller;
+    _deviceMotionControllerNumber = controllerNumber;
+    if (motionType == LI_MOTION_TYPE_ACCEL) {
+        _deviceAccelReportRateHz = clampedHz;
+    } else if (motionType == LI_MOTION_TYPE_GYRO) {
+        _deviceGyroReportRateHz = clampedHz;
+    }
+
+    [self applyDeviceMotionSensorState:controller
+                      controllerNumber:controllerNumber
+                            motionType:motionType
+                          reportRateHz:clampedHz];
+
+    if (_deviceAccelReportRateHz == 0 && _deviceGyroReportRateHz == 0) {
+        _deviceMotionController = nil;
+        _deviceMotionControllerNumber = 0;
+    }
+}
+#endif
+
 - (void) setMotionEventState:(uint16_t)controllerNumber motionType:(uint8_t)motionType reportRateHz:(uint16_t)reportRateHz
 {
     if (@available(iOS 14.0, tvOS 14.0, *)) {
@@ -109,6 +355,20 @@ static inline void SLRunOnMainQueue(dispatch_block_t block) {
                 return;
             }
             Controller* controller = [strongSelf->_controllers objectForKey:[NSNumber numberWithInteger:controllerNumber]];
+#if !TARGET_OS_TV
+            if (controller == nil && controllerNumber == 0 &&
+                strongSelf->_oscController.usesDeviceMotionFallback &&
+                (strongSelf->_oscEnabled || strongSelf->_oscController.reportedArrival)) {
+                controller = strongSelf->_oscController;
+            }
+            if (controller != nil && controller.usesDeviceMotionFallback) {
+                [strongSelf setDeviceMotionEventStateForController:controller
+                                                  controllerNumber:controllerNumber
+                                                        motionType:motionType
+                                                      reportRateHz:reportRateHz];
+                return;
+            }
+#endif
             if (controller == nil || controller.gamepad.motion == nil) {
                 return;
             }
@@ -476,6 +736,12 @@ static inline void SLRunOnMainQueue(dispatch_block_t block) {
             return;
         }
         SLRunOnMainQueue(^{
+#if !TARGET_OS_TV
+            if (controller.usesDeviceMotionFallback) {
+                [self stopDeviceMotionUpdatesForController:controller clearRequest:YES];
+                return;
+            }
+#endif
             // Stop sensor sampling timers
             [controller.gyroTimer invalidate];
             controller.gyroTimer = nil;
@@ -653,14 +919,38 @@ static inline void SLRunOnMainQueue(dispatch_block_t block) {
             }
             
             // Detect supported motion sensors
+            BOOL hasNativeAccel = NO;
+            BOOL hasNativeGyro = NO;
             if (controller.motion) {
                 if (controller.motion.hasGravityAndUserAcceleration) {
                     capabilities |= LI_CCAP_ACCEL;
+                    hasNativeAccel = YES;
                 }
                 if (controller.motion.hasRotationRate) {
                     capabilities |= LI_CCAP_GYRO;
+                    hasNativeGyro = YES;
                 }
             }
+#if !TARGET_OS_TV
+            if (SLShouldUseDeviceMotionFallback(_deviceMotionFallbackEnabled,
+                                                limeController.playerIndex,
+                                                hasNativeAccel,
+                                                hasNativeGyro,
+                                                _deviceHasAccelerometer,
+                                                _deviceHasGyroscope)) {
+                if (_deviceHasAccelerometer) {
+                    capabilities |= LI_CCAP_ACCEL;
+                }
+                if (_deviceHasGyroscope) {
+                    capabilities |= LI_CCAP_GYRO;
+                }
+                uint8_t resolvedType = SLResolveReportedControllerType(type, YES);
+                Log(LOG_I, @"Controller %d enabling device-emulated motion fallback (detectedType=%u -> reportedType=%u, caps=0x%x)",
+                    limeController.playerIndex, type, resolvedType, capabilities);
+                type = resolvedType;
+                limeController.usesDeviceMotionFallback = YES;
+            }
+#endif
             
             // Detect RGB LED support
             if (controller.light) {
@@ -682,6 +972,27 @@ static inline void SLRunOnMainQueue(dispatch_block_t block) {
         supportedButtonFlags =
             PLAY_FLAG | BACK_FLAG | UP_FLAG | DOWN_FLAG | LEFT_FLAG | RIGHT_FLAG |
             LB_FLAG | RB_FLAG | LS_CLK_FLAG | RS_CLK_FLAG | A_FLAG | B_FLAG | X_FLAG | Y_FLAG;
+#if !TARGET_OS_TV
+        if ([_controllers objectForKey:@(0)] == nil &&
+            SLShouldUseDeviceMotionFallback(_deviceMotionFallbackEnabled,
+                                            limeController.playerIndex,
+                                            NO,
+                                            NO,
+                                            _deviceHasAccelerometer,
+                                            _deviceHasGyroscope)) {
+            if (_deviceHasAccelerometer) {
+                capabilities |= LI_CCAP_ACCEL;
+            }
+            if (_deviceHasGyroscope) {
+                capabilities |= LI_CCAP_GYRO;
+            }
+            uint8_t resolvedType = SLResolveReportedControllerType(type, YES);
+            Log(LOG_I, @"OSC controller %d enabling device-emulated motion fallback (detectedType=%u -> reportedType=%u, caps=0x%x)",
+                limeController.playerIndex, type, resolvedType, capabilities);
+            type = resolvedType;
+            limeController.usesDeviceMotionFallback = YES;
+        }
+#endif
     }
 
     // Report the new controller to the host
@@ -1071,6 +1382,11 @@ static inline void SLRunOnMainQueue(dispatch_block_t block) {
 
             // If this is player 0, it shares state with the OSC
             if (i == 0) {
+#if !TARGET_OS_TV
+                if (_deviceMotionController == _oscController && _oscController != nil) {
+                    [self cleanupControllerMotion:_oscController];
+                }
+#endif
                 limeController.mergedWithController = _oscController;
                 _oscController.mergedWithController = limeController;
             }
@@ -1192,6 +1508,55 @@ static inline void SLRunOnMainQueue(dispatch_block_t block) {
 
     DataManager* dataMan = [[DataManager alloc] init];
     _oscEnabled = (OnScreenControlsLevel)[[dataMan getSettings].onscreenControls integerValue] != OnScreenControlsLevelOff;
+#if !TARGET_OS_TV
+    _deviceMotionManager = [[CMMotionManager alloc] init];
+    _deviceMotionFallbackEnabled = SLGamepadMotionFallbackLoadPreference(nil);
+    _deviceHasAccelerometer = _deviceMotionManager.accelerometerAvailable;
+    _deviceHasGyroscope = _deviceMotionManager.gyroAvailable;
+    if (_deviceMotionFallbackEnabled) {
+        Log(LOG_I, @"Device motion fallback enabled (accelAvailable=%d, gyroAvailable=%d)",
+            _deviceHasAccelerometer ? 1 : 0, _deviceHasGyroscope ? 1 : 0);
+    }
+    __weak typeof(self) weakSelf = self;
+    _enterBackgroundObserver = [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidEnterBackgroundNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
+        ControllerSupport *strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            return;
+        }
+        strongSelf->_appInBackground = YES;
+        if (strongSelf->_deviceMotionController != nil) {
+            [strongSelf stopDeviceMotionUpdatesForController:strongSelf->_deviceMotionController clearRequest:NO];
+        }
+    }];
+    _enterForegroundObserver = [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationWillEnterForegroundNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
+        ControllerSupport *strongSelf = weakSelf;
+        if (strongSelf == nil) {
+            return;
+        }
+        strongSelf->_appInBackground = NO;
+        Controller *motionController = strongSelf->_deviceMotionController;
+        if (motionController == nil) {
+            return;
+        }
+        if (motionController != strongSelf->_oscController &&
+            [strongSelf->_controllers objectForKey:@(strongSelf->_deviceMotionControllerNumber)] != motionController) {
+            strongSelf->_deviceMotionController = nil;
+            return;
+        }
+        if (strongSelf->_deviceAccelReportRateHz > 0) {
+            [strongSelf applyDeviceMotionSensorState:motionController
+                                    controllerNumber:strongSelf->_deviceMotionControllerNumber
+                                          motionType:LI_MOTION_TYPE_ACCEL
+                                        reportRateHz:strongSelf->_deviceAccelReportRateHz];
+        }
+        if (strongSelf->_deviceGyroReportRateHz > 0) {
+            [strongSelf applyDeviceMotionSensorState:motionController
+                                    controllerNumber:strongSelf->_deviceMotionControllerNumber
+                                          motionType:LI_MOTION_TYPE_GYRO
+                                        reportRateHz:strongSelf->_deviceGyroReportRateHz];
+        }
+    }];
+#endif
     
     Log(LOG_I, @"Number of supported controllers connected: %d", [ControllerSupport getGamepadCount]);
     Log(LOG_I, @"Multi-controller: %d", _multiController);
@@ -1371,6 +1736,16 @@ static inline void SLRunOnMainQueue(dispatch_block_t block) {
     _mouseDisconnectObserver = nil;
     _keyboardConnectObserver = nil;
     _keyboardDisconnectObserver = nil;
+#if !TARGET_OS_TV
+    [[NSNotificationCenter defaultCenter] removeObserver:_enterBackgroundObserver];
+    [[NSNotificationCenter defaultCenter] removeObserver:_enterForegroundObserver];
+    _enterBackgroundObserver = nil;
+    _enterForegroundObserver = nil;
+    [self stopDeviceMotionUpdatesForController:nil clearRequest:YES];
+    if (_oscController != nil) {
+        [self stopDeviceMotionUpdatesForController:_oscController clearRequest:YES];
+    }
+#endif
     
     _controllerNumbers = 0;
     
