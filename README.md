@@ -62,6 +62,7 @@ SideLantern supports multiple paired devices streaming from one host at the same
 ## Current Status & Limitations
 
 - **macOS requirements**: Requires Apple Silicon (`arm64`) and **macOS 15.0+**. Intel Macs are not supported.
+- **macOS host remote gamepads**: Keyboard and mouse forwarding work out of the box once Accessibility permission is granted. Because Apple restricts virtual HID device creation (`IOHIDUserDevice`), remote gamepad input is not bundled on macOS hosts. If you need gamepad input when streaming games from a macOS host, optionally install LizardByte's separately distributed, paid-license [VirtualHIDBroker](https://github.com/LizardByte/libvirtualhid/releases/latest), grant it Accessibility / Device Control permission in System Settings, activate its license via `VirtualHIDControl.app`, and restart the SideLantern host. Windows hosts support virtual gamepads directly via ViGEmBus without VirtualHIDBroker.
 - **File transfer scope**: Currently works between **iOS / Android clients and a Windows host** only. macOS host and desktop client file transfer is not implemented yet.
 - **Windows virtual mic**: Reuses `Steam Streaming Microphone`, so Steam must be installed on the Windows host for mic forwarding.
 - **iOS distribution**: Distributed through TestFlight (plus an unsigned IPA), not the App Store yet.

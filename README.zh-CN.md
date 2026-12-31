@@ -62,6 +62,7 @@ SideLantern 支持多台已配对设备同时从同一台主机串流。下表�
 ## 当前状态与限制
 
 - **macOS 系统要求**：仅支持 Apple Silicon（`arm64`）且需要 **macOS 15.0+**，不支持 Intel Mac。
+- **macOS 主机远程手柄**：授予辅助功能权限后，键盘和鼠标输入开箱即用。由于 Apple 限制虚拟 HID 设备创建（`IOHIDUserDevice`），macOS 主机端未内置远程手柄支持。如需从 macOS 主机使用手柄串流玩游戏，可选安装 LizardByte 单独分发（需付费授权）的 [VirtualHIDBroker](https://github.com/LizardByte/libvirtualhid/releases/latest)，在「系统设置」中授予其辅助功能 / 设备控制权限，通过 `VirtualHIDControl.app` 激活授权，然后重启 SideLantern 主机端。Windows 主机通过 ViGEmBus 原生支持虚拟手柄，无需安装 VirtualHIDBroker。
 - **文件传输范围**：目前仅支持 **iOS / Android 客户端与 Windows 主机** 之间的双向文件传输，macOS 主机端与桌面客户端暂未实现。
 - **Windows 虚拟麦克风依赖**：主机端复用 `Steam Streaming Microphone`，因此 Windows 主机需要已安装 Steam 才能使用麦克风透传。
 - **iOS 分发方式**：目前通过 TestFlight（以及未签名 IPA）分发，尚未上架 App Store。
