@@ -16,6 +16,7 @@ internal static class InstallVirtualDisplay
     private const string SideLanternDeviceName = "SideLanternVDD";
     private const string SideLanternDeviceDescription = "SideLantern Virtual Display Adapter";
     private const string SideLanternRegistryKey = @"SOFTWARE\SideLantern\VDD";
+    private const string SideLanternHidRegistryKey = @"SOFTWARE\SideLantern\HID";
     private const string SideLanternManagerValue = "SideLantern";
 
     private const string LegacyMttHardwareId = @"Root\MttVDD";
@@ -939,6 +940,26 @@ internal static class InstallVirtualDisplay
         }
     }
 
+    private static HashSet<string> ReadHidManagedCertThumbprints()
+    {
+        var shared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            using (var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64))
+            using (var key = baseKey.OpenSubKey(SideLanternHidRegistryKey))
+            {
+                if (key != null)
+                {
+                    AddThumbprints(shared, key.GetValue("CertThumbprint") as string);
+                    AddThumbprints(shared, key.GetValue("ManagedCertThumbprints") as string);
+                }
+            }
+        }
+        catch (SecurityException) { }
+        catch (IOException) { }
+        return shared;
+    }
+
     internal static int Uninstall()
     {
         bool managed = false;
@@ -975,9 +996,12 @@ internal static class InstallVirtualDisplay
         RemoveDevicesMatchingHardwareIds(ProbeVirtualDisplay.SideLanternHardwareIds, ref rebootRequired, ref failures);
         string[] failedInfs = UninstallOemInfPackages(oemInfs, ref failures);
 
+        HashSet<string> hidThumbprints = ReadHidManagedCertThumbprints();
         var remainingThumbprints = new List<string>();
         foreach (string thumbprint in thumbprints)
         {
+            if (hidThumbprints.Contains(thumbprint))
+                continue;
             bool rootRemoved = RemoveCertFromStore(StoreName.Root, thumbprint);
             bool publisherRemoved = RemoveCertFromStore(StoreName.TrustedPublisher, thumbprint);
             if (!rootRemoved)

@@ -184,6 +184,11 @@ add_executable(${PROJECT_NAME}
         ${TEST_SOURCES}
         ${SUNSHINE_SOURCES})
 
+if(NOT WIN32)
+    target_sources(${PROJECT_NAME} PRIVATE
+            "${CMAKE_SOURCE_DIR}/src/platform/windows/sidelantern_hid_reports.cpp")
+endif()
+
 # Copy integration-test fixtures to the build directory.
 # Preserve repository-relative paths for source and installed-test layouts.
 # Using configure_file ensures files are copied when they change between builds

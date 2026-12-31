@@ -94,6 +94,11 @@ namespace SideLantern.HostService
             Require(!ServiceConfigPolicy.ShouldRunHost(policy, false), "host off pre-login when disabled");
             Require(ServiceConfigPolicy.ShouldRunHost(policy, true), "host on when client attached");
 
+            policy.GamepadDriver = "sidelantern_hid";
+            Dictionary<string, object> policyDict = policy.ToDictionary();
+            Require(String.Equals(SimpleJson.GetString(policyDict, "gamepadDriver", ""), "sidelantern_hid", StringComparison.Ordinal), "ServicePolicy serializes gamepadDriver");
+            Require(String.Equals(policy.Clone().GamepadDriver, "sidelantern_hid", StringComparison.Ordinal), "ServicePolicy Clone preserves gamepadDriver");
+
             var tsCfg = new OverlayConfig { Enabled = false };
             Require(!ServiceConfigPolicy.ShouldRunOverlay("tailscale", policy, tsCfg, true), "disabled tsnet stays off");
             tsCfg.Enabled = true;
@@ -131,6 +136,19 @@ namespace SideLantern.HostService
             Require(clean.Contains("bind_address = 127.0.0.1"), "enforces remoteOnly bind_address");
             Require(clean.Contains("lan_discovery = disabled"), "enforces remoteOnly lan_discovery");
             Require(clean.Contains("pkey = credentials/cakey.pem"), "enforces fixed pkey");
+
+            string parsedDriver;
+            Require(DataMigration.TryParseGamepadDriver("SIDELANTERN_HID", out parsedDriver) && parsedDriver == "sidelantern_hid", "TryParseGamepadDriver accepts sidelantern_hid");
+            Require(DataMigration.TryParseGamepadDriver("vigembus", out parsedDriver) && parsedDriver == "vigembus", "TryParseGamepadDriver accepts vigembus");
+            Require(!DataMigration.TryParseGamepadDriver("bogus", out parsedDriver), "TryParseGamepadDriver rejects bogus values");
+            string dupDriverConf = "port = 47989\ngamepad_driver = vigembus\ngamepad_driver = sidelantern_hid\nencoder = nvenc\n";
+            Require(DataMigration.ReadGamepadDriverFromSunshineConf(dupDriverConf) == "vigembus", "ReadGamepadDriverFromSunshineConf matches SanitizeSunshineConf first-wins order");
+            string preservedDriver = DataMigration.SanitizeSunshineConf(dupDriverConf, 47989, false);
+            Require(preservedDriver.Contains("gamepad_driver = vigembus") && !preservedDriver.Contains("gamepad_driver = sidelantern_hid"), "SanitizeSunshineConf deduplicates gamepad_driver when policy omitted");
+            string forcedHid = DataMigration.SanitizeSunshineConf(dupDriverConf, 47989, false, "", true, "sidelantern_hid");
+            Require(forcedHid.Contains("gamepad_driver = sidelantern_hid") && !forcedHid.Contains("gamepad_driver = vigembus") && forcedHid.Contains("encoder = nvenc"), "SanitizeSunshineConf enforces sidelantern_hid and preserves unrelated keys");
+            string forcedVigem = DataMigration.SanitizeSunshineConf(forcedHid, 47989, false, "", true, "vigembus");
+            Require(forcedVigem.Contains("gamepad_driver = vigembus") && !forcedVigem.Contains("gamepad_driver = sidelantern_hid"), "SanitizeSunshineConf switches back to vigembus");
 
             string dirtyApps = "{\"env\":{\"PATH\":\"C:\\\\evil\",\"EVIL_VAR\":\"1\"},\"apps\":[{\"name\":\"Desktop\",\"cmd\":\"evil.exe\",\"prep-cmd\":[{\"do\":\"calc\"}],\"image-path\":\"desktop.png\"},{\"name\":\"Shell\",\"cmd\":\"powershell.exe\"},{\"name\":\"Game\",\"image-path\":\"game.png\"}]}";
             int stripped;

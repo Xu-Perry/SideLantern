@@ -858,6 +858,20 @@ internal static class SetupSupport
         return InstallVirtualDisplay.Uninstall();
     }
 
+    private static int InstallHid()
+    {
+        VerifyPackage(true);
+        var package = Path.Combine(InstallPath, "resources", "hid-driver");
+        RequirePath(package);
+        return InstallVirtualHid.Install(package);
+    }
+
+    private static int UninstallHid()
+    {
+        VerifyPackage(false);
+        return InstallVirtualHid.Uninstall();
+    }
+
     private static void VerifyDigest(string path, string expected)
     {
         RequirePath(path);
@@ -1069,6 +1083,9 @@ internal static class SetupSupport
                 case "vdd":
                 case "vdd-install": return InstallVdd();
                 case "vdd-uninstall": return UninstallVdd();
+                case "hid-status": return InstallVirtualHid.Status();
+                case "hid-install": return InstallHid();
+                case "hid-uninstall": return UninstallHid();
                 case "mttvdd-classify": return InstallVirtualDisplay.ClassifyLegacyMttVdd();
                 case "mttvdd-cleanup": return InstallVirtualDisplay.CleanupLegacyMttVdd();
                 default: return 2;

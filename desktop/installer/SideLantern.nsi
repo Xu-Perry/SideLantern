@@ -319,6 +319,7 @@ SectionEnd
 
 !ifdef VDD_PACKAGE
 Section "Virtual display driver (SideLanternVDD)" VddComponent
+  SectionIn RO
   SetOutPath "$INSTDIR\resources\vdd-driver"
   Delete "$INSTDIR\resources\vdd-driver\MttVDD.inf"
   Delete "$INSTDIR\resources\vdd-driver\MttVDD.dll"
@@ -338,6 +339,29 @@ Section "Virtual display driver (SideLanternVDD)" VddComponent
   ${ElseIf} $0 != 0
     DetailPrint "SideLanternVDD virtual display driver setup returned $0."
     MessageBox MB_OK|MB_ICONEXCLAMATION "The SideLantern virtual display driver could not be set up. SideLantern remains installed. See the Setup detail log." /SD IDOK
+  ${EndIf}
+  SetOutPath "$INSTDIR"
+SectionEnd
+!endif
+
+!ifdef HID_PACKAGE
+Section "Virtual gamepad driver (SideLanternHID)" HidComponent
+  SectionIn RO
+  SetOutPath "$INSTDIR\resources\hid-driver"
+  File "${HID_PACKAGE}\SideLanternHID.inf"
+  File "${HID_PACKAGE}\SideLanternHID.dll"
+  File "${HID_PACKAGE}\sidelanternhid.cat"
+  File "${HID_PACKAGE}\SideLanternHID.cer"
+  File "${HID_PACKAGE}\manifest.json"
+  File "${HID_PACKAGE}\LICENSE.txt"
+  File "${HID_PACKAGE}\NOTICE.txt"
+  nsExec::ExecToLog '"$INSTDIR\resources\SetupSupport.exe" hid-install'
+  Pop $0
+  ${If} $0 == 3010
+    SetRebootFlag true
+  ${ElseIf} $0 != 0
+    DetailPrint "SideLanternHID virtual gamepad driver setup returned $0."
+    MessageBox MB_OK|MB_ICONEXCLAMATION "The SideLanternHID virtual gamepad driver could not be set up. SideLantern remains installed with ViGEmBus available. See the Setup detail log." /SD IDOK
   ${EndIf}
   SetOutPath "$INSTDIR"
 SectionEnd
@@ -408,6 +432,15 @@ Function .onInit
       SectionSetText ${VddComponent} "Virtual display driver (SideLanternVDD, disabled - will repair)"
     ${EndIf}
   !endif
+  !ifdef HID_PACKAGE
+    nsExec::ExecToLog '"$SetupHelper" hid-status'
+    Pop $0
+    ${If} $0 == 0
+      SectionSetText ${HidComponent} "Virtual gamepad driver (SideLanternHID, installed - will update)"
+    ${ElseIf} $0 == 21
+      SectionSetText ${HidComponent} "Virtual gamepad driver (SideLanternHID, disabled - will repair)"
+    ${EndIf}
+  !endif
 FunctionEnd
 
 Function .onInstSuccess
@@ -430,6 +463,9 @@ FunctionEnd
   !ifdef VDD_PACKAGE
     !insertmacro MUI_DESCRIPTION_TEXT ${VddComponent} "Installs SideLanternVDD, an on-demand dynamic virtual Windows monitor for wireless second-screen streaming."
   !endif
+  !ifdef HID_PACKAGE
+    !insertmacro MUI_DESCRIPTION_TEXT ${HidComponent} "Installs SideLanternHID, a user-mode VHF virtual gamepad driver supporting DualSense and Switch Pro controllers alongside ViGEmBus."
+  !endif
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
 Section "Uninstall"
@@ -445,6 +481,13 @@ Section "Uninstall"
     SetRebootFlag true
   ${ElseIf} $0 != 0
     DetailPrint "SideLanternVDD uninstall returned $0."
+  ${EndIf}
+  nsExec::ExecToLog '"$INSTDIR\resources\SetupSupport.exe" hid-uninstall'
+  Pop $0
+  ${If} $0 == 3010
+    SetRebootFlag true
+  ${ElseIf} $0 != 0
+    DetailPrint "SideLanternHID uninstall returned $0."
   ${EndIf}
   DeleteRegKey /ifempty HKLM "${SETUP_KEY}"
   DeleteRegKey HKLM "${UNINSTALL_KEY}"
@@ -463,6 +506,14 @@ Section "Uninstall"
   Delete "$INSTDIR\resources\vdd-driver\MttVDD.cat"
   Delete "$INSTDIR\resources\vdd-driver\vdd_settings.xml"
   RMDir "$INSTDIR\resources\vdd-driver"
+  Delete "$INSTDIR\resources\hid-driver\SideLanternHID.inf"
+  Delete "$INSTDIR\resources\hid-driver\SideLanternHID.dll"
+  Delete "$INSTDIR\resources\hid-driver\sidelanternhid.cat"
+  Delete "$INSTDIR\resources\hid-driver\SideLanternHID.cer"
+  Delete "$INSTDIR\resources\hid-driver\manifest.json"
+  Delete "$INSTDIR\resources\hid-driver\LICENSE.txt"
+  Delete "$INSTDIR\resources\hid-driver\NOTICE.txt"
+  RMDir "$INSTDIR\resources\hid-driver"
   Delete "$INSTDIR\Uninstall.exe"
   !insertmacro DeletePayload
   ; Remove files the payload list cannot know about, because Setup refuses to

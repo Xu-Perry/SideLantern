@@ -50,6 +50,9 @@ include_directories(SYSTEM "${CMAKE_SOURCE_DIR}/third-party/ViGEmClient/include"
 # sidelantern virtual display driver headers
 include_directories("${CMAKE_SOURCE_DIR}/drivers/windows-vdd/include")
 
+# sidelantern virtual HID gamepad driver headers
+include_directories("${CMAKE_SOURCE_DIR}/drivers/windows-hid/include")
+
 # sunshine icon
 if(NOT DEFINED SUNSHINE_ICON_PATH)
     set(SUNSHINE_ICON_PATH "${CMAKE_SOURCE_DIR}/sunshine.ico")
@@ -76,6 +79,10 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/misc.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/input.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/sidelantern_hid_reports.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/sidelantern_hid_reports.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/sidelantern_hid_client.h"
+        "${CMAKE_SOURCE_DIR}/src/platform/windows/sidelantern_hid_client.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/synthetic_touch.h"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/synthetic_touch.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/windows/synthetic_touch_helpers.h"

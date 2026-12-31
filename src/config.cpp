@@ -2083,6 +2083,7 @@ namespace config {
     string_restricted_f(vars, "gamepad_driver", input.gamepad_driver, {
                                                                         GAMEPAD_DRIVER_ALL,
                                                                         GAMEPAD_DRIVER_VIRTUALHID,
+                                                                        GAMEPAD_DRIVER_SIDELANTERN_HID,
                                                                         GAMEPAD_DRIVER_VIGEMBUS,
                                                                         GAMEPAD_DRIVER_NONE,
                                                                       });

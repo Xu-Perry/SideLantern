@@ -261,6 +261,57 @@ pub fn sync_profile_port(config_path: &Path, port: u16) -> Result<bool, String> 
     Ok(true)
 }
 
+/// Atomically updates (or appends) the `gamepad_driver = <driver>` directive in `sunshine.conf`.
+///
+/// Preserves comments, unrelated directives, line endings, and trailing newline style.
+pub fn sync_gamepad_driver(config_path: &Path, driver: &str) -> Result<bool, String> {
+    let normalized = crate::virtual_hid::parse_gamepad_driver(driver)?;
+    let (exists, current) = match fs::read_to_string(config_path) {
+        Ok(content) => (true, content),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (false, String::new()),
+        Err(err) => return Err(format!("Failed to read {}: {err}", config_path.display())),
+    };
+    let line_ending = if current.contains("\r\n") { "\r\n" } else { "\n" };
+    let has_trailing = current.ends_with('\n');
+    let mut raw_lines: Vec<&str> = if exists && !current.is_empty() {
+        current
+            .split('\n')
+            .map(|l| l.trim_end_matches('\r'))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if has_trailing {
+        raw_lines.pop();
+    }
+    let mut replaced_first = false;
+    let mut next_lines: Vec<String> = Vec::with_capacity(raw_lines.len() + 1);
+    for line in raw_lines {
+        if let Some(d) = parse_sunshine_directive(line) {
+            if d.key == "gamepad_driver" {
+                if !replaced_first {
+                    next_lines.push(format!("gamepad_driver = {normalized}"));
+                    replaced_first = true;
+                }
+                continue;
+            }
+        }
+        next_lines.push(line.to_owned());
+    }
+    if !replaced_first {
+        next_lines.push(format!("gamepad_driver = {normalized}"));
+    }
+    let mut updated = next_lines.join(line_ending);
+    if has_trailing || !replaced_first {
+        updated.push_str(line_ending);
+    }
+    if exists && updated == current {
+        return Ok(false);
+    }
+    write_file_atomic(config_path, updated.as_bytes())?;
+    Ok(true)
+}
+
 /// Dependencies required to atomically apply a Host remote-only mode toggle.
 pub trait RemoteOnlyHooks {
     fn host_phase(&self) -> String;
@@ -457,6 +508,40 @@ mod tests {
         assert!(after_off.contains("lan_discovery = enabled\r\n"));
 
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn syncs_gamepad_driver_preserving_comments_and_line_endings() {
+        let path = temp_conf(
+            "gamepad",
+            "# header\r\nport = 47989\r\ngamepad_driver = vigembus\r\ngamepad_driver = none\r\n",
+        );
+        assert!(sync_gamepad_driver(&path, "sidelantern_hid").unwrap());
+        let after_on = fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            after_on,
+            "# header\r\nport = 47989\r\ngamepad_driver = sidelantern_hid\r\n"
+        );
+        assert!(!sync_gamepad_driver(&path, "sidelantern_hid").unwrap());
+        assert!(sync_gamepad_driver(&path, "vigembus").unwrap());
+        let after_off = fs::read_to_string(&path).unwrap();
+        assert!(after_off.contains("gamepad_driver = vigembus\r\n"));
+        assert!(sync_gamepad_driver(&path, "bogus").is_err());
+        let _ = fs::remove_file(&path);
+
+        let missing = std::env::temp_dir().join(format!(
+            "sl-conf-gamepad-missing-{}.conf",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        assert!(sync_gamepad_driver(&missing, "sidelantern_hid").unwrap());
+        assert_eq!(
+            fs::read_to_string(&missing).unwrap(),
+            "gamepad_driver = sidelantern_hid\n"
+        );
+        let _ = fs::remove_file(&missing);
     }
 
     #[test]

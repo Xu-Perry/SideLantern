@@ -15,6 +15,10 @@ param(
     [string] $VirtualDisplaySha256,
     [string] $VirtualDisplayDirectory,
     [switch] $AllowEphemeralVddCert,
+    [string] $VirtualHidArchive,
+    [string] $VirtualHidSha256,
+    [string] $VirtualHidDirectory,
+    [switch] $AllowEphemeralHidCert,
     [string] $SignTool,
     [switch] $KeepStaging
 )
@@ -154,6 +158,92 @@ function Assert-SideLanternVddPackage([string] $Directory, [bool] $AllowEphemera
     Write-Host "SideLanternVDD package verified (version=$($manifest.version), thumbprint=$($manifest.certThumbprint), ephemeral=$($manifest.ephemeralCert))."
 }
 
+function Assert-SideLanternHidPackage([string] $Directory, [bool] $AllowEphemeral) {
+    $codeSigningEkuOid = '1.3.6.1.5.5.7.3.3'
+    $serverAuthEkuOid = '1.3.6.1.5.5.7.3.1'
+    $required = @('SideLanternHID.inf', 'SideLanternHID.dll', 'sidelanternhid.cat', 'SideLanternHID.cer', 'manifest.json', 'LICENSE.txt', 'NOTICE.txt')
+    foreach ($name in $required) {
+        $itemPath = Join-Path $Directory $name
+        if (-not (Test-Path -LiteralPath $itemPath -PathType Leaf)) {
+            throw "SideLanternHID package is missing required file: $name"
+        }
+        $item = Get-Item -LiteralPath $itemPath
+        if ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            throw "SideLanternHID package file cannot be a reparse point: $name"
+        }
+    }
+
+    $manifest = Get-Content -LiteralPath (Join-Path $Directory 'manifest.json') -Raw | ConvertFrom-Json
+    if ($manifest.name -ne 'SideLanternHID') {
+        throw "Unexpected SideLanternHID name in manifest.json: $($manifest.name)"
+    }
+    if (-not $manifest.version -or ([string]$manifest.version) -notmatch '^\d+\.\d+\.\d+') {
+        throw "Invalid SideLanternHID version in manifest.json: $($manifest.version)"
+    }
+    if ($manifest.hardwareId -ne 'Root\SideLantern\HID') {
+        throw "Unexpected SideLanternHID hardwareId in manifest.json: $($manifest.hardwareId)"
+    }
+    $manifestThumb = ([string]$manifest.certThumbprint).Replace(' ', '').Replace(':', '').ToUpperInvariant()
+    if ($manifestThumb -notmatch '^[0-9A-F]{40}$') {
+        throw "Invalid SideLanternHID certThumbprint in manifest.json: $($manifest.certThumbprint)"
+    }
+    if (-not $AllowEphemeral -and $manifest.ephemeralCert) {
+        throw 'Refusing to bundle an ephemerally signed SideLanternHID package in a release installer build.'
+    }
+    if (-not $manifest.sha256) {
+        throw 'SideLanternHID manifest.json is missing sha256 digests.'
+    }
+    foreach ($reqName in @('SideLanternHID.inf', 'SideLanternHID.dll', 'sidelanternhid.cat', 'SideLanternHID.cer')) {
+        if (-not $manifest.sha256.PSObject.Properties[$reqName]) {
+            throw "SideLanternHID manifest.json is missing required SHA-256 entry: $reqName"
+        }
+    }
+    foreach ($prop in $manifest.sha256.PSObject.Properties) {
+        if ([string]::IsNullOrWhiteSpace($prop.Name) -or $prop.Name -match '[\\/]' -or $prop.Name -eq '.' -or $prop.Name -eq '..') {
+            throw "SideLanternHID manifest.json contains an invalid file name: $($prop.Name)"
+        }
+        $target = Join-Path $Directory $prop.Name
+        if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
+            throw "SideLanternHID manifest references missing file: $($prop.Name)"
+        }
+        $targetItem = Get-Item -LiteralPath $target
+        if ($targetItem.Attributes -band [System.IO.FileAttributes]::ReparsePoint) {
+            throw "SideLanternHID manifest file cannot be a reparse point: $($prop.Name)"
+        }
+        $expectedHash = ([string]$prop.Value).Trim().ToUpperInvariant()
+        if ($expectedHash -notmatch '^[0-9A-F]{64}$') {
+            throw "SideLanternHID manifest.json contains invalid SHA-256 digest for $($prop.Name): $expectedHash"
+        }
+        $actualHash = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToUpperInvariant()
+        if ($actualHash -ne $expectedHash) {
+            throw "SideLanternHID SHA-256 mismatch for $($prop.Name): expected $expectedHash, got $actualHash"
+        }
+    }
+
+    $cerPath = Join-Path $Directory 'SideLanternHID.cer'
+    $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2($cerPath)
+    try {
+        if ($cert.Thumbprint.ToUpperInvariant() -ne $manifestThumb) {
+            throw "SideLanternHID certificate thumbprint mismatch: cert=$($cert.Thumbprint), manifest=$manifestThumb"
+        }
+        $ekuExt = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.37' }
+        if (-not $ekuExt) {
+            throw 'SideLanternHID.cer is missing the Enhanced Key Usage extension.'
+        }
+        $ekus = @($ekuExt.EnhancedKeyUsages | ForEach-Object { $_.Value })
+        if ($ekus -contains $serverAuthEkuOid -or $ekus.Count -ne 1 -or $ekus[0] -ne $codeSigningEkuOid) {
+            throw "SideLanternHID.cer EKU check failed. Expected strictly $codeSigningEkuOid, got: $($ekus -join ', ')"
+        }
+        $bcExt = $cert.Extensions | Where-Object { $_.Oid.Value -eq '2.5.29.19' }
+        if (-not $bcExt -or $bcExt.CertificateAuthority) {
+            throw 'SideLanternHID.cer must be an end-entity certificate (BasicConstraints CA=false).'
+        }
+    } finally {
+        $cert.Reset()
+    }
+    Write-Host "SideLanternHID package verified (version=$($manifest.version), thumbprint=$($manifest.certThumbprint), ephemeral=$($manifest.ephemeralCert))."
+}
+
 if ($WithoutViGEmBus -and $ViGEmBusInstaller) { throw 'Select either a ViGEmBus payload or -WithoutViGEmBus.' }
 if (-not $WithoutViGEmBus) {
     if (-not $ViGEmBusInstaller) { throw 'Supply the official ViGEmBus 1.22.0 setup or explicitly select -WithoutViGEmBus.' }
@@ -178,6 +268,23 @@ if ($VirtualDisplayArchive) {
         $actualArchiveHash = (Get-FileHash -LiteralPath $VirtualDisplayArchive -Algorithm SHA256).Hash.ToUpperInvariant()
         if ($actualArchiveHash -ne $expectedArchiveHash) {
             throw "SideLanternVDD archive SHA-256 mismatch: expected $expectedArchiveHash, got $actualArchiveHash"
+        }
+    }
+}
+if ($VirtualHidArchive -and $VirtualHidDirectory) {
+    throw 'Supply either -VirtualHidArchive or -VirtualHidDirectory, not both.'
+}
+if ($VirtualHidDirectory) {
+    $VirtualHidDirectory = (Resolve-Path -LiteralPath $VirtualHidDirectory).Path
+    Assert-SideLanternHidPackage $VirtualHidDirectory ([bool]$AllowEphemeralHidCert)
+}
+if ($VirtualHidArchive) {
+    $VirtualHidArchive = (Resolve-Path -LiteralPath $VirtualHidArchive).Path
+    if ($VirtualHidSha256) {
+        $expectedHidArchiveHash = $VirtualHidSha256.Trim().ToUpperInvariant()
+        $actualHidArchiveHash = (Get-FileHash -LiteralPath $VirtualHidArchive -Algorithm SHA256).Hash.ToUpperInvariant()
+        if ($actualHidArchiveHash -ne $expectedHidArchiveHash) {
+            throw "SideLanternHID archive SHA-256 mismatch: expected $expectedHidArchiveHash, got $actualHidArchiveHash"
         }
     }
 }
@@ -211,6 +318,21 @@ try {
         Assert-SideLanternVddPackage $driverPackage ([bool]$AllowEphemeralVddCert)
     } elseif ($VirtualDisplayDirectory) {
         $driverPackage = $VirtualDisplayDirectory
+    }
+    $hidDriverPackage = $null
+    if ($VirtualHidArchive) {
+        $hidStage = Join-Path $stageDirectory 'hid'
+        Expand-Archive -LiteralPath $VirtualHidArchive -DestinationPath $hidStage
+        $hidDriverPackage = $hidStage
+        if (-not (Test-Path -LiteralPath (Join-Path $hidDriverPackage 'manifest.json') -PathType Leaf)) {
+            $nestedHid = @(Get-ChildItem -LiteralPath $hidStage -Directory)
+            if ($nestedHid.Count -eq 1 -and (Test-Path -LiteralPath (Join-Path $nestedHid[0].FullName 'manifest.json') -PathType Leaf)) {
+                $hidDriverPackage = $nestedHid[0].FullName
+            }
+        }
+        Assert-SideLanternHidPackage $hidDriverPackage ([bool]$AllowEphemeralHidCert)
+    } elseif ($VirtualHidDirectory) {
+        $hidDriverPackage = $VirtualHidDirectory
     }
     $appExecutable = Join-Path $payload 'SideLantern.exe'
     Copy-Item -LiteralPath $TauriExecutable -Destination $appExecutable
@@ -282,7 +404,7 @@ try {
     & $compiler /nologo /platform:x64 /target:exe "/out:$(Join-Path $resources 'ProbeVirtualDisplay.exe')" (Join-Path $desktop 'native\ProbeVirtualDisplay.cs')
     if ($LASTEXITCODE -ne 0) { throw 'ProbeVirtualDisplay could not be built.' }
     & $compiler /nologo /platform:x64 /target:exe /main:SetupSupport /r:System.ServiceProcess.dll /r:Microsoft.CSharp.dll `
-        "/out:$(Join-Path $resources 'SetupSupport.exe')" (Join-Path $PSScriptRoot 'SetupSupport.cs') (Join-Path $PSScriptRoot 'InstallVirtualDisplay.cs') `
+        "/out:$(Join-Path $resources 'SetupSupport.exe')" (Join-Path $PSScriptRoot 'SetupSupport.cs') (Join-Path $PSScriptRoot 'InstallVirtualDisplay.cs') (Join-Path $PSScriptRoot 'InstallVirtualHid.cs') `
         (Join-Path $desktop 'native\ProtectedInstallPath.cs') (Join-Path $desktop 'native\ProtectedDataPath.cs') `
         (Join-Path $desktop 'native\SimpleJson.cs') (Join-Path $desktop 'native\DataMigration.cs') `
         (Join-Path $desktop 'native\ProbeVirtualDisplay.cs')
@@ -307,6 +429,7 @@ try {
         "/DPAYLOAD=$payload", "/DPAYLOAD_CLEANUP=$cleanup", "/DSETUP_EXE=$setup", "/DAPP_ICON=$appIcon")
     if (-not $WithoutViGEmBus) { $argsForNsis += "/DVIGEM_SETUP=$ViGEmBusInstaller" }
     if ($driverPackage) { $argsForNsis += "/DVDD_PACKAGE=$driverPackage" }
+    if ($hidDriverPackage) { $argsForNsis += "/DHID_PACKAGE=$hidDriverPackage" }
     & $Makensis @argsForNsis (Join-Path $PSScriptRoot 'SideLantern.nsi')
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $setup -PathType Leaf)) {
         throw "NSIS setup could not be built (exit code $LASTEXITCODE)."

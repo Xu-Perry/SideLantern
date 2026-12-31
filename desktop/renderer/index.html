@@ -592,6 +592,19 @@
                 </fieldset>
               </form>
             </section>
+            <section class="card host-settings-section" id="host-gamepad-driver-card" aria-labelledby="gamepad-driver-title" hidden>
+              <div class="setting-row" id="gamepad-driver-row">
+                <div>
+                  <div class="setting-title">
+                    <label for="gamepad-driver-nextgen" class="setting-label" id="gamepad-driver-title" data-i18n="gamepadDriverTitle">启用新一代虚拟手柄驱动</label>
+                    <span class="badge" id="gamepad-driver-badge" data-i18n="gamepadDriverNotInstalled">未安装</span>
+                  </div>
+                  <p id="gamepad-driver-help" data-i18n="gamepadDriverHelp">使用新一代用户态虚拟手柄驱动，原生支持 DualSense 与 Switch Pro 手柄、免内核驱动更稳定；不可用时自动回退到 ViGEmBus。</p>
+                  <p id="gamepad-driver-feedback" class="inline-message" role="status" hidden></p>
+                </div>
+                <label class="switch-label"><input type="checkbox" id="gamepad-driver-nextgen" disabled><span data-i18n="enabled">启用</span></label>
+              </div>
+            </section>
             <section class="card host-settings-section" id="host-virtual-mic-card" aria-labelledby="virtual-mic-title" hidden>
               <div class="setting-row" id="virtual-mic-row">
                 <div>

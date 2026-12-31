@@ -1534,6 +1534,44 @@ function renderStream(snapshot) {
     }
     source.value = configured ? 'configured' : snapshot.outputId ? 'virtual' : 'primary';
   }
+  const gamepadCard = byId('host-gamepad-driver-card');
+  if (gamepadCard) {
+    const gd = snapshot.gamepadDriver;
+    const showGamepadDriver = isWin && Boolean(gd?.supported);
+    gamepadCard.hidden = !showGamepadDriver;
+    if (showGamepadDriver) {
+      const badge = byId('gamepad-driver-badge');
+      const toggle = byId('gamepad-driver-nextgen');
+      const installed = Boolean(gd?.installed);
+      const needsReboot = Boolean(gd?.needsReboot);
+      const fallbackActive = Boolean(gd?.fallbackActive);
+      const activeNextGen = gd?.activeDriver === 'sidelantern_hid';
+      setText('gamepad-driver-title', t('gamepadDriverTitle'));
+      setText('gamepad-driver-help', t('gamepadDriverHelp'));
+      if (badge) {
+        if (fallbackActive) {
+          badge.textContent = t('gamepadDriverFallback');
+          badge.className = 'badge warn';
+        } else if (needsReboot) {
+          badge.textContent = t('gamepadDriverNeedsReboot');
+          badge.className = 'badge warn';
+        } else if (!installed) {
+          badge.textContent = t('gamepadDriverNotInstalled');
+          badge.className = 'badge';
+        } else if (activeNextGen) {
+          badge.textContent = t('gamepadDriverActive');
+          badge.className = 'badge ok';
+        } else {
+          badge.textContent = t('gamepadDriverInstalled');
+          badge.className = 'badge ok';
+        }
+      }
+      if (toggle) {
+        toggle.checked = activeNextGen;
+        toggle.disabled = busy || snapshot.phase === 'starting' || snapshot.phase === 'stopping' || !installed;
+      }
+    }
+  }
   const virtualMicCard = byId('host-virtual-mic-card');
   const virtualMicRow = byId('virtual-mic-row');
   if (virtualMicCard || virtualMicRow) {
@@ -3418,6 +3456,24 @@ byId('update-open-website-btn')?.addEventListener('click', () => {
   void api.openUpdateDownloadPage().catch((error) => {
     setStatusMessage('preferences-feedback', errorText(error));
   });
+});
+byId('gamepad-driver-nextgen')?.addEventListener('change', async (event) => {
+  const toggle = event.currentTarget || byId('gamepad-driver-nextgen');
+  if (busy || !api?.applyGamepadDriver) {
+    if (toggle) toggle.checked = state?.gamepadDriver?.activeDriver === 'sidelantern_hid';
+    return;
+  }
+  const next = Boolean(toggle?.checked);
+  setStatusMessage('gamepad-driver-feedback', t('gamepadDriverApplying'));
+  const ok = await run(
+    () => api.applyGamepadDriver(next ? 'sidelantern_hid' : 'vigembus'),
+    (msg) => setStatusMessage('gamepad-driver-feedback', msg, true)
+  );
+  if (ok) {
+    setStatusMessage('gamepad-driver-feedback', t(next ? 'gamepadDriverSavedOn' : 'gamepadDriverSavedOff'));
+  } else if (toggle) {
+    toggle.checked = state?.gamepadDriver?.activeDriver === 'sidelantern_hid';
+  }
 });
 byId('virtual-mic-action')?.addEventListener('click', async () => {
   if (busy) return;

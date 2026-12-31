@@ -112,8 +112,10 @@ test('tauri-bridge exposes 100% API parity with desktop/preload.cjs', () => {
 
   const electronKeys = Object.keys(electronApi).sort();
   const tauriKeys = Object.keys(win.sideLantern).sort();
-  assert.equal(electronKeys.length, 63, 'expected 63 live window.sideLantern endpoints (including setRemoteOnlyMode, setLaunchAtLogin, and setPreventSleep)');
-  assert.deepEqual(tauriKeys, electronKeys);
+  // Windows-only Tauri v2 endpoints added without modifying Electron preload.cjs.
+  const tauriOnlyEndpoints = ['applyGamepadDriver', 'getGamepadDriverStatus'];
+  assert.equal(electronKeys.length, 63, 'expected 63 live Electron window.sideLantern endpoints (including setRemoteOnlyMode, setLaunchAtLogin, and setPreventSleep)');
+  assert.deepEqual(tauriKeys, [...electronKeys, ...tauriOnlyEndpoints].sort());
 
   for (const key of tauriKeys) {
     assert.equal(typeof win.sideLantern[key], 'function', `window.sideLantern.${key} must be a function`);
