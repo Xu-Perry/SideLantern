@@ -319,6 +319,7 @@ SectionEnd
 
 !ifdef VDD_PACKAGE
 Section "Virtual display driver (SideLanternVDD)" VddComponent
+  SectionIn RO
   SetOutPath "$INSTDIR\resources\vdd-driver"
   Delete "$INSTDIR\resources\vdd-driver\MttVDD.inf"
   Delete "$INSTDIR\resources\vdd-driver\MttVDD.dll"
@@ -345,6 +346,7 @@ SectionEnd
 
 !ifdef HID_PACKAGE
 Section "Virtual gamepad driver (SideLanternHID)" HidComponent
+  SectionIn RO
   SetOutPath "$INSTDIR\resources\hid-driver"
   File "${HID_PACKAGE}\SideLanternHID.inf"
   File "${HID_PACKAGE}\SideLanternHID.dll"

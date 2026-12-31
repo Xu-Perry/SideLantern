@@ -194,11 +194,13 @@ test('InstallVirtualHid.cs obeys strict C# 5.0 syntax and enforces cert, manifes
   assert.match(setupCs, /case "hid-uninstall": return UninstallHid\(\);/);
 
   assert.match(nsi, /!ifdef HID_PACKAGE/);
-  assert.match(nsi, /Section "Virtual gamepad driver \(SideLanternHID\)" HidComponent/);
+  assert.match(nsi, /Section "Virtual gamepad driver \(SideLanternHID\)" HidComponent\n  SectionIn RO/);
   assert.match(nsi, /SetupSupport\.exe" hid-install/);
   assert.match(nsi, /SetupSupport\.exe" hid-uninstall/);
   assert.match(nsi, /RMDir "\$INSTDIR\\resources\\hid-driver"/);
   assert.match(nsi, /Section "ViGEmBus virtual gamepad support" ViGemComponent/);
+  const vigemSection = nsi.slice(nsi.indexOf('Section "ViGEmBus virtual gamepad support" ViGemComponent'), nsi.indexOf('!ifdef VDD_PACKAGE'));
+  assert.doesNotMatch(vigemSection, /\bSectionIn\s+RO\b/, 'ViGemComponent must remain optional');
 
   assert.match(buildPs1, /\[string\] \$VirtualHidArchive,/);
   assert.match(buildPs1, /\[string\] \$VirtualHidSha256,/);

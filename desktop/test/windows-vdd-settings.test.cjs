@@ -237,6 +237,7 @@ test('SideLantern.nsi wires bilingual legacy MttVDD migration wizard and SideLan
   assert.match(nsi, /Page custom LegacyMttVddPageCreate LegacyMttVddPageLeave/);
   assert.match(nsi, /"\$SetupHelper" mttvdd-classify/);
   assert.match(nsi, /"\$INSTDIR\\resources\\SetupSupport\.exe" mttvdd-cleanup/);
+  assert.match(nsi, /Section "Virtual display driver \(SideLanternVDD\)" VddComponent\r?\n  SectionIn RO/);
   assert.match(nsi, /"\$INSTDIR\\resources\\SetupSupport\.exe" vdd-install/);
   assert.match(nsi, /"\$INSTDIR\\resources\\SetupSupport\.exe" vdd-uninstall/);
   assert.match(nsi, /卸载旧版虚拟显示器驱动（MttVDD）/);
