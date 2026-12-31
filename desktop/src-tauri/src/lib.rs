@@ -31,6 +31,7 @@ pub mod tailscale;
 pub mod tray;
 pub mod update_manager;
 pub mod virtual_display;
+pub mod virtual_hid;
 pub mod virtual_mic;
 pub mod windows_service;
 pub mod windows_watcher;
@@ -158,6 +159,8 @@ pub fn run() {
             commands::apply_virtual_display,
             commands::install_virtual_mic,
             commands::uninstall_virtual_mic,
+            commands::get_gamepad_driver_status,
+            commands::apply_gamepad_driver,
             commands::set_remote_access_enabled,
             commands::set_remote_access_listen_port,
             commands::login_remote_access,

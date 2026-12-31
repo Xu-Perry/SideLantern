@@ -1355,6 +1355,62 @@
     "SideLantern Virtual Mic uninstalled. Please log out or restart your Mac for the change to take full effect.",
     "已卸载 SideLantern 虚拟麦克风，请注销或重启 Mac 后完全生效。"
   ],
+  "gamepadDriverTitle": [
+    "Use next-gen virtual gamepad driver",
+    "启用新一代虚拟手柄驱动"
+  ],
+  "gamepadDriverHelp": [
+    "Uses a next-gen user-mode virtual gamepad driver (SideLanternHID) for native DualSense and Switch Pro support with better stability and no custom kernel driver. Automatically falls back to ViGEmBus if unavailable.",
+    "使用新一代用户态虚拟手柄驱动，原生支持 DualSense 与 Switch Pro 手柄、免内核驱动更稳定；不可用时自动回退到 ViGEmBus。"
+  ],
+  "gamepadDriverInstalled": [
+    "Installed",
+    "已安装"
+  ],
+  "gamepadDriverNotInstalled": [
+    "Not Installed",
+    "未安装"
+  ],
+  "gamepadDriverNeedsReboot": [
+    "Restart Required",
+    "需要重启"
+  ],
+  "gamepadDriverFallback": [
+    "Unavailable (using ViGEmBus)",
+    "不可用（已回退 ViGEmBus）"
+  ],
+  "gamepadDriverActive": [
+    "Active",
+    "已启用"
+  ],
+  "gamepadDriverApplying": [
+    "Applying gamepad driver change…",
+    "正在切换虚拟手柄驱动…"
+  ],
+  "gamepadDriverSavedOn": [
+    "Next-gen virtual gamepad driver enabled.",
+    "已启用新一代虚拟手柄驱动。"
+  ],
+  "gamepadDriverSavedOff": [
+    "Switched back to ViGEmBus virtual gamepad driver.",
+    "已切回 ViGEmBus 虚拟手柄驱动。"
+  ],
+  "gamepadDriverUnsupported": [
+    "Next-gen virtual gamepad driver is only available on Windows.",
+    "新一代虚拟手柄驱动仅支持 Windows。"
+  ],
+  "gamepadDriverChangeTransition": [
+    "Wait for the host service to finish starting or stopping before switching gamepad drivers.",
+    "请等待主机服务完成启动或停止后再切换虚拟手柄驱动。"
+  ],
+  "gamepadDriverChangeBusy": [
+    "Disconnect active streaming sessions before switching gamepad drivers.",
+    "请先断开当前串流会话再切换虚拟手柄驱动。"
+  ],
+  "gamepadDriverChangeCheck": [
+    "Could not verify active streaming sessions. Try again once the host service responds.",
+    "无法确认当前串流会话状态，请等待主机服务响应后重试。"
+  ],
   "winVirtualMicTitle": [
     "Steam Virtual Microphone",
     "Steam 虚拟麦克风"

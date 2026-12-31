@@ -1,0 +1,373 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const desktopDir = path.resolve(__dirname, '..');
+const repoRoot = path.resolve(desktopDir, '..');
+
+function readText(relPath) {
+  return fs.readFileSync(path.join(repoRoot, relPath), 'utf8');
+}
+
+function createElement() {
+  return {
+    children: [],
+    handlers: new Map(),
+    attributes: new Map(),
+    dataset: {},
+    value: '',
+    hidden: false,
+    checked: false,
+    disabled: false,
+    className: '',
+    textContent: '',
+    addEventListener(name, callback) { this.handlers.set(name, callback); },
+    removeAttribute(name) { this.attributes.delete(name); },
+    setAttribute(name, value) { this.attributes.set(name, value); },
+    append(...children) { this.children.push(...children); },
+    replaceChildren(...children) { this.children = children; },
+    showModal() { this.open = true; },
+    close() { this.open = false; this.handlers.get('close')?.(); },
+    focus() {},
+    reset() {}
+  };
+}
+
+function mountRenderer(initialState, bridgeOverrides = {}) {
+  const markup = readText('desktop/renderer/index.html');
+  const elements = new Map();
+  const element = (id) => {
+    if (!elements.has(id)) elements.set(id, createElement());
+    return elements.get(id);
+  };
+  element('stream-form').elements = Object.fromEntries(
+    ['encoder', 'encodingQualityPreset', 'maxBitrateMbps', 'hevc', 'av1', 'audio', 'adaptiveStreaming', 'clipboardSync', 'micForwarding']
+      .map((name) => [name, createElement()])
+  );
+  element('client-settings-form').elements = {
+    resolution: element('client-resolution'),
+    customWidth: element('client-resolution-width'),
+    customHeight: element('client-resolution-height'),
+    fps: element('client-fps'),
+    bitrateMbps: element('client-bitrate'),
+    remoteBitrateMbps: element('client-remote-bitrate'),
+    codec: element('client-codec'),
+    hdr: element('client-hdr'),
+    displayMode: element('client-display-mode'),
+    captureSystemKeys: element('client-capture-keys'),
+    clipboardSync: element('client-clipboard-sync'),
+    micMode: element('client-mic-mode'),
+    showStatsOverlay: element('client-stats-overlay'),
+    mouseMode: element('client-mouse-mode'),
+    windowMode: element('client-window-mode'),
+    hostAudio: element('client-host-audio')
+  };
+  let onStateCallback;
+  const bridge = {
+    async getState() { return initialState; },
+    onState(cb) { onStateCallback = cb; return () => {}; },
+    ...bridgeOverrides
+  };
+  const pages = ['devices', 'host', 'client-settings'];
+  const nav = pages.map((page) => ({ ...createElement(), dataset: { page } }));
+  const sections = pages.map((panel) => ({ ...createElement(), dataset: { panel }, hidden: panel !== 'devices' }));
+  const hostTabs = ['overview', 'apps', 'display', 'settings'];
+  const hostTabButtons = hostTabs.map((hostTab) => ({ ...createElement(), dataset: { hostTab } }));
+  const hostSubPanels = hostTabs.map((hostPanel) => ({ ...createElement(), dataset: { hostPanel }, hidden: hostPanel !== 'overview' }));
+  const document = {
+    documentElement: createElement(),
+    getElementById: (id) => (markup.includes(`id="${id}"`) ? element(id) : null),
+    createElement,
+    querySelectorAll(selector) {
+      if (selector === '[data-page]') return nav;
+      if (selector === '[data-panel]') return sections;
+      if (selector === '[data-host-tab]') return hostTabButtons;
+      if (selector === '[data-host-panel]') return hostSubPanels;
+      return [];
+    }
+  };
+  const win = {
+    sideLantern: bridge,
+    addEventListener() {},
+    screen: { width: 1920, height: 1080 },
+    devicePixelRatio: 1
+  };
+  const ctx = vm.createContext({ document, window: win });
+  vm.runInContext(readText('desktop/renderer/i18n.js'), ctx);
+  vm.runInContext(readText('desktop/renderer/app.js'), ctx);
+  return {
+    element,
+    publish: (nextState) => onStateCallback(nextState)
+  };
+}
+
+function flushMicrotasks() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
+test('InstallVirtualHid.cs obeys strict C# 5.0 syntax and enforces cert, manifest, and shared-cert safety', () => {
+  const hidCs = readText('desktop/installer/InstallVirtualHid.cs');
+  const setupCs = readText('desktop/installer/SetupSupport.cs');
+  const nsi = readText('desktop/installer/SideLantern.nsi');
+  const buildPs1 = readText('desktop/installer/build.ps1');
+
+  // Strict C# 5.0 checks matching .NET Framework 4.x csc.exe.
+  const hits = [];
+  for (let i = 0; i < hidCs.length; i++) {
+    const ch = hidCs[i];
+    const next = hidCs[i + 1];
+    if (ch === '/' && next === '/') {
+      while (i < hidCs.length && hidCs[i] !== '\n') i++;
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      i += 2;
+      while (i < hidCs.length && !(hidCs[i] === '*' && hidCs[i + 1] === '/')) i++;
+      i++;
+      continue;
+    }
+    if (ch === '$' && (next === '"' || (next === '@' && hidCs[i + 2] === '"') || (next === '$' && hidCs[i + 2] === '"'))) {
+      hits.push(hidCs.slice(i, i + 20));
+      continue;
+    }
+    if (ch === '@' && next === '"') {
+      i += 2;
+      while (i < hidCs.length) {
+        if (hidCs[i] === '"') {
+          if (hidCs[i + 1] === '"') { i += 2; continue; }
+          break;
+        }
+        i++;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      while (i < hidCs.length) {
+        if (hidCs[i] === '\\') { i += 2; continue; }
+        if (hidCs[i] === '"') break;
+        i++;
+      }
+      continue;
+    }
+    if (ch === '\'') {
+      i++;
+      while (i < hidCs.length) {
+        if (hidCs[i] === '\\') { i += 2; continue; }
+        if (hidCs[i] === '\'') break;
+        i++;
+      }
+    }
+  }
+  const withoutStrings = hidCs
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/\/\/[^\n]*/g, '')
+    .replace(/@"(?:""|[^"])*"/g, '""')
+    .replace(/"(?:\\.|[^"\\])*"/g, '""')
+    .replace(/'(?:\\.|[^'\\])'/g, "''");
+  assert.deepEqual(hits, [], 'InstallVirtualHid.cs must not use C# 6 string interpolation');
+  assert.doesNotMatch(withoutStrings, /\?\./, 'InstallVirtualHid.cs must not use C# 6 null-conditional operator');
+  assert.doesNotMatch(withoutStrings, /\?\[/, 'InstallVirtualHid.cs must not use C# 6 null-conditional indexing');
+  assert.doesNotMatch(withoutStrings, /\bnameof\s*\(/, 'InstallVirtualHid.cs must not use C# 6 nameof');
+  assert.doesNotMatch(withoutStrings, /\bout\s+var\b/, 'InstallVirtualHid.cs must not use C# 7 inline out var');
+  assert.doesNotMatch(withoutStrings, /\busing\s+var\b/, 'InstallVirtualHid.cs must not use C# 8 using var');
+
+  assert.match(hidCs, /SideLanternHardwareId\s*=\s*@"Root\\SideLantern\\HID"/);
+  assert.match(hidCs, /SideLanternSlotHardwareId\s*=\s*@"SWD\\SideLantern\\HID_Slot"/);
+  assert.match(hidCs, /CodeSigningEkuOid\s*=\s*"1\.3\.6\.1\.5\.5\.7\.3\.3"/);
+  assert.match(hidCs, /ServerAuthEkuOid\s*=\s*"1\.3\.6\.1\.5\.5\.7\.3\.1"/);
+  assert.match(hidCs, /basicConstraints\.CertificateAuthority/);
+  assert.match(hidCs, /ImportCertIntoStore\(StoreName\.Root,\s*cert\)/);
+  assert.match(hidCs, /ImportCertIntoStore\(StoreName\.TrustedPublisher,\s*cert\)/);
+  assert.match(hidCs, /ReadVddManagedCertThumbprints\(\)/);
+  assert.match(hidCs, /CleanupStaleOemInfs\(installedInf\)/);
+  assert.match(hidCs, /RemoveDevicesMatchingHardwareIds\(new\[\]\s*\{\s*SideLanternSlotHardwareId\s*\}/);
+  assert.match(hidCs, /RemoveDevicesMatchingHardwareIds\(ControlHardwareIds/);
+  assert.match(hidCs, /return reboot \? 3010 : 0;/);
+
+  assert.match(setupCs, /case "hid-status": return InstallVirtualHid\.Status\(\);/);
+  assert.match(setupCs, /case "hid-install": return InstallHid\(\);/);
+  assert.match(setupCs, /case "hid-uninstall": return UninstallHid\(\);/);
+
+  assert.match(nsi, /!ifdef HID_PACKAGE/);
+  assert.match(nsi, /Section "Virtual gamepad driver \(SideLanternHID\)" HidComponent/);
+  assert.match(nsi, /SetupSupport\.exe" hid-install/);
+  assert.match(nsi, /SetupSupport\.exe" hid-uninstall/);
+  assert.match(nsi, /RMDir "\$INSTDIR\\resources\\hid-driver"/);
+  assert.match(nsi, /Section "ViGEmBus virtual gamepad support" ViGemComponent/);
+
+  assert.match(buildPs1, /\[string\] \$VirtualHidArchive,/);
+  assert.match(buildPs1, /\[string\] \$VirtualHidSha256,/);
+  assert.match(buildPs1, /\[string\] \$VirtualHidDirectory,/);
+  assert.match(buildPs1, /\[switch\] \$AllowEphemeralHidCert,/);
+  assert.match(buildPs1, /function Assert-SideLanternHidPackage/);
+  assert.match(buildPs1, /InstallVirtualHid\.cs/);
+  assert.match(buildPs1, /\/DHID_PACKAGE=\$hidDriverPackage/);
+});
+
+test('CI workflows wire build_hid, Gate 0 VHF checks, and windows_cpp filtering', () => {
+  const installerWf = readText('.github/workflows/build-windows-installer.yml');
+  const ciWf = readText('.github/workflows/ci.yml');
+
+  assert.match(installerWf, /\bhid_release_tag:/);
+  assert.match(installerWf, /\bhid_archive_sha256:/);
+  assert.match(installerWf, /\n  build_hid:\n/);
+  assert.match(installerWf, /runs-on:\s*windows-2022/);
+  assert.match(installerWf, /vhf\.h/);
+  assert.match(installerWf, /VhfUm\.lib/);
+  assert.match(installerWf, /sidelantern-hid-x64-installer/);
+  assert.match(installerWf, /needs:\s*\[build_vdd,\s*build_hid\]/);
+  assert.match(installerWf, /VirtualHidArchive\s*=\s*\$hidZips\[0\]\.FullName/);
+  assert.match(ciWf, /drivers\/windows-hid\/\*/);
+  assert.match(ciWf, /desktop\\installer\\InstallVirtualHid\.cs/);
+  // Note: full drivers/windows-hid/src/SideLanternHID.inf contract assertions will be added once WS1 merges.
+});
+
+test('gamepad driver card stays hidden on macOS/Linux and reflects Windows driver states', async () => {
+  const indexHtml = readText('desktop/renderer/index.html');
+  assert.match(indexHtml, /id="host-gamepad-driver-card"[^>]*hidden/);
+  assert.match(indexHtml, /id="gamepad-driver-nextgen"/);
+  assert.match(indexHtml, /id="gamepad-driver-badge"/);
+  assert.match(indexHtml, /id="gamepad-driver-feedback"/);
+
+  const baseState = {
+    phase: 'stopped',
+    settings: {
+      encoder: 'auto',
+      encodingQualityPreset: 'auto',
+      maxBitrateMbps: 0,
+      hevc: 'auto',
+      av1: 'auto',
+      audio: true,
+      adaptiveStreaming: true,
+      clipboardSync: true,
+      micForwarding: true
+    },
+    preferences: { theme: 'system', language: 'en', pairingPopupEnabled: true },
+    devices: [],
+    pairings: [],
+    remoteDevices: [],
+    display: { supported: false },
+    virtualMic: { supported: false },
+    remoteAccess: { available: false, enabled: false, phase: 'stopped', peers: [] },
+    easytier: { available: false, enabled: false, phase: 'stopped', peers: [] },
+    player: { available: false, phase: 'idle' }
+  };
+
+  const mac = mountRenderer({
+    ...baseState,
+    platform: 'darwin',
+    gamepadDriver: { supported: false, installed: false, needsReboot: false, activeDriver: 'vigembus', fallbackActive: false }
+  });
+  await flushMicrotasks();
+  assert.equal(mac.element('host-gamepad-driver-card').hidden, true);
+
+  const linux = mountRenderer({
+    ...baseState,
+    platform: 'linux',
+    gamepadDriver: { supported: false, installed: false, needsReboot: false, activeDriver: 'vigembus', fallbackActive: false }
+  });
+  await flushMicrotasks();
+  assert.equal(linux.element('host-gamepad-driver-card').hidden, true);
+
+  const win = mountRenderer({
+    ...baseState,
+    platform: 'win32',
+    gamepadDriver: { supported: true, installed: false, needsReboot: false, activeDriver: 'vigembus', fallbackActive: false }
+  });
+  await flushMicrotasks();
+  assert.equal(win.element('host-gamepad-driver-card').hidden, false);
+  assert.equal(win.element('gamepad-driver-nextgen').checked, false);
+  assert.equal(win.element('gamepad-driver-nextgen').disabled, true);
+  assert.equal(win.element('gamepad-driver-badge').textContent, 'Not Installed');
+
+  win.publish({
+    ...baseState,
+    platform: 'win32',
+    gamepadDriver: { supported: true, installed: true, needsReboot: false, activeDriver: 'vigembus', fallbackActive: false }
+  });
+  assert.equal(win.element('gamepad-driver-nextgen').checked, false);
+  assert.equal(win.element('gamepad-driver-nextgen').disabled, false);
+  assert.equal(win.element('gamepad-driver-badge').textContent, 'Installed');
+
+  win.publish({
+    ...baseState,
+    platform: 'win32',
+    gamepadDriver: { supported: true, installed: true, needsReboot: false, activeDriver: 'sidelantern_hid', fallbackActive: false }
+  });
+  assert.equal(win.element('gamepad-driver-nextgen').checked, true);
+  assert.equal(win.element('gamepad-driver-badge').textContent, 'Active');
+
+  win.publish({
+    ...baseState,
+    platform: 'win32',
+    gamepadDriver: { supported: true, installed: false, needsReboot: false, activeDriver: 'vigembus', fallbackActive: true }
+  });
+  assert.equal(win.element('gamepad-driver-nextgen').checked, false);
+  assert.equal(win.element('gamepad-driver-nextgen').disabled, true);
+  assert.equal(win.element('gamepad-driver-badge').textContent, 'Unavailable (using ViGEmBus)');
+  assert.equal(win.element('gamepad-driver-badge').className, 'badge warn');
+});
+
+test('gamepad driver toggle handles success and reverts checkbox on backend error', async () => {
+  const calls = [];
+  let shouldFail = false;
+  const winState = {
+    phase: 'running',
+    platform: 'win32',
+    settings: {
+      encoder: 'auto',
+      encodingQualityPreset: 'auto',
+      maxBitrateMbps: 0,
+      hevc: 'auto',
+      av1: 'auto',
+      audio: true,
+      adaptiveStreaming: true,
+      clipboardSync: true,
+      micForwarding: true
+    },
+    preferences: { theme: 'system', language: 'en', pairingPopupEnabled: true },
+    devices: [],
+    pairings: [],
+    remoteDevices: [],
+    display: { supported: false },
+    virtualMic: { supported: false },
+    gamepadDriver: { supported: true, installed: true, needsReboot: false, activeDriver: 'vigembus', fallbackActive: false },
+    remoteAccess: { available: false, enabled: false, phase: 'stopped', peers: [] },
+    easytier: { available: false, enabled: false, phase: 'stopped', peers: [] },
+    player: { available: false, phase: 'idle' }
+  };
+
+  const mounted = mountRenderer(winState, {
+    async applyGamepadDriver(driver) {
+      calls.push(driver);
+      if (shouldFail) throw new Error('Restart failed');
+      return {
+        ...winState,
+        gamepadDriver: { ...winState.gamepadDriver, activeDriver: driver }
+      };
+    }
+  });
+  await flushMicrotasks();
+
+  const toggle = mounted.element('gamepad-driver-nextgen');
+  const changeHandler = toggle.handlers.get('change');
+  assert.ok(changeHandler, 'Expected change handler on #gamepad-driver-nextgen');
+
+  toggle.checked = true;
+  await changeHandler({ currentTarget: toggle });
+  assert.deepEqual(calls, ['sidelantern_hid']);
+  assert.equal(toggle.checked, true);
+  assert.equal(mounted.element('gamepad-driver-feedback').textContent, 'Next-gen virtual gamepad driver enabled.');
+
+  shouldFail = true;
+  toggle.checked = false;
+  await changeHandler({ currentTarget: toggle });
+  assert.deepEqual(calls, ['sidelantern_hid', 'vigembus']);
+  assert.equal(toggle.checked, true, 'Toggle must revert to active driver when apply fails');
+  assert.match(mounted.element('gamepad-driver-feedback').textContent, /Restart failed/);
+});

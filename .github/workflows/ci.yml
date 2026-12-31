@@ -167,7 +167,7 @@ jobs:
             esac
 
             case "${file}" in
-              tools/*|desktop/installer/*|desktop/native/ProtectedInstallPath.cs|desktop/native/ProtectedDataPath.cs|desktop/native/SimpleJson.cs|desktop/native/DataMigration.cs|desktop/native/ProbeVirtualDisplay.cs|desktop/native/service/*|desktop/test/SetupFirewallTest.cs)
+              tools/*|drivers/windows-hid/*|desktop/installer/*|desktop/native/ProtectedInstallPath.cs|desktop/native/ProtectedDataPath.cs|desktop/native/SimpleJson.cs|desktop/native/DataMigration.cs|desktop/native/ProbeVirtualDisplay.cs|desktop/native/service/*|desktop/test/SetupFirewallTest.cs)
                 windows_cpp=true
                 ;;
             esac
@@ -704,6 +704,7 @@ jobs:
             "/out:$setupExe" `
             desktop\installer\SetupSupport.cs `
             desktop\installer\InstallVirtualDisplay.cs `
+            desktop\installer\InstallVirtualHid.cs `
             desktop\native\ProtectedInstallPath.cs `
             desktop\native\ProtectedDataPath.cs `
             desktop\native\SimpleJson.cs `

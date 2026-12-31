@@ -102,6 +102,8 @@
       applyVirtualDisplay: value => invoke('apply_virtual_display', { value }),
       installVirtualMic: () => invoke('install_virtual_mic'),
       uninstallVirtualMic: () => invoke('uninstall_virtual_mic'),
+      getGamepadDriverStatus: () => invoke('get_gamepad_driver_status'),
+      applyGamepadDriver: value => invoke('apply_gamepad_driver', { value }),
       setRemoteAccessEnabled: value => invoke('set_remote_access_enabled', { value }),
       setRemoteAccessListenPort: value => invoke('set_remote_access_listen_port', { value }),
       loginRemoteAccess: () => invoke('login_remote_access'),
