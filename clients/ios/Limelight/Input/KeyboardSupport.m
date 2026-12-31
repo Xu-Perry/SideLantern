@@ -46,6 +46,7 @@ static void SendShortcutEvents(NSArray<NSDictionary *> *events) {
     if (press.key != nil) {
         return [KeyboardSupport sendKeyEvent:press.key down:down];
     }
+#if TARGET_OS_TV
     else {
         short keyCode;
 
@@ -73,6 +74,9 @@ static void SendShortcutEvents(NSArray<NSDictionary *> *events) {
         
         return YES;
     }
+#else
+    return NO;
+#endif
 }
 
 + (BOOL)sendKeyEvent:(UIKey*)key down:(BOOL)down API_AVAILABLE(ios(13.4)) {

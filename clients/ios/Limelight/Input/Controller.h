@@ -40,8 +40,10 @@ typedef struct {
 
 @property (nonatomic)                   NSTimer* _Nullable accelTimer;
 @property (nonatomic)                   GCAcceleration lastAccelSample;
+@property (nonatomic)                   BOOL hasLoggedFirstAccelSample;
 @property (nonatomic)                   NSTimer* _Nullable gyroTimer;
 @property (nonatomic)                   GCRotationRate lastGyroSample;
+@property (nonatomic)                   BOOL hasLoggedFirstGyroSample;
 
 @property (nonatomic)                   NSTimer* _Nullable batteryTimer;
 @property (nonatomic)                   GCDeviceBatteryState lastBatteryState;

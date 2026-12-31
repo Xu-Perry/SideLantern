@@ -270,6 +270,7 @@ static BOOL StreamHasTextResponder(UIView *view) {
     [super viewDidAppear:animated];
 
 #if !TARGET_OS_TV
+    self.controllerUserInteractionEnabled = NO;
     [self captureEntryOrientationIfNeeded];
     [[self revealViewController] setPrimaryViewController:self];
     if (@available(iOS 16.0, *)) {
@@ -301,6 +302,9 @@ static BOOL StreamHasTextResponder(UIView *view) {
 - (void)viewDidLoad
 {
     [super viewDidLoad];
+#if !TARGET_OS_TV
+    self.controllerUserInteractionEnabled = NO;
+#endif
     self.view.backgroundColor = [SLStreamLoadingOverlayView forestBaseBackgroundColor];
 
 #if TARGET_OS_TV

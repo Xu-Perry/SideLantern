@@ -20,6 +20,20 @@
 
 static const double MOUSE_SPEED_DIVISOR = 1.25;
 
+_Static_assert(LI_TOUCH_EVENT_UP == 0x02, "LI_TOUCH_EVENT_UP mismatch");
+_Static_assert(LI_TOUCH_EVENT_CANCEL == 0x04, "LI_TOUCH_EVENT_CANCEL mismatch");
+
+static inline void SLRunOnMainQueue(dispatch_block_t block) {
+    if (block == nil) {
+        return;
+    }
+    if ([NSThread isMainThread]) {
+        block();
+    } else {
+        dispatch_async(dispatch_get_main_queue(), block);
+    }
+}
+
 @implementation ControllerSupport {
     id _controllerConnectObserver;
     id _controllerDisconnectObserver;
@@ -88,88 +102,124 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 - (void) setMotionEventState:(uint16_t)controllerNumber motionType:(uint8_t)motionType reportRateHz:(uint16_t)reportRateHz
 {
     if (@available(iOS 14.0, tvOS 14.0, *)) {
-        Controller* controller = [_controllers objectForKey:[NSNumber numberWithInteger:controllerNumber]];
-        if (controller == nil) {
-            // No connected controller for this player
-            return;
-        }
-        
-        if (controller.gamepad.motion == nil) {
-            // No motion supported for this controller
-            return;
-        }
-        
-        switch (motionType) {
-            case LI_MOTION_TYPE_ACCEL:
-                [controller.accelTimer invalidate];
-                controller.accelTimer = nil;
-                                                                
-                if (reportRateHz && controller.gamepad.motion.hasGravityAndUserAcceleration) {
-                    // Reset the last motion sample
-                    GCAcceleration emptyAccelSample = {};
-                    controller.lastAccelSample = emptyAccelSample;
-                    
-                    dispatch_sync(dispatch_get_main_queue(), ^{
-                        controller.accelTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 / reportRateHz repeats:YES block:^(NSTimer *timer) {
+        __weak typeof(self) weakSelf = self;
+        SLRunOnMainQueue(^{
+            ControllerSupport *strongSelf = weakSelf;
+            if (strongSelf == nil) {
+                return;
+            }
+            Controller* controller = [strongSelf->_controllers objectForKey:[NSNumber numberWithInteger:controllerNumber]];
+            if (controller == nil || controller.gamepad.motion == nil) {
+                return;
+            }
+
+            switch (motionType) {
+                case LI_MOTION_TYPE_ACCEL:
+                    [controller.accelTimer invalidate];
+                    controller.accelTimer = nil;
+
+                    if (reportRateHz && controller.gamepad.motion.hasGravityAndUserAcceleration) {
+                        // Reset the last motion sample and one-shot diagnostic flag
+                        GCAcceleration emptyAccelSample = {};
+                        controller.lastAccelSample = emptyAccelSample;
+                        controller.hasLoggedFirstAccelSample = NO;
+
+                        NSTimer *timer = [NSTimer timerWithTimeInterval:1.0 / reportRateHz repeats:YES block:^(NSTimer * _Nonnull t) {
+                            ControllerSupport *timerSelf = weakSelf;
+                            if (timerSelf == nil || [timerSelf->_controllers objectForKey:@(controllerNumber)] != controller) {
+                                [t invalidate];
+                                return;
+                            }
+                            GCMotion *motion = controller.gamepad.motion;
+                            if (motion == nil) {
+                                return;
+                            }
                             // Don't send duplicate samples
                             GCAcceleration lastAccelSample = controller.lastAccelSample;
-                            GCAcceleration accelSample = controller.gamepad.motion.acceleration;
+                            GCAcceleration accelSample = motion.acceleration;
                             if (memcmp(&accelSample, &lastAccelSample, sizeof(accelSample)) == 0) {
                                 return;
                             }
                             controller.lastAccelSample = accelSample;
-                            
-                            // Convert g to m/s^2
+
+                            SLMotionVector3 converted = SLConvertGCMotionAccelerationToMoonlight(accelSample.x, accelSample.y, accelSample.z);
+                            if (!controller.hasLoggedFirstAccelSample) {
+                                controller.hasLoggedFirstAccelSample = YES;
+                                Log(LOG_I, @"Controller %u first accel: raw=(%.3f, %.3f, %.3f) g -> sent=(%.3f, %.3f, %.3f) m/s^2 (manual=%d active=%d)",
+                                    controllerNumber,
+                                    accelSample.x, accelSample.y, accelSample.z,
+                                    converted.x, converted.y, converted.z,
+                                    motion.sensorsRequireManualActivation ? 1 : 0,
+                                    motion.sensorsActive ? 1 : 0);
+                            }
+
                             LiSendControllerMotionEvent((uint8_t)controllerNumber,
                                                         LI_MOTION_TYPE_ACCEL,
-                                                        accelSample.x * -9.80665f,
-                                                        accelSample.y * -9.80665f,
-                                                        accelSample.z * -9.80665f);
+                                                        converted.x,
+                                                        converted.y,
+                                                        converted.z);
                         }];
-                    });
-                }
-                break;
-                
-            case LI_MOTION_TYPE_GYRO:
-                [controller.gyroTimer invalidate];
-                controller.gyroTimer = nil;
-                
-                if (reportRateHz && controller.gamepad.motion.hasRotationRate) {
-                    // Reset the last motion sample
-                    GCRotationRate emptyGyroSample = {};
-                    controller.lastGyroSample = emptyGyroSample;
-                    
-                    dispatch_sync(dispatch_get_main_queue(), ^{
-                        controller.gyroTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 / reportRateHz repeats:YES block:^(NSTimer *timer) {
+                        controller.accelTimer = timer;
+                        [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+                    }
+                    break;
+
+                case LI_MOTION_TYPE_GYRO:
+                    [controller.gyroTimer invalidate];
+                    controller.gyroTimer = nil;
+
+                    if (reportRateHz && controller.gamepad.motion.hasRotationRate) {
+                        // Reset the last motion sample and one-shot diagnostic flag
+                        GCRotationRate emptyGyroSample = {};
+                        controller.lastGyroSample = emptyGyroSample;
+                        controller.hasLoggedFirstGyroSample = NO;
+
+                        NSTimer *timer = [NSTimer timerWithTimeInterval:1.0 / reportRateHz repeats:YES block:^(NSTimer * _Nonnull t) {
+                            ControllerSupport *timerSelf = weakSelf;
+                            if (timerSelf == nil || [timerSelf->_controllers objectForKey:@(controllerNumber)] != controller) {
+                                [t invalidate];
+                                return;
+                            }
+                            GCMotion *motion = controller.gamepad.motion;
+                            if (motion == nil) {
+                                return;
+                            }
                             // Don't send duplicate samples
                             GCRotationRate lastGyroSample = controller.lastGyroSample;
-                            GCRotationRate gyroSample = controller.gamepad.motion.rotationRate;
+                            GCRotationRate gyroSample = motion.rotationRate;
                             if (memcmp(&gyroSample, &lastGyroSample, sizeof(gyroSample)) == 0) {
                                 return;
                             }
                             controller.lastGyroSample = gyroSample;
-                            
-                            // Convert rad/s to deg/s
+
+                            SLMotionVector3 converted = SLConvertGCMotionRotationRateToMoonlight(gyroSample.x, gyroSample.y, gyroSample.z);
+                            if (!controller.hasLoggedFirstGyroSample) {
+                                controller.hasLoggedFirstGyroSample = YES;
+                                Log(LOG_I, @"Controller %u first gyro: raw=(%.3f, %.3f, %.3f) rad/s -> sent=(%.3f, %.3f, %.3f) deg/s (manual=%d active=%d)",
+                                    controllerNumber,
+                                    gyroSample.x, gyroSample.y, gyroSample.z,
+                                    converted.x, converted.y, converted.z,
+                                    motion.sensorsRequireManualActivation ? 1 : 0,
+                                    motion.sensorsActive ? 1 : 0);
+                            }
+
                             LiSendControllerMotionEvent((uint8_t)controllerNumber,
                                                         LI_MOTION_TYPE_GYRO,
-                                                        gyroSample.x * 57.2957795f,
-                                                        gyroSample.z * 57.2957795f,
-                                                        gyroSample.y * -57.2957795f);
+                                                        converted.x,
+                                                        converted.y,
+                                                        converted.z);
                         }];
-                    });
-                }
-                break;
-        }
-        
-        // Set the motion sensor state if they require manual activation
-        if (controller.gamepad.motion.sensorsRequireManualActivation) {
-            if (controller.gyroTimer || controller.accelTimer) {
-                controller.gamepad.motion.sensorsActive = YES;
+                        controller.gyroTimer = timer;
+                        [[NSRunLoop mainRunLoop] addTimer:timer forMode:NSRunLoopCommonModes];
+                    }
+                    break;
             }
-            else {
-                controller.gamepad.motion.sensorsActive = NO;
+
+            // Set the motion sensor state if they require manual activation
+            if (controller.gamepad.motion.sensorsRequireManualActivation) {
+                controller.gamepad.motion.sensorsActive = (controller.gyroTimer != nil || controller.accelTimer != nil);
             }
-        }
+        });
     }
 }
 
@@ -288,12 +338,11 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 -(void) updateButtonFlags:(Controller*)controller flags:(int)flags
 {
     @synchronized(controller) {
+        // Compute button deltas before overwriting lastButtonFlags
+        int previousFlags = controller.lastButtonFlags;
+        int releasedButtons = (previousFlags ^ flags) & ~flags;
+        int pressedButtons = (previousFlags ^ flags) & flags;
         controller.lastButtonFlags = flags;
-        
-        // This must be called before handleSpecialCombosPressed
-        // because we clear the original button flags there
-        int releasedButtons = (controller.lastButtonFlags ^ flags) & ~flags;
-        int pressedButtons = (controller.lastButtonFlags ^ flags) & flags;
         
         [self handleSpecialCombosReleased:controller releasedButtons:releasedButtons];
         
@@ -324,6 +373,9 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 
 -(void) updateFinished:(Controller*)controller
 {
+    if (controller == nil) {
+        return;
+    }
     BOOL exitRequested = NO;
     
     [_controllerStreamLock lock];
@@ -420,14 +472,21 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 -(void) cleanupControllerMotion:(Controller*) controller
 {
     if (@available(iOS 14.0, tvOS 14.0, *)) {
-        // Stop sensor sampling timers
-        [controller.gyroTimer invalidate];
-        [controller.accelTimer invalidate];
-        
-        // Disable motion sensors if they require manual activation
-        if (controller.gamepad && controller.gamepad.motion && controller.gamepad.motion.sensorsRequireManualActivation) {
-            controller.gamepad.motion.sensorsActive = NO;
+        if (controller == nil) {
+            return;
         }
+        SLRunOnMainQueue(^{
+            // Stop sensor sampling timers
+            [controller.gyroTimer invalidate];
+            controller.gyroTimer = nil;
+            [controller.accelTimer invalidate];
+            controller.accelTimer = nil;
+
+            // Disable motion sensors if they require manual activation
+            if (controller.gamepad && controller.gamepad.motion && controller.gamepad.motion.sensorsRequireManualActivation) {
+                controller.gamepad.motion.sensorsActive = NO;
+            }
+        });
     }
 }
 
@@ -479,6 +538,9 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 
 -(BOOL) reportControllerArrival:(Controller*) limeController
 {
+    if (limeController == nil) {
+        return NO;
+    }
     // Only report arrival once
     if (limeController.reportedArrival) {
         return YES;
@@ -534,6 +596,9 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
             if (controller.extendedGamepad.rightThumbstickButton) {
                 supportedButtonFlags |= RS_CLK_FLAG;
             }
+        }
+        if (controller.extendedGamepad.leftTrigger || controller.extendedGamepad.rightTrigger) {
+            capabilities |= LI_CCAP_ANALOG_TRIGGERS;
         }
         
         if (@available(iOS 14.0, tvOS 14.0, *)) {
@@ -607,22 +672,22 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
                 capabilities |= LI_CCAP_BATTERY_STATE;
             }
         }
-        else {
-            // This is a virtual controller corresponding to our OSC
+    }
+    else {
+        // This is a virtual controller corresponding to our OSC
 
-            // TODO: Support various layouts and button labels on the OSC
-            type = LI_CTYPE_XBOX;
-            capabilities = 0;
-            supportedButtonFlags =
-                PLAY_FLAG | BACK_FLAG | UP_FLAG | DOWN_FLAG | LEFT_FLAG | RIGHT_FLAG |
-                LB_FLAG | RB_FLAG | LS_CLK_FLAG | RS_CLK_FLAG | A_FLAG | B_FLAG | X_FLAG | Y_FLAG;
-        }
+        // TODO: Support various layouts and button labels on the OSC
+        type = LI_CTYPE_XBOX;
+        capabilities = 0;
+        supportedButtonFlags =
+            PLAY_FLAG | BACK_FLAG | UP_FLAG | DOWN_FLAG | LEFT_FLAG | RIGHT_FLAG |
+            LB_FLAG | RB_FLAG | LS_CLK_FLAG | RS_CLK_FLAG | A_FLAG | B_FLAG | X_FLAG | Y_FLAG;
     }
 
     // Report the new controller to the host
     // NB: This will fail if the connection hasn't been fully established yet
     // and we will try again later.
-    if (LiSendControllerArrivalEvent(controller.playerIndex,
+    if (LiSendControllerArrivalEvent(limeController.playerIndex,
                                      [self getActiveGamepadMask],
                                      type,
                                      supportedButtonFlags,
@@ -630,8 +695,10 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
         return NO;
     }
     
-    // Begin polling for battery status
-    [self initializeControllerBattery:limeController];
+    // Begin polling for battery status on physical controllers
+    if (controller != nil) {
+        [self initializeControllerBattery:limeController];
+    }
     
     // Remember that we've reported arrival already
     limeController.reportedArrival = YES;
@@ -642,22 +709,23 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 {
     controller_touch_context_t context = index == 0 ? controller.primaryTouch : controller.secondaryTouch;
     
-    // This magic is courtesy of SDL
-    float normalizedX = (1.0f + touch.xAxis.value) * 0.5f;
-    float normalizedY = 1.0f - (1.0f + touch.yAxis.value) * 0.5f;
+    // Clamp normalized coordinates to [0, 1] and invert Y to match Moonlight/SDL conventions
+    float normalizedX = 0.0f;
+    float normalizedY = 0.0f;
+    SLConvertControllerTouchpadPoint(touch.xAxis.value, touch.yAxis.value, &normalizedX, &normalizedY);
     
     // If we went from a touch to no touch, generate a touch up event
     if ((context.lastX || context.lastY) && (!touch.xAxis.value && !touch.yAxis.value)) {
-        LiSendControllerTouchEvent(controller.playerIndex, LI_TOUCH_EVENT_UP, index, normalizedX, normalizedY, 1.0f);
+        LiSendControllerTouchEvent(controller.playerIndex, LI_TOUCH_EVENT_UP, index, normalizedX, normalizedY, SLControllerTouchpadPressureForEvent(LI_TOUCH_EVENT_UP));
     }
     else if (touch.xAxis.value || touch.yAxis.value) {
         // If we went from no touch to a touch, generate a touch down event
         if (!context.lastX && !context.lastY) {
-            LiSendControllerTouchEvent(controller.playerIndex, LI_TOUCH_EVENT_DOWN, index, normalizedX, normalizedY, 1.0f);
+            LiSendControllerTouchEvent(controller.playerIndex, LI_TOUCH_EVENT_DOWN, index, normalizedX, normalizedY, SLControllerTouchpadPressureForEvent(LI_TOUCH_EVENT_DOWN));
         }
         else if (context.lastX != touch.xAxis.value || context.lastY != touch.yAxis.value) {
             // Otherwise it's just a move
-            LiSendControllerTouchEvent(controller.playerIndex, LI_TOUCH_EVENT_MOVE, index, normalizedX, normalizedY, 1.0f);
+            LiSendControllerTouchEvent(controller.playerIndex, LI_TOUCH_EVENT_MOVE, index, normalizedX, normalizedY, SLControllerTouchpadPressureForEvent(LI_TOUCH_EVENT_MOVE));
         }
     }
     
@@ -696,7 +764,14 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
         
         if (useLegacyPausedHandler) {
             controller.controllerPausedHandler = ^(GCController *controller) {
-                Controller* limeController = [self->_controllers objectForKey:[NSNumber numberWithInteger:controller.playerIndex]];
+                NSInteger playerIndex = controller.playerIndex;
+                if (playerIndex < 0 || playerIndex >= 4) {
+                    return;
+                }
+                Controller* limeController = [self->_controllers objectForKey:[NSNumber numberWithInteger:playerIndex]];
+                if (limeController == nil) {
+                    return;
+                }
                 
                 // Get off the main thread
                 dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_HIGH, 0), ^{
@@ -722,7 +797,14 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
             }
             
             controller.extendedGamepad.valueChangedHandler = ^(GCExtendedGamepad *gamepad, GCControllerElement *element) {
-                Controller* limeController = [self->_controllers objectForKey:[NSNumber numberWithInteger:gamepad.controller.playerIndex]];
+                NSInteger playerIndex = gamepad.controller.playerIndex;
+                if (playerIndex < 0 || playerIndex >= 4) {
+                    return;
+                }
+                Controller* limeController = [self->_controllers objectForKey:[NSNumber numberWithInteger:playerIndex]];
+                if (limeController == nil) {
+                    return;
+                }
                 short leftStickX, leftStickY;
                 short rightStickX, rightStickY;
                 unsigned char leftTrigger, rightTrigger;
@@ -988,8 +1070,10 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
             limeController.gamepad = controller;
 
             // If this is player 0, it shares state with the OSC
-            limeController.mergedWithController = _oscController;
-            _oscController.mergedWithController = limeController;
+            if (i == 0) {
+                limeController.mergedWithController = _oscController;
+                _oscController.mergedWithController = limeController;
+            }
             
             if (@available(iOS 13.0, tvOS 13.0, *)) {
                 if (controller.extendedGamepad != nil &&
@@ -1012,7 +1096,20 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
 
             [_controllers setObject:limeController forKey:[NSNumber numberWithInteger:controller.playerIndex]];
             
-            Log(LOG_I, @"Assigning controller index: %d", i);
+            BOOL hasMotion = NO;
+            NSString *productCategory = @"unknown";
+            if (@available(iOS 14.0, tvOS 14.0, *)) {
+                hasMotion = (controller.motion != nil);
+                if (controller.productCategory.length > 0) {
+                    productCategory = controller.productCategory;
+                }
+            }
+            Log(LOG_I, @"Assigning controller index: %d (vendor=%@, category=%@, profile=%@, motion=%d)",
+                i,
+                controller.vendorName ?: @"unknown",
+                productCategory,
+                NSStringFromClass([controller.extendedGamepad class]) ?: @"none",
+                hasMotion ? 1 : 0);
             return limeController;
         }
     }
@@ -1111,7 +1208,16 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     
     if (@available(iOS 14.0, tvOS 14.0, *)) {
         for (GCMouse* mouse in [GCMouse mice]) {
+            Log(LOG_I, @"Pre-existing mouse detected (vendor=%@, category=%@)",
+                mouse.vendorName ?: @"unknown",
+                mouse.productCategory ?: @"unknown");
             [self registerMouseCallbacks:mouse];
+        }
+        GCKeyboard *keyboard = [GCKeyboard coalescedKeyboard];
+        if (keyboard != nil) {
+            Log(LOG_I, @"Pre-existing keyboard detected (vendor=%@, category=%@)",
+                keyboard.vendorName ?: @"unknown",
+                keyboard.productCategory ?: @"unknown");
         }
     }
     
@@ -1151,10 +1257,15 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
         }
         
         [self unregisterControllerCallbacks:controller];
-        self->_controllerNumbers &= ~(1 << controller.playerIndex);
-        Log(LOG_I, @"Unassigning controller index: %ld", (long)controller.playerIndex);
+        NSInteger playerIndex = controller.playerIndex;
+        if (playerIndex < 0 || playerIndex >= 4) {
+            Log(LOG_W, @"Ignoring disconnect for controller with invalid playerIndex: %ld", (long)playerIndex);
+            return;
+        }
+        self->_controllerNumbers &= ~(1 << playerIndex);
+        Log(LOG_I, @"Unassigning controller index: %ld", (long)playerIndex);
         
-        Controller* limeController = [self->_controllers objectForKey:[NSNumber numberWithInteger:controller.playerIndex]];
+        Controller* limeController = [self->_controllers objectForKey:[NSNumber numberWithInteger:playerIndex]];
         if (limeController) {
             // Stop haptics on this controller
             [self cleanupControllerHaptics:limeController];
@@ -1173,7 +1284,7 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
             
             // Inform the server of the updated active gamepads before removing this controller
             [self updateFinished:limeController];
-            [self->_controllers removeObjectForKey:[NSNumber numberWithInteger:controller.playerIndex]];
+            [self->_controllers removeObjectForKey:[NSNumber numberWithInteger:playerIndex]];
             
             // Re-evaluate the on-screen control mode
             [self updateAutoOnScreenControlMode];
@@ -1185,9 +1296,10 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
     
     if (@available(iOS 14.0, tvOS 14.0, *)) {
         _mouseConnectObserver = [[NSNotificationCenter defaultCenter] addObserverForName:GCMouseDidConnectNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
-            Log(LOG_I, @"Mouse connected!");
-            
             GCMouse* mouse = note.object;
+            Log(LOG_I, @"Mouse connected! (vendor=%@, category=%@)",
+                mouse.vendorName ?: @"unknown",
+                mouse.productCategory ?: @"unknown");
             
             // Register for mouse events
             [self registerMouseCallbacks: mouse];
@@ -1199,9 +1311,10 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
             [self->_delegate mousePresenceChanged];
         }];
         _mouseDisconnectObserver = [[NSNotificationCenter defaultCenter] addObserverForName:GCMouseDidDisconnectNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
-            Log(LOG_I, @"Mouse disconnected!");
-            
             GCMouse* mouse = note.object;
+            Log(LOG_I, @"Mouse disconnected! (vendor=%@, category=%@)",
+                mouse.vendorName ?: @"unknown",
+                mouse.productCategory ?: @"unknown");
             
             // Unregister for mouse events
             [self unregisterMouseCallbacks: mouse];
@@ -1213,13 +1326,19 @@ static const double MOUSE_SPEED_DIVISOR = 1.25;
             [self->_delegate mousePresenceChanged];
         }];
         _keyboardConnectObserver = [[NSNotificationCenter defaultCenter] addObserverForName:GCKeyboardDidConnectNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
-            Log(LOG_I, @"Keyboard connected!");
+            GCKeyboard *keyboard = note.object;
+            Log(LOG_I, @"Keyboard connected! (vendor=%@, category=%@)",
+                keyboard.vendorName ?: @"unknown",
+                keyboard.productCategory ?: @"unknown");
             
             // Re-evaluate the on-screen control mode
             [self updateAutoOnScreenControlMode];
         }];
         _keyboardDisconnectObserver = [[NSNotificationCenter defaultCenter] addObserverForName:GCKeyboardDidDisconnectNotification object:nil queue:[NSOperationQueue mainQueue] usingBlock:^(NSNotification *note) {
-            Log(LOG_I, @"Keyboard disconnected!");
+            GCKeyboard *keyboard = note.object;
+            Log(LOG_I, @"Keyboard disconnected! (vendor=%@, category=%@)",
+                keyboard.vendorName ?: @"unknown",
+                keyboard.productCategory ?: @"unknown");
 
             // Re-evaluate the on-screen control mode
             [self updateAutoOnScreenControlMode];
