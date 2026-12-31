@@ -159,6 +159,18 @@ namespace sidelantern::player {
   );
 
   /**
+   * @brief Configure SDL3 hints that control local Alt+F4 closing and fullscreen Alt+Tab minimizing.
+   *
+   * When `capture_system_keys` is `true`, sets both `SDL_HINT_WINDOWS_CLOSE_ON_ALT_F4` and
+   * `SDL_HINT_ALLOW_ALT_TAB_WHILE_GRABBED` to `"0"` so SDL forwards Alt+F4 and Alt+Tab instead of
+   * closing or minimizing the local window. When `false`, sets both to `"1"` to restore SDL's
+   * default local handling. Uses `SDL_HINT_OVERRIDE` so runtime toggles always apply cleanly.
+   *
+   * @param capture_system_keys `true` to suppress local Alt+F4/Alt+Tab handling and forward keys.
+   */
+  void apply_system_key_capture_hints(bool capture_system_keys);
+
+  /**
    * @brief Coordinates stdin NDJSON IPC, moonlight-common-c streaming, and main-thread SDL3 UI.
    */
   class PlayerApp {
