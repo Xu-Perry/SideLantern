@@ -1,38 +1,36 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-30T17:57:52Z",
-  "latestTag": "v0.0.6-rc.7",
-  "releaseDate": "2026-12-30",
+  "updatedAt": "2026-12-31T14:15:48Z",
+  "latestTag": "v0.0.6-rc.8",
+  "releaseDate": "2026-12-31",
   "repoUrl": "https://github.com/Xu-Perry/SideLantern",
-  "checksumsUrl": "https://dl.sidelantern.com/v0.0.6-rc.7/SHA256SUMS.txt",
+  "checksumsUrl": "https://dl.sidelantern.com/v0.0.6-rc.8/SHA256SUMS.txt",
   "platforms": {
     "macos-arm64": {
-      "version": "0.0.6-rc.7",
+      "version": "0.0.6-rc.8",
       "channel": "prerelease",
-      "tag": "v0.0.6-rc.7",
-      "publishedAt": "2026-12-30T17:57:52Z",
-      "filename": "SideLantern-0.0.6-rc.7-arm64.dmg",
-      "url": "https://dl.sidelantern.com/v0.0.6-rc.7/SideLantern-0.0.6-rc.7-arm64.dmg",
-      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.7/SideLantern-0.0.6-rc.7-arm64.dmg",
-      "sha256": "d72b2d1a4d633be0f4a8526cf296fc91427bf98a562149f8ef7f36bc03343c0b",
-      "sizeBytes": 23695721,
+      "tag": "v0.0.6-rc.8",
+      "publishedAt": "2026-12-31T14:15:48Z",
+      "filename": "SideLantern-0.0.6-rc.8-arm64.dmg",
+      "url": "https://dl.sidelantern.com/v0.0.6-rc.8/SideLantern-0.0.6-rc.8-arm64.dmg",
+      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.8/SideLantern-0.0.6-rc.8-arm64.dmg",
+      "sha256": "d1fa75f00bf757810f81e98a66a8c471fc4f06dea93d8b4bb3f3f3f2500af14e",
+      "sizeBytes": 23710468,
       "minOs": "15.0",
       "notes": {
         "zh": [
-          "全新推出 Steam Deck / Linux 客户端：免安装绿色包开箱即用，支持掌机大屏手柄模式、硬件加速低延迟串流、局域网自动发现、内置远程组网与串流内中文侧边栏菜单；",
-          "桌面端新增一键切换「大屏模式 / 桌面模式」：适合掌机、客厅电脑与手柄玩家操作，并支持在大屏模式下直接配置远程组网与拖动滑块微调码率；",
-          "桌面端手柄体验全面升级：现在能自动识别 Xbox、PlayStation 与 Switch 手柄类型，并新增手柄陀螺仪体感、电量、灯条与 PlayStation 触控板支持；",
-          "Windows 锁屏无缝连接体验升级：电脑处于锁屏状态选择虚拟副屏时，会先自动切到主屏方便解锁，解锁后自动无缝切回虚拟副屏不中断串流；",
-          "体验与稳定性修复：修复 Windows 锁屏解锁后手机和平板多点触控偶发失效的问题，修复电脑连电脑时麦克风不可用的问题，并提升局域网设备发现成功率；",
-          "移动端（iOS / Android）本版暂无改动，继续使用 v0.0.6-rc.3。"
+          "Windows 主机新增新一代内置虚拟手柄驱动（安装时自动预装，可在「主机设置」中一键开启体验，原有驱动继续保留作为兜底），支持 Xbox、PlayStation 与 Switch 手柄以及体感陀螺仪、触控板、震动与灯条，无需再依赖停更的第三方驱动；",
+          "iPhone / iPad 新增「用设备自带传感器模拟手柄陀螺仪」开关（外部设置 → 输入），连接不带陀螺仪的手柄或使用屏幕虚拟手柄时，也能通过转动手机/平板实现体感瞄准；",
+          "修复 iPad / iPhone 连接 PS5 手柄时键鼠与手柄反复切换、按键异常以及体感陀螺仪方向不准的问题；",
+          "桌面端输入与性能体验优化：修复 Mac 串流时顶部 F1–F12 功能键未正常传入主机、全屏串流时 Alt+Tab 与 Alt+F4 未正确透传的问题；开始串流后主窗口自动退到后台减少资源占用；",
+          "远程组网（EasyTier）连接稳定性升级：修复移动端重连或切回前台后端口偶发冲突与远程连接失效的问题。"
         ],
         "en": [
-          "New Steam Deck & Linux client: Ready-to-run portable package featuring a console Big-Picture gamepad interface, low-latency hardware-accelerated streaming, automatic LAN discovery, built-in remote networking, and an in-stream sidebar menu.",
-          "One-click Big-Picture / Desktop Mode switcher on desktop: Built for handhelds, couch PCs, and controllers, with direct remote network setup and a smooth bitrate slider right inside Big-Picture mode.",
-          "Upgraded desktop controller support: Automatically recognizes Xbox, PlayStation, and Switch controllers, adding gyro motion controls, battery reporting, lightbar LEDs, and native PlayStation touchpad support.",
-          "Seamless Windows lock-screen virtual display flow: Selecting a virtual display while your Windows PC is locked now opens the primary screen first so you can unlock easily, then switches automatically into your virtual display without dropping the stream.",
-          "Reliability fixes: Fixed occasional loss of mobile multi-touch after unlocking a Windows host, fixed unavailable microphone forwarding when streaming from one computer to another, and improved local network host discovery.",
-          "Mobile apps (iOS / Android) are unchanged and remain on v0.0.6-rc.3."
+          "New built-in virtual gamepad driver on Windows hosts: Pre-installed automatically and available as an opt-in switch in Host Settings (with the previous driver kept as a fallback), supporting Xbox, PlayStation, and Switch controllers with motion controls, touchpad, rumble, and lightbar without relying on discontinued third-party drivers.",
+          "Device motion emulation for iPhone & iPad: Added a switch under Settings → Input to use your device's built-in motion sensors when using a controller without gyro or on-screen controls.",
+          "Fixed PS5 controller issues on iPad & iPhone: Resolved rapid keyboard/gamepad prompt switching, erratic button behavior, and inaccurate gyro orientation.",
+          "Desktop input & efficiency improvements: Fixed macOS top-row F1–F12 keys and fullscreen Alt+Tab / Alt+F4 forwarding during streaming, and moved the main desktop window to the background while streaming to reduce overhead.",
+          "Improved EasyTier remote connection reliability: Fixed occasional port conflicts on reconnect and broken remote sessions after returning from the background on mobile."
         ]
       },
       "website": {
@@ -48,32 +46,30 @@
       }
     },
     "windows-x64": {
-      "version": "0.0.6-rc.7",
+      "version": "0.0.6-rc.8",
       "channel": "prerelease",
-      "tag": "v0.0.6-rc.7",
-      "publishedAt": "2026-12-30T17:57:52Z",
-      "filename": "SideLantern-0.0.6-rc.7-win-x64-setup.exe",
-      "url": "https://dl.sidelantern.com/v0.0.6-rc.7/SideLantern-0.0.6-rc.7-win-x64-setup.exe",
-      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.7/SideLantern-0.0.6-rc.7-win-x64-setup.exe",
-      "sha256": "e95ba17fbe8701f3031b58eb75c06c3bfde4cba999d27e8f443f7455d1d5f10c",
-      "sizeBytes": 35232563,
+      "tag": "v0.0.6-rc.8",
+      "publishedAt": "2026-12-31T14:15:48Z",
+      "filename": "SideLantern-0.0.6-rc.8-win-x64-setup.exe",
+      "url": "https://dl.sidelantern.com/v0.0.6-rc.8/SideLantern-0.0.6-rc.8-win-x64-setup.exe",
+      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.8/SideLantern-0.0.6-rc.8-win-x64-setup.exe",
+      "sha256": "fb3ac622b2ae806e63b4f4eb96fb858f4ab83c5b576b7fd6a52456a702b1652d",
+      "sizeBytes": 35285620,
       "minOs": "10.0.19041",
       "notes": {
         "zh": [
-          "全新推出 Steam Deck / Linux 客户端：免安装绿色包开箱即用，支持掌机大屏手柄模式、硬件加速低延迟串流、局域网自动发现、内置远程组网与串流内中文侧边栏菜单；",
-          "桌面端新增一键切换「大屏模式 / 桌面模式」：适合掌机、客厅电脑与手柄玩家操作，并支持在大屏模式下直接配置远程组网与拖动滑块微调码率；",
-          "桌面端手柄体验全面升级：现在能自动识别 Xbox、PlayStation 与 Switch 手柄类型，并新增手柄陀螺仪体感、电量、灯条与 PlayStation 触控板支持；",
-          "Windows 锁屏无缝连接体验升级：电脑处于锁屏状态选择虚拟副屏时，会先自动切到主屏方便解锁，解锁后自动无缝切回虚拟副屏不中断串流；",
-          "体验与稳定性修复：修复 Windows 锁屏解锁后手机和平板多点触控偶发失效的问题，修复电脑连电脑时麦克风不可用的问题，并提升局域网设备发现成功率；",
-          "移动端（iOS / Android）本版暂无改动，继续使用 v0.0.6-rc.3。"
+          "Windows 主机新增新一代内置虚拟手柄驱动（安装时自动预装，可在「主机设置」中一键开启体验，原有驱动继续保留作为兜底），支持 Xbox、PlayStation 与 Switch 手柄以及体感陀螺仪、触控板、震动与灯条，无需再依赖停更的第三方驱动；",
+          "iPhone / iPad 新增「用设备自带传感器模拟手柄陀螺仪」开关（外部设置 → 输入），连接不带陀螺仪的手柄或使用屏幕虚拟手柄时，也能通过转动手机/平板实现体感瞄准；",
+          "修复 iPad / iPhone 连接 PS5 手柄时键鼠与手柄反复切换、按键异常以及体感陀螺仪方向不准的问题；",
+          "桌面端输入与性能体验优化：修复 Mac 串流时顶部 F1–F12 功能键未正常传入主机、全屏串流时 Alt+Tab 与 Alt+F4 未正确透传的问题；开始串流后主窗口自动退到后台减少资源占用；",
+          "远程组网（EasyTier）连接稳定性升级：修复移动端重连或切回前台后端口偶发冲突与远程连接失效的问题。"
         ],
         "en": [
-          "New Steam Deck & Linux client: Ready-to-run portable package featuring a console Big-Picture gamepad interface, low-latency hardware-accelerated streaming, automatic LAN discovery, built-in remote networking, and an in-stream sidebar menu.",
-          "One-click Big-Picture / Desktop Mode switcher on desktop: Built for handhelds, couch PCs, and controllers, with direct remote network setup and a smooth bitrate slider right inside Big-Picture mode.",
-          "Upgraded desktop controller support: Automatically recognizes Xbox, PlayStation, and Switch controllers, adding gyro motion controls, battery reporting, lightbar LEDs, and native PlayStation touchpad support.",
-          "Seamless Windows lock-screen virtual display flow: Selecting a virtual display while your Windows PC is locked now opens the primary screen first so you can unlock easily, then switches automatically into your virtual display without dropping the stream.",
-          "Reliability fixes: Fixed occasional loss of mobile multi-touch after unlocking a Windows host, fixed unavailable microphone forwarding when streaming from one computer to another, and improved local network host discovery.",
-          "Mobile apps (iOS / Android) are unchanged and remain on v0.0.6-rc.3."
+          "New built-in virtual gamepad driver on Windows hosts: Pre-installed automatically and available as an opt-in switch in Host Settings (with the previous driver kept as a fallback), supporting Xbox, PlayStation, and Switch controllers with motion controls, touchpad, rumble, and lightbar without relying on discontinued third-party drivers.",
+          "Device motion emulation for iPhone & iPad: Added a switch under Settings → Input to use your device's built-in motion sensors when using a controller without gyro or on-screen controls.",
+          "Fixed PS5 controller issues on iPad & iPhone: Resolved rapid keyboard/gamepad prompt switching, erratic button behavior, and inaccurate gyro orientation.",
+          "Desktop input & efficiency improvements: Fixed macOS top-row F1–F12 keys and fullscreen Alt+Tab / Alt+F4 forwarding during streaming, and moved the main desktop window to the background while streaming to reduce overhead.",
+          "Improved EasyTier remote connection reliability: Fixed occasional port conflicts on reconnect and broken remote sessions after returning from the background on mobile."
         ]
       },
       "website": {
@@ -89,32 +85,30 @@
       }
     },
     "linux-x64": {
-      "version": "0.0.6-rc.7",
+      "version": "0.0.6-rc.8",
       "channel": "prerelease",
-      "tag": "v0.0.6-rc.7",
-      "publishedAt": "2026-12-30T17:57:52Z",
-      "filename": "SideLantern-0.0.6-rc.7-linux-x86_64-AppImage.zip",
-      "url": "https://dl.sidelantern.com/v0.0.6-rc.7/SideLantern-0.0.6-rc.7-linux-x86_64-AppImage.zip",
-      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.7/SideLantern-0.0.6-rc.7-linux-x86_64-AppImage.zip",
-      "sha256": "4e840d8609347fa55d2fa86bb1241d513e98ae5dd4651de014955862604e2ce8",
-      "sizeBytes": 77875301,
+      "tag": "v0.0.6-rc.8",
+      "publishedAt": "2026-12-31T14:15:48Z",
+      "filename": "SideLantern-0.0.6-rc.8-linux-x86_64-AppImage.zip",
+      "url": "https://dl.sidelantern.com/v0.0.6-rc.8/SideLantern-0.0.6-rc.8-linux-x86_64-AppImage.zip",
+      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.8/SideLantern-0.0.6-rc.8-linux-x86_64-AppImage.zip",
+      "sha256": "222ad27e069c06667c6b54631790d925afffe8ad794496cf44725dd597766cf1",
+      "sizeBytes": 77891685,
       "minOs": "SteamOS 3.5+ / glibc 2.35+",
       "notes": {
         "zh": [
-          "全新推出 Steam Deck / Linux 客户端：免安装绿色包开箱即用，支持掌机大屏手柄模式、硬件加速低延迟串流、局域网自动发现、内置远程组网与串流内中文侧边栏菜单；",
-          "桌面端新增一键切换「大屏模式 / 桌面模式」：适合掌机、客厅电脑与手柄玩家操作，并支持在大屏模式下直接配置远程组网与拖动滑块微调码率；",
-          "桌面端手柄体验全面升级：现在能自动识别 Xbox、PlayStation 与 Switch 手柄类型，并新增手柄陀螺仪体感、电量、灯条与 PlayStation 触控板支持；",
-          "Windows 锁屏无缝连接体验升级：电脑处于锁屏状态选择虚拟副屏时，会先自动切到主屏方便解锁，解锁后自动无缝切回虚拟副屏不中断串流；",
-          "体验与稳定性修复：修复 Windows 锁屏解锁后手机和平板多点触控偶发失效的问题，修复电脑连电脑时麦克风不可用的问题，并提升局域网设备发现成功率；",
-          "移动端（iOS / Android）本版暂无改动，继续使用 v0.0.6-rc.3。"
+          "Windows 主机新增新一代内置虚拟手柄驱动（安装时自动预装，可在「主机设置」中一键开启体验，原有驱动继续保留作为兜底），支持 Xbox、PlayStation 与 Switch 手柄以及体感陀螺仪、触控板、震动与灯条，无需再依赖停更的第三方驱动；",
+          "iPhone / iPad 新增「用设备自带传感器模拟手柄陀螺仪」开关（外部设置 → 输入），连接不带陀螺仪的手柄或使用屏幕虚拟手柄时，也能通过转动手机/平板实现体感瞄准；",
+          "修复 iPad / iPhone 连接 PS5 手柄时键鼠与手柄反复切换、按键异常以及体感陀螺仪方向不准的问题；",
+          "桌面端输入与性能体验优化：修复 Mac 串流时顶部 F1–F12 功能键未正常传入主机、全屏串流时 Alt+Tab 与 Alt+F4 未正确透传的问题；开始串流后主窗口自动退到后台减少资源占用；",
+          "远程组网（EasyTier）连接稳定性升级：修复移动端重连或切回前台后端口偶发冲突与远程连接失效的问题。"
         ],
         "en": [
-          "New Steam Deck & Linux client: Ready-to-run portable package featuring a console Big-Picture gamepad interface, low-latency hardware-accelerated streaming, automatic LAN discovery, built-in remote networking, and an in-stream sidebar menu.",
-          "One-click Big-Picture / Desktop Mode switcher on desktop: Built for handhelds, couch PCs, and controllers, with direct remote network setup and a smooth bitrate slider right inside Big-Picture mode.",
-          "Upgraded desktop controller support: Automatically recognizes Xbox, PlayStation, and Switch controllers, adding gyro motion controls, battery reporting, lightbar LEDs, and native PlayStation touchpad support.",
-          "Seamless Windows lock-screen virtual display flow: Selecting a virtual display while your Windows PC is locked now opens the primary screen first so you can unlock easily, then switches automatically into your virtual display without dropping the stream.",
-          "Reliability fixes: Fixed occasional loss of mobile multi-touch after unlocking a Windows host, fixed unavailable microphone forwarding when streaming from one computer to another, and improved local network host discovery.",
-          "Mobile apps (iOS / Android) are unchanged and remain on v0.0.6-rc.3."
+          "New built-in virtual gamepad driver on Windows hosts: Pre-installed automatically and available as an opt-in switch in Host Settings (with the previous driver kept as a fallback), supporting Xbox, PlayStation, and Switch controllers with motion controls, touchpad, rumble, and lightbar without relying on discontinued third-party drivers.",
+          "Device motion emulation for iPhone & iPad: Added a switch under Settings → Input to use your device's built-in motion sensors when using a controller without gyro or on-screen controls.",
+          "Fixed PS5 controller issues on iPad & iPhone: Resolved rapid keyboard/gamepad prompt switching, erratic button behavior, and inaccurate gyro orientation.",
+          "Desktop input & efficiency improvements: Fixed macOS top-row F1–F12 keys and fullscreen Alt+Tab / Alt+F4 forwarding during streaming, and moved the main desktop window to the background while streaming to reduce overhead.",
+          "Improved EasyTier remote connection reliability: Fixed occasional port conflicts on reconnect and broken remote sessions after returning from the background on mobile."
         ]
       },
       "website": {
@@ -131,27 +125,31 @@
     },
     "ios-testflight": {
       "version": "0.0.6",
-      "displayVersion": "0.0.6-rc.3",
+      "displayVersion": "0.0.6-rc.8",
       "channel": "prerelease",
-      "tag": "v0.0.6-rc.3",
-      "publishedAt": "2026-12-27T07:38:34Z",
-      "buildNumber": 17,
+      "tag": "v0.0.6-rc.8",
+      "publishedAt": "2026-12-31T14:15:48Z",
+      "buildNumber": 18,
       "minOs": "15.0",
       "testflightUrl": "https://testflight.apple.com/join/xTmRE2n1",
-      "unsignedIpaUrl": "https://dl.sidelantern.com/v0.0.6-rc.3/SideLantern-0.0.6-rc.3-ios-unsigned.ipa",
-      "unsignedIpaFallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.3/SideLantern-0.0.6-rc.3-ios-unsigned.ipa",
-      "unsignedIpaSha256": "55f9fd63b9ab278453ffddd4cbc1867fed56f1d4fd8b91129ce964a2850cf4af",
-      "unsignedIpaSizeBytes": 17050420,
+      "unsignedIpaUrl": "https://dl.sidelantern.com/v0.0.6-rc.8/SideLantern-0.0.6-rc.8-ios-unsigned.ipa",
+      "unsignedIpaFallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.8/SideLantern-0.0.6-rc.8-ios-unsigned.ipa",
+      "unsignedIpaSha256": "aa0cbff9889c556821ad49ff5895122b337b75b77e257bdbda331b16825371f7",
+      "unsignedIpaSizeBytes": 17069830,
       "notes": {
         "zh": [
-          "多设备同时串流与多块无线副屏：一台电脑现在可以同时连接多台设备。每台设备选择「无线副屏」都会按自身屏幕分辨率动态创建一块独立副屏，串流中各自调节分辨率也互不干扰，断开即自动移除；多台设备还支持同屏共享主屏或「只看副屏」（适合双人手柄联机或一起看画面），且「只看副屏」与「无线副屏」可以同时使用。",
-          "手机与平板设备详情页全新精简：整合为单个「进入桌面」主入口，右上角一键切换「无线副屏 / 只看副屏 / 主屏」并按电脑记住你的选择，下方快速启动应用同步跟随所选模式；有自定义桌面封面图时会直接展示，iOS 端新增原生下拉菜单并优化英文排版。",
-          "稳定性修复：修复 Windows 电脑同时串流多块屏幕时可能崩溃的问题。"
+          "Windows 主机新增新一代内置虚拟手柄驱动（安装时自动预装，可在「主机设置」中一键开启体验，原有驱动继续保留作为兜底），支持 Xbox、PlayStation 与 Switch 手柄以及体感陀螺仪、触控板、震动与灯条，无需再依赖停更的第三方驱动；",
+          "iPhone / iPad 新增「用设备自带传感器模拟手柄陀螺仪」开关（外部设置 → 输入），连接不带陀螺仪的手柄或使用屏幕虚拟手柄时，也能通过转动手机/平板实现体感瞄准；",
+          "修复 iPad / iPhone 连接 PS5 手柄时键鼠与手柄反复切换、按键异常以及体感陀螺仪方向不准的问题；",
+          "桌面端输入与性能体验优化：修复 Mac 串流时顶部 F1–F12 功能键未正常传入主机、全屏串流时 Alt+Tab 与 Alt+F4 未正确透传的问题；开始串流后主窗口自动退到后台减少资源占用；",
+          "远程组网（EasyTier）连接稳定性升级：修复移动端重连或切回前台后端口偶发冲突与远程连接失效的问题。"
         ],
         "en": [
-          "Multi-device streaming & multiple virtual displays: One computer can now stream to multiple devices at the same time. Each device using Wireless Display gets its own virtual screen matched to its resolution—adjustable independently mid-stream and removed automatically on disconnect. Multiple devices can also share the Primary or Virtual Only screen together (great for local co-op or watching together), and Virtual Only now coexists smoothly with additional Wireless Displays.",
-          "Refined mobile device page (iOS / iPadOS & Android): Simplified to a single Enter Desktop card with a top-right switcher for Wireless Display / Virtual Only / Primary (remembered per host) and Quick Launch apps following the active mode. Custom desktop cover artwork is now shown directly on the hero card, and iOS adds a native dropdown menu with cleaner English layout.",
-          "Stability fix: Fixed a crash on Windows hosts when streaming multiple displays simultaneously."
+          "New built-in virtual gamepad driver on Windows hosts: Pre-installed automatically and available as an opt-in switch in Host Settings (with the previous driver kept as a fallback), supporting Xbox, PlayStation, and Switch controllers with motion controls, touchpad, rumble, and lightbar without relying on discontinued third-party drivers.",
+          "Device motion emulation for iPhone & iPad: Added a switch under Settings → Input to use your device's built-in motion sensors when using a controller without gyro or on-screen controls.",
+          "Fixed PS5 controller issues on iPad & iPhone: Resolved rapid keyboard/gamepad prompt switching, erratic button behavior, and inaccurate gyro orientation.",
+          "Desktop input & efficiency improvements: Fixed macOS top-row F1–F12 keys and fullscreen Alt+Tab / Alt+F4 forwarding during streaming, and moved the main desktop window to the background while streaming to reduce overhead.",
+          "Improved EasyTier remote connection reliability: Fixed occasional port conflicts on reconnect and broken remote sessions after returning from the background on mobile."
         ]
       },
       "website": {
@@ -161,7 +159,7 @@
         "badgeEn": "TestFlight Public Beta",
         "requirementZh": "iOS / iPadOS 15.0+",
         "requirementEn": "iOS / iPadOS 15.0+",
-        "filename": "TestFlight · 0.0.6 (17)",
+        "filename": "TestFlight · 0.0.6 (18)",
         "size": "TestFlight",
         "secondaryLabelZh": "未签名 IPA (16.3 MB)",
         "secondaryLabelEn": "Unsigned IPA (16.3 MB)",
@@ -170,27 +168,31 @@
       }
     },
     "android-apk": {
-      "version": "0.0.6-rc.3",
+      "version": "0.0.6-rc.8",
       "channel": "prerelease",
-      "tag": "v0.0.6-rc.3",
-      "publishedAt": "2026-12-27T07:38:34Z",
-      "versionCode": 333,
+      "tag": "v0.0.6-rc.8",
+      "publishedAt": "2026-12-31T14:15:48Z",
+      "versionCode": 334,
       "minSdk": 21,
-      "filename": "SideLantern-0.0.6-rc.3-android.apk",
-      "url": "https://dl.sidelantern.com/v0.0.6-rc.3/SideLantern-0.0.6-rc.3-android.apk",
-      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.3/SideLantern-0.0.6-rc.3-android.apk",
-      "sha256": "d936929b6e7ee30becceb47096fa17ed5b12512471bf1ee77103e46dc0bf11c1",
-      "sizeBytes": 53559950,
+      "filename": "SideLantern-0.0.6-rc.8-android.apk",
+      "url": "https://dl.sidelantern.com/v0.0.6-rc.8/SideLantern-0.0.6-rc.8-android.apk",
+      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.8/SideLantern-0.0.6-rc.8-android.apk",
+      "sha256": "f1b950bd3224d0ae13eafe1672e8fd4d0939a070b31712a31b56e32034e982dd",
+      "sizeBytes": 53587772,
       "notes": {
         "zh": [
-          "多设备同时串流与多块无线副屏：一台电脑现在可以同时连接多台设备。每台设备选择「无线副屏」都会按自身屏幕分辨率动态创建一块独立副屏，串流中各自调节分辨率也互不干扰，断开即自动移除；多台设备还支持同屏共享主屏或「只看副屏」（适合双人手柄联机或一起看画面），且「只看副屏」与「无线副屏」可以同时使用。",
-          "手机与平板设备详情页全新精简：整合为单个「进入桌面」主入口，右上角一键切换「无线副屏 / 只看副屏 / 主屏」并按电脑记住你的选择，下方快速启动应用同步跟随所选模式；有自定义桌面封面图时会直接展示，iOS 端新增原生下拉菜单并优化英文排版。",
-          "稳定性修复：修复 Windows 电脑同时串流多块屏幕时可能崩溃的问题。"
+          "Windows 主机新增新一代内置虚拟手柄驱动（安装时自动预装，可在「主机设置」中一键开启体验，原有驱动继续保留作为兜底），支持 Xbox、PlayStation 与 Switch 手柄以及体感陀螺仪、触控板、震动与灯条，无需再依赖停更的第三方驱动；",
+          "iPhone / iPad 新增「用设备自带传感器模拟手柄陀螺仪」开关（外部设置 → 输入），连接不带陀螺仪的手柄或使用屏幕虚拟手柄时，也能通过转动手机/平板实现体感瞄准；",
+          "修复 iPad / iPhone 连接 PS5 手柄时键鼠与手柄反复切换、按键异常以及体感陀螺仪方向不准的问题；",
+          "桌面端输入与性能体验优化：修复 Mac 串流时顶部 F1–F12 功能键未正常传入主机、全屏串流时 Alt+Tab 与 Alt+F4 未正确透传的问题；开始串流后主窗口自动退到后台减少资源占用；",
+          "远程组网（EasyTier）连接稳定性升级：修复移动端重连或切回前台后端口偶发冲突与远程连接失效的问题。"
         ],
         "en": [
-          "Multi-device streaming & multiple virtual displays: One computer can now stream to multiple devices at the same time. Each device using Wireless Display gets its own virtual screen matched to its resolution—adjustable independently mid-stream and removed automatically on disconnect. Multiple devices can also share the Primary or Virtual Only screen together (great for local co-op or watching together), and Virtual Only now coexists smoothly with additional Wireless Displays.",
-          "Refined mobile device page (iOS / iPadOS & Android): Simplified to a single Enter Desktop card with a top-right switcher for Wireless Display / Virtual Only / Primary (remembered per host) and Quick Launch apps following the active mode. Custom desktop cover artwork is now shown directly on the hero card, and iOS adds a native dropdown menu with cleaner English layout.",
-          "Stability fix: Fixed a crash on Windows hosts when streaming multiple displays simultaneously."
+          "New built-in virtual gamepad driver on Windows hosts: Pre-installed automatically and available as an opt-in switch in Host Settings (with the previous driver kept as a fallback), supporting Xbox, PlayStation, and Switch controllers with motion controls, touchpad, rumble, and lightbar without relying on discontinued third-party drivers.",
+          "Device motion emulation for iPhone & iPad: Added a switch under Settings → Input to use your device's built-in motion sensors when using a controller without gyro or on-screen controls.",
+          "Fixed PS5 controller issues on iPad & iPhone: Resolved rapid keyboard/gamepad prompt switching, erratic button behavior, and inaccurate gyro orientation.",
+          "Desktop input & efficiency improvements: Fixed macOS top-row F1–F12 keys and fullscreen Alt+Tab / Alt+F4 forwarding during streaming, and moved the main desktop window to the background while streaming to reduce overhead.",
+          "Improved EasyTier remote connection reliability: Fixed occasional port conflicts on reconnect and broken remote sessions after returning from the background on mobile."
         ]
       },
       "website": {
