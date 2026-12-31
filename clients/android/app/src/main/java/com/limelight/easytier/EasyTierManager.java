@@ -107,6 +107,7 @@ public final class EasyTierManager {
         String waitForDirect(long handle, String targetIp, int timeoutMs);
         boolean probeHost(long handle, String targetIp, int basePort, int timeoutMs);
         String selectTarget(long handle, String targetIp, int basePort);
+        default String rebindLoopback(long handle) { return null; }
         void clearTarget(long handle);
         boolean isProxyingLoopback(long handle);
     }
@@ -147,6 +148,9 @@ public final class EasyTierManager {
         }
         @Override public String selectTarget(long handle, String targetIp, int basePort) {
             return EasyTierNative.nativeSelectTarget(handle, targetIp, basePort);
+        }
+        @Override public String rebindLoopback(long handle) {
+            return EasyTierNative.nativeRebindLoopback(handle);
         }
         @Override public void clearTarget(long handle) { EasyTierNative.nativeClearTarget(handle); }
         @Override public boolean isProxyingLoopback(long handle) {
@@ -1016,6 +1020,54 @@ public final class EasyTierManager {
                 activeTargetUuid = null;
             }
         }
+    }
+
+    private static final long LOOPBACK_SELF_HEAL_COOLDOWN_MS = 2_000L;
+    private volatile long lastLoopbackRebindMs;
+
+    /**
+     * Rebinds the 6 local 127.0.0.1 loopback listeners for the active target without restarting
+     * the EasyTier instance or disturbing mesh/P2P tunnels.
+     */
+    public boolean rebindLoopback(boolean force) {
+        if (!backend.isAvailable() || !isEnabled()) {
+            return false;
+        }
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (!force && now - lastLoopbackRebindMs < LOOPBACK_SELF_HEAL_COOLDOWN_MS) {
+            return false;
+        }
+        synchronized (engineLock) {
+            if (activeTargetIp == null || activeTargetIp.isEmpty()) {
+                return false;
+            }
+        }
+        handleLock.readLock().lock();
+        try {
+            long handle = nativeHandle;
+            if (handle == 0L || !state.isConnected()) {
+                return false;
+            }
+            lastLoopbackRebindMs = now;
+            String err = backend.rebindLoopback(handle);
+            if (err != null && !err.isEmpty()) {
+                LimeLog.warning("EasyTier rebindLoopback failed: " + err);
+                return false;
+            }
+            return true;
+        } finally {
+            handleLock.readLock().unlock();
+        }
+    }
+
+    /**
+     * Rate-limited self-heal triggered when an active 127.0.0.1 EasyTier probe fails unexpectedly.
+     */
+    public boolean trySelfHealActiveTargetBlocking() {
+        if (!isEnabled()) {
+            return false;
+        }
+        return rebindLoopback(false);
     }
 
     public void clearTarget() {

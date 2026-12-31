@@ -197,6 +197,13 @@ impl MobileEngine {
         self.rt().block_on(self.core.select_target(ip, port))
     }
 
+    /// Tears down and rebinds all 6 local loopback listeners for the currently selected target
+    /// without restarting EasyTier or disturbing active mesh/P2P tunnels.
+    /// Returns `Ok(true)` if an active target was rebound, or `Ok(false)` when idle.
+    pub fn rebind_loopback(&self) -> Result<bool> {
+        self.rt().block_on(self.core.rebind_loopback())
+    }
+
     /// Closes all active loopback forwarders and clears target state.
     pub fn clear_target(&self) {
         self.rt().block_on(self.core.clear_target());
@@ -941,6 +948,32 @@ impl EngineCore {
         }
         self.refresh_state_and_peers(false, false).await;
         Ok(())
+    }
+
+    async fn rebind_loopback(&self) -> Result<bool> {
+        let instance = self.inner.lock().await.instance.clone();
+        let Some(instance) = instance else {
+            return Ok(false);
+        };
+        let rebound = self.proxy.rebind_active_target(instance.clone()).await?;
+        if !rebound {
+            return Ok(false);
+        }
+        {
+            let mut guard = self.inner.lock().await;
+            if guard
+                .instance
+                .as_ref()
+                .is_none_or(|cur| !Arc::ptr_eq(cur, &instance))
+            {
+                drop(guard);
+                self.proxy.clear_if_instance(&instance).await;
+                bail!("easytier service is not running");
+            }
+            guard.state_epoch = guard.state_epoch.wrapping_add(1);
+        }
+        self.refresh_state_and_peers(false, false).await;
+        Ok(true)
     }
 
     async fn clear_target(&self) {

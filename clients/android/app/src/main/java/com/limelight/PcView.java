@@ -1368,12 +1368,17 @@ public class PcView extends Activity {
                 NetworkRouter router = NetworkRouter.getInstance(PcView.this);
                 if (router.selectTarget(peer.uniqueId, EasyTierProvider.PROVIDER_ID, peer.ip, basePort)) {
                     connected = managerBinder.connectViaLoopbackProxy(basePort);
+                    if (connected == null && manager.rebindLoopback(true)) {
+                        connected = managerBinder.connectViaLoopbackProxy(basePort);
+                    }
                     if (connected != null && connected.uuid != null) {
                         manager.bindHostUuid(connected.uuid, peer);
                         manager.setActiveTargetUuid(connected.uuid, peer.ip);
                         TailscaleManager.getInstance(PcView.this).clearHostRoute(connected.uuid);
                         MeshRoute route = peer.isRelay() ? MeshRoute.MESH_RELAY : MeshRoute.MESH_DIRECT;
                         router.setHostRoute(connected.uuid, route, EasyTierProvider.PROVIDER_ID, peer.relay);
+                    } else if (peer.ip != null && peer.ip.equals(manager.getActiveTargetIp())) {
+                        manager.clearTarget();
                     }
                 }
             } catch (Exception ignored) {

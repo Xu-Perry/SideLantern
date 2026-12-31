@@ -33,6 +33,7 @@ static NSString *const kEasyTierLastTargetIPDefaultsKey = @"SideLanternEasyTierL
 static NSString *const kEasyTierKeychainService = @"com.sidelantern.easytier";
 static NSString *const kEasyTierSecretAccount = @"networkSecret";
 static const int64_t kEasyTierPathDebounceNsec = 600 * NSEC_PER_MSEC;
+static const NSTimeInterval kEasyTierLoopbackRebindCooldownSec = 2.0;
 
 NSString * _Nullable SLEasyTierBuildStartConfigJSON(NSString *networkName,
                                                     NSString *networkSecret,
@@ -111,6 +112,27 @@ static NSString * _Nullable SLEasyTierConsumeCString(char *ptr) {
     sl_et_string_free(ptr);
     return str;
 }
+
+#if defined(SL_ET_HAS_REBIND_LOOPBACK)
+static NSString * _Nullable SLEasyTierRebindNativeLoopback(void *handle,
+                                                           NSString *targetIP,
+                                                           NSInteger basePort) {
+    (void)targetIP;
+    (void)basePort;
+    return SLEasyTierConsumeCString(sl_et_rebind_loopback(handle));
+}
+#else
+static NSString * _Nullable SLEasyTierRebindNativeLoopback(void *handle,
+                                                           NSString *targetIP,
+                                                           NSInteger basePort) {
+    sl_et_clear_target(handle);
+    if (targetIP.length == 0) {
+        return nil;
+    }
+    NSInteger resolvedPort = (basePort >= 1029 && basePort <= 65514) ? basePort : SLEasyTierDefaultBasePort;
+    return SLEasyTierConsumeCString(sl_et_select_target(handle, targetIP.UTF8String, (int32_t)resolvedPort));
+}
+#endif
 #endif
 
 @implementation SLEasyTierKeychainSecretStore {
@@ -344,6 +366,7 @@ static void SLEasyTierStateCallback(void *user_data, const char *state_json) {
     BOOL _shutdown;
     NSUInteger _streamBackgroundGraceCount;
     BOOL _deferredBackgroundSuspend;
+    NSDate *_lastLoopbackRebindAt;
 #if TARGET_OS_IOS
     nw_path_monitor_t _pathMonitor;
     dispatch_queue_t _pathMonitorQueue;
@@ -626,16 +649,25 @@ static void SLEasyTierStateCallback(void *user_data, const char *state_json) {
 
 - (void)handleWillEnterForeground {
     BOOL shouldRecover = NO;
+    BOOL shouldRebindLoopback = NO;
     @synchronized(self) {
         _inBackground = NO;
         _deferredBackgroundSuspend = NO;
         shouldRecover = _enabled && _needsRecovery;
+        shouldRebindLoopback = _enabled && !shouldRecover && _state.isConnected &&
+                               _activeTargetIP.length > 0 && _streamBackgroundGraceCount == 0;
     }
     if (!self.enabled) {
         return;
     }
     if (shouldRecover) {
         [self recoverIfNeededWithCompletion:nil];
+    } else if (shouldRebindLoopback) {
+        __weak typeof(self) weakSelf = self;
+        [self rebindLoopbackIfIdleWithCompletion:^(NSError * _Nullable error) {
+            (void)error;
+            [weakSelf refreshPeersWithCompletion:nil];
+        }];
     } else if (self.state.isConnected) {
         [self refreshPeersWithCompletion:nil];
     }
@@ -1502,6 +1534,30 @@ static void SLEasyTierStateCallback(void *user_data, const char *state_json) {
                     }
                 }
             } else {
+                // Rebind idle loopback listeners on foreground recovery to clear any sockets
+                // silently revoked by iOS while suspended (Apple TN2277).
+                NSString *rebindIP = nil;
+                NSInteger rebindPort = savedBasePort;
+                @synchronized(self) {
+                    if (self->_activeTargetIP.length > 0 &&
+                        !self->_targetCleared &&
+                        self->_streamBackgroundGraceCount == 0) {
+                        rebindIP = [self->_activeTargetIP copy];
+                    }
+                }
+                if (rebindIP.length > 0) {
+                    NSString *rebindErr = nil;
+                    pthread_rwlock_rdlock(&self->_handleLock);
+                    if (self->_nativeHandle != NULL) {
+                        rebindErr = SLEasyTierRebindNativeLoopback(self->_nativeHandle, rebindIP, rebindPort);
+                    }
+                    pthread_rwlock_unlock(&self->_handleLock);
+                    if (rebindErr.length > 0) {
+                        error = [NSError errorWithDomain:SLEasyTierErrorDomain
+                                                    code:500
+                                                userInfo:@{NSLocalizedDescriptionKey: rebindErr}];
+                    }
+                }
                 pthread_rwlock_rdlock(&self->_handleLock);
                 if (self->_nativeHandle != NULL) {
                     sl_et_refresh_peers(self->_nativeHandle);
@@ -1870,6 +1926,96 @@ static void SLEasyTierStateCallback(void *user_data, const char *state_json) {
     }
     NSInteger port = [peer resolvedBasePortWithFallback:SLEasyTierDefaultBasePort];
     [self selectTargetIP:peer.ip basePort:port targetName:peer.displayName completion:completion];
+}
+
+- (BOOL)rebindLoopbackWithError:(NSError * _Nullable * _Nullable)error {
+    return [self rebindLoopbackForce:NO error:error];
+}
+
+- (BOOL)rebindLoopbackForce:(BOOL)force error:(NSError * _Nullable * _Nullable)error {
+#if SIDELANTERN_HAS_EASYTIER
+    BOOL blocked = NO;
+    NSString *rebindIP = nil;
+    NSInteger rebindPort = SLEasyTierDefaultBasePort;
+    @synchronized(self) {
+        if (!_enabled || _shutdown || _isRecovering || !_state.isConnected || _streamBackgroundGraceCount > 0) {
+            blocked = YES;
+        } else if (_activeTargetIP.length == 0 || _targetCleared) {
+            rebindIP = nil;
+        } else {
+            if (!force && _lastLoopbackRebindAt != nil &&
+                [_lastLoopbackRebindAt timeIntervalSinceNow] > -kEasyTierLoopbackRebindCooldownSec) {
+                return NO;
+            }
+            _lastLoopbackRebindAt = [NSDate date];
+            rebindIP = [_activeTargetIP copy];
+            if (_state.targetBasePort >= 1029 && _state.targetBasePort <= 65514) {
+                rebindPort = _state.targetBasePort;
+            } else if (_activeTargetUuid.length > 0) {
+                SLMeshHostBinding *binding = [_router bindingForHostUUID:_activeTargetUuid providerId:SLEasyTierProviderId];
+                if (binding != nil && binding.basePort >= 1029 && binding.basePort <= 65514) {
+                    rebindPort = binding.basePort;
+                }
+            }
+        }
+    }
+    if (blocked) {
+        if (error) {
+            *error = [NSError errorWithDomain:SLEasyTierErrorDomain
+                                         code:503
+                                     userInfo:@{NSLocalizedDescriptionKey: @"EasyTier loopback rebind skipped (not idle or stream active)."}];
+        }
+        return NO;
+    }
+    if (rebindIP.length == 0) {
+        return NO;
+    }
+    NSString *rebindErr = nil;
+    BOOL executed = NO;
+    pthread_rwlock_rdlock(&_handleLock);
+    if (_nativeHandle != NULL) {
+        executed = YES;
+        rebindErr = SLEasyTierRebindNativeLoopback(_nativeHandle, rebindIP, rebindPort);
+    }
+    pthread_rwlock_unlock(&_handleLock);
+    if (!executed) {
+        if (error) {
+            *error = [NSError errorWithDomain:SLEasyTierErrorDomain
+                                         code:503
+                                     userInfo:@{NSLocalizedDescriptionKey: @"EasyTier runtime has been shut down."}];
+        }
+        return NO;
+    }
+    if (rebindErr.length > 0) {
+        if (error) {
+            *error = [NSError errorWithDomain:SLEasyTierErrorDomain
+                                         code:500
+                                     userInfo:@{NSLocalizedDescriptionKey: rebindErr}];
+        }
+        return NO;
+    }
+    return YES;
+#else
+    (void)force;
+    if (error) {
+        *error = [NSError errorWithDomain:SLEasyTierErrorDomain
+                                     code:501
+                                 userInfo:@{NSLocalizedDescriptionKey: @"Embedded EasyTier framework is not bundled in this build."}];
+    }
+    return NO;
+#endif
+}
+
+- (void)rebindLoopbackIfIdleWithCompletion:(nullable void (^)(NSError * _Nullable error))completion {
+    dispatch_async(_queue, ^{
+        NSError *err = nil;
+        (void)[self rebindLoopbackForce:NO error:&err];
+        if (completion != nil) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                completion(err);
+            });
+        }
+    });
 }
 
 - (void)clearTarget {

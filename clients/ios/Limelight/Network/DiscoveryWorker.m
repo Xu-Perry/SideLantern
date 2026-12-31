@@ -261,6 +261,10 @@ static const float POLL_RATE = 2.0f; // Poll every 2 seconds
                         _host.activeAddress = loopbackAddr;
                         reachable = YES;
                         reachableTSLoopback = loopbackAddr;
+                    } else if (!tsManager.isStreamBackgroundGraceActive) {
+                        NSInteger fallbackPort = [peer resolvedBasePortWithFallback:targetBasePort];
+                        reachable = [tsManager probeHostIP:peer.ip basePort:fallbackPort timeoutMs:2500 error:nil];
+                        if (self.cancelled) return;
                     }
                 } else {
                     NSDictionary<NSString *, id> *binding = [tsManager persistedBindingForHostUUID:_host.uuid];
@@ -336,6 +340,29 @@ static const float POLL_RATE = 2.0f; // Poll every 2 seconds
                         _host.activeAddress = loopbackAddr;
                         reachable = YES;
                         reachableETLoopback = loopbackAddr;
+                    } else if (!etManager.isStreamBackgroundGraceActive) {
+                        Log(LOG_W, @"EasyTier loopback probe failed for %@ (%@) via %@ (status=%d %@); attempting loopback rebind",
+                            _host.name, peer.ip, loopbackAddr, serverInfoResp.statusCode, serverInfoResp.statusMessage ?: @"");
+                        if ([etManager rebindLoopbackWithError:nil]) {
+                            ServerInfoResponse *retryResp = [self requestInfoAtAddress:loopbackAddr cert:_host.serverCert];
+                            if (self.cancelled) return;
+                            if ([self checkResponse:retryResp]) {
+                                _host.activeAddress = loopbackAddr;
+                                [retryResp populateHost:_host];
+                                if (savedAddress.length > 0) _host.address = savedAddress;
+                                if (savedLocal.length > 0) _host.localAddress = savedLocal;
+                                if (savedExternal.length > 0) _host.externalAddress = savedExternal;
+                                if (savedIPv6.length > 0) _host.ipv6Address = savedIPv6;
+                                _host.activeAddress = loopbackAddr;
+                                reachable = YES;
+                                reachableETLoopback = loopbackAddr;
+                            }
+                        }
+                        if (!reachable) {
+                            NSInteger fallbackPort = [peer resolvedBasePortWithFallback:targetBasePort];
+                            reachable = [etManager probeHostIP:peer.ip basePort:fallbackPort timeoutMs:2500 error:nil];
+                            if (self.cancelled) return;
+                        }
                     }
                 } else {
                     NSInteger persistedPort = persistedETBinding != nil ? persistedETBinding.basePort : 0;
