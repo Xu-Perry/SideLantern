@@ -1250,14 +1250,24 @@ namespace platf::windows::slhid {
       }
       reports.push_back(std::move(pairing));
 
-      // Feature 0x20: Firmware version info (64 bytes).
-      // Report fw version 0x0300 (>= 0x0224) at [44..45] so SDL/Steam uses full-range enhanced rumble.
+      // Feature 0x20: Firmware version info (64 bytes, standard DualSense USB layout).
+      // Populate ASCII build date/time, hw_info, main/sub firmware versions, and
+      // update_version 0x0520 (>= 0x0390) so SDL/Steam and native libScePad titles
+      // recognize the virtual DualSense with full enhanced rumble & adaptive triggers.
       feature_report_t fw {.report_id = 0x20, .data = std::vector<std::uint8_t>(64, 0)};
       fw.data[0] = 0x20;
-      fw.data[24] = 0x02;
-      fw.data[28] = 0x01;
-      fw.data[44] = 0x00;
-      fw.data[45] = 0x03;
+      static constexpr char kBuildDate[11] = {'O', 'c', 't', ' ', '2', '8', ' ', '2', '0', '2', '4'};
+      static constexpr char kBuildTime[8] = {'1', '2', ':', '0', '0', ':', '0', '0'};
+      std::memcpy(&fw.data[1], kBuildDate, sizeof(kBuildDate));
+      std::memcpy(&fw.data[12], kBuildTime, sizeof(kBuildTime));
+      write_le16(&fw.data[20], 0x0001U);       // fw_type
+      write_le16(&fw.data[22], 0x0004U);       // sw_series
+      write_le32(&fw.data[24], 0x00000400U);   // hw_info (BDM-020/030 DualSense)
+      write_le32(&fw.data[28], 0x00050000U);   // main_fw_version
+      write_le16(&fw.data[44], 0x0520U);       // update_version (>= 0x0390)
+      write_le32(&fw.data[48], 0x00010000U);   // sbl_fw_version
+      write_le32(&fw.data[52], 0x00010000U);   // venom_fw_version
+      write_le32(&fw.data[56], 0x00010000U);   // spider_dsp_fw_version
       reports.push_back(std::move(fw));
     }
 

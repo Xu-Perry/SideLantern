@@ -751,6 +751,17 @@ test('all SideLanternHID report descriptors are balanced, byte-aligned, and incl
     validateHidDescriptor(name, parseDescriptorBytes(name));
   }
 
+  const dualsenseBits = validateHidDescriptor(
+    'kDualSenseReportDescriptor',
+    parseDescriptorBytes('kDualSenseReportDescriptor')
+  );
+  assert.equal(dualsenseBits.input.get(0x01), 63 * 8);
+  assert.equal(dualsenseBits.output.get(0x02), 47 * 8);
+  assert.equal(dualsenseBits.feature.get(0x05), 40 * 8);
+  assert.equal(dualsenseBits.feature.get(0x09), 19 * 8);
+  assert.equal(dualsenseBits.feature.get(0x20), 63 * 8);
+  assert.match(descriptors, /kDualSenseHardwareIds\[\]\s*=\s*L"VHF\\\\VID_054C&PID_0CE6&MI_03\\0"/);
+
   // xinputhid.sys only binds when Report 0x03 matches real 045E:0B13 hardware: the
   // DC Enable Actuators usage (0x97) is one 4-bit value, not a 4 x 1-bit array.
   const xbox = parseDescriptorBytes('kXboxOneReportDescriptor');

@@ -693,6 +693,53 @@ TEST_F(InputGamepadSessionTest, ReusesGamepadsAcrossPauseAndDestroysThemOnTermin
   EXPECT_NE(replacement, resumed);
 }
 
+TEST_F(InputGamepadSessionTest, ReclaimsDetachedClientGamepadsWhenDifferentClientConnects) {
+  const platf::gamepad_arrival_t metadata {LI_CTYPE_PS, 0, 0};
+
+  // Client A connects and receives Player 1 (slot 0).
+  auto client_a = input::alloc(std::make_shared<safe::mail_raw_t>(), "client-a");
+  ASSERT_NE(client_a, nullptr);
+  const auto slot_a = input::testing::alloc_gamepad(client_a, 0, metadata);
+  ASSERT_EQ(slot_a, 0);
+  EXPECT_NE(platf::virtualhid::gamepad_adapter_for_testing(context(), 0), nullptr);
+
+  // While Client A is actively streaming, Client B joins concurrently and receives Player 2 (slot 1).
+  auto client_b = input::alloc(std::make_shared<safe::mail_raw_t>(), "client-b");
+  ASSERT_NE(client_b, nullptr);
+  const auto slot_b = input::testing::alloc_gamepad(client_b, 0, metadata);
+  ASSERT_EQ(slot_b, 1);
+  EXPECT_EQ(input::testing::gamepad_id(client_a, 0), 0);
+  EXPECT_NE(platf::virtualhid::gamepad_adapter_for_testing(context(), 0), nullptr);
+  EXPECT_NE(platf::virtualhid::gamepad_adapter_for_testing(context(), 1), nullptr);
+
+  // Both clients disconnect without explicitly quitting the app.
+  const std::weak_ptr<input::input_t> detached_a = client_a;
+  const std::weak_ptr<input::input_t> detached_b = client_b;
+  input::reset(client_a);
+  client_a.reset();
+  input::reset(client_b);
+  client_b.reset();
+  EXPECT_NE(platf::virtualhid::gamepad_adapter_for_testing(context(), 0), nullptr);
+  EXPECT_NE(platf::virtualhid::gamepad_adapter_for_testing(context(), 1), nullptr);
+
+  // A different client (Client C) connects: detached slots from A & B are reclaimed so C gets Player 1 (slot 0).
+  auto client_c = input::alloc(std::make_shared<safe::mail_raw_t>(), "client-c");
+  ASSERT_NE(client_c, nullptr);
+  if (auto locked_a = detached_a.lock()) {
+    EXPECT_EQ(input::testing::gamepad_id(locked_a, 0), -1);
+  }
+  if (auto locked_b = detached_b.lock()) {
+    EXPECT_EQ(input::testing::gamepad_id(locked_b, 0), -1);
+  }
+  EXPECT_EQ(platf::virtualhid::gamepad_adapter_for_testing(context(), 0), nullptr);
+  EXPECT_EQ(platf::virtualhid::gamepad_adapter_for_testing(context(), 1), nullptr);
+
+  const auto slot_c = input::testing::alloc_gamepad(client_c, 0, metadata);
+  EXPECT_EQ(slot_c, 0);
+  EXPECT_NE(platf::virtualhid::gamepad_adapter_for_testing(context(), 0), nullptr);
+  EXPECT_EQ(platf::virtualhid::gamepad_adapter_for_testing(context(), 1), nullptr);
+}
+
 TEST_F(InputGamepadSessionTest, ReplaysMotionAndRumbleAfterResumedControllerArrival) {
   config::input.gamepad = "ds5";
   const std::string session_id = "late-controller-arrival";
