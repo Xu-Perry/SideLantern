@@ -337,6 +337,7 @@ namespace input {
 
     int32_t accumulated_vscroll_delta {};  ///< Accumulated vscroll delta.
     int32_t accumulated_hscroll_delta {};  ///< Accumulated hscroll delta.
+    bool stream_active {true};  ///< Whether a live streaming session currently owns this input state; guarded by retained_input_state().mutex.
   };
 
   /**
@@ -401,6 +402,10 @@ namespace input {
    * @param input Retained input session whose gamepads should be destroyed.
    */
   void destroy_gamepads(const std::shared_ptr<input_t> &input) {
+    if (!input) {
+      return;
+    }
+
     for (auto &gamepad : input->gamepads) {
       if (gamepad.back_timeout_id) {
         task_pool.cancel(gamepad.back_timeout_id);
@@ -2387,6 +2392,16 @@ namespace input {
    * @brief Reset the object to its initial empty state.
    */
   void reset(std::shared_ptr<input_t> &input) {
+    if (!input) {
+      return;
+    }
+
+    {
+      auto &state = retained_input_state();
+      std::lock_guard lock {state.mutex};
+      input->stream_active = false;
+    }
+
     task_pool.cancel(key_press_repeat_id);
     task_pool.cancel(input->mouse_left_button_timeout);
 
@@ -2486,21 +2501,44 @@ namespace input {
    */
   std::shared_ptr<input_t> alloc(safe::mail_t mail, std::string session_id) {
     std::shared_ptr<input_t> input;
+    retained_input_map_t evicted_idle_inputs;
     bool resumed = false;
     {
       auto &state = retained_input_state();
       std::lock_guard lock {state.mutex};
+      // Reclaim gamepads held by other disconnected/paused clients so switching devices
+      // without explicitly quitting the app never strands the new client behind an idle
+      // Player 1 slot. Actively streaming clients and the reconnecting client itself are kept.
+      for (auto it = state.inputs.begin(); it != state.inputs.end();) {
+        const bool is_other_client = (it->first != session_id);
+        const bool is_detached = !it->second || !it->second->stream_active || it->second.use_count() == 1;
+        if (is_other_client && is_detached) {
+          evicted_idle_inputs.emplace(it->first, std::move(it->second));
+          it = state.inputs.erase(it);
+        } else {
+          ++it;
+        }
+      }
+
       const auto iter = state.inputs.find(session_id);
       if (iter != state.inputs.end()) {
         input = iter->second;
+        input->stream_active = true;
         resumed = true;
       } else {
         input = std::make_shared<input_t>(
           mail->event<input::touch_port_t>(mail::touch_port),
           mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback)
         );
+        input->stream_active = true;
         state.inputs.try_emplace(std::move(session_id), input);
       }
+    }
+
+    if (!evicted_idle_inputs.empty()) {
+      dispatch_input_task([inputs = std::move(evicted_idle_inputs)]() {
+        destroy_gamepads(inputs);
+      });
     }
 
     if (resumed) {

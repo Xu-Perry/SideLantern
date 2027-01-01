@@ -313,6 +313,8 @@ namespace SideLantern::Hid {
     0x95, 0x01,  //   Report Count (1)
     0x81, 0x42,  //   Input (Data, Var, Abs, Null)
     // 15 standard buttons + 13 vendor/status bits -> 4 bytes total with hat
+    0x35, 0x00,  //   Physical Minimum (0)
+    0x45, 0x00,  //   Physical Maximum (0)
     0x65, 0x00,  //   Unit (None)
     0x05, 0x09,  //   Usage Page (Button)
     0x19, 0x01,  //   Usage Minimum (1)
@@ -474,9 +476,9 @@ namespace SideLantern::Hid {
   inline constexpr wchar_t kDs4HardwareIds[] =
     L"VHF\\VID_054C&PID_09CC\0";
 
-  /** @brief Double-NUL-terminated VHF bus HardwareID for Sony DualSense. */
+  /** @brief Double-NUL-terminated VHF bus HardwareID matching real USB Sony DualSense HID interface (`MI_03`). */
   inline constexpr wchar_t kDualSenseHardwareIds[] =
-    L"VHF\\VID_054C&PID_0CE6\0";
+    L"VHF\\VID_054C&PID_0CE6&MI_03\0";
 
   /** @brief Double-NUL-terminated VHF bus HardwareID for Nintendo Switch Pro. */
   inline constexpr wchar_t kSwitchProHardwareIds[] =

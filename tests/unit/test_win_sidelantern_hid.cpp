@@ -326,7 +326,13 @@ TEST(WinSideLanternHidTest, DualSenseEncodeAndPhase2AdaptiveTriggerHook) {
   EXPECT_EQ(features[1].report_id, 0x09);
   EXPECT_EQ(features[2].report_id, 0x20);
   EXPECT_EQ(features[2].data.size(), 64U);
-  EXPECT_GE(read_le16(&features[2].data[44]), 0x0224U);
+  EXPECT_EQ(std::string(reinterpret_cast<const char *>(&features[2].data[1]), 11U), "Oct 28 2024");
+  EXPECT_EQ(std::string(reinterpret_cast<const char *>(&features[2].data[12]), 8U), "12:00:00");
+  EXPECT_EQ(read_le16(&features[2].data[20]), 0x0001U);
+  EXPECT_EQ(read_le16(&features[2].data[22]), 0x0004U);
+  EXPECT_EQ(read_le16(&features[2].data[24]), 0x0400U);
+  EXPECT_GE(read_le16(&features[2].data[44]), 0x0390U);
+  EXPECT_EQ(read_le16(&features[2].data[44]), 0x0520U);
 }
 
 TEST(WinSideLanternHidTest, DualSenseEnhancedRumbleStopAndBluetoothReports) {
