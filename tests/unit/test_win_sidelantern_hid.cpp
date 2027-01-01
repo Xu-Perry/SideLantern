@@ -145,11 +145,61 @@ TEST(WinSideLanternHidTest, XboxOneEncodeAndOutputRumbleDecode) {
   EXPECT_EQ(buf[0], 0x04);
   EXPECT_EQ(buf[1], 0xFF);
 
-  const std::array<std::uint8_t, 9> rumble_out {0x03, 0x03, 0x00, 0x00, 0x80, 0xFF, 0x05, 0x00, 0x00};
+  // Xbox PID Set Effect Report 0x03 magnitudes have HID logical range 0..100.
+  const std::array<std::uint8_t, 9> rumble_out {0x03, 0x03, 0x00, 0x00, 50, 100, 0x05, 0x00, 0x00};
   const auto decoded = slhid::decode_output_report(slhid::profile_e::xbox_one, 0x03, rumble_out, state);
   ASSERT_TRUE(decoded.has_rumble);
-  EXPECT_EQ(decoded.low_freq_rumble, slhid::scale_rumble_u8_to_u16(0x80));
+  EXPECT_EQ(decoded.low_freq_rumble, 32768U);
   EXPECT_EQ(decoded.high_freq_rumble, 65535U);
+}
+
+TEST(WinSideLanternHidTest, XboxOneRumbleScalingAndClampingBoundaries) {
+  slhid::report_state_t state;
+
+  struct case_t {
+    std::uint8_t raw_left;
+    std::uint8_t raw_right;
+    std::uint16_t expected_low;
+    std::uint16_t expected_high;
+  };
+
+  constexpr std::array<case_t, 6> cases {{
+    {0, 0, 0, 0},
+    {1, 1, 655, 655},
+    {50, 50, 32768, 32768},
+    {100, 100, 65535, 65535},
+    {101, 101, 65535, 65535},
+    {255, 255, 65535, 65535},
+  }};
+
+  for (const auto &c : cases) {
+    const std::array<std::uint8_t, 9> out {0x03, 0x03, 0x00, 0x00, c.raw_left, c.raw_right, 0xFF, 0x00, 0x00};
+    const auto evt = slhid::decode_output_report(slhid::profile_e::xbox_one, 0x03, out, state);
+    ASSERT_TRUE(evt.has_rumble);
+    EXPECT_EQ(evt.low_freq_rumble, c.expected_low) << "raw_left=" << static_cast<int>(c.raw_left);
+    EXPECT_EQ(evt.high_freq_rumble, c.expected_high) << "raw_right=" << static_cast<int>(c.raw_right);
+    EXPECT_EQ(slhid::scale_rumble_u100_to_u16(c.raw_left), c.expected_low);
+    EXPECT_EQ(slhid::scale_rumble_u100_to_u16(c.raw_right), c.expected_high);
+  }
+
+  // Actuator enable mask bits control left (0x02) and right (0x01) independently.
+  const std::array<std::uint8_t, 9> left_only {0x03, 0x02, 0x00, 0x00, 100, 100, 0xFF, 0x00, 0x00};
+  const auto left_evt = slhid::decode_output_report(slhid::profile_e::xbox_one, 0x03, left_only, state);
+  ASSERT_TRUE(left_evt.has_rumble);
+  EXPECT_EQ(left_evt.low_freq_rumble, 65535U);
+  EXPECT_EQ(left_evt.high_freq_rumble, 0U);
+
+  const std::array<std::uint8_t, 9> right_only {0x03, 0x01, 0x00, 0x00, 100, 100, 0xFF, 0x00, 0x00};
+  const auto right_evt = slhid::decode_output_report(slhid::profile_e::xbox_one, 0x03, right_only, state);
+  ASSERT_TRUE(right_evt.has_rumble);
+  EXPECT_EQ(right_evt.low_freq_rumble, 0U);
+  EXPECT_EQ(right_evt.high_freq_rumble, 65535U);
+
+  const std::array<std::uint8_t, 9> masked_off {0x03, 0x00, 0x00, 0x00, 100, 100, 0xFF, 0x00, 0x00};
+  const auto off_evt = slhid::decode_output_report(slhid::profile_e::xbox_one, 0x03, masked_off, state);
+  ASSERT_TRUE(off_evt.has_rumble);
+  EXPECT_EQ(off_evt.low_freq_rumble, 0U);
+  EXPECT_EQ(off_evt.high_freq_rumble, 0U);
 }
 
 TEST(WinSideLanternHidTest, Ds4EncodeTouchMotionBatteryAndOutputDecode) {
@@ -276,6 +326,110 @@ TEST(WinSideLanternHidTest, DualSenseEncodeAndPhase2AdaptiveTriggerHook) {
   EXPECT_EQ(features[1].report_id, 0x09);
   EXPECT_EQ(features[2].report_id, 0x20);
   EXPECT_EQ(features[2].data.size(), 64U);
+  EXPECT_GE(read_le16(&features[2].data[44]), 0x0224U);
+}
+
+TEST(WinSideLanternHidTest, DualSenseEnhancedRumbleStopAndBluetoothReports) {
+  slhid::report_state_t state;
+
+  // Modern SDL enhanced_rumble USB Report 0x02: ucEnableBits1=0x02 (bit 0 clear), ucEnableBits3=0x04 at buf[39].
+  std::array<std::uint8_t, 48> enhanced_usb {};
+  enhanced_usb[0] = 0x02;
+  enhanced_usb[1] = 0x02;  // HAPTICS_SELECT only
+  enhanced_usb[3] = 0x80;  // Right high-freq motor
+  enhanced_usb[4] = 0xFF;  // Left low-freq motor
+  enhanced_usb[39] = 0x04;  // ucEnableBits3: enhanced rumble emulation
+  const auto enh_evt = slhid::decode_output_report(slhid::profile_e::dualsense, 0x02, enhanced_usb, state);
+  ASSERT_TRUE(enh_evt.has_rumble);
+  EXPECT_EQ(enh_evt.high_freq_rumble, slhid::scale_rumble_u8_to_u16(0x80));
+  EXPECT_EQ(enh_evt.low_freq_rumble, 65535U);
+
+  // Legacy USB Report 0x02 (valid0 & 0x01) continues to work.
+  std::array<std::uint8_t, 48> legacy_usb {};
+  legacy_usb[0] = 0x02;
+  legacy_usb[1] = 0x03;  // COMPATIBLE_VIBRATION | HAPTICS_SELECT
+  legacy_usb[3] = 0x40;
+  legacy_usb[4] = 0xC0;
+  const auto leg_evt = slhid::decode_output_report(slhid::profile_e::dualsense, 0x02, legacy_usb, state);
+  ASSERT_TRUE(leg_evt.has_rumble);
+  EXPECT_EQ(leg_evt.high_freq_rumble, slhid::scale_rumble_u8_to_u16(0x40));
+  EXPECT_EQ(leg_evt.low_freq_rumble, slhid::scale_rumble_u8_to_u16(0xC0));
+
+  // Explicit stop-rumble USB Report 0x02 (all enable bits cleared).
+  std::array<std::uint8_t, 48> stop_usb {};
+  stop_usb[0] = 0x02;
+  const auto stop_evt = slhid::decode_output_report(slhid::profile_e::dualsense, 0x02, stop_usb, state);
+  ASSERT_TRUE(stop_evt.has_rumble);
+  EXPECT_EQ(stop_evt.high_freq_rumble, 0U);
+  EXPECT_EQ(stop_evt.low_freq_rumble, 0U);
+
+  // k_EDS5EffectRumbleStart USB Report 0x02 (valid0=0x02, valid1=0x00, valid2=0x00).
+  std::array<std::uint8_t, 48> start_usb {};
+  start_usb[0] = 0x02;
+  start_usb[1] = 0x02;
+  const auto start_evt = slhid::decode_output_report(slhid::profile_e::dualsense, 0x02, start_usb, state);
+  ASSERT_TRUE(start_evt.has_rumble);
+  EXPECT_EQ(start_evt.high_freq_rumble, 0U);
+  EXPECT_EQ(start_evt.low_freq_rumble, 0U);
+
+  // Pure LED-only update must not clobber active rumble.
+  std::array<std::uint8_t, 48> led_only {};
+  led_only[0] = 0x02;
+  led_only[1] = 0x00;
+  led_only[2] = 0x04;  // Lightbar update only
+  led_only[45] = 0x11;
+  led_only[46] = 0x22;
+  led_only[47] = 0x33;
+  const auto led_evt = slhid::decode_output_report(slhid::profile_e::dualsense, 0x02, led_only, state);
+  EXPECT_FALSE(led_evt.has_rumble);
+  ASSERT_TRUE(led_evt.has_rgb_led);
+  EXPECT_EQ(led_evt.led_r, 0x11);
+  EXPECT_EQ(led_evt.led_g, 0x22);
+  EXPECT_EQ(led_evt.led_b, 0x33);
+
+  // Pure trigger-effect-only update must not clobber active rumble.
+  std::array<std::uint8_t, 48> trig_only {};
+  trig_only[0] = 0x02;
+  trig_only[1] = 0x04;  // Right trigger effect only
+  trig_only[11] = 0x26;
+  const auto trig_evt = slhid::decode_output_report(slhid::profile_e::dualsense, 0x02, trig_only, state);
+  EXPECT_FALSE(trig_evt.has_rumble);
+  EXPECT_TRUE(trig_evt.has_right_trigger_effect);
+
+  // Bluetooth Report 0x31 (78 bytes): DS5EffectsState_t starts at buf[3], ucEnableBits3 at buf[41].
+  std::array<std::uint8_t, 78> bt_out {};
+  bt_out[0] = 0x31;
+  bt_out[1] = 0x01;  // Sequence tag
+  bt_out[2] = 0x10;
+  bt_out[3] = 0x02 | 0x04 | 0x08;  // HAPTICS_SELECT + Right/Left trigger effects
+  bt_out[4] = 0x04 | 0x10;  // Lightbar + Player LED
+  bt_out[5] = 0x60;  // Right high-freq motor
+  bt_out[6] = 0xA0;  // Left low-freq motor
+  bt_out[13] = 0x26;  // RT effect byte 0 (eff[10])
+  bt_out[23] = 0x7E;  // RT effect byte 10 (eff[20])
+  bt_out[24] = 0x21;  // LT effect byte 0 (eff[21])
+  bt_out[34] = 0x5B;  // LT effect byte 10 (eff[31])
+  bt_out[41] = 0x04;  // ucEnableBits3 (eff[38]): enhanced rumble emulation
+  bt_out[46] = 0x08;  // Player LED (eff[43])
+  bt_out[47] = 0xAA;  // R (eff[44])
+  bt_out[48] = 0xBB;  // G (eff[45])
+  bt_out[49] = 0xCC;  // B (eff[46])
+  const auto bt_evt = slhid::decode_output_report(slhid::profile_e::dualsense, 0x31, bt_out, state);
+  ASSERT_TRUE(bt_evt.has_rumble);
+  EXPECT_EQ(bt_evt.high_freq_rumble, slhid::scale_rumble_u8_to_u16(0x60));
+  EXPECT_EQ(bt_evt.low_freq_rumble, slhid::scale_rumble_u8_to_u16(0xA0));
+  ASSERT_TRUE(bt_evt.has_right_trigger_effect);
+  EXPECT_EQ(bt_evt.right_trigger_effect[0], 0x26);
+  EXPECT_EQ(bt_evt.right_trigger_effect[10], 0x7E);
+  ASSERT_TRUE(bt_evt.has_left_trigger_effect);
+  EXPECT_EQ(bt_evt.left_trigger_effect[0], 0x21);
+  EXPECT_EQ(bt_evt.left_trigger_effect[10], 0x5B);
+  ASSERT_TRUE(bt_evt.has_player_led);
+  EXPECT_EQ(bt_evt.player_led, 0x08);
+  ASSERT_TRUE(bt_evt.has_rgb_led);
+  EXPECT_EQ(bt_evt.led_r, 0xAA);
+  EXPECT_EQ(bt_evt.led_g, 0xBB);
+  EXPECT_EQ(bt_evt.led_b, 0xCC);
 }
 
 TEST(WinSideLanternHidTest, SwitchProEncodeRumbleAndSubcommandReplies) {
@@ -324,6 +478,156 @@ TEST(WinSideLanternHidTest, SwitchProEncodeRumbleAndSubcommandReplies) {
   ASSERT_TRUE(led_evt.has_player_led);
   EXPECT_EQ(led_evt.player_led, 0x05);
   EXPECT_EQ(state.switch_player_leds, 0x05);
+}
+
+TEST(WinSideLanternHidTest, SwitchProHdRumbleDecoding) {
+  slhid::report_state_t state;
+
+  // Non-default HF/LF frequency bits with zero amplitude must decode to 0 (not ~50%).
+  const std::array<std::uint8_t, 10> non_default_zero {
+    0x10, 0x01,
+    0xA5, 0x01, 0x33, 0x40,  // Left: HF freq 0x1A5 amp 0, LF freq 0x33 bit7=0 amp 0x40 (0)
+    0xFF, 0x01, 0x7F, 0x40,  // Right: HF freq 0x1FF amp 0, LF freq 0x7F bit7=0 amp 0x40 (0)
+  };
+  const auto zero_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x10, non_default_zero, state);
+  ASSERT_TRUE(zero_evt.has_rumble);
+  EXPECT_EQ(zero_evt.low_freq_rumble, 0U);
+  EXPECT_EQ(zero_evt.high_freq_rumble, 0U);
+
+  // Exact piecewise-logarithmic amplitude checks (matching Switch HD Rumble table).
+  // Subtle / half-step LF encoding: step 1 (0x8040 -> 514), step 2 (0x0041 -> 775).
+  const std::array<std::uint8_t, 10> lf_half_steps {
+    0x10, 0x02,
+    0x00, 0x00, 0xC0, 0x40,  // Left: 0x8040 -> step 1
+    0x00, 0x00, 0x40, 0x41,  // Right: 0x0041 -> step 2
+  };
+  const auto half_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x10, lf_half_steps, state);
+  ASSERT_TRUE(half_evt.has_rumble);
+  EXPECT_EQ(half_evt.low_freq_rumble, 514U);
+  EXPECT_EQ(half_evt.high_freq_rumble, 775U);
+
+  // Step 3 (0x8041 -> 921) and step 99 (0x8071 -> 64315).
+  const std::array<std::uint8_t, 10> lf_odd_steps {
+    0x10, 0x03,
+    0x00, 0x00, 0xA0, 0x41,  // Left: freq 0x20, bit7=1, 0x41 -> step 3
+    0x00, 0x00, 0xC0, 0x71,  // Right: freq 0x40, bit7=1, 0x71 -> step 99
+  };
+  const auto odd_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x10, lf_odd_steps, state);
+  ASSERT_TRUE(odd_evt.has_rumble);
+  EXPECT_EQ(odd_evt.low_freq_rumble, 921U);
+  EXPECT_EQ(odd_evt.high_freq_rumble, 64315U);
+
+  // Low, mid, and 0.5x-curve HF amplitudes (bit 0 is HF freq MSB and must not affect amplitude).
+  // Step 1 (0x02 -> 514), step 32 (0x40 -> 15067), step 50 (0x64 -> 22251), step 68 (0x88 -> 32861).
+  const std::array<std::uint8_t, 10> hf_low_step32 {
+    0x10, 0x04,
+    0x20, 0x02 | 0x01, 0x40, 0x40,  // Left: HF 0x02 (step 1) with freq bit 0 set
+    0x20, 0x40 | 0x01, 0x40, 0x40,  // Right: HF 0x40 (step 32) with freq bit 0 set
+  };
+  const auto hf_32_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x10, hf_low_step32, state);
+  ASSERT_TRUE(hf_32_evt.has_rumble);
+  EXPECT_EQ(hf_32_evt.low_freq_rumble, 514U);
+  EXPECT_EQ(hf_32_evt.high_freq_rumble, 15067U);
+
+  const std::array<std::uint8_t, 10> hf_mid_step68 {
+    0x10, 0x05,
+    0x20, 0x64 | 0x01, 0x40, 0x40,  // Left: HF 0x64 (step 50) -> 22251
+    0x20, 0x88 | 0x01, 0x40, 0x40,  // Right: HF 0x88 (step 68) -> 32861
+  };
+  const auto hf_68_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x10, hf_mid_step68, state);
+  ASSERT_TRUE(hf_68_evt.has_rumble);
+  EXPECT_EQ(hf_68_evt.low_freq_rumble, 22251U);
+  EXPECT_EQ(hf_68_evt.high_freq_rumble, 32861U);
+
+  // Equivalent LF steps match HF steps (step 32: 0x0050 -> 15067, step 68: 0x0062 -> 32861).
+  const std::array<std::uint8_t, 10> lf_curve_check {
+    0x10, 0x06,
+    0x00, 0x00, 0x40, 0x50,  // Left: LF step 32 -> 15067
+    0x00, 0x00, 0x40, 0x62,  // Right: LF step 68 -> 32861
+  };
+  const auto lf_curve_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x10, lf_curve_check, state);
+  ASSERT_TRUE(lf_curve_evt.has_rumble);
+  EXPECT_EQ(lf_curve_evt.low_freq_rumble, 15067U);
+  EXPECT_EQ(lf_curve_evt.high_freq_rumble, 32861U);
+
+  // Standard max HF (0xC8) and standard max LF (0x0072) both map to 65535.
+  const std::array<std::uint8_t, 10> max_standard {
+    0x10, 0x07,
+    0x00, 0xC8, 0x40, 0x40,  // Left: HF max 0xC8 (step 100), LF 0
+    0x00, 0x00, 0x40, 0x72,  // Right: HF 0, LF max 0x0072 (step 100)
+  };
+  const auto max_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x10, max_standard, state);
+  ASSERT_TRUE(max_evt.has_rumble);
+  EXPECT_EQ(max_evt.low_freq_rumble, 65535U);
+  EXPECT_EQ(max_evt.high_freq_rumble, 65535U);
+
+  // Mid LF (0x0059 = step 50 -> 22251) and combined HF + LF taking the peak band per block.
+  const std::array<std::uint8_t, 10> combined_peak {
+    0x10, 0x08,
+    0x00, 0x20, 0x40, 0x59,  // Left: HF step 16 (7698), LF step 50 (22251) -> peak 22251
+    0x00, 0xA0, 0xC0, 0x48,  // Right: HF step 80 (42616), LF step 17 (8039) -> peak 42616
+  };
+  const auto peak_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x10, combined_peak, state);
+  ASSERT_TRUE(peak_evt.has_rumble);
+  EXPECT_EQ(peak_evt.low_freq_rumble, 22251U);
+  EXPECT_EQ(peak_evt.high_freq_rumble, 42616U);
+
+  // Strict monotonic increase across all 101 HF and LF encoded steps, with HF == LF at every step.
+  std::uint16_t prev = 0;
+  for (unsigned step = 0; step <= 100; ++step) {
+    const auto hf_byte = static_cast<std::uint8_t>(step << 1);
+    const auto lf_b2 = static_cast<std::uint8_t>((step & 1U) ? 0xC0U : 0x40U);
+    const auto lf_b3 = static_cast<std::uint8_t>(0x40U + (step >> 1));
+    const std::array<std::uint8_t, 10> sweep {
+      0x10, static_cast<std::uint8_t>(step),
+      0x00, hf_byte, 0x40, 0x40,  // Left: HF only
+      0x00, 0x00, lf_b2, lf_b3,   // Right: LF only
+    };
+    const auto sweep_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x10, sweep, state);
+    ASSERT_TRUE(sweep_evt.has_rumble);
+    EXPECT_EQ(sweep_evt.low_freq_rumble, sweep_evt.high_freq_rumble) << "step=" << step;
+    if (step == 0) {
+      EXPECT_EQ(sweep_evt.low_freq_rumble, 0U);
+    } else {
+      EXPECT_GT(sweep_evt.low_freq_rumble, prev) << "step=" << step;
+    }
+    prev = sweep_evt.low_freq_rumble;
+  }
+  EXPECT_EQ(prev, 65535U);
+
+  // Sub-baseline LF (< 0x40, even with bit 7 set) clamps to 0 without underflow.
+  const std::array<std::uint8_t, 10> sub_baseline {
+    0x10, 0x09,
+    0x00, 0x00, 0x40, 0x00,  // Left: LF 0x00 < 0x40 -> 0
+    0x00, 0x00, 0xC0, 0x3F,  // Right: LF 0x3F < 0x40 with parity bit -> 0
+  };
+  const auto sub_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x10, sub_baseline, state);
+  ASSERT_TRUE(sub_evt.has_rumble);
+  EXPECT_EQ(sub_evt.low_freq_rumble, 0U);
+  EXPECT_EQ(sub_evt.high_freq_rumble, 0U);
+
+  // Overdrive / invalid high values safely clamp to 65535 without wraparound.
+  const std::array<std::uint8_t, 10> overdrive {
+    0x10, 0x0A,
+    0x00, 0xFE, 0xC0, 0x72,  // Left: HF 0xFE (step 127), LF 0x8072 (step 101) -> 65535
+    0x00, 0x00, 0x40, 0xC0,  // Right: LF 0xC0 (bit 7 set in byte[3], > 0x72) -> 65535 (not 0)
+  };
+  const auto over_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x10, overdrive, state);
+  ASSERT_TRUE(over_evt.has_rumble);
+  EXPECT_EQ(over_evt.low_freq_rumble, 65535U);
+  EXPECT_EQ(over_evt.high_freq_rumble, 65535U);
+
+  // Independent left vs right blocks on subcommand report 0x01.
+  const std::array<std::uint8_t, 12> left_only_01 {
+    0x01, 0x0B,
+    0x00, 0x64, 0x40, 0x40,  // Left: HF step 50 -> 22251
+    0x00, 0x01, 0x40, 0x40,  // Right: idle -> 0
+    0x48, 0x01,
+  };
+  const auto left_01_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x01, left_only_01, state);
+  ASSERT_TRUE(left_01_evt.has_rumble);
+  EXPECT_EQ(left_01_evt.low_freq_rumble, 22251U);
+  EXPECT_EQ(left_01_evt.high_freq_rumble, 0U);
 }
 
 TEST(WinSideLanternHidTest, FeedbackDeduplicationHelper) {

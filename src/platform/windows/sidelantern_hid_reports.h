@@ -273,6 +273,16 @@ namespace platf::windows::slhid {
    */
   [[nodiscard]] std::uint16_t scale_rumble_u8_to_u16(std::uint8_t strength) noexcept;
 
+  /**
+   * @brief Scale a percentage-range rumble amplitude (`0..100`, clamped) to 16-bit (`0..65535`).
+   *
+   * Used for Xbox Series Bluetooth PID Set Effect Report magnitudes (HID logical range `0..100`).
+   *
+   * @param strength Motor strength in `0..100` (values above `100` are clamped to `100`).
+   * @return Rounded full-range 16-bit strength (`0` maps to `0`, `100` maps to `65535`).
+   */
+  [[nodiscard]] std::uint16_t scale_rumble_u100_to_u16(std::uint8_t strength) noexcept;
+
   /** @brief Encode a Windows XInput-compatible Xbox Series BT HID input report (`0x01`, 16 bytes). */
   std::size_t encode_xbox_one_input(const report_state_t &state, std::array<std::uint8_t, MAX_REPORT_BYTES> &out) noexcept;
   /** @brief Encode an Xbox Series BT Guide button input report (`0x02`, 2 bytes). */

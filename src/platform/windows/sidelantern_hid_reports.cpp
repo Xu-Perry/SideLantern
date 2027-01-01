@@ -179,17 +179,48 @@ namespace platf::windows::slhid {
       return normalized;
     }
 
-    /** @brief Convert Switch Pro 4-byte encoded HD rumble bank into approximate 16-bit motor strength. */
+    /**
+     * @brief Switch Pro HD Rumble piecewise-logarithmic amplitude table (`step 0..100` -> `0..65535`).
+     *
+     * Maps encoded Switch HD Rumble amplitude steps (`HA 0x00..0xC8` / `LA 0x0040..0x0072`)
+     * to rounded 16-bit amplitudes (`min(65535, round(amp * 65535))`) matching the standard
+     * Nintendo Switch HD Rumble curve.
+     */
+    constexpr std::array<std::uint16_t, 101> SWITCH_HD_RUMBLE_AMP_U16 {{
+         0,   514,   775,   921,  1096,  1303,  1550,  1843,  2192,  2606,
+      3100,  3686,  4383,  5213,  6199,  7372,  7698,  8039,  8395,  8767,
+      9155,  9560,  9984, 10426, 10887, 11369, 11873, 12398, 12947, 13520,
+     14119, 14744, 15067, 15397, 15734, 16079, 16431, 16790, 17158, 17534,
+     17918, 18310, 18711, 19121, 19540, 19967, 20405, 20851, 21308, 21775,
+     22251, 22739, 23236, 23745, 24265, 24797, 25340, 25894, 26462, 27041,
+     27633, 28238, 28856, 29488, 30134, 30794, 31468, 32157, 32861, 33581,
+     34316, 35068, 35836, 36620, 37422, 38242, 39079, 39935, 40809, 41703,
+     42616, 43549, 44503, 45477, 46473, 47491, 48531, 49593, 50679, 51789,
+     52923, 54082, 55266, 56476, 57713, 58977, 60268, 61588, 62936, 64315,
+     65535,
+    }};
+
+    /**
+     * @brief Convert a Switch Pro 4-byte encoded HD rumble bank into 16-bit motor strength.
+     *
+     * Follows the Switch HD Rumble encoding table where both bands decode to a
+     * `0..100` (`0x00..0x64`) amplitude step mapped through `SWITCH_HD_RUMBLE_AMP_U16`:
+     * - High band: `bank[1] & 0xFE` holds `step * 2` (`0x00..0xC8`; bit 0 is HF freq MSB).
+     * - Low band: `bank[3]` holds `(step >> 1) + 0x40` (`0x40..0x72`) and `bank[2]` bit 7
+     *   (`0x80`) holds the odd half-step parity bit (`0x8040` = step 1, `0x0041` = step 2, ...).
+     *
+     * @param bank Pointer to the 4-byte Switch Pro HD rumble bank.
+     * @return Full-range 16-bit motor strength (`0..65535`), taking the peak of both bands.
+     */
     std::uint16_t decode_switch_rumble_bank(const std::uint8_t *bank) noexcept {
-      // Standard Switch Pro rumble bank: byte 1 holds high-band amplitude, byte 3 holds low-band amplitude.
-      const std::uint8_t hi_amp = static_cast<std::uint8_t>(bank[1] & 0xFEU);
-      const std::uint8_t lo_amp = static_cast<std::uint8_t>(bank[3] & 0x7FU);
-      const std::uint8_t peak = std::max(hi_amp, static_cast<std::uint8_t>(std::min<unsigned>(lo_amp * 2U, 255U)));
-      // Neutral idle bytes (0x00, 0x01, 0x40, 0x40) map to zero rumble.
-      if (bank[0] == 0x00 && bank[1] == 0x01 && bank[2] == 0x40 && bank[3] == 0x40) {
-        return 0;
+      const unsigned hf_step = std::min<unsigned>((bank[1] & 0xFEU) >> 1, 100U);
+      unsigned lf_step = 0;
+      if (bank[3] >= 0x40U) {
+        const unsigned lf_raw = (static_cast<unsigned>(bank[3] - 0x40U) << 1) | ((bank[2] & 0x80U) ? 1U : 0U);
+        lf_step = std::min<unsigned>(lf_raw, 100U);
       }
-      return scale_rumble_u8_to_u16(peak);
+      const unsigned peak_step = std::max(hf_step, lf_step);
+      return SWITCH_HD_RUMBLE_AMP_U16[peak_step];
     }
 
     /** @brief Build a 64-byte Switch Pro subcommand ACK (`0x21`) input report. */
@@ -511,6 +542,11 @@ namespace platf::windows::slhid {
 
   std::uint16_t scale_rumble_u8_to_u16(std::uint8_t strength) noexcept {
     return static_cast<std::uint16_t>(static_cast<std::uint16_t>(strength) * 257U);
+  }
+
+  std::uint16_t scale_rumble_u100_to_u16(std::uint8_t strength) noexcept {
+    const std::uint32_t clamped = std::min<std::uint32_t>(strength, 100U);
+    return static_cast<std::uint16_t>((clamped * 65535U + 50U) / 100U);
   }
 
   std::size_t encode_xbox_one_input(const report_state_t &state, std::array<std::uint8_t, MAX_REPORT_BYTES> &out) noexcept {
@@ -962,11 +998,13 @@ namespace platf::windows::slhid {
       reports.push_back(std::move(pairing));
 
       // Feature 0x20: Firmware version info (64 bytes).
+      // Report fw version 0x0300 (>= 0x0224) at [44..45] so SDL/Steam uses full-range enhanced rumble.
       feature_report_t fw {.report_id = 0x20, .data = std::vector<std::uint8_t>(64, 0)};
       fw.data[0] = 0x20;
       fw.data[24] = 0x02;
       fw.data[28] = 0x01;
-      fw.data[44] = 0x01;
+      fw.data[44] = 0x00;
+      fw.data[45] = 0x03;
       reports.push_back(std::move(fw));
     }
 
@@ -985,13 +1023,14 @@ namespace platf::windows::slhid {
     switch (profile) {
       case profile_e::xbox_one:
         // Report 0x03: [0]=ID, [1]=actuators, [2]=lt_imp, [3]=rt_imp, [4]=left_heavy, [5]=right_light, [6..8]=timing
+        // HID descriptor defines Magnitude logical range 0..100 (0x00..0x64).
         if (buf[0] == 0x03 && buf.size() >= 6) {
           const std::uint8_t mask = buf[1];
           const std::uint8_t left = (mask & 0x02U) ? buf[4] : 0;
           const std::uint8_t right = (mask & 0x01U) ? buf[5] : 0;
           evt.has_rumble = true;
-          evt.low_freq_rumble = scale_rumble_u8_to_u16(left);
-          evt.high_freq_rumble = scale_rumble_u8_to_u16(right);
+          evt.low_freq_rumble = scale_rumble_u100_to_u16(left);
+          evt.high_freq_rumble = scale_rumble_u100_to_u16(right);
         }
         break;
 
@@ -1013,37 +1052,57 @@ namespace platf::windows::slhid {
         }
         break;
 
-      case profile_e::dualsense:
-        // Report 0x02: [0]=ID, [1]=valid0, [2]=valid1, [3]=right, [4]=left, [11..21]=RT, [22..32]=LT, [44]=player, [45..47]=RGB
+      case profile_e::dualsense: {
+        // USB Report 0x02: DS5EffectsState_t starts at buf[1].
+        // BT Report 0x31:  DS5EffectsState_t starts at buf[3].
+        std::size_t eff_offset = 0;
         if (buf[0] == 0x02 && buf.size() >= 5) {
-          const std::uint8_t valid0 = buf[1];
-          const std::uint8_t valid1 = buf[2];
-          if (valid0 & 0x01U) {
-            evt.has_rumble = true;
-            evt.high_freq_rumble = scale_rumble_u8_to_u16(buf[3]);
-            evt.low_freq_rumble = scale_rumble_u8_to_u16(buf[4]);
-          }
-          // Phase 2 adaptive trigger effect extraction (zero ABI changes required).
-          if ((valid0 & 0x04U) && buf.size() >= 22) {
-            evt.has_right_trigger_effect = true;
-            std::memcpy(evt.right_trigger_effect.data(), &buf[11], TRIGGER_EFFECT_BYTES);
-          }
-          if ((valid0 & 0x08U) && buf.size() >= 33) {
-            evt.has_left_trigger_effect = true;
-            std::memcpy(evt.left_trigger_effect.data(), &buf[22], TRIGGER_EFFECT_BYTES);
-          }
-          if ((valid1 & 0x10U) && buf.size() >= 45) {
-            evt.has_player_led = true;
-            evt.player_led = static_cast<std::uint8_t>(buf[44] & 0x1FU);
-          }
-          if ((valid1 & 0x04U) && buf.size() >= 48) {
-            evt.has_rgb_led = true;
-            evt.led_r = buf[45];
-            evt.led_g = buf[46];
-            evt.led_b = buf[47];
-          }
+          eff_offset = 1;
+        } else if (buf[0] == 0x31 && buf.size() >= 7) {
+          eff_offset = 3;
+        } else {
+          break;
+        }
+
+        const auto eff = std::span<const std::uint8_t>(buf).subspan(eff_offset);
+        const std::uint8_t valid0 = eff[0];  // ucEnableBits1
+        const std::uint8_t valid1 = eff[1];  // ucEnableBits2
+        const std::uint8_t right = eff[2];  // ucRumbleRight
+        const std::uint8_t left = eff[3];  // ucRumbleLeft
+        const std::uint8_t valid2 = eff.size() >= 39 ? eff[38] : 0;  // ucEnableBits3 (buf[39] USB, buf[41] BT)
+
+        if ((valid0 & 0x01U) != 0 || (valid2 & 0x04U) != 0) {
+          evt.has_rumble = true;
+          evt.high_freq_rumble = scale_rumble_u8_to_u16(right);
+          evt.low_freq_rumble = scale_rumble_u8_to_u16(left);
+        } else if ((valid0 & ~0x02U) == 0 && valid1 == 0) {
+          // Explicit rumble-off / haptics-reset packet (e.g. SDL RumbleJoystick(0, 0) or k_EDS5EffectRumbleStart).
+          evt.has_rumble = true;
+          evt.high_freq_rumble = 0;
+          evt.low_freq_rumble = 0;
+        }
+
+        // Phase 2 adaptive trigger effect extraction (zero ABI changes required).
+        if ((valid0 & 0x04U) && eff.size() >= 21) {
+          evt.has_right_trigger_effect = true;
+          std::memcpy(evt.right_trigger_effect.data(), &eff[10], TRIGGER_EFFECT_BYTES);
+        }
+        if ((valid0 & 0x08U) && eff.size() >= 32) {
+          evt.has_left_trigger_effect = true;
+          std::memcpy(evt.left_trigger_effect.data(), &eff[21], TRIGGER_EFFECT_BYTES);
+        }
+        if ((valid1 & 0x10U) && eff.size() >= 44) {
+          evt.has_player_led = true;
+          evt.player_led = static_cast<std::uint8_t>(eff[43] & 0x1FU);
+        }
+        if ((valid1 & 0x04U) && eff.size() >= 47) {
+          evt.has_rgb_led = true;
+          evt.led_r = eff[44];
+          evt.led_g = eff[45];
+          evt.led_b = eff[46];
         }
         break;
+      }
 
       case profile_e::switch_pro:
         // Report 0x01 (subcommand + rumble) or 0x10 (rumble-only): [2..5]=left bank, [6..9]=right bank.
