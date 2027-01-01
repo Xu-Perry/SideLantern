@@ -403,6 +403,9 @@ impl HostSession for ManagedHostSession {
         let api = Arc::clone(&self.api);
         Box::pin(async move { api.request_permission(&id).await })
     }
+    fn supports_restart_inplace(&self) -> bool {
+        matches!(&self.backend, ManagedEngineBackend::ControlPipe(_))
+    }
     fn restart_inplace(
         &self,
     ) -> crate::host_controller::BoxFuture<'_, Option<Result<(), String>>> {
@@ -585,6 +588,7 @@ pub(crate) fn apply_service_event_to_controllers(
     event_name: &str,
     data: &Value,
     inner: &Arc<Mutex<RuntimeState>>,
+    host: &Arc<HostController>,
     tailscale: &Arc<TailscaleController>,
     easytier: &Arc<crate::easytier::EasyTierController>,
     app_handle: &Arc<Mutex<Option<AppHandle>>>,
@@ -615,18 +619,27 @@ pub(crate) fn apply_service_event_to_controllers(
             easytier.handle_event_value(data);
         }
         "host.state" => {
-            if let Ok(mut g) = inner.lock() {
-                if let Some(phase) = data.get("phase").and_then(Value::as_str) {
-                    g.host_state.phase = phase.to_owned();
+            let phase = data.get("phase").and_then(Value::as_str);
+            let err = data.get("error").and_then(Value::as_str).map(|s| {
+                if s.is_empty() {
+                    None
+                } else {
+                    Some(s.to_owned())
                 }
-                if let Some(err) = data.get("error").and_then(Value::as_str) {
-                    g.host_state.error = if err.is_empty() {
-                        None
-                    } else {
-                        Some(err.to_owned())
-                    };
+            });
+            // Route through HostController so active transitions ("starting"/"stopping")
+            // remain authoritative and RuntimeState.host_state never diverges. HostController's
+            // on_change callback updates RuntimeState.host_state and emits EVENT_STATE.
+            let effect = host.apply_service_host_state(phase, err);
+            if effect.needs_reattach {
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    let host_ref = Arc::clone(host);
+                    handle.spawn(async move {
+                        let _ = host_ref.reattach_if_desired().await;
+                    });
                 }
             }
+            return;
         }
         _ => return,
     }
@@ -835,6 +848,50 @@ async fn probe_sunshine_ready(
     probe_sunshine_ready_cached(profile, management_port, &mut cached_client).await
 }
 
+async fn sync_management_creds_to_service(
+    service_client: &tokio::sync::Mutex<Option<Arc<ControlClient>>>,
+    creds_path: &Path,
+) -> Result<(), String> {
+    let Some(client) = service_client.lock().await.clone() else {
+        return Ok(());
+    };
+    if let Ok(raw_creds) = std::fs::read_to_string(creds_path) {
+        if let Ok(creds_val) = serde_json::from_str::<Value>(&raw_creds) {
+            if let (Some(u), Some(s), Some(p)) = (
+                creds_val.get("username").and_then(Value::as_str),
+                creds_val.get("salt").and_then(Value::as_str),
+                creds_val.get("password").and_then(Value::as_str),
+            ) {
+                client.set_management_creds(u, s, p).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Bounds a single startup `get_cert()` + probe iteration to `remaining` so slow calls
+/// cannot overrun `ENGINE_STARTUP_TIMEOUT`.
+#[cfg(any(target_os = "windows", test))]
+async fn probe_sunshine_ready_bounded(
+    profile: &PreparedProfile,
+    management_port: u16,
+    cached_client: &mut Option<(Vec<u8>, Arc<SunshineClient>)>,
+    remaining: std::time::Duration,
+) -> Result<(Arc<SunshineClient>, (Value, String)), String> {
+    if remaining.is_zero() {
+        return Err("Timed out waiting for Sunshine readiness.".to_owned());
+    }
+    match tokio::time::timeout(
+        remaining,
+        probe_sunshine_ready_cached(profile, management_port, cached_client),
+    )
+    .await
+    {
+        Ok(res) => res,
+        Err(_) => Err("Timed out waiting for Sunshine readiness.".to_owned()),
+    }
+}
+
 async fn probe_sunshine_ready_cached(
     profile: &PreparedProfile,
     management_port: u16,
@@ -935,6 +992,11 @@ impl DefaultHostOpener {
                         }
                     }
                     while tokio::time::Instant::now() < deadline {
+                        let remaining =
+                            deadline.saturating_duration_since(tokio::time::Instant::now());
+                        if remaining.is_zero() {
+                            break;
+                        }
                         let cancelled = *cancel_rx.borrow() != cancel_gen;
                         let shutting_down =
                             crate::managed_process::global_registry().is_shutting_down();
@@ -945,7 +1007,9 @@ impl DefaultHostOpener {
                             return Err(HostError::message("串流主机启动已取消。"));
                         }
                         if !effective_profile.certificate.is_file() {
-                            if let Ok(cert_pem) = client.get_cert().await {
+                            if let Ok(Ok(cert_pem)) =
+                                tokio::time::timeout(remaining, client.get_cert()).await
+                            {
                                 let fallback_cert = profile.root.join("service-cacert.pem");
                                 if std::fs::write(&fallback_cert, cert_pem.as_bytes()).is_ok() {
                                     effective_profile.certificate = fallback_cert.clone();
@@ -953,10 +1017,16 @@ impl DefaultHostOpener {
                                 }
                             }
                         }
-                        match probe_sunshine_ready_cached(
+                        let probe_remaining =
+                            deadline.saturating_duration_since(tokio::time::Instant::now());
+                        if probe_remaining.is_zero() {
+                            break;
+                        }
+                        match probe_sunshine_ready_bounded(
                             &effective_profile,
                             mgmt_port,
                             &mut cached_client,
+                            probe_remaining,
                         )
                         .await
                         {
@@ -980,7 +1050,12 @@ impl DefaultHostOpener {
                             }
                             Err(err) => {
                                 last_err = err;
-                                tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                                let sleep_for = std::time::Duration::from_millis(150).min(
+                                    deadline.saturating_duration_since(tokio::time::Instant::now()),
+                                );
+                                if !sleep_for.is_zero() {
+                                    tokio::time::sleep(sleep_for).await;
+                                }
                             }
                         }
                     }
@@ -1008,13 +1083,24 @@ impl DefaultHostOpener {
                 let mut last_err = String::new();
                 let mut cached_client = None;
                 while tokio::time::Instant::now() < deadline {
+                    let remaining =
+                        deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if remaining.is_zero() {
+                        break;
+                    }
                     if *cancel_rx.borrow() != cancel_gen
                         || crate::managed_process::global_registry().is_shutting_down()
                     {
                         let _ = service.stop().await;
                         return Err(HostError::message("串流主机启动已取消。"));
                     }
-                    match probe_sunshine_ready_cached(&profile, mgmt_port, &mut cached_client).await
+                    match probe_sunshine_ready_bounded(
+                        &profile,
+                        mgmt_port,
+                        &mut cached_client,
+                        remaining,
+                    )
+                    .await
                     {
                         Ok((api, (initial_settings, initial_output_id))) => {
                             return Ok(Arc::new(ManagedHostSession {
@@ -1026,7 +1112,12 @@ impl DefaultHostOpener {
                         }
                         Err(err) => {
                             last_err = err;
-                            tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+                            let sleep_for = std::time::Duration::from_millis(150).min(
+                                deadline.saturating_duration_since(tokio::time::Instant::now()),
+                            );
+                            if !sleep_for.is_zero() {
+                                tokio::time::sleep(sleep_for).await;
+                            }
                         }
                     }
                 }
@@ -2550,6 +2641,7 @@ impl SharedState {
                 let ts_ref = Arc::clone(&self.network_router.tailscale);
                 let et_ref = Arc::clone(&self.network_router.easytier);
                 let inner_ref = Arc::clone(&self.inner);
+                let host_ref = Arc::clone(&self.host);
                 let app_ref = Arc::clone(&self.app_handle);
                 match ControlClient::connect_windows(
                     std::time::Duration::from_secs(10),
@@ -2558,6 +2650,7 @@ impl SharedState {
                             event_name,
                             data,
                             &inner_ref,
+                            &host_ref,
                             &ts_ref,
                             &et_ref,
                             &app_ref,
@@ -2877,6 +2970,153 @@ impl SharedState {
         Ok(self.build_snapshot())
     }
 
+    /// Starts the host engine, syncing management credentials and `allowRemoteControl=true`
+    /// policy to `SideLanternService` with rollback on failure.
+    pub async fn start_host_core(&self) -> Result<AppState, String> {
+        self.ensure_host_supported()?;
+        let (prev_allow, host_port, prevent_sleep, creds_path, diagnostics) = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| "Application state lock poisoned.".to_owned())?;
+            let prev = guard.client_store.get_state().allow_remote_control;
+            let ps = resolve_prevent_sleep(Some(&guard.preferences));
+            let creds = guard
+                .data_dir
+                .join("host")
+                .join("config")
+                .join("sl-management.json");
+            let diag = Arc::clone(&guard.diagnostics);
+            diag.append("desktop", "host start requested");
+            guard.client_store.set_allow_remote_control(true)?;
+            (prev, guard.host_port, ps, creds, diag)
+        };
+        if let Err(err) = sync_management_creds_to_service(&self.service_client, &creds_path).await {
+            diagnostics.append("desktop", &format!("host start creds sync failed: {err}"));
+            if let Ok(mut guard) = self.inner.lock() {
+                let _ = guard.client_store.set_allow_remote_control(prev_allow);
+            }
+            return Err(err);
+        }
+        if let Err(err) = self
+            .sync_service_policy(json!({ "allowRemoteControl": true }))
+            .await
+        {
+            diagnostics.append("desktop", &format!("host start policy sync failed: {err}"));
+            if let Ok(mut guard) = self.inner.lock() {
+                let _ = guard.client_store.set_allow_remote_control(prev_allow);
+            }
+            return Err(err);
+        }
+        let _ = self.sleep_guard.set_active(prevent_sleep);
+        self.network_router.set_hosting(true, host_port).await;
+        let host_state = match self.host.start().await {
+            Ok(st) => st,
+            Err(err) => {
+                diagnostics.append("desktop", &format!("host start failed: {err}"));
+                if let Ok(mut guard) = self.inner.lock() {
+                    let _ = guard.client_store.set_allow_remote_control(prev_allow);
+                }
+                let _ = self
+                    .sync_service_policy(json!({ "allowRemoteControl": prev_allow }))
+                    .await;
+                let _ = self.sleep_guard.set_active(prev_allow && prevent_sleep);
+                self.network_router.set_hosting(prev_allow, host_port).await;
+                return Err(err);
+            }
+        };
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.host_state = host_state;
+            guard.diagnostics.append("desktop", "host started");
+        }
+        self.sync_remote_access_to_engine().await;
+        self.refresh_display(true).await;
+        Ok(self.build_snapshot())
+    }
+
+    /// Stops the host engine and syncs `allowRemoteControl=false` policy to `SideLanternService`,
+    /// rolling back prior state if either step fails.
+    pub async fn stop_host_core(&self) -> Result<AppState, String> {
+        self.ensure_host_supported()?;
+        let (prev_allow, host_port, prevent_sleep, diagnostics) = {
+            let mut guard = self
+                .inner
+                .lock()
+                .map_err(|_| "Application state lock poisoned.".to_owned())?;
+            let prev = guard.client_store.get_state().allow_remote_control;
+            let ps = resolve_prevent_sleep(Some(&guard.preferences));
+            let diag = Arc::clone(&guard.diagnostics);
+            diag.append("desktop", "host stop requested");
+            guard.client_store.set_allow_remote_control(false)?;
+            (prev, guard.host_port, ps, diag)
+        };
+        if let Err(err) = self
+            .sync_service_policy(json!({ "allowRemoteControl": false }))
+            .await
+        {
+            diagnostics.append("desktop", &format!("host stop policy sync failed: {err}"));
+            if let Ok(mut guard) = self.inner.lock() {
+                let _ = guard.client_store.set_allow_remote_control(prev_allow);
+            }
+            return Err(err);
+        }
+        let _ = self.sleep_guard.set_active(false);
+        let host_state = match self.host.stop().await {
+            Ok(st) => st,
+            Err(err) => {
+                diagnostics.append("desktop", &format!("host stop failed: {err}"));
+                if let Ok(mut guard) = self.inner.lock() {
+                    let _ = guard.client_store.set_allow_remote_control(prev_allow);
+                }
+                let _ = self
+                    .sync_service_policy(json!({ "allowRemoteControl": prev_allow }))
+                    .await;
+                let _ = self.sleep_guard.set_active(prev_allow && prevent_sleep);
+                return Err(err);
+            }
+        };
+        self.network_router.set_hosting(false, host_port).await;
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.host_state = host_state;
+            guard.diagnostics.append("desktop", "host stopped");
+        }
+        self.refresh_display(true).await;
+        Ok(self.build_snapshot())
+    }
+
+    /// Restarts the host engine, routing Windows service mode through `restart_with_inplace()`
+    /// so `HostController`'s session, generation counters, and phase stay synchronized.
+    pub async fn restart_host_core(&self) -> Result<AppState, String> {
+        self.ensure_host_supported()?;
+        let diagnostics = self.inner.lock().ok().map(|g| Arc::clone(&g.diagnostics));
+        if let Some(ref diag) = diagnostics {
+            diag.append("desktop", "host restart requested");
+        }
+        let host_state = if let Some(client) = self.service_client.lock().await.clone() {
+            self.host
+                .restart_with_inplace(move || async move { client.host_restart().await })
+                .await
+        } else {
+            self.host.restart().await
+        };
+        let host_state = match host_state {
+            Ok(st) => st,
+            Err(err) => {
+                if let Some(ref diag) = diagnostics {
+                    diag.append("desktop", &format!("host restart failed: {err}"));
+                }
+                return Err(err);
+            }
+        };
+        if let Ok(mut guard) = self.inner.lock() {
+            guard.host_state = host_state;
+            guard.diagnostics.append("desktop", "host restarted");
+        }
+        self.sync_remote_access_to_engine().await;
+        self.refresh_display(true).await;
+        Ok(self.build_snapshot())
+    }
+
     /// Updates `allowRemoteControl`, syncs management creds (before enabling), service policy,
     /// overlay hosting, sleep guard, and host engine — rolling back on failure.
     pub async fn set_allow_remote_control_core(&self, enabled: bool) -> Result<AppState, String> {
@@ -2903,23 +3143,13 @@ impl SharedState {
         // P1-7: Push management credential hash BEFORE flipping allowRemoteControl=true
         // so Sunshine never boots with stale/mismatched sl-management.json.
         if enabled {
-            if let Some(client) = self.service_client.lock().await.clone() {
-                if let Ok(raw_creds) = std::fs::read_to_string(&creds_path) {
-                    if let Ok(creds_val) = serde_json::from_str::<Value>(&raw_creds) {
-                        if let (Some(u), Some(s), Some(p)) = (
-                            creds_val.get("username").and_then(Value::as_str),
-                            creds_val.get("salt").and_then(Value::as_str),
-                            creds_val.get("password").and_then(Value::as_str),
-                        ) {
-                            if let Err(err) = client.set_management_creds(u, s, p).await {
-                                if let Ok(mut guard) = self.inner.lock() {
-                                    let _ = guard.client_store.set_allow_remote_control(prev_allow);
-                                }
-                                return Err(err);
-                            }
-                        }
-                    }
+            if let Err(err) =
+                sync_management_creds_to_service(&self.service_client, &creds_path).await
+            {
+                if let Ok(mut guard) = self.inner.lock() {
+                    let _ = guard.client_store.set_allow_remote_control(prev_allow);
                 }
+                return Err(err);
             }
         }
         if let Err(err) = self
@@ -3062,10 +3292,24 @@ impl SharedState {
             service_client: Arc::clone(&self.service_client),
             conf_path,
             setup_support_path: resolve_setup_support_path(res_dir.as_deref()),
-            initial_phase,
+            initial_phase: initial_phase.clone(),
             language,
         };
-        let applied = apply_gamepad_driver_change(&hooks, raw_driver, &previous_driver).await?;
+        let applied = match apply_gamepad_driver_change(&hooks, raw_driver, &previous_driver).await {
+            Ok(res) => res,
+            Err(err) => {
+                if let Ok(guard) = self.inner.lock() {
+                    guard.diagnostics.append(
+                        "desktop",
+                        &format!(
+                            "apply_gamepad_driver({raw_driver}) failed (host_phase={initial_phase}, snapshot_phase={}): {err}",
+                            guard.host_state.phase
+                        ),
+                    );
+                }
+                return Err(err);
+            }
+        };
         if let Ok(mut guard) = self.inner.lock() {
             if guard.service_gamepad_driver.is_some() {
                 guard.service_gamepad_driver = Some(applied.driver.clone());
@@ -3109,10 +3353,24 @@ impl SharedState {
             service_client: Arc::clone(&self.service_client),
             conf_path,
             setup_support_path: resolve_setup_support_path(res_dir.as_deref()),
-            initial_phase,
+            initial_phase: initial_phase.clone(),
             language,
         };
-        let applied = apply_gamepad_mode_change(&hooks, raw_mode, &previous_mode).await?;
+        let applied = match apply_gamepad_mode_change(&hooks, raw_mode, &previous_mode).await {
+            Ok(res) => res,
+            Err(err) => {
+                if let Ok(guard) = self.inner.lock() {
+                    guard.diagnostics.append(
+                        "desktop",
+                        &format!(
+                            "apply_gamepad_mode({raw_mode}) failed (host_phase={initial_phase}, snapshot_phase={}): {err}",
+                            guard.host_state.phase
+                        ),
+                    );
+                }
+                return Err(err);
+            }
+        };
         if let Ok(mut guard) = self.inner.lock() {
             if guard.service_gamepad_mode.is_some() {
                 guard.service_gamepad_mode = Some(applied.mode.clone());
@@ -4014,23 +4272,7 @@ pub async fn start_host(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
 ) -> Result<AppState, String> {
-    state.ensure_host_supported()?;
-    let host_port = {
-        let mut guard = lock_state(&state)?;
-        guard.diagnostics.append("desktop", "host start requested");
-        guard.client_store.set_allow_remote_control(true)?;
-        guard.host_port
-    };
-    state.network_router.set_hosting(true, host_port).await;
-    let host_state = state.host.start().await?;
-    {
-        let mut guard = lock_state(&state)?;
-        guard.host_state = host_state;
-        guard.diagnostics.append("desktop", "host started");
-    }
-    state.sync_remote_access_to_engine().await;
-    state.refresh_display(true).await;
-    let snapshot = state.build_snapshot();
+    let snapshot = state.start_host_core().await?;
     emit_state(&app, &snapshot);
     crate::tray::refresh_tray_menu(&app);
     Ok(snapshot)
@@ -4041,22 +4283,7 @@ pub async fn stop_host(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
 ) -> Result<AppState, String> {
-    state.ensure_host_supported()?;
-    let host_port = {
-        let mut guard = lock_state(&state)?;
-        guard.diagnostics.append("desktop", "host stop requested");
-        guard.client_store.set_allow_remote_control(false)?;
-        guard.host_port
-    };
-    let host_state = state.host.stop().await?;
-    state.network_router.set_hosting(false, host_port).await;
-    {
-        let mut guard = lock_state(&state)?;
-        guard.host_state = host_state;
-        guard.diagnostics.append("desktop", "host stopped");
-    }
-    state.refresh_display(true).await;
-    let snapshot = state.build_snapshot();
+    let snapshot = state.stop_host_core().await?;
     emit_state(&app, &snapshot);
     crate::tray::refresh_tray_menu(&app);
     Ok(snapshot)
@@ -4067,17 +4294,7 @@ pub async fn restart_host(
     app: tauri::AppHandle,
     state: State<'_, SharedState>,
 ) -> Result<AppState, String> {
-    state.ensure_host_supported()?;
-    if let Some(client) = state.service_client.lock().await.clone() {
-        client.host_restart().await?;
-    } else {
-        let host_state = state.host.restart().await?;
-        let mut guard = lock_state(&state)?;
-        guard.host_state = host_state;
-    }
-    state.sync_remote_access_to_engine().await;
-    state.refresh_display(true).await;
-    let snapshot = state.build_snapshot();
+    let snapshot = state.restart_host_core().await?;
     emit_state(&app, &snapshot);
     Ok(snapshot)
 }
@@ -8029,6 +8246,7 @@ mod tests {
             "snapshot",
             &snap,
             &shared.inner,
+            &shared.host,
             &shared.network_router.tailscale,
             &shared.network_router.easytier,
             &shared.app_handle,
@@ -8051,6 +8269,7 @@ mod tests {
             "policy",
             &json!({ "preLoginEnabled": true }),
             &shared.inner,
+            &shared.host,
             &shared.network_router.tailscale,
             &shared.network_router.easytier,
             &shared.app_handle,
@@ -8642,6 +8861,582 @@ mod tests {
 
         *shared.service_client.lock().await = None;
         server_task.abort();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn service_host_state_never_diverges_from_host_controller_during_transitions() {
+        struct GatedOpener {
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+            stop_entered: Arc<tokio::sync::Notify>,
+            stop_release: Arc<tokio::sync::Notify>,
+        }
+        struct GatedSession {
+            stop_entered: Arc<tokio::sync::Notify>,
+            stop_release: Arc<tokio::sync::Notify>,
+        }
+        impl HostSession for GatedSession {
+            fn initial_settings(&self) -> Value {
+                json!({})
+            }
+            fn initial_output_id(&self) -> String {
+                String::new()
+            }
+            fn get_devices(&self) -> crate::host_controller::BoxFuture<'_, Result<Vec<Value>, String>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn get_pairings(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(Some(vec![json!({ "id": "p1" })])) })
+            }
+            fn get_sessions(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(Some(vec![json!({ "id": "s1" })])) })
+            }
+            fn get_permissions(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn get_displays(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn get_virtual_display(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn set_virtual_display(&self, _p: Value) -> crate::host_controller::BoxFuture<'_, Result<Value, String>> {
+                Box::pin(async { Ok(json!({})) })
+            }
+            fn get_virtual_mic(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn install_virtual_mic(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn set_remote_access(&self, _p: Value) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn get_applications(&self) -> crate::host_controller::BoxFuture<'_, Result<Vec<Value>, String>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn save_application(&self, _i: Value) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn delete_application(&self, _i: Value) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn save_settings(&self, s: Value, _o: Option<String>) -> crate::host_controller::BoxFuture<'_, Result<Value, String>> {
+                Box::pin(async move { Ok(s) })
+            }
+            fn approve_pairing(&self, _p: Value) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn cancel_pairing(&self, _id: String) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn unpair(&self, _id: String) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn request_permission(&self, _id: String) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn stop(&self) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                let stop_entered = Arc::clone(&self.stop_entered);
+                let stop_release = Arc::clone(&self.stop_release);
+                Box::pin(async move {
+                    stop_entered.notify_one();
+                    stop_release.notified().await;
+                    Ok(())
+                })
+            }
+        }
+        impl HostOpener for GatedOpener {
+            fn open(&self) -> crate::host_controller::BoxFuture<'_, Result<Arc<dyn HostSession>, HostError>> {
+                let (_tx, rx) = tokio::sync::watch::channel(0u64);
+                self.open_cancellable(rx, 0)
+            }
+            fn open_cancellable(
+                &self,
+                _cancel_rx: tokio::sync::watch::Receiver<u64>,
+                _cancel_gen: u64,
+            ) -> crate::host_controller::BoxFuture<'_, Result<Arc<dyn HostSession>, HostError>> {
+                let entered = Arc::clone(&self.entered);
+                let release = Arc::clone(&self.release);
+                let stop_entered = Arc::clone(&self.stop_entered);
+                let stop_release = Arc::clone(&self.stop_release);
+                Box::pin(async move {
+                    entered.notify_one();
+                    release.notified().await;
+                    Ok(Arc::new(GatedSession {
+                        stop_entered,
+                        stop_release,
+                    }) as Arc<dyn HostSession>)
+                })
+            }
+        }
+
+        let base = item190_temp_dir("host-phase-sync");
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let stop_entered = Arc::new(tokio::sync::Notify::new());
+        let stop_release = Arc::new(tokio::sync::Notify::new());
+        let shared = Arc::new(SharedState::new_with_opener_for_test(
+            base.clone(),
+            "en",
+            true,
+            Arc::new(GatedOpener {
+                entered: Arc::clone(&entered),
+                release: Arc::clone(&release),
+                stop_entered: Arc::clone(&stop_entered),
+                stop_release: Arc::clone(&stop_release),
+            }),
+        ));
+
+        // Before start, host.state=running without an active session must NOT flip snapshot.phase.
+        apply_service_event_to_controllers(
+            "host.state",
+            &json!({ "phase": "running", "error": "" }),
+            &shared.inner,
+            &shared.host,
+            &shared.network_router.tailscale,
+            &shared.network_router.easytier,
+            &shared.app_handle,
+        );
+        assert_eq!(shared.build_snapshot().phase, "stopped");
+        assert_eq!(shared.host.get_state().await.phase, "stopped");
+
+        // During starting, service host.state=running must NOT unlock snapshot.phase prematurely.
+        let sh_start = Arc::clone(&shared);
+        let start_task = tokio::spawn(async move { sh_start.host.start().await.unwrap() });
+        entered.notified().await;
+        assert_eq!(shared.host.get_state().await.phase, "starting");
+        assert_eq!(shared.build_snapshot().phase, "starting");
+        apply_service_event_to_controllers(
+            "host.state",
+            &json!({ "phase": "running", "error": "" }),
+            &shared.inner,
+            &shared.host,
+            &shared.network_router.tailscale,
+            &shared.network_router.easytier,
+            &shared.app_handle,
+        );
+        assert_eq!(shared.host.get_state().await.phase, "starting");
+        assert_eq!(shared.build_snapshot().phase, "starting");
+
+        release.notify_one();
+        let started = start_task.await.unwrap();
+        assert_eq!(started.phase, "running");
+        assert_eq!(shared.build_snapshot().phase, "running");
+        assert_eq!(shared.build_snapshot().pairings.len(), 1);
+
+        // During stopping, service host.state=running must NOT unlock snapshot.phase prematurely.
+        let sh_stop = Arc::clone(&shared);
+        let stop_task = tokio::spawn(async move { sh_stop.host.stop().await.unwrap() });
+        stop_entered.notified().await;
+        assert_eq!(shared.host.get_state().await.phase, "stopping");
+        assert_eq!(shared.build_snapshot().phase, "stopping");
+        apply_service_event_to_controllers(
+            "host.state",
+            &json!({ "phase": "running", "error": "" }),
+            &shared.inner,
+            &shared.host,
+            &shared.network_router.tailscale,
+            &shared.network_router.easytier,
+            &shared.app_handle,
+        );
+        assert_eq!(shared.host.get_state().await.phase, "stopping");
+        assert_eq!(shared.build_snapshot().phase, "stopping");
+
+        stop_release.notify_one();
+        let stopped = stop_task.await.unwrap();
+        assert_eq!(stopped.phase, "stopped");
+        assert_eq!(shared.build_snapshot().phase, "stopped");
+
+        // Outside transitions, service host.state=error syncs both HostController and snapshot
+        // and clears stale pairings/sessions.
+        let sh_restart = Arc::clone(&shared);
+        let restart_task = tokio::spawn(async move { sh_restart.host.start().await.unwrap() });
+        entered.notified().await;
+        release.notify_one();
+        let _ = restart_task.await.unwrap();
+        assert_eq!(shared.build_snapshot().phase, "running");
+        assert_eq!(shared.build_snapshot().pairings.len(), 1);
+
+        apply_service_event_to_controllers(
+            "host.state",
+            &json!({ "phase": "error", "error": "engine crashed" }),
+            &shared.inner,
+            &shared.host,
+            &shared.network_router.tailscale,
+            &shared.network_router.easytier,
+            &shared.app_handle,
+        );
+        assert_eq!(shared.host.get_state().await.phase, "error");
+        assert_eq!(shared.build_snapshot().phase, "error");
+        assert_eq!(shared.build_snapshot().error.as_deref(), Some("engine crashed"));
+        assert!(shared.build_snapshot().pairings.is_empty());
+        assert!(shared.build_snapshot().sessions.is_none());
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[tokio::test]
+    async fn start_stop_and_restart_host_sync_policy_rollback_and_use_inplace_restart() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("sl-host-lifecycle-sync-{nanos}"));
+        let (shared, _conf_path, _launch_confs, fail_start) =
+            setup_shared_with_prepare_opener(&base, "port = 47989\n");
+
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let rpc_log: Arc<Mutex<Vec<(String, Value)>>> = Arc::new(Mutex::new(Vec::new()));
+        let fail_policy = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let rpc_log_srv = Arc::clone(&rpc_log);
+        let fail_policy_srv = Arc::clone(&fail_policy);
+        let server_task = tokio::spawn(async move {
+            let (read_half, mut write_half) = tokio::io::split(server_io);
+            let mut lines = BufReader::new(read_half).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let id = req.get("id").and_then(Value::as_str).unwrap().to_owned();
+                let method = req.get("method").and_then(Value::as_str).unwrap().to_owned();
+                let params = req.get("params").cloned().unwrap_or(json!({}));
+                rpc_log_srv.lock().unwrap().push((method.clone(), params));
+                let ok = !(method == "host.set_policy"
+                    && fail_policy_srv.load(std::sync::atomic::Ordering::SeqCst));
+                let reply = if ok {
+                    json!({ "type": "response", "id": id, "ok": true, "result": {} })
+                } else {
+                    json!({ "type": "response", "id": id, "ok": false, "error": { "message": "policy failed" } })
+                };
+                let _ = write_half.write_all(format!("{reply}\n").as_bytes()).await;
+            }
+        });
+        let client = Arc::new(ControlClient::connect_stream(client_io, |_, _| {}));
+        *shared.service_client.lock().await = Some(client);
+
+        // start_host_core syncs allowRemoteControl=true and transitions to running.
+        let started = shared.start_host_core().await.unwrap();
+        assert_eq!(started.phase, "running");
+        assert!(started.allow_remote_control);
+
+        // restart_host_core uses restart_with_inplace (host.restart RPC) and returns running.
+        let restarted = shared.restart_host_core().await.unwrap();
+        assert_eq!(restarted.phase, "running");
+        assert_eq!(shared.host.get_state().await.phase, "running");
+
+        // stop_host_core policy failure rolls back allow_remote_control to true.
+        fail_policy.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(shared.stop_host_core().await.is_err());
+        assert!(shared.build_snapshot().allow_remote_control);
+        assert_eq!(shared.build_snapshot().phase, "running");
+        fail_policy.store(false, std::sync::atomic::Ordering::SeqCst);
+
+        // stop_host_core success syncs allowRemoteControl=false and transitions to stopped.
+        let stopped = shared.stop_host_core().await.unwrap();
+        assert_eq!(stopped.phase, "stopped");
+        assert!(!stopped.allow_remote_control);
+
+        // start_host_core failure rolls back both local allow_remote_control and service policy.
+        fail_start.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert!(shared.start_host_core().await.is_err());
+        assert!(!shared.build_snapshot().allow_remote_control);
+
+        let recorded = rpc_log.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 7, "recorded={recorded:?}");
+        assert_eq!(recorded[0], ("host.set_policy".to_owned(), json!({ "allowRemoteControl": true })));
+        assert_eq!(recorded[1], ("host.restart".to_owned(), json!({})));
+        assert_eq!(recorded[2], ("host.set_policy".to_owned(), json!({ "allowRemoteControl": false })));
+        assert_eq!(recorded[3], ("host.set_policy".to_owned(), json!({ "allowRemoteControl": false })));
+        assert_eq!(recorded[4].0, "host.set_management_creds");
+        assert_eq!(recorded[5], ("host.set_policy".to_owned(), json!({ "allowRemoteControl": true })));
+        assert_eq!(recorded[6], ("host.set_policy".to_owned(), json!({ "allowRemoteControl": false })));
+
+        *shared.service_client.lock().await = None;
+        server_task.abort();
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn probe_sunshine_ready_bounded_respects_zero_remaining_deadline() {
+        let base = item190_temp_dir("probe-bounded");
+        let profile = PreparedProfile {
+            root: base.clone(),
+            executable: base.join("sunshine"),
+            working_directory: base.clone(),
+            config_directory: base.clone(),
+            config: base.join("sunshine.conf"),
+            credentials: base.join("sl-management.json"),
+            certificate: base.join("cacert.pem"),
+            log_directory: base.clone(),
+            console_log: base.join("engine-console.log"),
+            termination_helper: None,
+            username: "u".to_owned(),
+            password: "p".to_owned(),
+        };
+        let mut cache = None;
+        let err = probe_sunshine_ready_bounded(
+            &profile,
+            47990,
+            &mut cache,
+            std::time::Duration::ZERO,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(err.contains("Timed out"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn restart_with_inplace_and_save_settings_stay_starting_against_service_events() {
+        struct SimpleInplaceSession {
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+        }
+        impl HostSession for SimpleInplaceSession {
+            fn initial_settings(&self) -> Value {
+                json!({})
+            }
+            fn initial_output_id(&self) -> String {
+                String::new()
+            }
+            fn get_devices(&self) -> crate::host_controller::BoxFuture<'_, Result<Vec<Value>, String>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn get_pairings(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(Some(Vec::new())) })
+            }
+            fn get_sessions(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(Some(Vec::new())) })
+            }
+            fn get_permissions(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn get_displays(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn get_virtual_display(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn set_virtual_display(&self, _p: Value) -> crate::host_controller::BoxFuture<'_, Result<Value, String>> {
+                Box::pin(async { Ok(json!({})) })
+            }
+            fn get_virtual_mic(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn install_virtual_mic(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn set_remote_access(&self, _p: Value) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn get_applications(&self) -> crate::host_controller::BoxFuture<'_, Result<Vec<Value>, String>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn save_application(&self, _i: Value) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn delete_application(&self, _i: Value) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn save_settings(&self, s: Value, _o: Option<String>) -> crate::host_controller::BoxFuture<'_, Result<Value, String>> {
+                Box::pin(async move { Ok(s) })
+            }
+            fn approve_pairing(&self, _p: Value) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn cancel_pairing(&self, _id: String) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn unpair(&self, _id: String) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn request_permission(&self, _id: String) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn supports_restart_inplace(&self) -> bool {
+                true
+            }
+            fn restart_inplace(&self) -> crate::host_controller::BoxFuture<'_, Option<Result<(), String>>> {
+                let entered = Arc::clone(&self.entered);
+                let release = Arc::clone(&self.release);
+                Box::pin(async move {
+                    entered.notify_one();
+                    release.notified().await;
+                    Some(Ok(()))
+                })
+            }
+            fn stop(&self) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+        struct SimpleInplaceOpener {
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+        }
+        impl HostOpener for SimpleInplaceOpener {
+            fn open(&self) -> crate::host_controller::BoxFuture<'_, Result<Arc<dyn HostSession>, HostError>> {
+                let entered = Arc::clone(&self.entered);
+                let release = Arc::clone(&self.release);
+                Box::pin(async move {
+                    Ok(Arc::new(SimpleInplaceSession { entered, release }) as Arc<dyn HostSession>)
+                })
+            }
+        }
+
+        let base = item190_temp_dir("inplace-restart-phase");
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let shared = Arc::new(SharedState::new_with_opener_for_test(
+            base.clone(),
+            "en",
+            true,
+            Arc::new(SimpleInplaceOpener {
+                entered: Arc::clone(&entered),
+                release: Arc::clone(&release),
+            }),
+        ));
+
+        let started = shared.host.start().await.unwrap();
+        assert_eq!(started.phase, "running");
+
+        // Case 1: restart_with_inplace ignores both stopped and running events while executing.
+        let r_entered = Arc::new(tokio::sync::Notify::new());
+        let r_release = Arc::new(tokio::sync::Notify::new());
+        let r_entered_cb = Arc::clone(&r_entered);
+        let r_release_cb = Arc::clone(&r_release);
+        let sh_restart = Arc::clone(&shared);
+        let restart_task = tokio::spawn(async move {
+            sh_restart
+                .host
+                .restart_with_inplace(move || async move {
+                    r_entered_cb.notify_one();
+                    r_release_cb.notified().await;
+                    Ok(())
+                })
+                .await
+                .unwrap()
+        });
+        r_entered.notified().await;
+        assert_eq!(shared.host.get_state().await.phase, "starting");
+        assert_eq!(shared.build_snapshot().phase, "starting");
+        for ev_phase in ["stopped", "running"] {
+            apply_service_event_to_controllers(
+                "host.state",
+                &json!({ "phase": ev_phase, "error": "" }),
+                &shared.inner,
+                &shared.host,
+                &shared.network_router.tailscale,
+                &shared.network_router.easytier,
+                &shared.app_handle,
+            );
+            assert_eq!(shared.host.get_state().await.phase, "starting");
+            assert_eq!(shared.build_snapshot().phase, "starting");
+        }
+        r_release.notify_one();
+        assert_eq!(restart_task.await.unwrap().phase, "running");
+        assert_eq!(shared.build_snapshot().phase, "running");
+
+        // Case 2: save_settings inplace restart also stays in "starting" while executing.
+        let sh_save = Arc::clone(&shared);
+        let save_task = tokio::spawn(async move {
+            sh_save.host.save_settings(json!({}), None).await.unwrap()
+        });
+        entered.notified().await;
+        assert_eq!(shared.host.get_state().await.phase, "starting");
+        assert_eq!(shared.build_snapshot().phase, "starting");
+        for ev_phase in ["stopped", "running"] {
+            apply_service_event_to_controllers(
+                "host.state",
+                &json!({ "phase": ev_phase, "error": "" }),
+                &shared.inner,
+                &shared.host,
+                &shared.network_router.tailscale,
+                &shared.network_router.easytier,
+                &shared.app_handle,
+            );
+            assert_eq!(shared.host.get_state().await.phase, "starting");
+            assert_eq!(shared.build_snapshot().phase, "starting");
+        }
+        release.notify_one();
+        assert_eq!(save_task.await.unwrap().phase, "running");
+        assert_eq!(shared.build_snapshot().phase, "running");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[tokio::test]
+    async fn service_auto_recovery_reattaches_only_when_desired_running_is_true() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("sl-service-reattach-{nanos}"));
+        let (shared, _conf_path, launch_confs, _fail_start) =
+            setup_shared_with_prepare_opener(&base, "port = 47989\n");
+
+        shared.host.start().await.unwrap();
+        assert_eq!(shared.build_snapshot().phase, "running");
+        assert_eq!(launch_confs.lock().unwrap().len(), 1);
+
+        // Service parks in waiting_for_session (e.g. lock screen / RDP disconnect); desired_running stays true.
+        apply_service_event_to_controllers(
+            "host.state",
+            &json!({ "phase": "waiting_for_session", "error": "" }),
+            &shared.inner,
+            &shared.host,
+            &shared.network_router.tailscale,
+            &shared.network_router.easytier,
+            &shared.app_handle,
+        );
+        assert_eq!(shared.host.get_state().await.phase, "waiting_for_session");
+        assert_eq!(shared.build_snapshot().phase, "waiting_for_session");
+        assert!(shared.host.is_desired_running().await);
+
+        // Service recovers and reports running -> auto re-attach runs asynchronously and returns to running.
+        apply_service_event_to_controllers(
+            "host.state",
+            &json!({ "phase": "running", "error": "" }),
+            &shared.inner,
+            &shared.host,
+            &shared.network_router.tailscale,
+            &shared.network_router.easytier,
+            &shared.app_handle,
+        );
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        while tokio::time::Instant::now() < deadline {
+            if shared.host.get_state().await.phase == "running" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert_eq!(shared.host.get_state().await.phase, "running");
+        assert_eq!(shared.build_snapshot().phase, "running");
+        assert_eq!(launch_confs.lock().unwrap().len(), 2);
+
+        // After an explicit user stop (desired_running == false), host.state=running must NOT re-attach.
+        shared.host.stop().await.unwrap();
+        assert_eq!(shared.build_snapshot().phase, "stopped");
+        assert!(!shared.host.is_desired_running().await);
+
+        apply_service_event_to_controllers(
+            "host.state",
+            &json!({ "phase": "running", "error": "" }),
+            &shared.inner,
+            &shared.host,
+            &shared.network_router.tailscale,
+            &shared.network_router.easytier,
+            &shared.app_handle,
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(shared.host.get_state().await.phase, "stopped");
+        assert_eq!(shared.build_snapshot().phase, "stopped");
+        assert_eq!(launch_confs.lock().unwrap().len(), 2);
+
         let _ = std::fs::remove_dir_all(&base);
     }
 }

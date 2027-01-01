@@ -137,6 +137,11 @@ pub trait HostSession: Send + Sync {
     fn cancel_pairing(&self, id: String) -> BoxFuture<'_, Result<(), String>>;
     fn unpair(&self, id: String) -> BoxFuture<'_, Result<(), String>>;
     fn request_permission(&self, id: String) -> BoxFuture<'_, Result<(), String>>;
+    /// Returns `true` when this session supports atomic in-place engine restart without
+    /// falling back to `stop_internal()` + `start_internal()`.
+    fn supports_restart_inplace(&self) -> bool {
+        false
+    }
     /// Requests an atomic in-place engine restart (for backends such as Windows `SideLanternService`).
     /// Returns `None` when the caller should fall back to `stop_internal()` + `start_internal()`.
     fn restart_inplace(&self) -> BoxFuture<'_, Option<Result<(), String>>> {
@@ -229,13 +234,23 @@ impl Drop for InFlightGuard {
 /// Thread-safe Sunshine host lifecycle controller with serialized operations and recovery state.
 pub struct HostController {
     opener: Arc<dyn HostOpener>,
-    inner: Mutex<Inner>,
+    inner: std::sync::Mutex<Inner>,
     op_lock: Mutex<()>,
     cancel_tx: watch::Sender<u64>,
     active_full_refresh: Arc<std::sync::Mutex<Option<(u64, u64)>>>,
     active_pairings_refresh: Arc<std::sync::Mutex<Option<(u64, u64)>>>,
     on_change: Arc<dyn Fn(&HostState) + Send + Sync>,
     on_log: Arc<dyn Fn(&str) + Send + Sync>,
+}
+
+/// Outcome of applying an external Windows service `host.state` event to [`HostController`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct ServiceHostStateEffect {
+    /// Updated snapshot when state changed and `on_change` was invoked.
+    pub state: Option<HostState>,
+    /// `true` when the service reported `"running"` while `desired_running == true` and no
+    /// live `HostSession` is attached, so the caller should schedule [`HostController::reattach_if_desired`].
+    pub needs_reattach: bool,
 }
 
 impl HostController {
@@ -248,7 +263,7 @@ impl HostController {
         let (cancel_tx, _cancel_rx) = watch::channel(0u64);
         Self {
             opener,
-            inner: Mutex::new(Inner {
+            inner: std::sync::Mutex::new(Inner {
                 state: HostState::default(),
                 current: None,
                 session_gen: 0,
@@ -266,6 +281,10 @@ impl HostController {
         }
     }
 
+    fn lock_inner(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Cancels any in-flight `opener.open_cancellable()` without waiting for `op_lock`.
     pub fn cancel_startup(&self) {
         let next = self.cancel_tx.borrow().wrapping_add(1);
@@ -274,17 +293,104 @@ impl HostController {
 
     /// Returns a cloned snapshot of the current host state.
     pub async fn get_state(&self) -> HostState {
-        self.inner.lock().await.state.clone()
+        self.lock_inner().state.clone()
     }
 
     /// Returns whether the host should automatically recover after unexpected exits.
     pub async fn is_desired_running(&self) -> bool {
-        self.inner.lock().await.desired_running
+        self.lock_inner().desired_running
+    }
+
+    /// Synchronizes an external Windows service `host.state` event into `HostController`
+    /// without overriding an active local transition (`starting`/`stopping`) or claiming
+    /// `running` before a live `HostSession` is attached.
+    ///
+    /// Returns a [`ServiceHostStateEffect`] indicating whether state changed and whether
+    /// an automatic re-attach should be scheduled after service recovery.
+    pub fn apply_service_host_state(
+        &self,
+        phase: Option<&str>,
+        error: Option<Option<String>>,
+    ) -> ServiceHostStateEffect {
+        let (snap, needs_reattach, ignored_msg) = {
+            let mut inner = self.lock_inner();
+            let current_phase = inner.state.phase.as_str();
+            if current_phase == "starting" || current_phase == "stopping" {
+                let msg = format!(
+                    "[service-state] ignored host.state phase={phase:?} while host controller is {current_phase}"
+                );
+                (None, false, Some(msg))
+            } else if phase == Some("running") && inner.current.is_none() {
+                let reattach = inner.desired_running;
+                let msg = format!(
+                    "[service-state] deferred host.state phase=Some(\"running\") without active session (current={current_phase}, reattach={reattach})"
+                );
+                (None, reattach, Some(msg))
+            } else {
+                let prev = inner.state.clone();
+                if let Some(next_phase) = phase {
+                    if next_phase == "stopped"
+                        || next_phase == "error"
+                        || next_phase == "waiting_for_session"
+                    {
+                        let reset_session =
+                            inner.state.phase != next_phase || inner.current.is_some();
+                        if reset_session {
+                            inner.current = None;
+                            inner.session_gen = inner.session_gen.wrapping_add(1);
+                            inner.mutation_gen = inner.mutation_gen.wrapping_add(1);
+                            inner.state.pairings.clear();
+                            inner.state.sessions = None;
+                            inner.state.permissions = None;
+                            inner.state.legacy_pairing = false;
+                        }
+                        inner.state.phase = next_phase.to_owned();
+                    } else if next_phase == "running" {
+                        inner.state.phase = next_phase.to_owned();
+                    }
+                }
+                if let Some(next_err) = error {
+                    inner.state.error = next_err;
+                }
+                if inner.state != prev {
+                    (Some(inner.state.clone()), false, None)
+                } else {
+                    (None, false, None)
+                }
+            }
+        };
+        if let Some(msg) = ignored_msg {
+            (self.on_log)(&msg);
+        }
+        if let Some(ref snapshot) = snap {
+            (self.on_change)(snapshot);
+        }
+        ServiceHostStateEffect {
+            state: snap,
+            needs_reattach,
+        }
+    }
+
+    /// Re-attaches to an already-running service host under `op_lock` only when
+    /// `desired_running` is still `true` and no live `HostSession` is attached.
+    ///
+    /// Re-checking under `op_lock` ensures a concurrent user `stop()` can never be
+    /// overwritten by a queued re-attach task.
+    pub async fn reattach_if_desired(&self) -> Result<Option<HostState>, String> {
+        let _guard = self.op_lock.lock().await;
+        let should_attach = {
+            let inner = self.lock_inner();
+            inner.desired_running && inner.current.is_none() && inner.state.phase != "running"
+        };
+        if !should_attach {
+            return Ok(None);
+        }
+        self.start_internal().await.map(Some)
     }
 
     /// Computes and records the next recovery state after an unexpected failure.
     pub async fn record_unexpected_failure(&self, error: &HostError, reason: &str) -> HostState {
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.lock_inner();
         inner.current = None;
         inner.session_gen = inner.session_gen.wrapping_add(1);
         inner.mutation_gen = inner.mutation_gen.wrapping_add(1);
@@ -358,8 +464,8 @@ impl HostController {
     }
 
     async fn start_internal(&self) -> Result<HostState, String> {
-        {
-            let mut inner = self.inner.lock().await;
+        let starting_snap = {
+            let mut inner = self.lock_inner();
             if inner.state.phase == "running" {
                 return Ok(inner.state.clone());
             }
@@ -370,10 +476,9 @@ impl HostController {
             inner.state.error = None;
             inner.state.port_conflict = None;
             inner.state.recovery = None;
-            let snap = inner.state.clone();
-            drop(inner);
-            self.emit_state(&snap).await;
-        }
+            inner.state.clone()
+        };
+        self.emit_state(&starting_snap).await;
 
         let cancel_rx = self.cancel_tx.subscribe();
         let cancel_gen = *cancel_rx.borrow();
@@ -382,7 +487,7 @@ impl HostController {
                 if *self.cancel_tx.borrow() != cancel_gen {
                     let _ = session.stop().await;
                     let snap = {
-                        let mut inner = self.inner.lock().await;
+                        let mut inner = self.lock_inner();
                         inner.desired_running = false;
                         inner.state.phase = "stopped".to_owned();
                         inner.state.error = None;
@@ -394,7 +499,7 @@ impl HostController {
                     return Err("串流主机启动已取消。".to_owned());
                 }
                 let snap = {
-                    let mut inner = self.inner.lock().await;
+                    let mut inner = self.lock_inner();
                     inner.desired_running = true;
                     inner.recovery_attempts = 0;
                     inner.state.phase = "running".to_owned();
@@ -413,7 +518,7 @@ impl HostController {
             }
             Err(err) => {
                 let snap = {
-                    let mut inner = self.inner.lock().await;
+                    let mut inner = self.lock_inner();
                     if err.is_non_recoverable() {
                         inner.desired_running = false;
                         inner.recovery_attempts = 0;
@@ -431,8 +536,8 @@ impl HostController {
     }
 
     async fn stop_internal(&self) -> Result<HostState, String> {
-        let session = {
-            let mut inner = self.inner.lock().await;
+        let (session, stopping_snap) = {
+            let mut inner = self.lock_inner();
             inner.desired_running = false;
             inner.recovery_attempts = 0;
             let sess = inner.current.clone();
@@ -447,19 +552,19 @@ impl HostController {
                 inner.state.sessions = None;
                 inner.state.permissions = None;
                 inner.state.legacy_pairing = false;
-                let snap = inner.state.clone();
-                drop(inner);
-                self.emit_state(&snap).await;
-                sess
+                (sess, Some(inner.state.clone()))
             } else {
-                None
+                (None, None)
             }
         };
+        if let Some(snap) = stopping_snap {
+            self.emit_state(&snap).await;
+        }
 
         if let Some(sess) = session {
             if let Err(err) = sess.stop().await {
                 let snap = {
-                    let mut inner = self.inner.lock().await;
+                    let mut inner = self.lock_inner();
                     inner.state.phase = "error".to_owned();
                     inner.state.error = Some(err.clone());
                     inner.state.port_conflict = None;
@@ -472,7 +577,7 @@ impl HostController {
         }
 
         let snap = {
-            let mut inner = self.inner.lock().await;
+            let mut inner = self.lock_inner();
             inner.current = None;
             inner.session_gen = inner.session_gen.wrapping_add(1);
             inner.mutation_gen = inner.mutation_gen.wrapping_add(1);
@@ -510,33 +615,39 @@ impl HostController {
         self.start_internal().await
     }
 
+    fn begin_inplace_restart_transition(&self) -> HostState {
+        let mut inner = self.lock_inner();
+        inner.current = None;
+        inner.session_gen = inner.session_gen.wrapping_add(1);
+        inner.mutation_gen = inner.mutation_gen.wrapping_add(1);
+        inner.state.phase = "starting".to_owned();
+        inner.state.error = None;
+        inner.state.port_conflict = None;
+        inner.state.recovery = None;
+        inner.state.pairings.clear();
+        inner.state.sessions = None;
+        inner.state.permissions = None;
+        inner.state.legacy_pairing = false;
+        inner.state.clone()
+    }
+
     /// Performs a single atomic service-coordinated restart and re-attach under `op_lock`.
     ///
-    /// Prevents concurrent start/stop/refresh calls from interleaving while the service
-    /// restarts Sunshine after a policy update (e.g., `gamepad` emulation mode change).
+    /// Transitions to `"starting"` before awaiting `inplace_restart` so concurrent service
+    /// `host.state` events (`"stopped"` / premature `"running"`) never flash or unlock the UI.
     pub async fn restart_with_inplace<F, Fut>(&self, inplace_restart: F) -> Result<HostState, String>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<(), String>>,
     {
         let _guard = self.op_lock.lock().await;
+        let starting_snap = self.begin_inplace_restart_transition();
+        self.emit_state(&starting_snap).await;
         match inplace_restart().await {
-            Ok(()) => {
-                let mut inner = self.inner.lock().await;
-                inner.current = None;
-                inner.session_gen = inner.session_gen.wrapping_add(1);
-                inner.mutation_gen = inner.mutation_gen.wrapping_add(1);
-                inner.state.phase = "stopped".to_owned();
-                inner.state.pairings.clear();
-                inner.state.sessions = None;
-                inner.state.permissions = None;
-                inner.state.legacy_pairing = false;
-                drop(inner);
-                self.start_internal().await
-            }
+            Ok(()) => self.start_internal().await,
             Err(err) => {
                 let snap = {
-                    let mut inner = self.inner.lock().await;
+                    let mut inner = self.lock_inner();
                     inner.current = None;
                     inner.session_gen = inner.session_gen.wrapping_add(1);
                     inner.mutation_gen = inner.mutation_gen.wrapping_add(1);
@@ -563,7 +674,7 @@ impl HostController {
     /// while the HTTP calls were in flight (mirroring `desktop/lib/host-controller.cjs`).
     pub async fn refresh(&self) -> Result<HostState, String> {
         let (session, start_session_gen, start_mutation_gen, fallback_state) = {
-            let inner = self.inner.lock().await;
+            let inner = self.lock_inner();
             if inner.state.phase != "running" {
                 return Ok(inner.state.clone());
             }
@@ -600,7 +711,7 @@ impl HostController {
             sess.get_permissions()
         );
         let (snap, changed) = {
-            let mut inner = self.inner.lock().await;
+            let mut inner = self.lock_inner();
             let prev = inner.state.clone();
             if inner.state.phase == "running"
                 && inner.session_gen == start_session_gen
@@ -638,7 +749,7 @@ impl HostController {
     /// session restart/stop or pairing mutation.
     pub async fn refresh_pairings(&self) -> HostState {
         let (session, start_session_gen, start_mutation_gen, fallback_state) = {
-            let inner = self.inner.lock().await;
+            let inner = self.lock_inner();
             if inner.state.phase != "running" {
                 return inner.state.clone();
             }
@@ -684,7 +795,7 @@ impl HostController {
                 None
             };
             let (snap, changed) = {
-                let mut inner = self.inner.lock().await;
+                let mut inner = self.lock_inner();
                 let prev = inner.state.clone();
                 if inner.state.phase == "running"
                     && inner.session_gen == start_session_gen
@@ -708,7 +819,7 @@ impl HostController {
     }
 
     async fn require_session_with_gen(&self) -> Result<(Arc<dyn HostSession>, u64), String> {
-        let inner = self.inner.lock().await;
+        let inner = self.lock_inner();
         if inner.state.phase != "running" {
             return Err("请先启动串流主机。".to_owned());
         }
@@ -720,7 +831,7 @@ impl HostController {
     }
 
     async fn bump_mutation_if_session(&self, session_gen: u64) {
-        let mut inner = self.inner.lock().await;
+        let mut inner = self.lock_inner();
         if inner.session_gen == session_gen && inner.state.phase == "running" {
             inner.mutation_gen = inner.mutation_gen.wrapping_add(1);
         }
@@ -746,23 +857,21 @@ impl HostController {
             }
         }
         sess.save_settings(settings, output_id).await?;
+        let supports_inplace = sess.supports_restart_inplace();
+        if supports_inplace {
+            let starting_snap = self.begin_inplace_restart_transition();
+            self.emit_state(&starting_snap).await;
+        }
         match sess.restart_inplace().await {
             Some(Ok(())) => {
-                let mut inner = self.inner.lock().await;
-                inner.current = None;
-                inner.session_gen = inner.session_gen.wrapping_add(1);
-                inner.mutation_gen = inner.mutation_gen.wrapping_add(1);
-                inner.state.phase = "stopped".to_owned();
-                inner.state.pairings.clear();
-                inner.state.sessions = None;
-                inner.state.permissions = None;
-                inner.state.legacy_pairing = false;
-                drop(inner);
+                if !supports_inplace {
+                    let _ = self.begin_inplace_restart_transition();
+                }
                 self.start_internal().await
             }
             Some(Err(err)) => {
                 let snap = {
-                    let mut inner = self.inner.lock().await;
+                    let mut inner = self.lock_inner();
                     inner.current = None;
                     inner.session_gen = inner.session_gen.wrapping_add(1);
                     inner.mutation_gen = inner.mutation_gen.wrapping_add(1);
@@ -832,7 +941,7 @@ impl HostController {
 
     pub async fn get_displays(&self) -> Result<Option<Vec<Value>>, String> {
         let sess = {
-            let inner = self.inner.lock().await;
+            let inner = self.lock_inner();
             inner.current.clone()
         };
         let Some(sess) = sess else {
@@ -843,7 +952,7 @@ impl HostController {
 
     pub async fn get_virtual_display(&self) -> Result<Option<Value>, String> {
         let sess = {
-            let inner = self.inner.lock().await;
+            let inner = self.lock_inner();
             inner.current.clone()
         };
         let Some(sess) = sess else {
@@ -859,7 +968,7 @@ impl HostController {
 
     pub async fn get_virtual_mic(&self) -> Result<Option<Value>, String> {
         let sess = {
-            let inner = self.inner.lock().await;
+            let inner = self.lock_inner();
             inner.current.clone()
         };
         let Some(sess) = sess else {
@@ -875,7 +984,7 @@ impl HostController {
 
     pub async fn set_remote_access(&self, payload: Value) -> Result<Option<Value>, String> {
         let sess = {
-            let inner = self.inner.lock().await;
+            let inner = self.lock_inner();
             if inner.state.phase != "running" {
                 return Ok(None);
             }
@@ -1434,6 +1543,9 @@ mod tests {
             fn cancel_pairing(&self, _id: String) -> BoxFuture<'_, Result<(), String>> { Box::pin(async { Ok(()) }) }
             fn unpair(&self, _id: String) -> BoxFuture<'_, Result<(), String>> { Box::pin(async { Ok(()) }) }
             fn request_permission(&self, _id: String) -> BoxFuture<'_, Result<(), String>> { Box::pin(async { Ok(()) }) }
+            fn supports_restart_inplace(&self) -> bool {
+                true
+            }
             fn restart_inplace(&self) -> BoxFuture<'_, Option<Result<(), String>>> {
                 self.restarts.fetch_add(1, Ordering::Relaxed);
                 let fail = self.fail_restart;
