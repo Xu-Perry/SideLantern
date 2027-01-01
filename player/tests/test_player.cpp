@@ -3958,6 +3958,108 @@ namespace {
       CHECK(!q.desired_gyro_enabled(0) && !q.desired_accel_enabled(0));
     }
 
+    // 6b. DualSense adaptive trigger metadata, DS5EffectsState_t packing, and queue coalescing
+    {
+      GamepadCapabilityInputs ps5_in;
+      ps5_in.sdl_type = SDL_GAMEPAD_TYPE_PS5;
+      CHECK(compute_gamepad_metadata(ps5_in).has_adaptive_triggers);
+
+      GamepadCapabilityInputs ps4_in;
+      ps4_in.sdl_type = SDL_GAMEPAD_TYPE_PS4;
+      CHECK(!compute_gamepad_metadata(ps4_in).has_adaptive_triggers);
+
+      GamepadCapabilityInputs xbox_in;
+      xbox_in.sdl_type = SDL_GAMEPAD_TYPE_XBOXONE;
+      CHECK(!compute_gamepad_metadata(xbox_in).has_adaptive_triggers);
+
+      // Verify DS5EffectsState_t packing: right trigger at [10..20], left trigger at [21..31],
+      // and rumble/LED flags untouched.
+      const std::array<uint8_t, 10> left_p {0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1A};
+      const std::array<uint8_t, 10> right_p {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2A};
+      std::array<uint8_t, kDualSenseEffectsStateSize> effect {};
+
+      CHECK(!build_dualsense_adaptive_trigger_effect(0x00, 0x25, 0x26, left_p.data(), right_p.data(), effect));
+      CHECK(!build_dualsense_adaptive_trigger_effect(0xF3, 0x25, 0x26, left_p.data(), right_p.data(), effect));
+
+      // Left-only update (0x08 -> bytes [21..31], right bytes stay 0)
+      CHECK(build_dualsense_adaptive_trigger_effect(
+        static_cast<uint8_t>(kDualSenseTriggerFlagLeft | 0xF0),
+        0x25,
+        0x26,
+        left_p.data(),
+        right_p.data(),
+        effect
+      ));
+      CHECK(effect[0] == kDualSenseTriggerFlagLeft);
+      CHECK(effect[1] == 0 && effect[2] == 0 && effect[3] == 0);
+      CHECK(effect[10] == 0 && effect[11] == 0);
+      CHECK(effect[21] == 0x25);
+      for (std::size_t idx = 0; idx < left_p.size(); ++idx) {
+        CHECK(effect[22 + idx] == left_p[idx]);
+      }
+
+      // Right-only update (0x04 -> bytes [10..20], left bytes stay 0)
+      CHECK(build_dualsense_adaptive_trigger_effect(
+        kDualSenseTriggerFlagRight,
+        0x25,
+        0x26,
+        left_p.data(),
+        right_p.data(),
+        effect
+      ));
+      CHECK(effect[0] == kDualSenseTriggerFlagRight);
+      CHECK(effect[10] == 0x26);
+      for (std::size_t idx = 0; idx < right_p.size(); ++idx) {
+        CHECK(effect[11 + idx] == right_p[idx]);
+      }
+      CHECK(effect[21] == 0 && effect[22] == 0);
+
+      // Both triggers + reset helper
+      CHECK(build_dualsense_adaptive_trigger_effect(
+        static_cast<uint8_t>(kDualSenseTriggerFlagLeft | kDualSenseTriggerFlagRight),
+        0x21,
+        0x22,
+        left_p.data(),
+        right_p.data(),
+        effect
+      ));
+      CHECK(effect[0] == 0x0C);
+      CHECK(effect[10] == 0x22 && effect[11] == 0x21 && effect[20] == 0x2A);
+      CHECK(effect[21] == 0x21 && effect[22] == 0x11 && effect[31] == 0x1A);
+      CHECK(effect[1] == 0 && effect[44] == 0 && effect[45] == 0 && effect[46] == 0);
+
+      const auto reset = build_dualsense_adaptive_trigger_reset_effect();
+      CHECK(reset[0] == 0x0C);
+      CHECK(reset[10] == kDualSenseTriggerModeOff && reset[11] == 0);
+      CHECK(reset[21] == kDualSenseTriggerModeOff && reset[22] == 0);
+      CHECK(reset[1] == 0 && reset[2] == 0 && reset[3] == 0);
+
+      // Feedback queue per-side coalescing and arrival replay
+      GamepadFeedbackQueue q;
+      CHECK(!q.set_adaptive_triggers_request(16, 0x0C, 0x25, 0x26, left_p.data(), right_p.data()));
+      CHECK(!q.set_adaptive_triggers_request(0, 0x00, 0x25, 0x26, left_p.data(), right_p.data()));
+
+      CHECK(q.set_adaptive_triggers_request(0, kDualSenseTriggerFlagLeft, 0x25, 0x00, left_p.data(), nullptr));
+      CHECK(q.set_adaptive_triggers_request(0, kDualSenseTriggerFlagRight, 0x00, 0x26, nullptr, right_p.data()));
+
+      const auto coalesced = q.take_pending(0);
+      CHECK(coalesced.adaptive_trigger_flags == 0x0C);
+      CHECK(coalesced.adaptive_trigger_left_type == 0x25 && coalesced.adaptive_trigger_left_params == left_p);
+      CHECK(coalesced.adaptive_trigger_right_type == 0x26 && coalesced.adaptive_trigger_right_params == right_p);
+
+      const auto empty_after = q.take_pending(0);
+      CHECK(empty_after.adaptive_trigger_flags == 0);
+
+      const auto arrival = q.consume_desired_for_arrival(0);
+      CHECK(arrival.adaptive_trigger_flags == 0x0C);
+      CHECK(arrival.adaptive_trigger_left_type == 0x25 && arrival.adaptive_trigger_left_params == left_p);
+      CHECK(arrival.adaptive_trigger_right_type == 0x26 && arrival.adaptive_trigger_right_params == right_p);
+
+      q.reset_all();
+      const auto after_reset = q.consume_desired_for_arrival(0);
+      CHECK(after_reset.adaptive_trigger_flags == 0);
+    }
+
     // 7. Native PS touchpad vs local touchpad_mouse_ routing + pointerId uniqueness + clamping
     {
       CHECK(should_use_native_ps_touchpad(LI_CTYPE_PS, true, false, false, true));

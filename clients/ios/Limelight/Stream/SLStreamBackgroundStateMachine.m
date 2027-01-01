@@ -529,6 +529,21 @@ static NSTimeInterval SLDefaultMonotonicClockSeconds(void) {
     [[self currentReceiver] setControllerLed:controllerNumber r:r g:g b:b forGeneration:_attemptGeneration];
 }
 
+- (void)setAdaptiveTriggers:(uint16_t)controllerNumber
+                 eventFlags:(uint8_t)eventFlags
+                   typeLeft:(uint8_t)typeLeft
+                  typeRight:(uint8_t)typeRight
+                       left:(nullable NSData *)left
+                      right:(nullable NSData *)right {
+    [[self currentReceiver] setAdaptiveTriggers:controllerNumber
+                                     eventFlags:eventFlags
+                                       typeLeft:typeLeft
+                                      typeRight:typeRight
+                                           left:left
+                                          right:right
+                                  forGeneration:_attemptGeneration];
+}
+
 - (void)videoContentShown {
     [[self currentReceiver] videoContentShownForGeneration:_attemptGeneration];
 }

@@ -252,6 +252,281 @@ static inline float SLControllerTouchpadPressureForEvent(uint8_t eventType) {
     return (eventType == 0x02 || eventType == 0x04) ? 0.0f : 1.0f;
 }
 
+/**
+ * @brief Translated Apple GCDualSenseAdaptiveTrigger action decoded from a raw DualSense 11-byte effect block.
+ */
+typedef NS_ENUM(NSInteger, SLDualSenseAdaptiveTriggerAction) {
+    SLDualSenseAdaptiveTriggerActionIgnore = 0,
+    SLDualSenseAdaptiveTriggerActionOff = 1,
+    SLDualSenseAdaptiveTriggerActionFeedback = 2,
+    SLDualSenseAdaptiveTriggerActionPositionalFeedback = 3,
+    SLDualSenseAdaptiveTriggerActionWeapon = 4,
+    SLDualSenseAdaptiveTriggerActionVibration = 5,
+    SLDualSenseAdaptiveTriggerActionPositionalVibration = 6,
+};
+
+/**
+ * @brief Normalized parameters for applying a DualSense trigger effect to GCDualSenseAdaptiveTrigger.
+ *
+ * Positional modes populate both `positionalValues[10]` (for iOS/tvOS 15.4+ native 10-zone APIs)
+ * and scalar `startPosition` / `strength` fallbacks (for iOS/tvOS 15.0–15.3).
+ */
+typedef struct {
+    SLDualSenseAdaptiveTriggerAction action;
+    float startPosition;
+    float endPosition;
+    float strength;
+    float frequency;
+    float positionalValues[10];
+} SLDualSenseAdaptiveTriggerCommand;
+
+static inline float SLClampTriggerUnitFloat(float value) {
+    if (!isfinite(value) || value < 0.0f) {
+        return 0.0f;
+    }
+    return value > 1.0f ? 1.0f : value;
+}
+
+/**
+ * @brief Decode a DualSense 11-byte trigger effect (`mode` + 10-byte `params`) into Apple
+ *        GCDualSenseAdaptiveTrigger normalized parameters.
+ *
+ * Supports DualSense modes:
+ * - `0x00` / `0x05`: Off
+ * - `0x01`: Continuous resistance -> Feedback
+ * - `0x02`: Section resistance -> Weapon (or Feedback when end <= start)
+ * - `0x06`: Legacy vibration -> Vibration
+ * - `0x21`: 10-zone Feedback / Slope / Multi-position -> PositionalFeedback (+ scalar fallback)
+ * - `0x22`: Bow -> Weapon (or Feedback when degenerate)
+ * - `0x23`: Galloping -> Vibration
+ * - `0x25`: Weapon (semi-auto) -> Weapon (or Feedback when degenerate)
+ * - `0x26`: 10-zone Vibration -> PositionalVibration (+ scalar fallback)
+ * - `0x27`: Machine -> PositionalVibration (+ scalar fallback)
+ * Unknown modes return `SLDualSenseAdaptiveTriggerActionIgnore`.
+ */
+static inline SLDualSenseAdaptiveTriggerCommand SLDecodeDualSenseAdaptiveTriggerEffect(uint8_t mode,
+                                                                                       const uint8_t *params,
+                                                                                       size_t paramsLength) {
+    SLDualSenseAdaptiveTriggerCommand cmd;
+    memset(&cmd, 0, sizeof(cmd));
+    cmd.action = SLDualSenseAdaptiveTriggerActionIgnore;
+
+    uint8_t p[10];
+    memset(p, 0, sizeof(p));
+    if (params != NULL && paramsLength > 0) {
+        size_t copyLen = paramsLength < sizeof(p) ? paramsLength : sizeof(p);
+        memcpy(p, params, copyLen);
+    }
+
+    switch (mode) {
+        case 0x00:
+        case 0x05: {
+            cmd.action = SLDualSenseAdaptiveTriggerActionOff;
+            return cmd;
+        }
+        case 0x01: {
+            // Continuous resistance: p[0]=start (0..255), p[1]=force (0..255).
+            if (p[1] == 0) {
+                cmd.action = SLDualSenseAdaptiveTriggerActionOff;
+                return cmd;
+            }
+            cmd.action = SLDualSenseAdaptiveTriggerActionFeedback;
+            cmd.startPosition = SLClampTriggerUnitFloat((float)p[0] / 255.0f);
+            cmd.strength = SLClampTriggerUnitFloat((float)p[1] / 255.0f);
+            return cmd;
+        }
+        case 0x02: {
+            // Section resistance: p[0]=start (0..255), p[1]=end (0..255), p[2]=force (0..255).
+            if (p[2] == 0) {
+                cmd.action = SLDualSenseAdaptiveTriggerActionOff;
+                return cmd;
+            }
+            float startPos = SLClampTriggerUnitFloat((float)p[0] / 255.0f);
+            float endPos = SLClampTriggerUnitFloat((float)p[1] / 255.0f);
+            float strength = SLClampTriggerUnitFloat((float)p[2] / 255.0f);
+            if (endPos > startPos) {
+                cmd.action = SLDualSenseAdaptiveTriggerActionWeapon;
+                cmd.startPosition = startPos;
+                cmd.endPosition = endPos;
+                cmd.strength = strength;
+            } else {
+                // Apple's setModeWeapon requires endPosition > startPosition strictly.
+                cmd.action = SLDualSenseAdaptiveTriggerActionFeedback;
+                cmd.startPosition = startPos;
+                cmd.strength = strength;
+            }
+            return cmd;
+        }
+        case 0x06: {
+            // Legacy vibration: p[0]=frequency (0..255), p[1]=amplitude (0..255), p[2]=start (0..255).
+            if (p[0] == 0 || p[1] == 0) {
+                cmd.action = SLDualSenseAdaptiveTriggerActionOff;
+                return cmd;
+            }
+            cmd.action = SLDualSenseAdaptiveTriggerActionVibration;
+            cmd.frequency = SLClampTriggerUnitFloat((float)p[0] / 255.0f);
+            cmd.strength = SLClampTriggerUnitFloat((float)p[1] / 255.0f);
+            cmd.startPosition = SLClampTriggerUnitFloat((float)p[2] / 255.0f);
+            return cmd;
+        }
+        case 0x21: {
+            // 10-zone Feedback / Slope / Multi-position Feedback:
+            // p[0..1] = 10-bit active zone mask; p[2..5] = packed 3-bit strengths (raw 0..7 => (raw+1)/8).
+            uint16_t zoneMask = (uint16_t)p[0] | (uint16_t)(((uint16_t)(p[1] & 0x03U)) << 8);
+            uint32_t forcePack = (uint32_t)p[2] |
+                                 ((uint32_t)p[3] << 8) |
+                                 ((uint32_t)p[4] << 16) |
+                                 ((uint32_t)p[5] << 24);
+            int firstZone = -1;
+            int activeCount = 0;
+            float sum = 0.0f;
+            for (int i = 0; i < 10; i++) {
+                if (((zoneMask >> i) & 1U) != 0) {
+                    uint8_t raw = (uint8_t)((forcePack >> (3 * i)) & 0x07U);
+                    float val = (float)(raw + 1U) / 8.0f;
+                    cmd.positionalValues[i] = val;
+                    if (firstZone < 0) {
+                        firstZone = i;
+                    }
+                    sum += val;
+                    activeCount++;
+                }
+            }
+            if (activeCount == 0) {
+                cmd.action = SLDualSenseAdaptiveTriggerActionOff;
+                return cmd;
+            }
+            cmd.action = SLDualSenseAdaptiveTriggerActionPositionalFeedback;
+            cmd.startPosition = SLClampTriggerUnitFloat((float)firstZone / 9.0f);
+            cmd.strength = SLClampTriggerUnitFloat(sum / (float)activeCount);
+            return cmd;
+        }
+        case 0x22:
+        case 0x25: {
+            // Bow (0x22) and Semi-auto Weapon (0x25):
+            // p[0..1] = 10-bit zone mask (lowest bit = start, highest bit = end);
+            // p[2] bits 0..2 = strength - 1 (0..7 => (raw+1)/8).
+            uint16_t zoneMask = (uint16_t)p[0] | (uint16_t)(((uint16_t)(p[1] & 0x03U)) << 8);
+            if (zoneMask == 0) {
+                cmd.action = SLDualSenseAdaptiveTriggerActionOff;
+                return cmd;
+            }
+            int firstZone = -1;
+            int lastZone = -1;
+            for (int i = 0; i < 10; i++) {
+                if (((zoneMask >> i) & 1U) != 0) {
+                    if (firstZone < 0) {
+                        firstZone = i;
+                    }
+                    lastZone = i;
+                }
+            }
+            float strength = SLClampTriggerUnitFloat((float)((p[2] & 0x07U) + 1U) / 8.0f);
+            float startPos = SLClampTriggerUnitFloat((float)firstZone / 9.0f);
+            if (lastZone > firstZone) {
+                cmd.action = SLDualSenseAdaptiveTriggerActionWeapon;
+                cmd.startPosition = startPos;
+                cmd.endPosition = SLClampTriggerUnitFloat((float)lastZone / 9.0f);
+                cmd.strength = strength;
+            } else {
+                cmd.action = SLDualSenseAdaptiveTriggerActionFeedback;
+                cmd.startPosition = startPos;
+                cmd.strength = strength;
+            }
+            return cmd;
+        }
+        case 0x23: {
+            // Galloping: p[0..1] = 10-bit zone mask, p[3] = frequency (0..255).
+            uint16_t zoneMask = (uint16_t)p[0] | (uint16_t)(((uint16_t)(p[1] & 0x03U)) << 8);
+            if (zoneMask == 0 || p[3] == 0) {
+                cmd.action = SLDualSenseAdaptiveTriggerActionOff;
+                return cmd;
+            }
+            int firstZone = 0;
+            for (int i = 0; i < 10; i++) {
+                if (((zoneMask >> i) & 1U) != 0) {
+                    firstZone = i;
+                    break;
+                }
+            }
+            cmd.action = SLDualSenseAdaptiveTriggerActionVibration;
+            cmd.startPosition = SLClampTriggerUnitFloat((float)firstZone / 9.0f);
+            cmd.strength = 0.5f;
+            cmd.frequency = SLClampTriggerUnitFloat((float)p[3] / 255.0f);
+            return cmd;
+        }
+        case 0x26: {
+            // 10-zone Vibration / Multi-position Vibration:
+            // p[0..1] = 10-bit active zone mask; p[2..5] = packed 3-bit amplitudes; p[8] = frequency (0..255).
+            uint16_t zoneMask = (uint16_t)p[0] | (uint16_t)(((uint16_t)(p[1] & 0x03U)) << 8);
+            if (zoneMask == 0 || p[8] == 0) {
+                cmd.action = SLDualSenseAdaptiveTriggerActionOff;
+                return cmd;
+            }
+            uint32_t ampPack = (uint32_t)p[2] |
+                               ((uint32_t)p[3] << 8) |
+                               ((uint32_t)p[4] << 16) |
+                               ((uint32_t)p[5] << 24);
+            int firstZone = -1;
+            int activeCount = 0;
+            float sum = 0.0f;
+            for (int i = 0; i < 10; i++) {
+                if (((zoneMask >> i) & 1U) != 0) {
+                    uint8_t raw = (uint8_t)((ampPack >> (3 * i)) & 0x07U);
+                    float val = (float)(raw + 1U) / 8.0f;
+                    cmd.positionalValues[i] = val;
+                    if (firstZone < 0) {
+                        firstZone = i;
+                    }
+                    sum += val;
+                    activeCount++;
+                }
+            }
+            if (activeCount == 0) {
+                cmd.action = SLDualSenseAdaptiveTriggerActionOff;
+                return cmd;
+            }
+            cmd.action = SLDualSenseAdaptiveTriggerActionPositionalVibration;
+            cmd.startPosition = SLClampTriggerUnitFloat((float)firstZone / 9.0f);
+            cmd.strength = SLClampTriggerUnitFloat(sum / (float)activeCount);
+            cmd.frequency = SLClampTriggerUnitFloat((float)p[8] / 255.0f);
+            return cmd;
+        }
+        case 0x27: {
+            // Machine: p[0..1] = 10-bit start/end zone mask; p[2] bits 0..2 = ampA-1, bits 3..5 = ampB-1; p[3] = frequency.
+            uint16_t zoneMask = (uint16_t)p[0] | (uint16_t)(((uint16_t)(p[1] & 0x03U)) << 8);
+            if (zoneMask == 0 || p[3] == 0) {
+                cmd.action = SLDualSenseAdaptiveTriggerActionOff;
+                return cmd;
+            }
+            int firstZone = -1;
+            int lastZone = -1;
+            for (int i = 0; i < 10; i++) {
+                if (((zoneMask >> i) & 1U) != 0) {
+                    if (firstZone < 0) {
+                        firstZone = i;
+                    }
+                    lastZone = i;
+                }
+            }
+            uint8_t ampA = (uint8_t)(p[2] & 0x07U);
+            uint8_t ampB = (uint8_t)((p[2] >> 3) & 0x07U);
+            uint8_t maxRaw = ampA > ampB ? ampA : ampB;
+            float amp = SLClampTriggerUnitFloat((float)(maxRaw + 1U) / 8.0f);
+            for (int i = firstZone; i <= lastZone; i++) {
+                cmd.positionalValues[i] = amp;
+            }
+            cmd.action = SLDualSenseAdaptiveTriggerActionPositionalVibration;
+            cmd.startPosition = SLClampTriggerUnitFloat((float)firstZone / 9.0f);
+            cmd.strength = amp;
+            cmd.frequency = SLClampTriggerUnitFloat((float)p[3] / 255.0f);
+            return cmd;
+        }
+        default:
+            return cmd;
+    }
+}
+
 @protocol ControllerSupportDelegate <NSObject>
 
 - (void) gamepadPresenceChanged;
@@ -287,6 +562,12 @@ static inline float SLControllerTouchpadPressureForEvent(uint8_t eventType) {
 -(void) rumbleTriggers:(uint16_t)controllerNumber leftTrigger:(uint16_t)leftTrigger rightTrigger:(uint16_t)rightTrigger;
 -(void) setMotionEventState:(uint16_t)controllerNumber motionType:(uint8_t)motionType reportRateHz:(uint16_t)reportRateHz;
 -(void) setControllerLed:(uint16_t)controllerNumber r:(uint8_t)r g:(uint8_t)g b:(uint8_t)b;
+-(void) setAdaptiveTriggers:(uint16_t)controllerNumber
+                 eventFlags:(uint8_t)eventFlags
+                   typeLeft:(uint8_t)typeLeft
+                  typeRight:(uint8_t)typeRight
+                       left:(NSData*)left
+                      right:(NSData*)right;
 
 +(int) getConnectedGamepadMask:(StreamConfiguration*)streamConfig;
 

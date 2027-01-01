@@ -3664,6 +3664,39 @@ static BOOL StreamHasTextResponder(UIView *view) {
     [_controllerSupport setControllerLed:controllerNumber r:r g:g b:b];
 }
 
+- (void)setAdaptiveTriggers:(uint16_t)controllerNumber
+                 eventFlags:(uint8_t)eventFlags
+                   typeLeft:(uint8_t)typeLeft
+                  typeRight:(uint8_t)typeRight
+                       left:(NSData *)left
+                      right:(NSData *)right {
+    [self setAdaptiveTriggers:controllerNumber
+                   eventFlags:eventFlags
+                     typeLeft:typeLeft
+                    typeRight:typeRight
+                         left:left
+                        right:right
+                forGeneration:[self currentStreamAttemptGeneration]];
+}
+
+- (void)setAdaptiveTriggers:(uint16_t)controllerNumber
+                 eventFlags:(uint8_t)eventFlags
+                   typeLeft:(uint8_t)typeLeft
+                  typeRight:(uint8_t)typeRight
+                       left:(NSData *)left
+                      right:(NSData *)right
+              forGeneration:(NSUInteger)generation {
+    if (![self isStreamAttemptGenerationCurrent:generation]) {
+        return;
+    }
+    [_controllerSupport setAdaptiveTriggers:controllerNumber
+                                 eventFlags:eventFlags
+                                   typeLeft:typeLeft
+                                  typeRight:typeRight
+                                       left:left
+                                      right:right];
+}
+
 - (void)connectionStatusUpdate:(int)status {
     [self connectionStatusUpdate:status forGeneration:[self currentStreamAttemptGeneration]];
 }

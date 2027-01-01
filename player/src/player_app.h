@@ -236,6 +236,10 @@ namespace sidelantern::player {
       bool has_led = false;  ///< `true` when controller exposes RGB LED control.
       bool has_touchpad = false;  ///< `true` when native PS touchpad forwarding is enabled.
       bool has_battery = false;  ///< `true` when SDL reported a valid power state.
+      bool has_adaptive_triggers = false;  ///< `true` for DualSense (`SDL_GAMEPAD_TYPE_PS5`) controllers.
+      bool left_trigger_effect_active = false;  ///< `true` while a non-Off adaptive trigger effect is active on L2.
+      bool right_trigger_effect_active = false;  ///< `true` while a non-Off adaptive trigger effect is active on R2.
+      bool adaptive_trigger_send_failed_logged = false;  ///< Rate-limits one-time `SDL_SendGamepadEffect` failure logs.
       bool gyro_enabled = false;  ///< `true` while `SDL_SENSOR_GYRO` is actively enabled.
       bool accel_enabled = false;  ///< `true` while `SDL_SENSOR_ACCEL` is actively enabled.
       uint8_t battery_state = LI_BATTERY_STATE_UNKNOWN;  ///< Last known `LI_BATTERY_STATE_*`.
@@ -503,6 +507,26 @@ namespace sidelantern::player {
     static void cb_rumble_triggers(uint16_t controller_number, uint16_t left_trigger, uint16_t right_trigger);
     static void cb_set_motion_event_state(uint16_t controller_number, uint8_t motion_type, uint16_t report_rate_hz);
     static void cb_set_controller_led(uint16_t controller_number, uint8_t r, uint8_t g, uint8_t b);
+    static void cb_set_adaptive_triggers(
+      uint16_t controller_number,
+      uint8_t event_flags,
+      uint8_t type_left,
+      uint8_t type_right,
+      uint8_t *left,
+      uint8_t *right
+    );
+
+    /**
+     * @brief Reset active DualSense adaptive triggers on a single gamepad slot to mode `0x05` (Off).
+     *
+     * Caller must hold `gamepads_mutex_` or execute on the main thread after stopping callbacks.
+     */
+    static void reset_gamepad_adaptive_triggers_locked(GamepadSlot &gp);
+
+    /**
+     * @brief Reset active DualSense adaptive triggers across all connected gamepad slots.
+     */
+    void reset_all_gamepad_adaptive_triggers();
 
     static int cb_video_setup(int video_format, int width, int height, int redraw_rate, void *context, int dr_flags);
     static void cb_video_start();

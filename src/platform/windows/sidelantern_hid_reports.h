@@ -27,6 +27,10 @@ namespace platf::windows::slhid {
   inline constexpr std::size_t MAX_FEATURE_BYTES = 128;  ///< Maximum raw HID feature report length in bytes.
   inline constexpr std::size_t MAC_BYTES = 6;  ///< Byte count of a Bluetooth/controller MAC address.
   inline constexpr std::size_t TRIGGER_EFFECT_BYTES = 11;  ///< Byte count of a DualSense adaptive trigger block.
+  static_assert(
+    TRIGGER_EFFECT_BYTES == DS_EFFECT_PAYLOAD_SIZE + 1,
+    "DualSense trigger effect block must be 1 mode byte plus DS_EFFECT_PAYLOAD_SIZE parameter bytes"
+  );
   inline constexpr float EARTH_G = 9.80665f;  ///< Meters per second squared per standard gravity unit.
 
   /** @brief Virtual gamepad profiles implemented by SideLanternHID Phase 1. */
@@ -167,13 +171,61 @@ namespace platf::windows::slhid {
    */
   using raw_output_hook_t = std::function<void(profile_e profile, std::uint8_t report_id, std::span<const std::uint8_t> raw_data)>;
 
-  /** @brief Deduplicates consecutive identical rumble and RGB LED feedback messages. */
+  /** @brief Moonlight `0x5503` DualSense adaptive-trigger payload ready for forwarding. */
+  struct adaptive_trigger_update_t {
+    std::uint8_t event_flags {0};  ///< Bitmask of `DS_EFFECT_RIGHT_TRIGGER` (`0x04`) and `DS_EFFECT_LEFT_TRIGGER` (`0x08`).
+    std::uint8_t type_left {0};  ///< Left trigger (`L2`) DualSense effect mode byte.
+    std::uint8_t type_right {0};  ///< Right trigger (`R2`) DualSense effect mode byte.
+    std::array<std::uint8_t, DS_EFFECT_PAYLOAD_SIZE> left {};  ///< Left trigger (`L2`) 10-byte effect parameters.
+    std::array<std::uint8_t, DS_EFFECT_PAYLOAD_SIZE> right {};  ///< Right trigger (`R2`) 10-byte effect parameters.
+
+    /** @brief Return true when neither left nor right trigger update is flagged. */
+    [[nodiscard]] bool empty() const noexcept {
+      return event_flags == 0;
+    }
+  };
+
+  /**
+   * @brief Build a Moonlight `set_adaptive_triggers` feedback message from a filtered update.
+   *
+   * @param client_idx Client-relative controller index (`0..15`).
+   * @param update Non-empty adaptive-trigger update produced by `filter_adaptive_triggers()`.
+   * @return Constructed `gamepad_feedback_msg_t` ready for `feedback_queue->raise()`.
+   */
+  [[nodiscard]] gamepad_feedback_msg_t make_adaptive_triggers_feedback(
+    std::uint16_t client_idx,
+    const adaptive_trigger_update_t &update
+  ) noexcept;
+
+  /** @brief Deduplicates consecutive identical rumble, RGB LED, and adaptive trigger feedback messages. */
   class rumble_led_dedup_t {
   public:
     /** @brief Return true when the rumble tuple differs from the last forwarded state. */
     bool should_send_rumble(std::uint16_t low_freq, std::uint16_t high_freq) noexcept;
     /** @brief Return true when the RGB color differs from the last forwarded state. */
     bool should_send_rgb_led(std::uint8_t r, std::uint8_t g, std::uint8_t b) noexcept;
+    /**
+     * @brief Filter decoded DualSense adaptive trigger blocks per side against cached state.
+     *
+     * Only trigger sides whose 11-byte block differs from the last forwarded state
+     * are flagged in the returned `adaptive_trigger_update_t`.
+     *
+     * @param evt Decoded output report containing optional left/right trigger blocks.
+     * @return Update containing only changed side(s), or empty when nothing changed.
+     */
+    [[nodiscard]] adaptive_trigger_update_t filter_adaptive_triggers(const feedback_event_t &evt) noexcept;
+    /**
+     * @brief Snapshot the last forwarded adaptive trigger state for replay after client rebind.
+     *
+     * @return Cached adaptive trigger state, or empty if no trigger effect was previously sent.
+     */
+    [[nodiscard]] adaptive_trigger_update_t snapshot_adaptive_triggers() const noexcept;
+    /**
+     * @brief Seed cached adaptive trigger state (used after `reset()` when replaying on rebind).
+     *
+     * @param update Previously snapshotted adaptive trigger state.
+     */
+    void restore_adaptive_triggers(const adaptive_trigger_update_t &update) noexcept;
     /** @brief Reset cached states (used on slot allocation and client rebind). */
     void reset() noexcept;
 
@@ -185,6 +237,10 @@ namespace platf::windows::slhid {
     std::uint8_t m_last_r {0};  ///< Last forwarded red channel.
     std::uint8_t m_last_g {0};  ///< Last forwarded green channel.
     std::uint8_t m_last_b {0};  ///< Last forwarded blue channel.
+    bool m_has_left_trigger {false};  ///< True after first left adaptive trigger update.
+    std::array<std::uint8_t, TRIGGER_EFFECT_BYTES> m_last_left_trigger {};  ///< Last forwarded left trigger block.
+    bool m_has_right_trigger {false};  ///< True after first right adaptive trigger update.
+    std::array<std::uint8_t, TRIGGER_EFFECT_BYTES> m_last_right_trigger {};  ///< Last forwarded right trigger block.
   };
 
   /**

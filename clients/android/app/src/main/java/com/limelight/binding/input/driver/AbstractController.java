@@ -71,6 +71,14 @@ public abstract class AbstractController {
         // Default no-op for controllers without RGB LED support
     }
 
+    public void setAdaptiveTriggers(byte eventFlags, byte typeLeft, byte typeRight, byte[] left, byte[] right) {
+        // Default no-op for controllers without DualSense adaptive triggers
+    }
+
+    public void resetAdaptiveTriggers() {
+        // Default no-op for controllers without DualSense adaptive triggers
+    }
+
     protected void notifyDeviceRemoved() {
         listener.deviceRemoved(this);
     }

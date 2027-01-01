@@ -1156,6 +1156,11 @@ namespace stream {
       plaintext.type_right = msg.data.adaptive_triggers.type_right;
       std::ranges::copy(msg.data.adaptive_triggers.right, plaintext.right.begin());
 
+      BOOST_LOG(verbose) << "Adaptive triggers: "sv << msg.id
+                         << " :: flags "sv << util::hex(plaintext.event_flags).to_string_view()
+                         << " :: L "sv << util::hex(plaintext.type_left).to_string_view()
+                         << " :: R "sv << util::hex(plaintext.type_right).to_string_view();
+
       std::array<std::uint8_t, sizeof(control_encrypted_t) + crypto::cipher::round_to_pkcs7_padded(sizeof(plaintext)) + crypto::cipher::tag_size>
         encrypted_payload;
 

@@ -139,6 +139,7 @@ namespace sidelantern::player {
     bool has_touchpad = false;  ///< `true` if native PS touchpad forwarding should be advertised/used.
     bool has_rgb_led = false;  ///< `true` if RGB LED control is supported.
     bool has_battery = false;  ///< `true` if a valid power state was reported by SDL3.
+    bool has_adaptive_triggers = false;  ///< `true` for DualSense (`SDL_GAMEPAD_TYPE_PS5`) adaptive triggers.
   };
 
   /**
@@ -253,7 +254,48 @@ namespace sidelantern::player {
   float clamp_touch_unit(float value);
 
   /**
-   * @brief Queued motion-sensor and RGB LED state for one controller slot.
+   * @brief DualSense adaptive trigger payload and SDL3 `DS5EffectsState_t` constants.
+   */
+  constexpr std::size_t kDualSenseEffectPayloadSize = DS_EFFECT_PAYLOAD_SIZE;  ///< Per-trigger parameter payload length (10 bytes).
+  constexpr std::size_t kDualSenseEffectsStateSize = 47;  ///< SDL3 `DS5EffectsState_t` size for `SDL_SendGamepadEffect()`.
+  constexpr uint8_t kDualSenseTriggerFlagRight = DS_EFFECT_RIGHT_TRIGGER;  ///< Right trigger (`R2`) update flag (`0x04`).
+  constexpr uint8_t kDualSenseTriggerFlagLeft = DS_EFFECT_LEFT_TRIGGER;  ///< Left trigger (`L2`) update flag (`0x08`).
+  constexpr uint8_t kDualSenseTriggerModeOff = 0x05;  ///< DualSense active trigger release/off mode (`0x05`).
+
+  /**
+   * @brief Build a 47-byte SDL3 `DS5EffectsState_t` buffer for DualSense adaptive triggers.
+   *
+   * Sets only the masked trigger enable bits (`0x04` right / `0x08` left) in `ucEnableBits1`
+   * (`out_effect[0]`) and leaves rumble/lightbar enable flags zeroed so active rumble and RGB LED
+   * state are preserved by the DualSense firmware. Maps wire-order left/right arguments into the
+   * hardware DualSense order (right trigger at bytes `10..20`, left trigger at bytes `21..31`).
+   *
+   * @param event_flags Bitmask of triggers to update (`0x04` right, `0x08` left).
+   * @param type_left Left trigger (`L2`) DualSense effect mode byte.
+   * @param type_right Right trigger (`R2`) DualSense effect mode byte.
+   * @param left_params Optional 10-byte left trigger parameters (`nullptr` zero-fills).
+   * @param right_params Optional 10-byte right trigger parameters (`nullptr` zero-fills).
+   * @param out_effect Output 47-byte `DS5EffectsState_t` payload.
+   * @return `true` if at least one valid trigger flag bit was set; `false` otherwise.
+   */
+  bool build_dualsense_adaptive_trigger_effect(
+    uint8_t event_flags,
+    uint8_t type_left,
+    uint8_t type_right,
+    const uint8_t *left_params,
+    const uint8_t *right_params,
+    std::array<uint8_t, kDualSenseEffectsStateSize> &out_effect
+  );
+
+  /**
+   * @brief Build a 47-byte SDL3 `DS5EffectsState_t` payload that resets both triggers to mode `0x05` (Off).
+   *
+   * @return 47-byte DualSense reset effect payload.
+   */
+  std::array<uint8_t, kDualSenseEffectsStateSize> build_dualsense_adaptive_trigger_reset_effect();
+
+  /**
+   * @brief Queued motion-sensor, RGB LED, and adaptive-trigger state for one controller slot.
    */
   struct ControllerFeedbackUpdate {
     bool has_gyro_update = false;  ///< `true` if `gyro_rate_hz` should be applied.
@@ -264,14 +306,19 @@ namespace sidelantern::player {
     uint8_t led_r = 0;  ///< LED red channel `[0, 255]`.
     uint8_t led_g = 0;  ///< LED green channel `[0, 255]`.
     uint8_t led_b = 0;  ///< LED blue channel `[0, 255]`.
+    uint8_t adaptive_trigger_flags = 0;  ///< Bitmask (`0x04` right, `0x08` left) of pending adaptive trigger updates.
+    uint8_t adaptive_trigger_left_type = 0;  ///< Left trigger (`L2`) DualSense effect mode byte.
+    uint8_t adaptive_trigger_right_type = 0;  ///< Right trigger (`R2`) DualSense effect mode byte.
+    std::array<uint8_t, kDualSenseEffectPayloadSize> adaptive_trigger_left_params {};  ///< Left trigger (`L2`) parameters.
+    std::array<uint8_t, kDualSenseEffectPayloadSize> adaptive_trigger_right_params {};  ///< Right trigger (`R2`) parameters.
   };
 
   /**
    * @brief Pure per-slot tracker bridging moonlight-common-c feedback callbacks to the SDL main thread.
    *
-   * Retains the desired gyro/accel report rate and RGB LED color per slot so requests arriving
-   * before `add_gamepad()` (or right around stream start/reconnect) are applied once the
-   * controller opens on the main thread. External locking is required when shared across threads.
+   * Retains the desired gyro/accel report rate, RGB LED color, and DualSense adaptive triggers per slot
+   * so requests arriving before `add_gamepad()` (or right around stream start/reconnect) are applied
+   * once the controller opens on the main thread. External locking is required when shared across threads.
    */
   class GamepadFeedbackQueue {
   public:
@@ -299,7 +346,30 @@ namespace sidelantern::player {
     bool set_led_request(std::size_t slot, uint8_t r, uint8_t g, uint8_t b);
 
     /**
-     * @brief Pop pending dirty motion/LED updates for `slot` without clearing desired state.
+     * @brief Record a host `setAdaptiveTriggers` request for `slot`.
+     *
+     * Left and right trigger state are tracked independently so back-to-back single-side updates
+     * coalesce cleanly without dropping the opposite side.
+     *
+     * @param slot Controller slot index `[0, 15]`.
+     * @param event_flags Trigger update mask (`0x04` right, `0x08` left).
+     * @param type_left Left trigger (`L2`) DualSense effect mode byte.
+     * @param type_right Right trigger (`R2`) DualSense effect mode byte.
+     * @param left_params Optional 10-byte left trigger parameters (`nullptr` zero-fills).
+     * @param right_params Optional 10-byte right trigger parameters (`nullptr` zero-fills).
+     * @return `true` if accepted; `false` for invalid slot or empty masked `event_flags`.
+     */
+    bool set_adaptive_triggers_request(
+      std::size_t slot,
+      uint8_t event_flags,
+      uint8_t type_left,
+      uint8_t type_right,
+      const uint8_t *left_params,
+      const uint8_t *right_params
+    );
+
+    /**
+     * @brief Pop pending dirty motion/LED/adaptive-trigger updates for `slot` without clearing desired state.
      *
      * @param slot Controller slot index `[0, 15]`.
      * @return Pending updates to apply on the SDL main thread.
@@ -307,7 +377,7 @@ namespace sidelantern::player {
     ControllerFeedbackUpdate take_pending(std::size_t slot);
 
     /**
-     * @brief Return the full desired motion/LED snapshot for `slot` (e.g. on controller arrival).
+     * @brief Return the full desired motion/LED/adaptive-trigger snapshot for `slot` (e.g. on controller arrival).
      *
      * Also clears any pending dirty flags for `slot` because the caller is applying the full state.
      *
@@ -348,6 +418,14 @@ namespace sidelantern::player {
       uint8_t led_r = 0;
       uint8_t led_g = 0;
       uint8_t led_b = 0;
+      bool left_trigger_set = false;
+      bool left_trigger_dirty = false;
+      uint8_t left_trigger_type = 0;
+      std::array<uint8_t, kDualSenseEffectPayloadSize> left_trigger_params {};
+      bool right_trigger_set = false;
+      bool right_trigger_dirty = false;
+      uint8_t right_trigger_type = 0;
+      std::array<uint8_t, kDualSenseEffectPayloadSize> right_trigger_params {};
     };
 
     std::array<SlotState, kMaxSlots> slots_ {};  ///< Per-slot feedback state.
