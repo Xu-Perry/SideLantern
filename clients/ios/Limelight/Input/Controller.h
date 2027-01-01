@@ -62,4 +62,11 @@ typedef struct {
 @property (nonatomic)                   BOOL reportedArrival;
 @property (nonatomic)                   Controller* _Nullable mergedWithController;
 
+@property (nonatomic)                   BOOL leftAdaptiveTriggerActive;
+@property (nonatomic)                   BOOL rightAdaptiveTriggerActive;
+@property (nonatomic)                   uint8_t lastLeftAdaptiveTriggerType;
+@property (nonatomic)                   uint8_t lastRightAdaptiveTriggerType;
+@property (nullable, nonatomic, copy)   NSData* lastLeftAdaptiveTriggerParams;
+@property (nullable, nonatomic, copy)   NSData* lastRightAdaptiveTriggerParams;
+
 @end

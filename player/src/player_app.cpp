@@ -940,6 +940,7 @@ namespace sidelantern::player {
       std::lock_guard<std::mutex> lock(gamepads_mutex_);
       for (auto &slot : gamepads_) {
         if (slot.controller != nullptr) {
+          reset_gamepad_adaptive_triggers_locked(slot);
           SDL_CloseGamepad(slot.controller);
           slot = GamepadSlot {};
         }
@@ -1057,6 +1058,7 @@ namespace sidelantern::player {
       cl_callbacks.rumbleTriggers = &PlayerApp::cb_rumble_triggers;
       cl_callbacks.setMotionEventState = &PlayerApp::cb_set_motion_event_state;
       cl_callbacks.setControllerLED = &PlayerApp::cb_set_controller_led;
+      cl_callbacks.setAdaptiveTriggers = &PlayerApp::cb_set_adaptive_triggers;
 
       DECODER_RENDERER_CALLBACKS dr_callbacks {};
       LiInitializeVideoCallbacks(&dr_callbacks);
@@ -1126,6 +1128,7 @@ namespace sidelantern::player {
       std::lock_guard<std::mutex> lock(gamepad_feedback_mutex_);
       gamepad_feedback_queue_.reset_all();
     }
+    reset_all_gamepad_adaptive_triggers();
     streaming_.store(false, std::memory_order_release);
     g_active_player.store(nullptr, std::memory_order_release);
   }
@@ -2722,6 +2725,7 @@ namespace sidelantern::player {
       entry.has_led = meta.has_rgb_led;
       entry.has_touchpad = meta.has_touchpad;
       entry.has_battery = meta.has_battery;
+      entry.has_adaptive_triggers = meta.has_adaptive_triggers;
       entry.battery_state = battery.state;
       entry.battery_percentage = battery.percentage;
       gamepads_[free_slot] = std::move(entry);
@@ -2777,6 +2781,7 @@ namespace sidelantern::player {
         return;
       }
       cancelled_pointers = std::move(gamepads_[slot].active_touch_pointers);
+      reset_gamepad_adaptive_triggers_locked(gamepads_[slot]);
       SDL_CloseGamepad(gamepads_[slot].controller);
       gamepads_[slot] = GamepadSlot {};
       mask = active_gamepad_mask();
@@ -2875,7 +2880,7 @@ namespace sidelantern::player {
                    ? gamepad_feedback_queue_.consume_desired_for_arrival(static_cast<std::size_t>(i))
                    : gamepad_feedback_queue_.take_pending(static_cast<std::size_t>(i));
       }
-      if (!update.has_gyro_update && !update.has_accel_update && !update.has_led_update) {
+      if (!update.has_gyro_update && !update.has_accel_update && !update.has_led_update && update.adaptive_trigger_flags == 0) {
         continue;
       }
       auto &gp = gamepads_[i];
@@ -2917,6 +2922,55 @@ namespace sidelantern::player {
       if (update.has_led_update && gp.has_led) {
         SDL_SetGamepadLED(gp.controller, update.led_r, update.led_g, update.led_b);
       }
+      if (update.adaptive_trigger_flags != 0 && gp.has_adaptive_triggers) {
+        std::array<uint8_t, kDualSenseEffectsStateSize> effect {};
+        if (build_dualsense_adaptive_trigger_effect(
+              update.adaptive_trigger_flags,
+              update.adaptive_trigger_left_type,
+              update.adaptive_trigger_right_type,
+              update.adaptive_trigger_left_params.data(),
+              update.adaptive_trigger_right_params.data(),
+              effect
+            )) {
+          if (SDL_SendGamepadEffect(gp.controller, effect.data(), static_cast<int>(effect.size()))) {
+            if ((update.adaptive_trigger_flags & kDualSenseTriggerFlagLeft) != 0) {
+              gp.left_trigger_effect_active =
+                (update.adaptive_trigger_left_type != 0 && update.adaptive_trigger_left_type != kDualSenseTriggerModeOff);
+            }
+            if ((update.adaptive_trigger_flags & kDualSenseTriggerFlagRight) != 0) {
+              gp.right_trigger_effect_active =
+                (update.adaptive_trigger_right_type != 0 && update.adaptive_trigger_right_type != kDualSenseTriggerModeOff);
+            }
+          } else if (!gp.adaptive_trigger_send_failed_logged) {
+            gp.adaptive_trigger_send_failed_logged = true;
+            std::fprintf(
+              stderr,
+              "[player] gamepad slot=%d SDL_SendGamepadEffect failed: %s\n",
+              i,
+              SDL_GetError()
+            );
+            std::fflush(stderr);
+          }
+        }
+      }
+    }
+  }
+
+  void PlayerApp::reset_gamepad_adaptive_triggers_locked(GamepadSlot &gp) {
+    if (gp.controller == nullptr || !gp.has_adaptive_triggers ||
+        (!gp.left_trigger_effect_active && !gp.right_trigger_effect_active)) {
+      return;
+    }
+    const auto reset_effect = build_dualsense_adaptive_trigger_reset_effect();
+    SDL_SendGamepadEffect(gp.controller, reset_effect.data(), static_cast<int>(reset_effect.size()));
+    gp.left_trigger_effect_active = false;
+    gp.right_trigger_effect_active = false;
+  }
+
+  void PlayerApp::reset_all_gamepad_adaptive_triggers() {
+    std::lock_guard<std::mutex> lock(gamepads_mutex_);
+    for (auto &slot : gamepads_) {
+      reset_gamepad_adaptive_triggers_locked(slot);
     }
   }
 
@@ -3293,6 +3347,35 @@ namespace sidelantern::player {
     {
       std::lock_guard<std::mutex> lock(self->gamepad_feedback_mutex_);
       accepted = self->gamepad_feedback_queue_.set_led_request(controller_number, r, g, b);
+    }
+    if (accepted) {
+      push_sdl_wake_event(self->shared_);
+    }
+  }
+
+  void PlayerApp::cb_set_adaptive_triggers(
+    uint16_t controller_number,
+    uint8_t event_flags,
+    uint8_t type_left,
+    uint8_t type_right,
+    uint8_t *left,
+    uint8_t *right
+  ) {
+    auto *self = g_active_player.load(std::memory_order_acquire);
+    if (self == nullptr || controller_number >= GamepadFeedbackQueue::kMaxSlots) {
+      return;
+    }
+    bool accepted = false;
+    {
+      std::lock_guard<std::mutex> lock(self->gamepad_feedback_mutex_);
+      accepted = self->gamepad_feedback_queue_.set_adaptive_triggers_request(
+        controller_number,
+        event_flags,
+        type_left,
+        type_right,
+        left,
+        right
+      );
     }
     if (accepted) {
       push_sdl_wake_event(self->shared_);

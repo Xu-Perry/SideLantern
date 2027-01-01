@@ -609,6 +609,19 @@ void ClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t
     [_callbacks setControllerLed:controllerNumber r:r g:g b:b];
 }
 
+void ClSetAdaptiveTriggers(uint16_t controllerNumber, uint8_t eventFlags, uint8_t typeLeft, uint8_t typeRight, uint8_t *left, uint8_t *right)
+{
+    // Copy the stack/buffer-backed 10-byte parameter payloads synchronously before crossing queues.
+    NSData *leftData = left != NULL ? [NSData dataWithBytes:left length:DS_EFFECT_PAYLOAD_SIZE] : nil;
+    NSData *rightData = right != NULL ? [NSData dataWithBytes:right length:DS_EFFECT_PAYLOAD_SIZE] : nil;
+    [_callbacks setAdaptiveTriggers:controllerNumber
+                         eventFlags:eventFlags
+                           typeLeft:typeLeft
+                          typeRight:typeRight
+                               left:leftData
+                              right:rightData];
+}
+
 -(void) pauseAudioForBackground
 {
     BOOL isActive = NO;
@@ -931,6 +944,7 @@ void ClSetControllerLED(uint16_t controllerNumber, uint8_t r, uint8_t g, uint8_t
     _clCallbacks.rumbleTriggers = ClRumbleTriggers;
     _clCallbacks.setMotionEventState = ClSetMotionEventState;
     _clCallbacks.setControllerLED = ClSetControllerLED;
+    _clCallbacks.setAdaptiveTriggers = ClSetAdaptiveTriggers;
 
     return self;
 }

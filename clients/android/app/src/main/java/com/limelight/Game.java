@@ -4011,6 +4011,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     }
 
     @Override
+    public void setAdaptiveTriggers(short controllerNumber, byte eventFlags, byte typeLeft, byte typeRight, byte[] left, byte[] right) {
+        controllerHandler.handleSetAdaptiveTriggers(controllerNumber, eventFlags, typeLeft, typeRight, left, right);
+    }
+
+    @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
         if (!surfaceCreated) {
             throw new IllegalStateException("Surface changed before creation!");
@@ -8657,6 +8662,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         public void setControllerLED(short controllerNumber, byte r, byte g, byte b) {
             if (isCurrent()) {
                 Game.this.setControllerLED(controllerNumber, r, g, b);
+            }
+        }
+
+        @Override
+        public void setAdaptiveTriggers(short controllerNumber, byte eventFlags, byte typeLeft, byte typeRight, byte[] left, byte[] right) {
+            if (isCurrent()) {
+                Game.this.setAdaptiveTriggers(controllerNumber, eventFlags, typeLeft, typeRight, left, right);
             }
         }
     }

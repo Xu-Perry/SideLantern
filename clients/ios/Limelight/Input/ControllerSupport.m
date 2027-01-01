@@ -29,6 +29,61 @@ _Static_assert(LI_CTYPE_UNKNOWN == 0x00, "LI_CTYPE_UNKNOWN mismatch");
 _Static_assert(LI_CTYPE_XBOX == 0x01, "LI_CTYPE_XBOX mismatch");
 _Static_assert(LI_CTYPE_PS == 0x02, "LI_CTYPE_PS mismatch");
 _Static_assert(LI_CTYPE_NINTENDO == 0x03, "LI_CTYPE_NINTENDO mismatch");
+_Static_assert(DS_EFFECT_PAYLOAD_SIZE == 10, "DS_EFFECT_PAYLOAD_SIZE mismatch");
+_Static_assert(DS_EFFECT_RIGHT_TRIGGER == 0x04, "DS_EFFECT_RIGHT_TRIGGER mismatch");
+_Static_assert(DS_EFFECT_LEFT_TRIGGER == 0x08, "DS_EFFECT_LEFT_TRIGGER mismatch");
+
+API_AVAILABLE(ios(14.5), tvos(14.5))
+static void SLApplyDualSenseAdaptiveTriggerCommand(GCDualSenseAdaptiveTrigger *trigger,
+                                                   SLDualSenseAdaptiveTriggerCommand cmd) {
+    if (trigger == nil) {
+        return;
+    }
+    switch (cmd.action) {
+        case SLDualSenseAdaptiveTriggerActionIgnore:
+            return;
+        case SLDualSenseAdaptiveTriggerActionOff:
+            [trigger setModeOff];
+            return;
+        case SLDualSenseAdaptiveTriggerActionFeedback:
+            [trigger setModeFeedbackWithStartPosition:cmd.startPosition resistiveStrength:cmd.strength];
+            return;
+        case SLDualSenseAdaptiveTriggerActionPositionalFeedback:
+            if (@available(iOS 15.4, tvOS 15.4, *)) {
+                GCDualSenseAdaptiveTriggerPositionalResistiveStrengths strengths;
+                for (int i = 0; i < GCDualSenseAdaptiveTriggerDiscretePositionCount; i++) {
+                    strengths.values[i] = cmd.positionalValues[i];
+                }
+                [trigger setModeFeedbackWithResistiveStrengths:strengths];
+            } else {
+                [trigger setModeFeedbackWithStartPosition:cmd.startPosition resistiveStrength:cmd.strength];
+            }
+            return;
+        case SLDualSenseAdaptiveTriggerActionWeapon:
+            [trigger setModeWeaponWithStartPosition:cmd.startPosition
+                                        endPosition:cmd.endPosition
+                                  resistiveStrength:cmd.strength];
+            return;
+        case SLDualSenseAdaptiveTriggerActionVibration:
+            [trigger setModeVibrationWithStartPosition:cmd.startPosition
+                                             amplitude:cmd.strength
+                                             frequency:cmd.frequency];
+            return;
+        case SLDualSenseAdaptiveTriggerActionPositionalVibration:
+            if (@available(iOS 15.4, tvOS 15.4, *)) {
+                GCDualSenseAdaptiveTriggerPositionalAmplitudes amplitudes;
+                for (int i = 0; i < GCDualSenseAdaptiveTriggerDiscretePositionCount; i++) {
+                    amplitudes.values[i] = cmd.positionalValues[i];
+                }
+                [trigger setModeVibrationWithAmplitudes:amplitudes frequency:cmd.frequency];
+            } else {
+                [trigger setModeVibrationWithStartPosition:cmd.startPosition
+                                                 amplitude:cmd.strength
+                                                 frequency:cmd.frequency];
+            }
+            return;
+    }
+}
 
 static inline void SLRunOnMainQueue(dispatch_block_t block) {
     if (block == nil) {
@@ -501,6 +556,128 @@ static inline void SLRunOnMainQueue(dispatch_block_t block) {
         controller.gamepad.light.color = [[GCColor alloc] initWithRed:(r / 255.0f) green:(g / 255.0f) blue:(b / 255.0f)];
     }
 }
+
+-(void) setAdaptiveTriggers:(uint16_t)controllerNumber
+                 eventFlags:(uint8_t)eventFlags
+                   typeLeft:(uint8_t)typeLeft
+                  typeRight:(uint8_t)typeRight
+                       left:(NSData*)left
+                      right:(NSData*)right {
+    const uint8_t maskedFlags = (uint8_t)(eventFlags & (DS_EFFECT_RIGHT_TRIGGER | DS_EFFECT_LEFT_TRIGGER));
+    if (maskedFlags == 0) {
+        return;
+    }
+    if (@available(iOS 14.5, tvOS 14.5, *)) {
+        NSData *leftCopy = [left copy];
+        NSData *rightCopy = [right copy];
+        __weak typeof(self) weakSelf = self;
+        SLRunOnMainQueue(^{
+            ControllerSupport *strongSelf = weakSelf;
+            if (strongSelf == nil) {
+                return;
+            }
+            Controller *controller = [strongSelf->_controllers objectForKey:@(controllerNumber)];
+            if (controller == nil || controller.gamepad == nil) {
+                return;
+            }
+            if (![controller.gamepad.extendedGamepad isKindOfClass:[GCDualSenseGamepad class]]) {
+                return;
+            }
+            GCDualSenseGamepad *dualSense = (GCDualSenseGamepad *)controller.gamepad.extendedGamepad;
+#if !TARGET_OS_TV
+            BOOL pausedInBackground = strongSelf->_appInBackground;
+#else
+            BOOL pausedInBackground = NO;
+#endif
+            if ((maskedFlags & DS_EFFECT_LEFT_TRIGGER) != 0) {
+                SLDualSenseAdaptiveTriggerCommand cmd = SLDecodeDualSenseAdaptiveTriggerEffect(
+                    typeLeft,
+                    (const uint8_t *)leftCopy.bytes,
+                    leftCopy.length
+                );
+                if (cmd.action != SLDualSenseAdaptiveTriggerActionIgnore) {
+                    controller.lastLeftAdaptiveTriggerType = typeLeft;
+                    controller.lastLeftAdaptiveTriggerParams = leftCopy;
+                    controller.leftAdaptiveTriggerActive = (cmd.action != SLDualSenseAdaptiveTriggerActionOff);
+                    if (!pausedInBackground) {
+                        SLApplyDualSenseAdaptiveTriggerCommand(dualSense.leftTrigger, cmd);
+                    }
+                }
+            }
+            if ((maskedFlags & DS_EFFECT_RIGHT_TRIGGER) != 0) {
+                SLDualSenseAdaptiveTriggerCommand cmd = SLDecodeDualSenseAdaptiveTriggerEffect(
+                    typeRight,
+                    (const uint8_t *)rightCopy.bytes,
+                    rightCopy.length
+                );
+                if (cmd.action != SLDualSenseAdaptiveTriggerActionIgnore) {
+                    controller.lastRightAdaptiveTriggerType = typeRight;
+                    controller.lastRightAdaptiveTriggerParams = rightCopy;
+                    controller.rightAdaptiveTriggerActive = (cmd.action != SLDualSenseAdaptiveTriggerActionOff);
+                    if (!pausedInBackground) {
+                        SLApplyDualSenseAdaptiveTriggerCommand(dualSense.rightTrigger, cmd);
+                    }
+                }
+            }
+        });
+    }
+}
+
+-(void) cleanupControllerAdaptiveTriggers:(Controller*) controller clearState:(BOOL)clearState {
+    if (controller == nil) {
+        return;
+    }
+    if (@available(iOS 14.5, tvOS 14.5, *)) {
+        SLRunOnMainQueue(^{
+            if ((controller.leftAdaptiveTriggerActive || controller.rightAdaptiveTriggerActive) &&
+                [controller.gamepad.extendedGamepad isKindOfClass:[GCDualSenseGamepad class]]) {
+                GCDualSenseGamepad *dualSense = (GCDualSenseGamepad *)controller.gamepad.extendedGamepad;
+                [dualSense.leftTrigger setModeOff];
+                [dualSense.rightTrigger setModeOff];
+            }
+            if (clearState) {
+                controller.leftAdaptiveTriggerActive = NO;
+                controller.rightAdaptiveTriggerActive = NO;
+                controller.lastLeftAdaptiveTriggerType = 0;
+                controller.lastRightAdaptiveTriggerType = 0;
+                controller.lastLeftAdaptiveTriggerParams = nil;
+                controller.lastRightAdaptiveTriggerParams = nil;
+            }
+        });
+    }
+}
+
+#if !TARGET_OS_TV
+-(void) restoreControllerAdaptiveTriggers:(Controller*) controller {
+    if (controller == nil) {
+        return;
+    }
+    if (@available(iOS 14.5, *)) {
+        if (![controller.gamepad.extendedGamepad isKindOfClass:[GCDualSenseGamepad class]]) {
+            return;
+        }
+        GCDualSenseGamepad *dualSense = (GCDualSenseGamepad *)controller.gamepad.extendedGamepad;
+        if (controller.leftAdaptiveTriggerActive) {
+            NSData *leftParams = controller.lastLeftAdaptiveTriggerParams;
+            SLDualSenseAdaptiveTriggerCommand cmd = SLDecodeDualSenseAdaptiveTriggerEffect(
+                controller.lastLeftAdaptiveTriggerType,
+                (const uint8_t *)leftParams.bytes,
+                leftParams.length
+            );
+            SLApplyDualSenseAdaptiveTriggerCommand(dualSense.leftTrigger, cmd);
+        }
+        if (controller.rightAdaptiveTriggerActive) {
+            NSData *rightParams = controller.lastRightAdaptiveTriggerParams;
+            SLDualSenseAdaptiveTriggerCommand cmd = SLDecodeDualSenseAdaptiveTriggerEffect(
+                controller.lastRightAdaptiveTriggerType,
+                (const uint8_t *)rightParams.bytes,
+                rightParams.length
+            );
+            SLApplyDualSenseAdaptiveTriggerCommand(dualSense.rightTrigger, cmd);
+        }
+    }
+}
+#endif
 
 -(void) updateLeftStick:(Controller*)controller x:(short)x y:(short)y
 {
@@ -1564,6 +1741,9 @@ static inline void SLRunOnMainQueue(dispatch_block_t block) {
             return;
         }
         strongSelf->_appInBackground = YES;
+        for (Controller *activeController in [strongSelf->_controllers allValues]) {
+            [strongSelf cleanupControllerAdaptiveTriggers:activeController clearState:NO];
+        }
         if (strongSelf->_deviceMotionController != nil) {
             [strongSelf stopDeviceMotionUpdatesForController:strongSelf->_deviceMotionController clearRequest:NO];
         }
@@ -1574,6 +1754,9 @@ static inline void SLRunOnMainQueue(dispatch_block_t block) {
             return;
         }
         strongSelf->_appInBackground = NO;
+        for (Controller *activeController in [strongSelf->_controllers allValues]) {
+            [strongSelf restoreControllerAdaptiveTriggers:activeController];
+        }
         Controller *motionController = strongSelf->_deviceMotionController;
         if (motionController == nil) {
             return;
@@ -1674,7 +1857,10 @@ static inline void SLRunOnMainQueue(dispatch_block_t block) {
         if (limeController) {
             // Stop haptics on this controller
             [self cleanupControllerHaptics:limeController];
-            
+
+            // Reset adaptive triggers on this controller
+            [self cleanupControllerAdaptiveTriggers:limeController clearState:YES];
+
             // Stop motion reports on this controller
             [self cleanupControllerMotion:limeController];
             
@@ -1791,6 +1977,7 @@ static inline void SLRunOnMainQueue(dispatch_block_t block) {
     
     for (Controller* controller in [_controllers allValues]) {
         [self cleanupControllerHaptics:controller];
+        [self cleanupControllerAdaptiveTriggers:controller clearState:YES];
         [self cleanupControllerMotion:controller];
         [self cleanupControllerBattery:controller];
     }

@@ -464,6 +464,20 @@ namespace platf::windows::slhid {
     m_packet_counter = 0;
   }
 
+  gamepad_feedback_msg_t make_adaptive_triggers_feedback(
+    std::uint16_t client_idx,
+    const adaptive_trigger_update_t &update
+  ) noexcept {
+    return gamepad_feedback_msg_t::make_adaptive_triggers(
+      client_idx,
+      update.event_flags,
+      update.type_left,
+      update.type_right,
+      update.left,
+      update.right
+    );
+  }
+
   bool rumble_led_dedup_t::should_send_rumble(std::uint16_t low_freq, std::uint16_t high_freq) noexcept {
     if (m_has_rumble && m_last_low == low_freq && m_last_high == high_freq) {
       return false;
@@ -485,6 +499,56 @@ namespace platf::windows::slhid {
     return true;
   }
 
+  adaptive_trigger_update_t rumble_led_dedup_t::filter_adaptive_triggers(const feedback_event_t &evt) noexcept {
+    adaptive_trigger_update_t update {};
+
+    if (evt.has_left_trigger_effect && (!m_has_left_trigger || m_last_left_trigger != evt.left_trigger_effect)) {
+      m_has_left_trigger = true;
+      m_last_left_trigger = evt.left_trigger_effect;
+      update.event_flags = static_cast<std::uint8_t>(update.event_flags | DS_EFFECT_LEFT_TRIGGER);
+      update.type_left = evt.left_trigger_effect[0];
+      std::copy_n(evt.left_trigger_effect.begin() + 1, DS_EFFECT_PAYLOAD_SIZE, update.left.begin());
+    }
+
+    if (evt.has_right_trigger_effect && (!m_has_right_trigger || m_last_right_trigger != evt.right_trigger_effect)) {
+      m_has_right_trigger = true;
+      m_last_right_trigger = evt.right_trigger_effect;
+      update.event_flags = static_cast<std::uint8_t>(update.event_flags | DS_EFFECT_RIGHT_TRIGGER);
+      update.type_right = evt.right_trigger_effect[0];
+      std::copy_n(evt.right_trigger_effect.begin() + 1, DS_EFFECT_PAYLOAD_SIZE, update.right.begin());
+    }
+
+    return update;
+  }
+
+  adaptive_trigger_update_t rumble_led_dedup_t::snapshot_adaptive_triggers() const noexcept {
+    adaptive_trigger_update_t update {};
+    if (m_has_left_trigger) {
+      update.event_flags = static_cast<std::uint8_t>(update.event_flags | DS_EFFECT_LEFT_TRIGGER);
+      update.type_left = m_last_left_trigger[0];
+      std::copy_n(m_last_left_trigger.begin() + 1, DS_EFFECT_PAYLOAD_SIZE, update.left.begin());
+    }
+    if (m_has_right_trigger) {
+      update.event_flags = static_cast<std::uint8_t>(update.event_flags | DS_EFFECT_RIGHT_TRIGGER);
+      update.type_right = m_last_right_trigger[0];
+      std::copy_n(m_last_right_trigger.begin() + 1, DS_EFFECT_PAYLOAD_SIZE, update.right.begin());
+    }
+    return update;
+  }
+
+  void rumble_led_dedup_t::restore_adaptive_triggers(const adaptive_trigger_update_t &update) noexcept {
+    if ((update.event_flags & DS_EFFECT_LEFT_TRIGGER) != 0) {
+      m_has_left_trigger = true;
+      m_last_left_trigger[0] = update.type_left;
+      std::copy_n(update.left.begin(), DS_EFFECT_PAYLOAD_SIZE, m_last_left_trigger.begin() + 1);
+    }
+    if ((update.event_flags & DS_EFFECT_RIGHT_TRIGGER) != 0) {
+      m_has_right_trigger = true;
+      m_last_right_trigger[0] = update.type_right;
+      std::copy_n(update.right.begin(), DS_EFFECT_PAYLOAD_SIZE, m_last_right_trigger.begin() + 1);
+    }
+  }
+
   void rumble_led_dedup_t::reset() noexcept {
     m_has_rumble = false;
     m_last_low = 0;
@@ -493,6 +557,10 @@ namespace platf::windows::slhid {
     m_last_r = 0;
     m_last_g = 0;
     m_last_b = 0;
+    m_has_left_trigger = false;
+    m_last_left_trigger.fill(0);
+    m_has_right_trigger = false;
+    m_last_right_trigger.fill(0);
   }
 
   bool is_protocol_compatible(protocol_version_t client, protocol_version_t driver) noexcept {

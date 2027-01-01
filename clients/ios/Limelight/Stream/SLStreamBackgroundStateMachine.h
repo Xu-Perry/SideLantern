@@ -129,6 +129,13 @@ typedef NSTimeInterval (^SLStreamBackgroundClockBlock)(void);
                        g:(uint8_t)g
                        b:(uint8_t)b
            forGeneration:(NSUInteger)generation;
+- (void)setAdaptiveTriggers:(uint16_t)controllerNumber
+                 eventFlags:(uint8_t)eventFlags
+                   typeLeft:(uint8_t)typeLeft
+                  typeRight:(uint8_t)typeRight
+                       left:(nullable NSData *)left
+                      right:(nullable NSData *)right
+              forGeneration:(NSUInteger)generation;
 - (void)videoContentShownForGeneration:(NSUInteger)generation;
 
 @optional

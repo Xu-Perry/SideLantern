@@ -2647,6 +2647,36 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         }
     }
 
+    public void handleSetAdaptiveTriggers(short controllerNumber, byte eventFlags,
+                                          byte typeLeft, byte typeRight,
+                                          byte[] left, byte[] right) {
+        if (stopped) {
+            return;
+        }
+
+        java.util.ArrayList<AbstractController> targets = null;
+        synchronized (inputLock) {
+            if (stopped) {
+                return;
+            }
+            for (int i = 0; i < usbDeviceContexts.size(); i++) {
+                UsbDeviceContext deviceContext = usbDeviceContexts.valueAt(i);
+                if (deviceContext.controllerNumber == controllerNumber && deviceContext.device != null) {
+                    if (targets == null) {
+                        targets = new java.util.ArrayList<>(1);
+                    }
+                    targets.add(deviceContext.device);
+                }
+            }
+        }
+
+        if (targets != null) {
+            for (int i = 0; i < targets.size(); i++) {
+                targets.get(i).setAdaptiveTriggers(eventFlags, typeLeft, typeRight, left, right);
+            }
+        }
+    }
+
     public boolean handleButtonUp(KeyEvent event) {
         InputDeviceContext context = getContextForEvent(event);
         if (context == null) {
@@ -3633,7 +3663,9 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         public void destroy() {
             super.destroy();
 
-            // Nothing for now
+            if (device != null) {
+                device.resetAdaptiveTriggers();
+            }
         }
 
         @Override

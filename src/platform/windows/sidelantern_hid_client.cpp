@@ -638,8 +638,15 @@ namespace platf::windows::slhid {
     std::lock_guard state_lock(slot.state_mutex);
     slot.client_relative_index = id.clientRelativeIndex;
     slot.feedback_queue = std::move(feedback_queue);
+    const auto cached_triggers = slot.dedup.snapshot_adaptive_triggers();
     slot.dedup.reset();
     request_motion_events(slot.profile, id.clientRelativeIndex, slot.feedback_queue);
+    if (!cached_triggers.empty()) {
+      slot.dedup.restore_adaptive_triggers(cached_triggers);
+      if (slot.feedback_queue) {
+        slot.feedback_queue->raise(make_adaptive_triggers_feedback(id.clientRelativeIndex, cached_triggers));
+      }
+    }
     return 0;
   }
 
@@ -916,6 +923,7 @@ namespace platf::windows::slhid {
       std::uint8_t client_idx = 0;
       bool send_rumble = false;
       bool send_rgb = false;
+      adaptive_trigger_update_t trigger_update {};
       std::uint8_t switch_reply_id = 0;
       bool send_mode_report = false;
       bool send_force_usb_report = false;
@@ -932,6 +940,9 @@ namespace platf::windows::slhid {
         }
         if (decoded.has_rgb_led) {
           send_rgb = slot->dedup.should_send_rgb_led(decoded.led_r, decoded.led_g, decoded.led_b);
+        }
+        if (decoded.has_left_trigger_effect || decoded.has_right_trigger_effect) {
+          trigger_update = slot->dedup.filter_adaptive_triggers(decoded);
         }
         if (decoded.has_switch_reply && !decoded.switch_reply.empty() && slot->device_handle.valid()) {
           switch_reply_id = decoded.switch_reply[0];
@@ -959,7 +970,8 @@ namespace platf::windows::slhid {
                         << static_cast<unsigned>(evt.ReportId) << std::dec << ", len="sv << evt.Length
                         << ", has_rumble="sv << decoded.has_rumble << ", low="sv << decoded.low_freq_rumble
                         << ", high="sv << decoded.high_freq_rumble
-                        << ", switch_reply=0x"sv << std::hex << static_cast<unsigned>(switch_reply_id) << std::dec << ')';
+                        << ", trigger_flags=0x"sv << std::hex << static_cast<unsigned>(trigger_update.event_flags)
+                        << ", switch_reply=0x"sv << static_cast<unsigned>(switch_reply_id) << std::dec << ')';
       } else if (send_mode_report) {
         BOOST_LOG(info) << "SideLanternHID slot "sv << nr << " Switch Pro input mode switched (full_mode="sv
                         << current_switch_full_mode << ')';
@@ -969,7 +981,8 @@ namespace platf::windows::slhid {
                          << static_cast<unsigned>(evt.ReportId) << std::dec << ", len="sv << evt.Length
                          << ", has_rumble="sv << decoded.has_rumble << ", low="sv << decoded.low_freq_rumble
                          << ", high="sv << decoded.high_freq_rumble
-                         << ", switch_reply=0x"sv << std::hex << static_cast<unsigned>(switch_reply_id) << std::dec << ')';
+                         << ", trigger_flags=0x"sv << std::hex << static_cast<unsigned>(trigger_update.event_flags)
+                         << ", switch_reply=0x"sv << static_cast<unsigned>(switch_reply_id) << std::dec << ')';
       }
 
       if (fb_queue) {
@@ -978,6 +991,9 @@ namespace platf::windows::slhid {
         }
         if (send_rgb) {
           fb_queue->raise(gamepad_feedback_msg_t::make_rgb_led(client_idx, decoded.led_r, decoded.led_g, decoded.led_b));
+        }
+        if (!trigger_update.empty()) {
+          fb_queue->raise(make_adaptive_triggers_feedback(client_idx, trigger_update));
         }
       }
     }

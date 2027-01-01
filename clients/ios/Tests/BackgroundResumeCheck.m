@@ -749,6 +749,16 @@ static void CheckErrorOverlaySuppressesSecondaryCallbacks(void) {
     (void)controllerNumber; (void)r; (void)g; (void)b;
     [self record:@"setControllerLed" generation:generation];
 }
+- (void)setAdaptiveTriggers:(uint16_t)controllerNumber
+                 eventFlags:(uint8_t)eventFlags
+                   typeLeft:(uint8_t)typeLeft
+                  typeRight:(uint8_t)typeRight
+                       left:(nullable NSData *)left
+                      right:(nullable NSData *)right
+              forGeneration:(NSUInteger)generation {
+    (void)controllerNumber; (void)eventFlags; (void)typeLeft; (void)typeRight; (void)left; (void)right;
+    [self record:@"setAdaptiveTriggers" generation:generation];
+}
 - (void)videoContentShownForGeneration:(NSUInteger)generation { [self record:@"videoContentShown" generation:generation]; }
 - (void)videoSizeChangedWithWidth:(int)width height:(int)height forGeneration:(NSUInteger)generation {
     (void)width; (void)height;
@@ -794,6 +804,7 @@ static void CheckStreamAttemptCallbackProxyGenerationFencing(void) {
     [proxyGen1 rumbleTriggers:0 leftTrigger:1 rightTrigger:1];
     [proxyGen1 setMotionEventState:0 motionType:1 reportRateHz:100];
     [proxyGen1 setControllerLed:0 r:1 g:2 b:3];
+    [proxyGen1 setAdaptiveTriggers:0 eventFlags:0x0C typeLeft:0x25 typeRight:0x26 left:nil right:nil];
     [proxyGen1 videoContentShown];
     [proxyGen1 videoSizeChangedWithWidth:1920 height:1080];
     [proxyGen1 relayBitrateCappedFromBitrate:20000 toBitrate:8000];
@@ -809,6 +820,9 @@ static void CheckStreamAttemptCallbackProxyGenerationFencing(void) {
     [proxyGen2 relayBitrateCappedFromBitrate:20000 toBitrate:8000];
     assert(receiver.callbackCount == 4);
     assert([receiver.lastCallbackName isEqualToString:@"relayBitrateCapped"]);
+    [proxyGen2 setAdaptiveTriggers:0 eventFlags:0x08 typeLeft:0x25 typeRight:0x00 left:nil right:nil];
+    assert(receiver.callbackCount == 5);
+    assert([receiver.lastCallbackName isEqualToString:@"setAdaptiveTriggers"]);
 
     // Weak receiver safety after deallocation
     @autoreleasepool {

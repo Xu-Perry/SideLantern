@@ -834,3 +834,94 @@ TEST(WinSideLanternHidTest, FeedbackDeduplicationHelper) {
   EXPECT_TRUE(dedup.should_send_rumble(1000, 0));
   EXPECT_TRUE(dedup.should_send_rgb_led(10, 20, 31));
 }
+
+TEST(WinSideLanternHidTest, AdaptiveTriggerDedupMappingAndRebindReplay) {
+  slhid::report_state_t state;
+  slhid::rumble_led_dedup_t dedup;
+
+  // Empty snapshot before any adaptive trigger packet has been observed.
+  EXPECT_TRUE(dedup.snapshot_adaptive_triggers().empty());
+
+  // Build DualSense USB Output Report 0x02 with distinct Right (11..21) and Left (22..32) blocks.
+  std::array<std::uint8_t, 48> ds5_out {};
+  ds5_out[0] = 0x02;
+  ds5_out[1] = 0x04 | 0x08;  // Right + Left adaptive triggers
+  ds5_out[11] = 0x25;  // Right trigger mode (Weapon)
+  for (std::size_t i = 0; i < DS_EFFECT_PAYLOAD_SIZE; ++i) {
+    ds5_out[12 + i] = static_cast<std::uint8_t>(0xA0 + i);
+  }
+  ds5_out[22] = 0x21;  // Left trigger mode (Feedback)
+  for (std::size_t i = 0; i < DS_EFFECT_PAYLOAD_SIZE; ++i) {
+    ds5_out[23 + i] = static_cast<std::uint8_t>(0x10 + i);
+  }
+
+  const auto evt1 = slhid::decode_output_report(slhid::profile_e::dualsense, 0x02, ds5_out, state);
+  const auto update1 = dedup.filter_adaptive_triggers(evt1);
+  ASSERT_FALSE(update1.empty());
+  EXPECT_EQ(update1.event_flags, static_cast<std::uint8_t>(DS_EFFECT_LEFT_TRIGGER | DS_EFFECT_RIGHT_TRIGGER));
+  EXPECT_EQ(update1.type_left, 0x21);
+  EXPECT_EQ(update1.type_right, 0x25);
+  EXPECT_EQ(update1.left[0], 0x10);
+  EXPECT_EQ(update1.left[9], 0x19);
+  EXPECT_EQ(update1.right[0], 0xA0);
+  EXPECT_EQ(update1.right[9], 0xA9);
+
+  // Verify Moonlight feedback message keeps Left and Right strictly aligned (no swap).
+  const auto msg = slhid::make_adaptive_triggers_feedback(3, update1);
+  EXPECT_EQ(msg.type, platf::gamepad_feedback_e::set_adaptive_triggers);
+  EXPECT_EQ(msg.id, 3U);
+  EXPECT_EQ(msg.data.adaptive_triggers.event_flags, static_cast<std::uint8_t>(DS_EFFECT_LEFT_TRIGGER | DS_EFFECT_RIGHT_TRIGGER));
+  EXPECT_EQ(msg.data.adaptive_triggers.type_left, 0x21);
+  EXPECT_EQ(msg.data.adaptive_triggers.type_right, 0x25);
+  EXPECT_EQ(msg.data.adaptive_triggers.left[0], 0x10);
+  EXPECT_EQ(msg.data.adaptive_triggers.left[9], 0x19);
+  EXPECT_EQ(msg.data.adaptive_triggers.right[0], 0xA0);
+  EXPECT_EQ(msg.data.adaptive_triggers.right[9], 0xA9);
+
+  // Identical repeat (e.g. game resending full 48-byte report every frame) must be suppressed.
+  EXPECT_TRUE(dedup.filter_adaptive_triggers(evt1).empty());
+
+  // Changing only the right trigger emits only DS_EFFECT_RIGHT_TRIGGER and leaves left zeroed.
+  ds5_out[11] = 0x26;  // Right trigger -> Vibration
+  ds5_out[12] = 0x3C;
+  const auto evt2 = slhid::decode_output_report(slhid::profile_e::dualsense, 0x02, ds5_out, state);
+  const auto update2 = dedup.filter_adaptive_triggers(evt2);
+  ASSERT_FALSE(update2.empty());
+  EXPECT_EQ(update2.event_flags, DS_EFFECT_RIGHT_TRIGGER);
+  EXPECT_EQ(update2.type_right, 0x26);
+  EXPECT_EQ(update2.right[0], 0x3C);
+  EXPECT_EQ(update2.type_left, 0x00);
+  EXPECT_EQ(update2.left[0], 0x00);
+
+  // Changing only the left trigger to Off (0x05) emits only DS_EFFECT_LEFT_TRIGGER.
+  ds5_out[22] = 0x05;
+  for (std::size_t i = 0; i < DS_EFFECT_PAYLOAD_SIZE; ++i) {
+    ds5_out[23 + i] = 0x00;
+  }
+  const auto evt3 = slhid::decode_output_report(slhid::profile_e::dualsense, 0x02, ds5_out, state);
+  const auto update3 = dedup.filter_adaptive_triggers(evt3);
+  ASSERT_FALSE(update3.empty());
+  EXPECT_EQ(update3.event_flags, DS_EFFECT_LEFT_TRIGGER);
+  EXPECT_EQ(update3.type_left, 0x05);
+  EXPECT_EQ(update3.left[0], 0x00);
+  EXPECT_EQ(update3.type_right, 0x00);
+
+  // Rebind replay: snapshot -> reset -> restore preserves latest Left (0x05) + Right (0x26).
+  const auto snap = dedup.snapshot_adaptive_triggers();
+  ASSERT_EQ(snap.event_flags, static_cast<std::uint8_t>(DS_EFFECT_LEFT_TRIGGER | DS_EFFECT_RIGHT_TRIGGER));
+  EXPECT_EQ(snap.type_left, 0x05);
+  EXPECT_EQ(snap.type_right, 0x26);
+  EXPECT_EQ(snap.right[0], 0x3C);
+
+  dedup.reset();
+  EXPECT_TRUE(dedup.snapshot_adaptive_triggers().empty());
+  dedup.restore_adaptive_triggers(snap);
+  // After restoring the replayed state, identical repeat is still deduplicated.
+  EXPECT_TRUE(dedup.filter_adaptive_triggers(evt3).empty());
+  // A subsequent change is forwarded immediately.
+  ds5_out[11] = 0x05;
+  const auto evt4 = slhid::decode_output_report(slhid::profile_e::dualsense, 0x02, ds5_out, state);
+  const auto update4 = dedup.filter_adaptive_triggers(evt4);
+  EXPECT_EQ(update4.event_flags, DS_EFFECT_RIGHT_TRIGGER);
+  EXPECT_EQ(update4.type_right, 0x05);
+}

@@ -7,6 +7,8 @@ import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 public class DualSenseControllerTest {
@@ -199,5 +201,100 @@ public class DualSenseControllerTest {
         assertEquals(0x12, led[45] & 0xFF);
         assertEquals(0x34, led[46] & 0xFF);
         assertEquals(0xFE, led[47] & 0xFF);
+    }
+
+    @Test
+    public void buildAdaptiveTriggerReportMapsLeftAndRightOffsetsWithoutSwapping() {
+        byte[] leftParams = new byte[] {0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19};
+        byte[] rightParams = new byte[] {(byte) 0xA0, (byte) 0xA1, (byte) 0xA2, (byte) 0xA3, (byte) 0xA4,
+                (byte) 0xA5, (byte) 0xA6, (byte) 0xA7, (byte) 0xA8, (byte) 0xA9};
+
+        byte bothFlags = (byte) (MoonBridge.DS_EFFECT_LEFT_TRIGGER | MoonBridge.DS_EFFECT_RIGHT_TRIGGER);
+        byte[] both = DualSenseController.buildAdaptiveTriggerReport(
+                bothFlags, (byte) 0x21, (byte) 0x25, leftParams, rightParams);
+        assertNotNull(both);
+        assertEquals(48, both.length);
+        assertEquals(0x02, both[0] & 0xFF);
+        assertEquals(0x0C, both[1] & 0xFF); // Only right (0x04) + left (0x08), no rumble bits
+        assertEquals(0x00, both[2] & 0xFF); // No lightbar bits
+        assertEquals(0x00, both[39] & 0xFF); // No enhanced rumble bits
+
+        // Right trigger occupies bytes 11..21
+        assertEquals(0x25, both[11] & 0xFF);
+        for (int i = 0; i < 10; i++) {
+            assertEquals(rightParams[i], both[12 + i]);
+        }
+
+        // Left trigger occupies bytes 22..32
+        assertEquals(0x21, both[22] & 0xFF);
+        for (int i = 0; i < 10; i++) {
+            assertEquals(leftParams[i], both[23 + i]);
+        }
+    }
+
+    @Test
+    public void buildAdaptiveTriggerReportSingleSideMaskingAndEdgeCases() {
+        byte[] rightOnly = DualSenseController.buildAdaptiveTriggerReport(
+                (byte) (MoonBridge.DS_EFFECT_RIGHT_TRIGGER | 0xF0),
+                (byte) 0x21, (byte) 0x26,
+                new byte[] {0x11, 0x22}, new byte[] {0x33, 0x44});
+        assertNotNull(rightOnly);
+        assertEquals(0x04, rightOnly[1] & 0xFF); // Unknown bits masked out
+        assertEquals(0x26, rightOnly[11] & 0xFF);
+        assertEquals(0x33, rightOnly[12] & 0xFF);
+        assertEquals(0x44, rightOnly[13] & 0xFF);
+        assertEquals(0x00, rightOnly[14] & 0xFF); // Zero-padded past short array
+        assertEquals(0x00, rightOnly[22] & 0xFF); // Left trigger untouched
+
+        byte[] oversized = new byte[16];
+        for (int i = 0; i < oversized.length; i++) {
+            oversized[i] = (byte) (i + 1);
+        }
+        byte[] leftOnly = DualSenseController.buildAdaptiveTriggerReport(
+                MoonBridge.DS_EFFECT_LEFT_TRIGGER, (byte) 0x02, (byte) 0x25, oversized, null);
+        assertNotNull(leftOnly);
+        assertEquals(0x08, leftOnly[1] & 0xFF);
+        assertEquals(0x00, leftOnly[11] & 0xFF); // Right trigger untouched
+        assertEquals(0x02, leftOnly[22] & 0xFF);
+        assertEquals(1, leftOnly[23] & 0xFF);
+        assertEquals(10, leftOnly[32] & 0xFF);
+        assertEquals(0, leftOnly[33] & 0xFF); // Never overflows past 10-byte payload
+
+        // Zero or unrelated flags produce null (no-op)
+        assertNull(DualSenseController.buildAdaptiveTriggerReport((byte) 0x00, (byte) 0x21, (byte) 0x25, null, null));
+        assertNull(DualSenseController.buildAdaptiveTriggerReport((byte) 0x03, (byte) 0x21, (byte) 0x25, null, null));
+    }
+
+    @Test
+    public void buildResetTriggersAndStopReportsClearBothTriggers() {
+        byte[] reset = DualSenseController.buildResetTriggersReport();
+        assertNotNull(reset);
+        assertEquals(48, reset.length);
+        assertEquals(0x02, reset[0] & 0xFF);
+        assertEquals(0x0C, reset[1] & 0xFF);
+        assertEquals(0x00, reset[2] & 0xFF);
+        assertEquals(0x00, reset[39] & 0xFF);
+        assertEquals(0x05, reset[11] & 0xFF);
+        assertEquals(0x05, reset[22] & 0xFF);
+
+        byte[] stopEnhanced = DualSenseController.buildStopReport(true);
+        assertEquals(48, stopEnhanced.length);
+        assertEquals(0x02, stopEnhanced[0] & 0xFF);
+        assertEquals(0x0E, stopEnhanced[1] & 0xFF); // HAPTICS_SELECT | RIGHT_TRIGGER | LEFT_TRIGGER
+        assertEquals(0x04, stopEnhanced[39] & 0xFF); // COMPATIBLE_VIBRATION2
+        assertEquals(0x00, stopEnhanced[3] & 0xFF);
+        assertEquals(0x00, stopEnhanced[4] & 0xFF);
+        assertEquals(0x05, stopEnhanced[11] & 0xFF);
+        assertEquals(0x05, stopEnhanced[22] & 0xFF);
+
+        byte[] stopLegacy = DualSenseController.buildStopReport(false);
+        assertEquals(48, stopLegacy.length);
+        assertEquals(0x02, stopLegacy[0] & 0xFF);
+        assertEquals(0x0F, stopLegacy[1] & 0xFF); // COMPATIBLE_VIBRATION | HAPTICS_SELECT | RIGHT | LEFT
+        assertEquals(0x00, stopLegacy[39] & 0xFF);
+        assertEquals(0x00, stopLegacy[3] & 0xFF);
+        assertEquals(0x00, stopLegacy[4] & 0xFF);
+        assertEquals(0x05, stopLegacy[11] & 0xFF);
+        assertEquals(0x05, stopLegacy[22] & 0xFF);
     }
 }

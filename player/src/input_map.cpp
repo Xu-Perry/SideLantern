@@ -399,6 +399,9 @@ namespace sidelantern::player {
       meta.has_battery = true;
       meta.capabilities |= LI_CCAP_BATTERY_STATE;
     }
+    if (inputs.sdl_type == SDL_GAMEPAD_TYPE_PS5) {
+      meta.has_adaptive_triggers = true;
+    }
     return meta;
   }
 
@@ -468,6 +471,52 @@ namespace sidelantern::player {
     return std::clamp(value, 0.0f, 1.0f);
   }
 
+  bool build_dualsense_adaptive_trigger_effect(
+    uint8_t event_flags,
+    uint8_t type_left,
+    uint8_t type_right,
+    const uint8_t *left_params,
+    const uint8_t *right_params,
+    std::array<uint8_t, kDualSenseEffectsStateSize> &out_effect
+  ) {
+    const uint8_t masked_flags = static_cast<uint8_t>(event_flags & (kDualSenseTriggerFlagRight | kDualSenseTriggerFlagLeft));
+    if (masked_flags == 0) {
+      return false;
+    }
+    out_effect.fill(0);
+    // ucEnableBits1: bit 2 = right trigger motor (0x04), bit 3 = left trigger motor (0x08).
+    // Rumble (0x01/0x02) and ucEnableBits2 (LED/lightbar) remain 0 so active state is preserved.
+    out_effect[0] = masked_flags;
+    // DualSense DS5EffectsState_t hardware layout places right trigger (R2) at [10..20]
+    // and left trigger (L2) at [21..31] (opposite of Moonlight 0x5503 wire order).
+    if ((masked_flags & kDualSenseTriggerFlagRight) != 0) {
+      out_effect[10] = type_right;
+      if (right_params != nullptr) {
+        std::copy_n(right_params, kDualSenseEffectPayloadSize, out_effect.begin() + 11);
+      }
+    }
+    if ((masked_flags & kDualSenseTriggerFlagLeft) != 0) {
+      out_effect[21] = type_left;
+      if (left_params != nullptr) {
+        std::copy_n(left_params, kDualSenseEffectPayloadSize, out_effect.begin() + 22);
+      }
+    }
+    return true;
+  }
+
+  std::array<uint8_t, kDualSenseEffectsStateSize> build_dualsense_adaptive_trigger_reset_effect() {
+    std::array<uint8_t, kDualSenseEffectsStateSize> effect {};
+    build_dualsense_adaptive_trigger_effect(
+      static_cast<uint8_t>(kDualSenseTriggerFlagRight | kDualSenseTriggerFlagLeft),
+      kDualSenseTriggerModeOff,
+      kDualSenseTriggerModeOff,
+      nullptr,
+      nullptr,
+      effect
+    );
+    return effect;
+  }
+
   bool GamepadFeedbackQueue::set_motion_request(std::size_t slot, uint8_t motion_type, uint16_t report_rate_hz) {
     if (slot >= kMaxSlots) {
       return false;
@@ -499,6 +548,45 @@ namespace sidelantern::player {
     return true;
   }
 
+  bool GamepadFeedbackQueue::set_adaptive_triggers_request(
+    std::size_t slot,
+    uint8_t event_flags,
+    uint8_t type_left,
+    uint8_t type_right,
+    const uint8_t *left_params,
+    const uint8_t *right_params
+  ) {
+    if (slot >= kMaxSlots) {
+      return false;
+    }
+    const uint8_t masked_flags = static_cast<uint8_t>(event_flags & (kDualSenseTriggerFlagRight | kDualSenseTriggerFlagLeft));
+    if (masked_flags == 0) {
+      return false;
+    }
+    SlotState &s = slots_[slot];
+    if ((masked_flags & kDualSenseTriggerFlagLeft) != 0) {
+      s.left_trigger_type = type_left;
+      if (left_params != nullptr) {
+        std::copy_n(left_params, kDualSenseEffectPayloadSize, s.left_trigger_params.begin());
+      } else {
+        s.left_trigger_params.fill(0);
+      }
+      s.left_trigger_set = true;
+      s.left_trigger_dirty = true;
+    }
+    if ((masked_flags & kDualSenseTriggerFlagRight) != 0) {
+      s.right_trigger_type = type_right;
+      if (right_params != nullptr) {
+        std::copy_n(right_params, kDualSenseEffectPayloadSize, s.right_trigger_params.begin());
+      } else {
+        s.right_trigger_params.fill(0);
+      }
+      s.right_trigger_set = true;
+      s.right_trigger_dirty = true;
+    }
+    return true;
+  }
+
   ControllerFeedbackUpdate GamepadFeedbackQueue::take_pending(std::size_t slot) {
     ControllerFeedbackUpdate out;
     if (slot >= kMaxSlots) {
@@ -521,6 +609,18 @@ namespace sidelantern::player {
       out.led_g = s.led_g;
       out.led_b = s.led_b;
       s.led_dirty = false;
+    }
+    if (s.left_trigger_dirty) {
+      out.adaptive_trigger_flags |= kDualSenseTriggerFlagLeft;
+      out.adaptive_trigger_left_type = s.left_trigger_type;
+      out.adaptive_trigger_left_params = s.left_trigger_params;
+      s.left_trigger_dirty = false;
+    }
+    if (s.right_trigger_dirty) {
+      out.adaptive_trigger_flags |= kDualSenseTriggerFlagRight;
+      out.adaptive_trigger_right_type = s.right_trigger_type;
+      out.adaptive_trigger_right_params = s.right_trigger_params;
+      s.right_trigger_dirty = false;
     }
     return out;
   }
@@ -548,6 +648,18 @@ namespace sidelantern::player {
       out.led_b = s.led_b;
     }
     s.led_dirty = false;
+    if (s.left_trigger_set) {
+      out.adaptive_trigger_flags |= kDualSenseTriggerFlagLeft;
+      out.adaptive_trigger_left_type = s.left_trigger_type;
+      out.adaptive_trigger_left_params = s.left_trigger_params;
+    }
+    s.left_trigger_dirty = false;
+    if (s.right_trigger_set) {
+      out.adaptive_trigger_flags |= kDualSenseTriggerFlagRight;
+      out.adaptive_trigger_right_type = s.right_trigger_type;
+      out.adaptive_trigger_right_params = s.right_trigger_params;
+    }
+    s.right_trigger_dirty = false;
     return out;
   }
 

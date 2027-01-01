@@ -27,8 +27,15 @@ public class DualSenseController extends AbstractHidGamepadController {
 
     static final byte VALID_FLAG0_COMPATIBLE_VIBRATION = 0x01;
     static final byte VALID_FLAG0_HAPTICS_SELECT = 0x02;
+    static final byte VALID_FLAG0_RIGHT_TRIGGER_MOTOR_ENABLE = MoonBridge.DS_EFFECT_RIGHT_TRIGGER;
+    static final byte VALID_FLAG0_LEFT_TRIGGER_MOTOR_ENABLE = MoonBridge.DS_EFFECT_LEFT_TRIGGER;
     static final byte VALID_FLAG1_LIGHTBAR_CONTROL_ENABLE = 0x04;
     static final byte VALID_FLAG2_COMPATIBLE_VIBRATION2 = 0x04;
+
+    static final int RIGHT_TRIGGER_EFFECT_OFFSET = 11;
+    static final int LEFT_TRIGGER_EFFECT_OFFSET = 22;
+    static final int TRIGGER_EFFECT_PARAM_LENGTH = MoonBridge.DS_EFFECT_PAYLOAD_SIZE;
+    static final byte TRIGGER_EFFECT_MODE_OFF = 0x05;
 
     private static final int USB_REQ_TYPE_HID_GET_REPORT = 0xA1;
     private static final int HID_REQ_GET_REPORT = 0x01;
@@ -48,6 +55,8 @@ public class DualSenseController extends AbstractHidGamepadController {
             MoonBridge.LI_CCAP_ANALOG_TRIGGERS | MoonBridge.LI_CCAP_RUMBLE | MoonBridge.LI_CCAP_RGB_LED;
 
     private boolean useEnhancedRumble;
+    private boolean leftTriggerActive;
+    private boolean rightTriggerActive;
 
     public static boolean isSupportedProduct(int vendorId, int productId) {
         return vendorId == VENDOR_ID_SONY &&
@@ -168,6 +177,71 @@ public class DualSenseController extends AbstractHidGamepadController {
         return buf;
     }
 
+    /**
+     * Builds a 48-byte DualSense USB Output Report {@code 0x02} for adaptive triggers.
+     *
+     * <p>Maps Moonlight {@code 0x5503} fields ({@code left} first, {@code right} second)
+     * into DualSense USB Output Report {@code 0x02} layout where Right ({@code R2}) occupies
+     * bytes {@code 11..21} and Left ({@code L2}) occupies bytes {@code 22..32}. Rumble and
+     * lightbar enable bits are left clear so active vibration and LED color are preserved.
+     *
+     * @return 48-byte report, or {@code null} when neither trigger enable flag is set.
+     */
+    static byte[] buildAdaptiveTriggerReport(byte eventFlags, byte typeLeft, byte typeRight,
+                                             byte[] left, byte[] right) {
+        int maskedFlags = eventFlags & (VALID_FLAG0_RIGHT_TRIGGER_MOTOR_ENABLE | VALID_FLAG0_LEFT_TRIGGER_MOTOR_ENABLE);
+        if (maskedFlags == 0) {
+            return null;
+        }
+
+        byte[] buf = new byte[OUTPUT_REPORT_LENGTH];
+        buf[0] = OUTPUT_REPORT_ID;
+        buf[1] = (byte) maskedFlags;
+
+        if ((maskedFlags & VALID_FLAG0_RIGHT_TRIGGER_MOTOR_ENABLE) != 0) {
+            buf[RIGHT_TRIGGER_EFFECT_OFFSET] = typeRight;
+            if (right != null && right.length > 0) {
+                System.arraycopy(right, 0, buf, RIGHT_TRIGGER_EFFECT_OFFSET + 1,
+                        Math.min(right.length, TRIGGER_EFFECT_PARAM_LENGTH));
+            }
+        }
+
+        if ((maskedFlags & VALID_FLAG0_LEFT_TRIGGER_MOTOR_ENABLE) != 0) {
+            buf[LEFT_TRIGGER_EFFECT_OFFSET] = typeLeft;
+            if (left != null && left.length > 0) {
+                System.arraycopy(left, 0, buf, LEFT_TRIGGER_EFFECT_OFFSET + 1,
+                        Math.min(left.length, TRIGGER_EFFECT_PARAM_LENGTH));
+            }
+        }
+
+        return buf;
+    }
+
+    /**
+     * Builds a 48-byte DualSense USB Output Report {@code 0x02} that resets both adaptive
+     * triggers to Off ({@code 0x05}) without altering rumble or lightbar state.
+     */
+    static byte[] buildResetTriggersReport() {
+        return buildAdaptiveTriggerReport(
+                (byte) (VALID_FLAG0_RIGHT_TRIGGER_MOTOR_ENABLE | VALID_FLAG0_LEFT_TRIGGER_MOTOR_ENABLE),
+                TRIGGER_EFFECT_MODE_OFF,
+                TRIGGER_EFFECT_MODE_OFF,
+                null,
+                null);
+    }
+
+    /**
+     * Builds a single 48-byte DualSense USB Output Report {@code 0x02} that both stops rumble
+     * and resets both adaptive triggers to Off ({@code 0x05}) on driver teardown.
+     */
+    static byte[] buildStopReport(boolean useEnhancedRumble) {
+        byte[] buf = buildRumbleReport((short) 0, (short) 0, useEnhancedRumble);
+        buf[1] = (byte) ((buf[1] & 0xFF) | VALID_FLAG0_RIGHT_TRIGGER_MOTOR_ENABLE | VALID_FLAG0_LEFT_TRIGGER_MOTOR_ENABLE);
+        buf[RIGHT_TRIGGER_EFFECT_OFFSET] = TRIGGER_EFFECT_MODE_OFF;
+        buf[LEFT_TRIGGER_EFFECT_OFFSET] = TRIGGER_EFFECT_MODE_OFF;
+        return buf;
+    }
+
     @Override
     protected boolean doInit() {
         byte[] fwBuf = new byte[FEATURE_REPORT_FW_INFO_LENGTH];
@@ -190,6 +264,13 @@ public class DualSenseController extends AbstractHidGamepadController {
         else {
             LimeLog.warning("DualSense Feature 0x20 read failed (" + res + "); using legacy rumble flags");
         }
+
+        // Clear any residual trigger resistance left by another app before streaming starts
+        byte[] resetTriggers = buildResetTriggersReport();
+        int resetRes = writeOutputReport(resetTriggers, INIT_TRANSFER_TIMEOUT_MS);
+        if (resetRes != resetTriggers.length) {
+            LimeLog.warning("DualSense initial trigger reset transfer failed: " + resetRes);
+        }
         return true;
     }
 
@@ -200,8 +281,10 @@ public class DualSenseController extends AbstractHidGamepadController {
 
     @Override
     protected void sendStopRumble() {
-        byte[] data = buildRumbleReport((short) 0, (short) 0, useEnhancedRumble);
+        byte[] data = buildStopReport(useEnhancedRumble);
         synchronized (outputLock) {
+            leftTriggerActive = false;
+            rightTriggerActive = false;
             if (outEndpt != null) {
                 connection.bulkTransfer(outEndpt, data, data.length, OUTPUT_TRANSFER_TIMEOUT_MS);
             }
@@ -223,6 +306,52 @@ public class DualSenseController extends AbstractHidGamepadController {
         int res = writeOutputReport(data, OUTPUT_TRANSFER_TIMEOUT_MS);
         if (res != data.length && !isStopped()) {
             LimeLog.warning("DualSense LED transfer failed: " + res);
+        }
+    }
+
+    @Override
+    public void setAdaptiveTriggers(byte eventFlags, byte typeLeft, byte typeRight, byte[] left, byte[] right) {
+        byte[] data = buildAdaptiveTriggerReport(eventFlags, typeLeft, typeRight, left, right);
+        if (data == null) {
+            return;
+        }
+
+        int res;
+        synchronized (outputLock) {
+            if (isStopped() || outEndpt == null) {
+                return;
+            }
+            if ((eventFlags & VALID_FLAG0_LEFT_TRIGGER_MOTOR_ENABLE) != 0) {
+                leftTriggerActive = (typeLeft != TRIGGER_EFFECT_MODE_OFF && typeLeft != 0x00);
+            }
+            if ((eventFlags & VALID_FLAG0_RIGHT_TRIGGER_MOTOR_ENABLE) != 0) {
+                rightTriggerActive = (typeRight != TRIGGER_EFFECT_MODE_OFF && typeRight != 0x00);
+            }
+            res = connection.bulkTransfer(outEndpt, data, data.length, OUTPUT_TRANSFER_TIMEOUT_MS);
+        }
+
+        if (res != data.length && !isStopped()) {
+            LimeLog.warning("DualSense adaptive trigger transfer failed: " + res);
+        }
+    }
+
+    @Override
+    public void resetAdaptiveTriggers() {
+        byte[] data = buildResetTriggersReport();
+        int res;
+        synchronized (outputLock) {
+            if ((!leftTriggerActive && !rightTriggerActive) || isStopped() || outEndpt == null) {
+                leftTriggerActive = false;
+                rightTriggerActive = false;
+                return;
+            }
+            leftTriggerActive = false;
+            rightTriggerActive = false;
+            res = connection.bulkTransfer(outEndpt, data, data.length, OUTPUT_TRANSFER_TIMEOUT_MS);
+        }
+
+        if (res != data.length && !isStopped()) {
+            LimeLog.warning("DualSense adaptive trigger reset transfer failed: " + res);
         }
     }
 }
