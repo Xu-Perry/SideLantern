@@ -59,6 +59,27 @@ SideLantern supports multiple paired devices streaming from one host at the same
 
 ---
 
+## Recommended Streaming Settings
+
+Recommended baseline settings per client platform for the best balance of visual clarity, frame smoothness, and input latency:
+
+| Client Platform | Video Codec | Frame Pacing | Frame Rate & Hardware Tips |
+| --- | --- | --- | --- |
+| **macOS (Apple Silicon)** | **LAN**: HEVC<br>**WAN (low bitrate)**: AV1 (M3+) / HEVC (M1/M2) | **Not needed** (direct low-latency zero-copy pipeline; VSync off by default) | Match display refresh rate (`120Hz` → `120fps`, `60Hz` → `60fps`); M1/M2 lack AV1 hardware decode. |
+| **Windows (Desktop client)** | **LAN**: HEVC<br>**WAN (low bitrate)**: AV1 (RTX 30+ / RX 6000+ / Intel 11th Gen+) / HEVC (others) | **Not needed** (direct low-latency zero-copy pipeline; VSync off by default, DWM/VRR) | Match display refresh rate; **G-Sync / FreeSync** recommended. |
+| **Steam Deck (Linux)** | **LAN**: HEVC<br>**WAN**: HEVC | **Not needed** (VA-API zero-copy + Gamescope pacing) | **OLED `90fps` / LCD `60fps`**; avoid AV1 (Steam Deck AMD Van Gogh lacks AV1 hardware decode). |
+| **iOS / iPadOS** | **LAN**: HEVC<br>**WAN (low bitrate)**: AV1 (iPhone 15 Pro+ / M3+ iPad) / HEVC (M1/M2 and older) | **Prefer Smoothness** (1-frame jitter buffer, ~8 ms at 120Hz, eliminates cursor micro-stutter; only consider **Prefer Lowest Latency** when running 60fps on 120Hz for competitive play) | Match display refresh rate (`120fps` on ProMotion / `60fps`); M1/M2 iPads lack AV1 hardware decode. |
+| **Android Phone / Tablet** | **LAN**: HEVC (or Auto)<br>**WAN (low bitrate)**: AV1 (Snapdragon 8 Gen 2+ / Dimensity 9000+) / HEVC (others) | **Balanced with FPS limit** (best for gaming / matching screen Hz) or **Prefer Lowest Latency** (desktop mouse work / competitive FPS / lower stream FPS on high-Hz screen); avoid **Prefer Smoothness** (adds 2–3 frames of latency) | Match screen refresh rate (`60` / `90` / `120fps`). |
+| **Android TV / Smart TV** | **LAN**: HEVC (or Auto)<br>**WAN**: HEVC | **Balanced with FPS limit** (or **Balanced**) | Enable **TV Game Mode**; avoid AV1 (most TV chips cap AV1 hardware decode at `4K60`, while HEVC reaches `120fps` with lower latency). |
+
+**Quick rules:**
+
+- **LAN**: Default to **HEVC** across all platforms — virtually identical image quality at high bitrates, broadest `120fps` hardware decode support, and lower decode latency.
+- **WAN low bitrate (< 25 Mbps)**: Use **AV1** only when the client supports hardware AV1 decode at your target FPS; otherwise use **HEVC**.
+- **Frame pacing**: **Desktop & Steam Deck** need no tuning; **iOS / iPadOS** should use **Prefer Smoothness**; **Android** should use **Balanced with FPS limit** when matching screen Hz, and **Prefer Lowest Latency** for desktop mouse work or lower stream FPS on high-Hz displays.
+
+---
+
 ## Current Status & Limitations
 
 - **macOS requirements**: Requires Apple Silicon (`arm64`) and **macOS 15.0+**. Intel Macs are not supported.
