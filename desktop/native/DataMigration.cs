@@ -158,17 +158,79 @@ internal static class DataMigration
         return null;
     }
 
+    internal static string NormalizeGamepadMode(string raw)
+    {
+        string normalized;
+        if (TryParseGamepadMode(raw, out normalized))
+            return normalized;
+        return "auto";
+    }
+
+    internal static bool TryParseGamepadMode(string raw, out string normalized)
+    {
+        normalized = "auto";
+        if (raw == null)
+            return false;
+        string trimmed = raw.Trim().ToLowerInvariant();
+        switch (trimmed)
+        {
+            case "auto":
+            case "x360":
+            case "xone":
+            case "xseries":
+            case "ds4":
+            case "ds5":
+            case "switch":
+                normalized = trimmed;
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    internal static string ReadGamepadFromSunshineConf(string content)
+    {
+        if (String.IsNullOrEmpty(content))
+            return null;
+        string[] lines = content.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+        for (int i = 0; i < lines.Length; i++)
+        {
+            string raw = lines[i].Trim();
+            if (raw.Length == 0 || raw.StartsWith("#", StringComparison.Ordinal))
+                continue;
+            int eq = raw.IndexOf('=');
+            if (eq <= 0)
+                continue;
+            string key = raw.Substring(0, eq).Trim();
+            if (!String.Equals(key, "gamepad", StringComparison.OrdinalIgnoreCase))
+                continue;
+            string value = raw.Substring(eq + 1);
+            int comment = value.IndexOf('#');
+            if (comment >= 0)
+                value = value.Substring(0, comment);
+            string normalized;
+            if (TryParseGamepadMode(value, out normalized))
+                return normalized;
+        }
+        return null;
+    }
+
     internal static string SanitizeSunshineConf(string content, int fallbackPort, bool remoteOnlyMode)
     {
-        return SanitizeSunshineConf(content, fallbackPort, remoteOnlyMode, "", false, null);
+        return SanitizeSunshineConf(content, fallbackPort, remoteOnlyMode, "", false, null, null);
     }
 
     internal static string SanitizeSunshineConf(string content, int fallbackPort, bool remoteOnlyMode, string restoreBindAddress, bool forcePort)
     {
-        return SanitizeSunshineConf(content, fallbackPort, remoteOnlyMode, restoreBindAddress, forcePort, null);
+        return SanitizeSunshineConf(content, fallbackPort, remoteOnlyMode, restoreBindAddress, forcePort, null, null);
     }
 
     internal static string SanitizeSunshineConf(string content, int fallbackPort, bool remoteOnlyMode, string restoreBindAddress, bool forcePort, string gamepadDriver)
+    {
+        return SanitizeSunshineConf(content, fallbackPort, remoteOnlyMode, restoreBindAddress, forcePort, gamepadDriver, null);
+    }
+
+    internal static string SanitizeSunshineConf(string content, int fallbackPort, bool remoteOnlyMode, string restoreBindAddress, bool forcePort, string gamepadDriver, string gamepad)
     {
         int effectivePort = IsValidHostPort(fallbackPort) ? fallbackPort : 47989;
         string restoreBind = restoreBindAddress == null ? "" : restoreBindAddress.Trim();
@@ -176,11 +238,14 @@ internal static class DataMigration
             restoreBind = "";
         bool enforceGamepadDriver = gamepadDriver != null;
         string effectiveGamepadDriver = enforceGamepadDriver ? NormalizeGamepadDriver(gamepadDriver) : null;
+        bool enforceGamepadMode = gamepad != null;
+        string effectiveGamepadMode = enforceGamepadMode ? NormalizeGamepadMode(gamepad) : null;
         var kept = new List<string>();
         bool wrotePort = false;
         bool wroteBind = false;
         bool wroteLanDiscovery = false;
         bool wroteGamepadDriver = false;
+        bool wroteGamepadMode = false;
 
         if (!String.IsNullOrEmpty(content))
         {
@@ -289,6 +354,26 @@ internal static class DataMigration
                         }
                     }
                 }
+                else if (String.Equals(key, "gamepad", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (enforceGamepadMode)
+                    {
+                        if (!wroteGamepadMode)
+                        {
+                            kept.Add("gamepad = " + effectiveGamepadMode);
+                            wroteGamepadMode = true;
+                        }
+                    }
+                    else
+                    {
+                        string parsedGamepad;
+                        if (TryParseGamepadMode(value, out parsedGamepad) && !wroteGamepadMode)
+                        {
+                            kept.Add("gamepad = " + parsedGamepad);
+                            wroteGamepadMode = true;
+                        }
+                    }
+                }
                 else
                 {
                     kept.Add(key + " = " + value);
@@ -300,6 +385,8 @@ internal static class DataMigration
             kept.Add("port = " + effectivePort.ToString(CultureInfo.InvariantCulture));
         if (enforceGamepadDriver && !wroteGamepadDriver)
             kept.Add("gamepad_driver = " + effectiveGamepadDriver);
+        if (enforceGamepadMode && !wroteGamepadMode)
+            kept.Add("gamepad = " + effectiveGamepadMode);
         if (remoteOnlyMode && !wroteBind)
             kept.Add("bind_address = 127.0.0.1");
         else if (!remoteOnlyMode && !wroteBind && restoreBind.Length > 0)
@@ -535,11 +622,17 @@ internal static class DataMigration
     internal static void SanitizeExistingHostConfig(string hostConfigDir, bool sanitizeSunshineConf,
         int hostPort, bool remoteOnlyMode, string restoreBindAddress, Action<string> log)
     {
-        SanitizeExistingHostConfig(hostConfigDir, sanitizeSunshineConf, hostPort, remoteOnlyMode, restoreBindAddress, null, log);
+        SanitizeExistingHostConfig(hostConfigDir, sanitizeSunshineConf, hostPort, remoteOnlyMode, restoreBindAddress, null, null, log);
     }
 
     internal static void SanitizeExistingHostConfig(string hostConfigDir, bool sanitizeSunshineConf,
         int hostPort, bool remoteOnlyMode, string restoreBindAddress, string gamepadDriver, Action<string> log)
+    {
+        SanitizeExistingHostConfig(hostConfigDir, sanitizeSunshineConf, hostPort, remoteOnlyMode, restoreBindAddress, gamepadDriver, null, log);
+    }
+
+    internal static void SanitizeExistingHostConfig(string hostConfigDir, bool sanitizeSunshineConf,
+        int hostPort, bool remoteOnlyMode, string restoreBindAddress, string gamepadDriver, string gamepad, Action<string> log)
     {
         Action<string> emit = log ?? delegate(string unused) { };
         string credsPath = Path.Combine(hostConfigDir, "sl-management.json");
@@ -580,7 +673,7 @@ internal static class DataMigration
                 string rawConf = confLen > 0
                     ? Encoding.UTF8.GetString(ProtectedDataPath.ReadFileNoFollowBounded(confPath, 1024 * 1024))
                     : "";
-                string safeConf = SanitizeSunshineConf(rawConf, hostPort, remoteOnlyMode, restoreBindAddress, true, gamepadDriver);
+                string safeConf = SanitizeSunshineConf(rawConf, hostPort, remoteOnlyMode, restoreBindAddress, true, gamepadDriver, gamepad);
                 if (!String.Equals(rawConf, safeConf, StringComparison.Ordinal))
                 {
                     ProtectedDataPath.WriteFileAtomic(confPath, Encoding.UTF8.GetBytes(safeConf));

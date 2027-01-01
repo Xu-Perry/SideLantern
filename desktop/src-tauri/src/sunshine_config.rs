@@ -312,6 +312,57 @@ pub fn sync_gamepad_driver(config_path: &Path, driver: &str) -> Result<bool, Str
     Ok(true)
 }
 
+/// Atomically updates (or appends) the `gamepad = <mode>` directive in `sunshine.conf`.
+///
+/// Preserves comments, unrelated directives, line endings, and trailing newline style.
+pub fn sync_gamepad_mode(config_path: &Path, mode: &str) -> Result<bool, String> {
+    let normalized = crate::virtual_hid::parse_gamepad_mode(mode)?;
+    let (exists, current) = match fs::read_to_string(config_path) {
+        Ok(content) => (true, content),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (false, String::new()),
+        Err(err) => return Err(format!("Failed to read {}: {err}", config_path.display())),
+    };
+    let line_ending = if current.contains("\r\n") { "\r\n" } else { "\n" };
+    let has_trailing = current.ends_with('\n');
+    let mut raw_lines: Vec<&str> = if exists && !current.is_empty() {
+        current
+            .split('\n')
+            .map(|l| l.trim_end_matches('\r'))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    if has_trailing {
+        raw_lines.pop();
+    }
+    let mut replaced_first = false;
+    let mut next_lines: Vec<String> = Vec::with_capacity(raw_lines.len() + 1);
+    for line in raw_lines {
+        if let Some(d) = parse_sunshine_directive(line) {
+            if d.key == "gamepad" {
+                if !replaced_first {
+                    next_lines.push(format!("gamepad = {normalized}"));
+                    replaced_first = true;
+                }
+                continue;
+            }
+        }
+        next_lines.push(line.to_owned());
+    }
+    if !replaced_first {
+        next_lines.push(format!("gamepad = {normalized}"));
+    }
+    let mut updated = next_lines.join(line_ending);
+    if has_trailing || !replaced_first {
+        updated.push_str(line_ending);
+    }
+    if exists && updated == current {
+        return Ok(false);
+    }
+    write_file_atomic(config_path, updated.as_bytes())?;
+    Ok(true)
+}
+
 /// Dependencies required to atomically apply a Host remote-only mode toggle.
 pub trait RemoteOnlyHooks {
     fn host_phase(&self) -> String;
@@ -541,6 +592,40 @@ mod tests {
             fs::read_to_string(&missing).unwrap(),
             "gamepad_driver = sidelantern_hid\n"
         );
+        let _ = fs::remove_file(&missing);
+    }
+
+    #[test]
+    fn syncs_gamepad_mode_preserving_comments_driver_and_line_endings() {
+        let path = temp_conf(
+            "gamepad-mode",
+            "# header\r\nport = 47989\r\ngamepad_driver = sidelantern_hid\r\ngamepad = ds4\r\ngamepad = switch\r\n",
+        );
+        assert!(sync_gamepad_mode(&path, "xone").unwrap());
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "# header\r\nport = 47989\r\ngamepad_driver = sidelantern_hid\r\ngamepad = xone\r\n"
+        );
+        assert!(!sync_gamepad_mode(&path, "XONE").unwrap());
+        assert!(sync_gamepad_mode(&path, "ds5").unwrap());
+        assert!(fs::read_to_string(&path).unwrap().contains("gamepad = ds5\r\n"));
+        assert!(sync_gamepad_mode(&path, "switch").unwrap());
+        assert!(sync_gamepad_mode(&path, "x360").unwrap());
+        assert!(sync_gamepad_mode(&path, "xseries").unwrap());
+        assert!(sync_gamepad_mode(&path, "auto").unwrap());
+        assert!(sync_gamepad_mode(&path, "bogus").is_err());
+        assert!(sync_gamepad_mode(&path, "generic").is_err());
+        let _ = fs::remove_file(&path);
+
+        let missing = std::env::temp_dir().join(format!(
+            "sl-conf-gamepad-mode-missing-{}.conf",
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        assert!(sync_gamepad_mode(&missing, "ds4").unwrap());
+        assert_eq!(fs::read_to_string(&missing).unwrap(), "gamepad = ds4\n");
         let _ = fs::remove_file(&missing);
     }
 

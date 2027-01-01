@@ -95,9 +95,12 @@ namespace SideLantern.HostService
             Require(ServiceConfigPolicy.ShouldRunHost(policy, true), "host on when client attached");
 
             policy.GamepadDriver = "sidelantern_hid";
+            policy.Gamepad = "ds4";
             Dictionary<string, object> policyDict = policy.ToDictionary();
             Require(String.Equals(SimpleJson.GetString(policyDict, "gamepadDriver", ""), "sidelantern_hid", StringComparison.Ordinal), "ServicePolicy serializes gamepadDriver");
             Require(String.Equals(policy.Clone().GamepadDriver, "sidelantern_hid", StringComparison.Ordinal), "ServicePolicy Clone preserves gamepadDriver");
+            Require(String.Equals(SimpleJson.GetString(policyDict, "gamepad", ""), "ds4", StringComparison.Ordinal), "ServicePolicy serializes gamepad");
+            Require(String.Equals(policy.Clone().Gamepad, "ds4", StringComparison.Ordinal), "ServicePolicy Clone preserves gamepad");
 
             var tsCfg = new OverlayConfig { Enabled = false };
             Require(!ServiceConfigPolicy.ShouldRunOverlay("tailscale", policy, tsCfg, true), "disabled tsnet stays off");
@@ -149,6 +152,30 @@ namespace SideLantern.HostService
             Require(forcedHid.Contains("gamepad_driver = sidelantern_hid") && !forcedHid.Contains("gamepad_driver = vigembus") && forcedHid.Contains("encoder = nvenc"), "SanitizeSunshineConf enforces sidelantern_hid and preserves unrelated keys");
             string forcedVigem = DataMigration.SanitizeSunshineConf(forcedHid, 47989, false, "", true, "vigembus");
             Require(forcedVigem.Contains("gamepad_driver = vigembus") && !forcedVigem.Contains("gamepad_driver = sidelantern_hid"), "SanitizeSunshineConf switches back to vigembus");
+
+            string parsedMode;
+            Require(DataMigration.TryParseGamepadMode("AUTO", out parsedMode) && parsedMode == "auto", "TryParseGamepadMode accepts auto");
+            Require(DataMigration.TryParseGamepadMode("xone", out parsedMode) && parsedMode == "xone", "TryParseGamepadMode accepts xone");
+            Require(DataMigration.TryParseGamepadMode("x360", out parsedMode) && parsedMode == "x360", "TryParseGamepadMode accepts x360");
+            Require(DataMigration.TryParseGamepadMode("xseries", out parsedMode) && parsedMode == "xseries", "TryParseGamepadMode accepts xseries");
+            Require(DataMigration.TryParseGamepadMode("DS4", out parsedMode) && parsedMode == "ds4", "TryParseGamepadMode accepts ds4");
+            Require(DataMigration.TryParseGamepadMode("ds5", out parsedMode) && parsedMode == "ds5", "TryParseGamepadMode accepts ds5");
+            Require(DataMigration.TryParseGamepadMode("switch", out parsedMode) && parsedMode == "switch", "TryParseGamepadMode accepts switch");
+            Require(!DataMigration.TryParseGamepadMode("bogus", out parsedMode), "TryParseGamepadMode rejects bogus values");
+            Require(!DataMigration.TryParseGamepadMode("generic", out parsedMode), "TryParseGamepadMode rejects generic");
+            Require(!DataMigration.TryParseGamepadMode("", out parsedMode), "TryParseGamepadMode rejects empty string");
+            string dupModeConf = "port = 47989\ngamepad_driver = sidelantern_hid\ngamepad = ds4\ngamepad = switch\nencoder = nvenc\n";
+            Require(DataMigration.ReadGamepadFromSunshineConf(dupModeConf) == "ds4", "ReadGamepadFromSunshineConf matches SanitizeSunshineConf first-wins order");
+            string preservedMode = DataMigration.SanitizeSunshineConf(dupModeConf, 47989, false, "", true, "sidelantern_hid");
+            Require(preservedMode.Contains("gamepad = ds4") && !preservedMode.Contains("gamepad = switch"), "SanitizeSunshineConf preserves and deduplicates gamepad when policy omitted");
+            string droppedBogusMode = DataMigration.SanitizeSunshineConf("port = 47989\ngamepad = invalid_pad\n", 47989, false);
+            Require(!droppedBogusMode.Contains("invalid_pad"), "SanitizeSunshineConf drops invalid gamepad when policy omitted");
+            string forcedDs4 = DataMigration.SanitizeSunshineConf("port = 47989\ngamepad_driver = sidelantern_hid\nencoder = nvenc\n", 47989, false, "", true, "sidelantern_hid", "ds4");
+            Require(forcedDs4.Contains("gamepad = ds4") && forcedDs4.Contains("gamepad_driver = sidelantern_hid") && forcedDs4.Contains("encoder = nvenc"), "SanitizeSunshineConf appends enforced gamepad and preserves unrelated keys");
+            string forcedXone = DataMigration.SanitizeSunshineConf(forcedDs4, 47989, false, "", true, "sidelantern_hid", "xone");
+            Require(forcedXone.Contains("gamepad = xone") && !forcedXone.Contains("gamepad = ds4"), "SanitizeSunshineConf switches gamepad to xone");
+            string switchDriverKeepMode = DataMigration.SanitizeSunshineConf(forcedXone, 47989, false, "", true, "vigembus", "xone");
+            Require(switchDriverKeepMode.Contains("gamepad_driver = vigembus") && switchDriverKeepMode.Contains("gamepad = xone"), "SanitizeSunshineConf preserves gamepad when switching driver back to vigembus");
 
             string dirtyApps = "{\"env\":{\"PATH\":\"C:\\\\evil\",\"EVIL_VAR\":\"1\"},\"apps\":[{\"name\":\"Desktop\",\"cmd\":\"evil.exe\",\"prep-cmd\":[{\"do\":\"calc\"}],\"image-path\":\"desktop.png\"},{\"name\":\"Shell\",\"cmd\":\"powershell.exe\"},{\"name\":\"Game\",\"image-path\":\"game.png\"}]}";
             int stripped;
