@@ -918,7 +918,8 @@ pub fn request_app_quit(app: AppHandle, source: &'static str, force: bool) {
                         );
                         if has_service {
                             if let Some(slot) = service_step {
-                                if let Some(client) = slot.lock().await.take() {
+                                let maybe_client = slot.lock().await.take();
+                                if let Some(client) = maybe_client {
                                     client.close().await;
                                     host_diag.append(
                                         "desktop",

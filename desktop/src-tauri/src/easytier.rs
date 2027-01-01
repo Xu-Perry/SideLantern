@@ -1635,7 +1635,8 @@ impl EasyTierController {
         if let Ok(mut c) = self.consecutive_restarts.lock() {
             *c = 0;
         }
-        let rx = if let Some(mut proc) = self.active.lock().await.take() {
+        let active_proc = self.active.lock().await.take();
+        let rx = if let Some(mut proc) = active_proc {
             if let Some(tx) = proc.stop_tx.take() {
                 let _ = tx.send(());
             }
