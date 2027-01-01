@@ -1253,7 +1253,8 @@ impl TailscaleController {
     }
 
     async fn stop_helper_locked(&self) {
-        let rx = if let Some(mut proc) = self.active.lock().await.take() {
+        let active_proc = self.active.lock().await.take();
+        let rx = if let Some(mut proc) = active_proc {
             if let Some(tx) = proc.stop_tx.take() {
                 let _ = tx.send(());
             }

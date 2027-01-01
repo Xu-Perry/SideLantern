@@ -937,7 +937,8 @@ impl PlayerController {
 
     async fn stop_locked(&self) {
         let mut rx = None;
-        if let Some(mut active) = self.active.lock().await.take() {
+        let active_player = self.active.lock().await.take();
+        if let Some(mut active) = active_player {
             if let Some(tx) = active.stop_tx.take() {
                 let _ = tx.send(());
             }

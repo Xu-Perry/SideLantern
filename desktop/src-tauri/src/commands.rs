@@ -3249,7 +3249,8 @@ impl SharedState {
         if let Some(ref diag) = diagnostics {
             diag.append("desktop", "host restart requested");
         }
-        let host_state = if let Some(client) = self.service_client.lock().await.clone() {
+        let maybe_client = self.service_client.lock().await.clone();
+        let host_state = if let Some(client) = maybe_client {
             self.host
                 .restart_with_inplace(move || async move { client.host_restart().await })
                 .await
@@ -3927,7 +3928,8 @@ impl HostPortHooks for AppHostPortHooks {
         }
     }
     async fn sync_config_port(&self, port: u16) -> Result<(), String> {
-        if let Some(client) = self.service_client.lock().await.clone() {
+        let maybe_client = self.service_client.lock().await.clone();
+        if let Some(client) = maybe_client {
             client.set_policy(json!({ "hostPort": port })).await?;
         }
         if !self.conf_path.exists() {
@@ -4033,7 +4035,8 @@ impl RemoteOnlyHooks for AppRemoteOnlyHooks {
         } else {
             restore_bind_address
         };
-        if let Some(client) = self.service_client.lock().await.clone() {
+        let maybe_client = self.service_client.lock().await.clone();
+        if let Some(client) = maybe_client {
             client
                 .set_policy(json!({
                     "remoteOnlyMode": enabled,
@@ -4166,7 +4169,8 @@ impl GamepadDriverHooks for AppGamepadDriverHooks {
     }
     async fn sync_driver_config(&self, driver: &str) -> Result<bool, String> {
         let changed = sync_gamepad_driver(&self.conf_path, driver)?;
-        if let Some(client) = self.service_client.lock().await.clone() {
+        let maybe_client = self.service_client.lock().await.clone();
+        if let Some(client) = maybe_client {
             client
                 .set_policy(json!({ "gamepadDriver": driver }))
                 .await?;
@@ -4266,7 +4270,8 @@ impl GamepadModeHooks for AppGamepadModeHooks {
     }
     async fn sync_mode_config(&self, mode: &str, defer_restart: bool) -> Result<bool, String> {
         let inst = std::time::Instant::now();
-        let res = if let Some(client) = self.service_client.lock().await.clone() {
+        let maybe_client = self.service_client.lock().await.clone();
+        let res = if let Some(client) = maybe_client {
             client
                 .set_policy(json!({
                     "gamepad": mode,
@@ -4289,7 +4294,8 @@ impl GamepadModeHooks for AppGamepadModeHooks {
     }
     async fn restart_host(&self) -> Result<(), String> {
         let inst = std::time::Instant::now();
-        let res = if let Some(client) = self.service_client.lock().await.clone() {
+        let maybe_client = self.service_client.lock().await.clone();
+        let res = if let Some(client) = maybe_client {
             self.host
                 .restart_with_inplace(move || async move { client.host_restart().await })
                 .await
@@ -6118,7 +6124,8 @@ pub async fn get_logs(state: State<'_, SharedState>, options: Option<Value>) -> 
         .and_then(Value::as_u64)
         .map(|n| n as usize);
     let mut snapshot = lock_state(&state)?.diagnostics.read_logs(source, max_lines);
-    if let Some(client) = state.service_client.lock().await.clone() {
+    let maybe_client = state.service_client.lock().await.clone();
+    if let Some(client) = maybe_client {
         let limit = max_lines.unwrap_or(200).clamp(1, 500);
         let svc_sources: &[(&str, &str)] = match source {
             Some("sunshine") => &[("sunshine", "sunshine"), ("engine-console", "sunshine")],
@@ -6184,7 +6191,8 @@ pub async fn export_logs(state: State<'_, SharedState>) -> Result<Value, String>
         }),
     );
     let written = diag.export_diagnostic_bundle(&target_file, &summary, 400)?;
-    if let Some(client) = state.service_client.lock().await.clone() {
+    let maybe_client = state.service_client.lock().await.clone();
+    if let Some(client) = maybe_client {
         let mut extra = String::new();
         for key in ["service", "tsnet", "easytier", "sunshine", "engine-console"] {
             if let Ok(lines) = client.logs_tail(key, 200).await {
@@ -7313,12 +7321,13 @@ mod tests {
         let disk_conf = std::fs::read_to_string(&conf_path).unwrap();
         assert!(disk_conf.contains("bind_address = 192.168.1.9"));
         assert!(disk_conf.contains("lan_discovery = enabled"));
-        let g = shared.inner.lock().unwrap();
-        assert!(!resolve_remote_only_mode(Some(&g.preferences)));
-        assert!(g.preferences.remote_only_previous_bind_address.is_none());
-        assert!(g.pending_remote_only.is_none());
-        assert!(!g.preferences_store.load().remote_only_mode);
-        drop(g);
+        {
+            let g = shared.inner.lock().unwrap();
+            assert!(!resolve_remote_only_mode(Some(&g.preferences)));
+            assert!(g.preferences.remote_only_previous_bind_address.is_none());
+            assert!(g.pending_remote_only.is_none());
+            assert!(!g.preferences_store.load().remote_only_mode);
+        }
         assert_eq!(shared.host.get_state().await.phase, "running");
 
         let _ = std::fs::remove_dir_all(&base);
@@ -9691,6 +9700,232 @@ mod tests {
         assert_eq!(shared.build_snapshot().phase, "stopped");
         assert_eq!(launch_confs.lock().unwrap().len(), 2);
 
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[tokio::test]
+    async fn restart_host_and_gamepad_mode_do_not_deadlock_when_opener_locks_service_client() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        struct ServiceLockingSession;
+        impl HostSession for ServiceLockingSession {
+            fn initial_settings(&self) -> Value {
+                json!({})
+            }
+            fn initial_output_id(&self) -> String {
+                String::new()
+            }
+            fn get_devices(&self) -> crate::host_controller::BoxFuture<'_, Result<Vec<Value>, String>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn get_pairings(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(Some(Vec::new())) })
+            }
+            fn get_sessions(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(Some(Vec::new())) })
+            }
+            fn get_permissions(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn get_displays(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Vec<Value>>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn get_virtual_display(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn set_virtual_display(&self, _p: Value) -> crate::host_controller::BoxFuture<'_, Result<Value, String>> {
+                Box::pin(async { Ok(json!({})) })
+            }
+            fn get_virtual_mic(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn install_virtual_mic(&self) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn set_remote_access(&self, _p: Value) -> crate::host_controller::BoxFuture<'_, Result<Option<Value>, String>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn get_applications(&self) -> crate::host_controller::BoxFuture<'_, Result<Vec<Value>, String>> {
+                Box::pin(async { Ok(Vec::new()) })
+            }
+            fn save_application(&self, _input: Value) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn delete_application(&self, _input: Value) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn save_settings(
+                &self,
+                _p: Value,
+                _output_id: Option<String>,
+            ) -> crate::host_controller::BoxFuture<'_, Result<Value, String>> {
+                Box::pin(async { Ok(json!({})) })
+            }
+            fn approve_pairing(&self, _payload: Value) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn cancel_pairing(&self, _id: String) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn unpair(&self, _uuid: String) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn request_permission(&self, _id: String) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn stop(&self) -> crate::host_controller::BoxFuture<'_, Result<(), String>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        type ServiceClientSlot = Arc<tokio::sync::Mutex<Option<Arc<ControlClient>>>>;
+        struct ServiceLockingOpener {
+            service_client_ref: Arc<Mutex<Option<ServiceClientSlot>>>,
+        }
+        impl HostOpener for ServiceLockingOpener {
+            fn open(&self) -> crate::host_controller::BoxFuture<'_, Result<Arc<dyn HostSession>, HostError>> {
+                let slot = self.service_client_ref.lock().unwrap().clone();
+                Box::pin(async move {
+                    // Mirror real Windows DefaultHostOpener::open_inner locking service_client.
+                    if let Some(slot) = slot {
+                        let maybe_client = slot.lock().await.clone();
+                        if let Some(client) = maybe_client {
+                            client
+                                .call("host.start", json!({}))
+                                .await
+                                .map_err(HostError::message)?;
+                        }
+                    }
+                    Ok(Arc::new(ServiceLockingSession) as Arc<dyn HostSession>)
+                })
+            }
+        }
+
+        struct WindowsLockModeHooks(AppGamepadModeHooks);
+        impl GamepadModeHooks for WindowsLockModeHooks {
+            fn host_phase(&self) -> String {
+                self.0.host_phase()
+            }
+            async fn refresh_active_session_count(&self) -> Result<usize, String> {
+                self.0.refresh_active_session_count().await
+            }
+            fn probe_status(&self) -> GamepadDriverStatus {
+                let mode = read_configured_gamepad_mode(&self.0.conf_path);
+                status_from_probe_with_mode(true, true, false, GAMEPAD_DRIVER_SIDELANTERN_HID, &mode)
+            }
+            async fn sync_mode_config(&self, mode: &str, defer_restart: bool) -> Result<bool, String> {
+                self.0.sync_mode_config(mode, defer_restart).await
+            }
+            async fn restart_host(&self) -> Result<(), String> {
+                self.0.restart_host().await
+            }
+            async fn sync_remote_access(&self) -> Result<(), String> {
+                self.0.sync_remote_access().await
+            }
+            async fn refresh_display(&self, force: bool) -> Result<(), String> {
+                self.0.refresh_display(force).await
+            }
+            fn translate(&self, key: &str) -> String {
+                self.0.translate(key)
+            }
+        }
+
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = std::env::temp_dir().join(format!("sl-service-lock-deadlock-{nanos}"));
+        let conf_dir = base.join("host").join("config");
+        std::fs::create_dir_all(&conf_dir).unwrap();
+        let conf_path = conf_dir.join("sunshine.conf");
+        std::fs::write(
+            &conf_path,
+            "port = 47989\ngamepad_driver = sidelantern_hid\ngamepad = auto\n",
+        )
+        .unwrap();
+
+        let service_client_ref: Arc<Mutex<Option<ServiceClientSlot>>> = Arc::new(Mutex::new(None));
+        let shared = SharedState::new_with_opener_for_test(
+            base.clone(),
+            "en",
+            true,
+            Arc::new(ServiceLockingOpener {
+                service_client_ref: Arc::clone(&service_client_ref),
+            }),
+        );
+        *service_client_ref.lock().unwrap() = Some(Arc::clone(&shared.service_client));
+
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let methods: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let methods_srv = Arc::clone(&methods);
+        let server_task = tokio::spawn(async move {
+            let (read_half, mut write_half) = tokio::io::split(server_io);
+            let mut lines = BufReader::new(read_half).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let req: Value = serde_json::from_str(&line).unwrap();
+                let id = req["id"].as_str().unwrap().to_owned();
+                let method = req["method"].as_str().unwrap().to_owned();
+                methods_srv.lock().unwrap().push(method);
+                let reply = format!("{}\n", json!({ "id": id, "ok": true, "result": {} }));
+                let _ = write_half.write_all(reply.as_bytes()).await;
+            }
+        });
+        let client = Arc::new(ControlClient::connect_stream(client_io, |_, _| {}));
+        *shared.service_client.lock().await = Some(client);
+
+        shared.host.start().await.unwrap();
+        let diagnostics = Arc::clone(&shared.inner.lock().unwrap().diagnostics);
+        let hooks = WindowsLockModeHooks(AppGamepadModeHooks {
+            inner: Arc::clone(&shared.inner),
+            host: Arc::clone(&shared.host),
+            network_router: Arc::clone(&shared.network_router),
+            resource_dir: Arc::clone(&shared.resource_dir),
+            display_refresh_lock: Arc::clone(&shared.display_refresh_lock),
+            service_client: Arc::clone(&shared.service_client),
+            diagnostics,
+            conf_path: conf_path.clone(),
+            setup_support_path: None,
+            initial_phase: "running".to_owned(),
+            language: "en".to_owned(),
+        });
+
+        // Before dropping the MutexGuard out of the `if let` scrutinee, both calls below
+        // self-deadlocked indefinitely when open_inner re-locked `service_client`.
+        let mode_res = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            apply_gamepad_mode_change(&hooks, "xone", "auto"),
+        )
+        .await
+        .expect("apply_gamepad_mode_change must not self-deadlock on service_client")
+        .unwrap();
+        assert_eq!(mode_res.mode, "xone");
+        assert!(mode_res.restarted);
+
+        let restart_res = tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            shared.restart_host_core(),
+        )
+        .await
+        .expect("restart_host_core must not self-deadlock on service_client")
+        .unwrap();
+        assert_eq!(restart_res.phase, "running");
+
+        let recorded = methods.lock().unwrap().clone();
+        assert_eq!(
+            recorded,
+            vec![
+                "host.start",
+                "host.set_policy",
+                "host.restart",
+                "host.start",
+                "host.restart",
+                "host.start",
+            ]
+        );
+
+        *shared.service_client.lock().await = None;
+        server_task.abort();
         let _ = std::fs::remove_dir_all(&base);
     }
 }

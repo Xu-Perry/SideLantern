@@ -366,7 +366,8 @@ impl ControlClient {
     pub async fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.connected.store(false, Ordering::SeqCst);
-        if let Some(tx) = self.close_tx.lock().await.take() {
+        let close_tx = self.close_tx.lock().await.take();
+        if let Some(tx) = close_tx {
             let _ = tx.send(());
         }
         self.connected_notify.notify_waiters();
@@ -513,7 +514,8 @@ impl ServiceSession {
 
     /// Sends `STOP\n` and waits up to 18s for `EXIT 0\n`.
     pub async fn stop(&self) -> Result<(), String> {
-        if let Some(tx) = self.stop_tx.lock().await.take() {
+        let stop_tx = self.stop_tx.lock().await.take();
+        if let Some(tx) = stop_tx {
             let _ = tx.send(());
         }
         let maybe_rx = self.exit_rx.lock().await.take();
@@ -979,7 +981,8 @@ mod tests {
             received_cb.lock().unwrap().push(format!("{name}:{seq}"));
             if seq == 1 {
                 let _ = started_tx.send(());
-                if let Some(rx) = release_rx.lock().unwrap().take() {
+                let maybe_rx = release_rx.lock().unwrap().take();
+                if let Some(rx) = maybe_rx {
                     let _ = rx.recv_timeout(Duration::from_secs(5));
                 }
             }
@@ -1204,7 +1207,8 @@ mod tests {
             || async { Err::<tokio::io::DuplexStream, String>("service stopped".to_owned()) },
             move |name, _| {
                 if name == "client.disconnected" {
-                    if let Some(tx) = disc_tx.lock().unwrap().take() {
+                    let maybe_tx = disc_tx.lock().unwrap().take();
+                    if let Some(tx) = maybe_tx {
                         let _ = tx.send(());
                     }
                 }
