@@ -181,6 +181,8 @@ public abstract class AbstractHidGamepadController extends AbstractController {
 
                 byte[] buffer = new byte[getInputReportSize()];
                 InputState state = new InputState();
+                int unrecognizedLogs = 0;
+                int consecutiveFastErrors = 0;
 
                 while (!Thread.currentThread().isInterrupted() && !stopped.get()) {
                     int res;
@@ -189,25 +191,37 @@ public abstract class AbstractHidGamepadController extends AbstractController {
                         res = connection.bulkTransfer(inEndpt, buffer, buffer.length, INPUT_TRANSFER_TIMEOUT_MS);
 
                         if (res == 0) {
-                            res = -1;
+                            // Benign zero-length read/timeout; retry without tearing down the controller.
+                            continue;
                         }
 
                         if (res == -1 && SystemClock.uptimeMillis() - lastMillis < IO_ERROR_THRESHOLD_MS) {
-                            if (!stopped.get()) {
-                                LimeLog.warning("Detected HID USB device I/O error");
-                                stopInternal(true);
+                            consecutiveFastErrors++;
+                            if (consecutiveFastErrors >= 5) {
+                                if (!stopped.get()) {
+                                    LimeLog.warning("Detected HID USB device I/O error after " + consecutiveFastErrors + " consecutive fast failures");
+                                    stopInternal(true);
+                                }
+                                break;
                             }
-                            break;
                         }
-                    } while (res == -1 && !Thread.currentThread().isInterrupted() && !stopped.get());
+                        else if (res > 0) {
+                            consecutiveFastErrors = 0;
+                        }
+                    } while (res <= 0 && !Thread.currentThread().isInterrupted() && !stopped.get());
 
-                    if (res == -1 || stopped.get()) {
+                    if (res <= 0 || stopped.get()) {
                         break;
                     }
 
                     if (handleRead(buffer, res, state)) {
                         applyInputState(state);
                         reportInput();
+                    }
+                    else if (unrecognizedLogs < 5) {
+                        LimeLog.info(String.format("Ignored HID input report id=0x%02x len=%d (vid=0x%04x pid=0x%04x)",
+                                buffer[0] & 0xFF, res, getVendorId(), getProductId()));
+                        unrecognizedLogs++;
                     }
                 }
             }

@@ -669,3 +669,81 @@ test('gamepad emulation mode selector persists changes and reverts on IPC error'
   assert.equal(mounted.element('gamepad-mode-ds4-hint').hidden, false);
   assert.match(mounted.element('gamepad-mode-feedback').textContent, /Mode restart failed/);
 });
+
+test('all SideLanternHID report descriptors are balanced, byte-aligned, and include Switch Pro 0x3F/0x80/0x81', () => {
+  const descriptors = readText('drivers/windows-hid/src/HidDescriptors.h');
+
+  function parseDescriptorBytes(name) {
+    const marker = `${name}[] = {`;
+    const start = descriptors.indexOf(marker);
+    assert.ok(start >= 0, `Missing descriptor array ${name}`);
+    const end = descriptors.indexOf('};', start);
+    assert.ok(end > start, `Unterminated descriptor array ${name}`);
+    const body = descriptors.slice(start + marker.length, end).replace(/\/\/[^\n]*/g, '');
+    return [...body.matchAll(/0x([0-9A-Fa-f]{2})/g)].map((m) => parseInt(m[1], 16));
+  }
+
+  function validateHidDescriptor(name, bytes) {
+    let i = 0;
+    let collectionDepth = 0;
+    let reportSize = 0;
+    let reportCount = 0;
+    let reportId = 0;
+    const reportBits = { input: new Map(), output: new Map(), feature: new Map() };
+
+    while (i < bytes.length) {
+      const prefix = bytes[i++];
+      assert.notEqual(prefix, 0xFE, `${name}: unexpected long item`);
+      const sizeCode = prefix & 0x03;
+      const dataLen = sizeCode === 3 ? 4 : sizeCode;
+      assert.ok(i + dataLen <= bytes.length, `${name}: truncated item at offset ${i - 1}`);
+      let value = 0;
+      for (let b = 0; b < dataLen; b++) {
+        value |= bytes[i + b] << (8 * b);
+      }
+      value >>>= 0;
+      i += dataLen;
+
+      const type = (prefix >> 2) & 0x03;
+      const tag = (prefix >> 4) & 0x0F;
+
+      if (type === 0) {
+        if (tag === 0x0A) collectionDepth++;
+        else if (tag === 0x0C) {
+          collectionDepth--;
+          assert.ok(collectionDepth >= 0, `${name}: unmatched End Collection`);
+        } else if (tag === 0x08 || tag === 0x09 || tag === 0x0B) {
+          const bucket = tag === 0x08 ? reportBits.input : (tag === 0x09 ? reportBits.output : reportBits.feature);
+          bucket.set(reportId, (bucket.get(reportId) || 0) + reportSize * reportCount);
+        }
+      } else if (type === 1) {
+        if (tag === 0x07) reportSize = value;
+        else if (tag === 0x08) reportId = value;
+        else if (tag === 0x09) reportCount = value;
+      }
+    }
+
+    assert.equal(collectionDepth, 0, `${name}: unclosed Collection`);
+    for (const [kind, map] of Object.entries(reportBits)) {
+      for (const [id, bits] of map.entries()) {
+        assert.equal(bits % 8, 0, `${name}: ${kind} report 0x${id.toString(16)} is not byte-aligned (${bits} bits)`);
+      }
+    }
+    return reportBits;
+  }
+
+  for (const name of ['kXboxOneReportDescriptor', 'kDs4ReportDescriptor', 'kDualSenseReportDescriptor']) {
+    validateHidDescriptor(name, parseDescriptorBytes(name));
+  }
+
+  const switchBits = validateHidDescriptor('kSwitchProReportDescriptor', parseDescriptorBytes('kSwitchProReportDescriptor'));
+  assert.equal(switchBits.input.get(0x3F), 11 * 8);
+  assert.equal(switchBits.input.get(0x30), 63 * 8);
+  assert.equal(switchBits.input.get(0x21), 63 * 8);
+  assert.equal(switchBits.input.get(0x81), 63 * 8);
+  assert.equal(switchBits.output.get(0x01), 63 * 8);
+  assert.equal(switchBits.output.get(0x10), 63 * 8);
+  assert.equal(switchBits.output.get(0x80), 63 * 8);
+  assert.match(descriptors, /outBuffer\[0\] = 0x3F;/);
+  assert.match(descriptors, /outBuffer\[3\] = 0x08;/);
+});

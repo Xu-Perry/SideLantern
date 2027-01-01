@@ -19,6 +19,7 @@ import android.widget.Toast;
 
 import com.limelight.LimeLog;
 import com.limelight.R;
+import com.limelight.binding.input.ControllerHandler;
 import com.limelight.preferences.PreferenceConfiguration;
 
 import java.io.File;
@@ -137,8 +138,13 @@ public class UsbDriverService extends Service implements UsbDriverListener {
     }
 
     private void handleUsbDeviceState(UsbDevice device) {
+        boolean recognized = isRecognizedInputDevice(device);
+        boolean shouldClaim = shouldClaimDevice(device, prefConfig.bindAllUsb);
+        LimeLog.info(String.format("USB device inspect vid=0x%04x pid=0x%04x ifaces=%d recognized=%b bindAll=%b shouldClaim=%b",
+                device.getVendorId(), device.getProductId(), device.getInterfaceCount(),
+                recognized, prefConfig.bindAllUsb, shouldClaim));
         // Are we able to operate it?
-        if (shouldClaimDevice(device, prefConfig.bindAllUsb)) {
+        if (shouldClaim) {
             // Do we have permission yet?
             if (!usbManager.hasPermission(device)) {
                 // Let's ask for permission
@@ -185,12 +191,18 @@ public class UsbDriverService extends Service implements UsbDriverListener {
 
             AbstractController controller = createController(device, connection, nextDeviceId++, this);
             if (controller == null) {
+                LimeLog.info(String.format("No USB driver matched vid=0x%04x pid=0x%04x ifaces=%d",
+                        device.getVendorId(), device.getProductId(), device.getInterfaceCount()));
                 connection.close();
                 return;
             }
 
+            LimeLog.info(String.format("Starting USB driver %s for vid=0x%04x pid=0x%04x",
+                    controller.getClass().getSimpleName(), device.getVendorId(), device.getProductId()));
             // Start the controller
             if (!controller.start()) {
+                LimeLog.warning(String.format("USB driver %s failed to start for vid=0x%04x pid=0x%04x",
+                        controller.getClass().getSimpleName(), device.getVendorId(), device.getProductId()));
                 connection.close();
                 return;
             }
@@ -225,9 +237,16 @@ public class UsbDriverService extends Service implements UsbDriverListener {
         return null;
     }
 
+    static boolean matchesPhysicalGamepadInput(int usbVid, int usbPid,
+                                               int inputVid, int inputPid,
+                                               boolean isPhysicalGamepad) {
+        return inputVid == usbVid && inputPid == usbPid && isPhysicalGamepad;
+    }
+
     public static boolean isRecognizedInputDevice(UsbDevice device) {
-        // Determine if this VID and PID combo matches an existing input device
-        // and defer to the built-in controller support in that case.
+        // Determine if this VID and PID combo matches an existing physical gamepad
+        // input device and defer to the built-in controller support in that case.
+        // Ignore stub or sensor-only InputDevice nodes that lack axes/buttons.
         for (int id : InputDevice.getDeviceIds()) {
             InputDevice inputDev = InputDevice.getDevice(id);
             if (inputDev == null) {
@@ -235,8 +254,9 @@ public class UsbDriverService extends Service implements UsbDriverListener {
                 continue;
             }
 
-            if (inputDev.getVendorId() == device.getVendorId() &&
-                    inputDev.getProductId() == device.getProductId()) {
+            if (matchesPhysicalGamepadInput(device.getVendorId(), device.getProductId(),
+                    inputDev.getVendorId(), inputDev.getProductId(),
+                    ControllerHandler.isPhysicalGamepadDevice(inputDev))) {
                 return true;
             }
         }
@@ -321,9 +341,18 @@ public class UsbDriverService extends Service implements UsbDriverListener {
 
         // Enumerate existing devices
         for (UsbDevice dev : usbManager.getDeviceList().values()) {
-            if (shouldClaimDevice(dev, prefConfig.bindAllUsb)) {
+            boolean recognized = isRecognizedInputDevice(dev);
+            boolean shouldClaim = shouldClaimDevice(dev, prefConfig.bindAllUsb);
+            if (shouldClaim) {
                 // Start the process of claiming this device
                 handleUsbDeviceState(dev);
+            }
+            else if (SwitchProController.isSupportedProduct(dev.getVendorId(), dev.getProductId()) ||
+                    DualSenseController.isSupportedProduct(dev.getVendorId(), dev.getProductId()) ||
+                    DualShock4Controller.isSupportedProduct(dev.getVendorId(), dev.getProductId())) {
+                LimeLog.info(String.format("Skipped USB HID gamepad vid=0x%04x pid=0x%04x ifaces=%d recognized=%b bindAll=%b",
+                        dev.getVendorId(), dev.getProductId(), dev.getInterfaceCount(),
+                        recognized, prefConfig.bindAllUsb));
             }
         }
     }

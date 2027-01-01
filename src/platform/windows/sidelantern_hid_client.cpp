@@ -913,9 +913,14 @@ namespace platf::windows::slhid {
       std::uint8_t client_idx = 0;
       bool send_rumble = false;
       bool send_rgb = false;
+      std::uint8_t switch_reply_id = 0;
+      bool send_mode_report = false;
+      bool current_switch_full_mode = false;
       {
         std::lock_guard state_lock(slot->state_mutex);
+        const bool prev_switch_full_mode = slot->state.switch_full_mode;
         decoded = decode_output_report(slot->profile, evt.ReportId, raw_data, slot->state);
+        current_switch_full_mode = slot->state.switch_full_mode;
         fb_queue = slot->feedback_queue;
         client_idx = slot->client_relative_index;
         if (decoded.has_rumble) {
@@ -925,10 +930,15 @@ namespace platf::windows::slhid {
           send_rgb = slot->dedup.should_send_rgb_led(decoded.led_r, decoded.led_g, decoded.led_b);
         }
         if (decoded.has_switch_reply && !decoded.switch_reply.empty() && slot->device_handle.valid()) {
+          switch_reply_id = decoded.switch_reply[0];
           SLHID::SLHID_INPUT_REPORT reply_req {};
           reply_req.Length = static_cast<UINT32>(std::min<std::size_t>(decoded.switch_reply.size(), SLHID_MAX_REPORT_BYTES));
           std::memcpy(reply_req.Data, decoded.switch_reply.data(), reply_req.Length);
           static_cast<void>(ioctl_sync(slot->device_handle.get(), SLHID_IOCTL_SUBMIT_INPUT_REPORT, &reply_req, sizeof(reply_req), nullptr, 0));
+        }
+        send_mode_report = (slot->profile == profile_e::switch_pro && current_switch_full_mode != prev_switch_full_mode);
+        if (send_mode_report) {
+          static_cast<void>(send_input_report_locked(*slot));
         }
       }
 
@@ -938,7 +948,12 @@ namespace platf::windows::slhid {
                         << static_cast<int>(slot->profile) << ", reportId=0x"sv << std::hex
                         << static_cast<unsigned>(evt.ReportId) << std::dec << ", len="sv << evt.Length
                         << ", has_rumble="sv << decoded.has_rumble << ", low="sv << decoded.low_freq_rumble
-                        << ", high="sv << decoded.high_freq_rumble << ')';
+                        << ", high="sv << decoded.high_freq_rumble
+                        << ", switch_reply=0x"sv << std::hex << static_cast<unsigned>(switch_reply_id) << std::dec << ')';
+      } else if (slot->profile == profile_e::switch_pro && (evt.ReportId == 0x80 || evt.ReportId == 0x01 || send_mode_report)) {
+        BOOST_LOG(info) << "SideLanternHID slot "sv << nr << " Switch Pro cmd (reportId=0x"sv << std::hex
+                        << static_cast<unsigned>(evt.ReportId) << ", reply=0x"sv << static_cast<unsigned>(switch_reply_id)
+                        << std::dec << ", len="sv << evt.Length << ", full_mode="sv << current_switch_full_mode << ')';
       } else {
         BOOST_LOG(debug) << "SideLanternHID slot "sv << nr << " output report (profile="sv
                          << static_cast<int>(slot->profile) << ", reportId=0x"sv << std::hex

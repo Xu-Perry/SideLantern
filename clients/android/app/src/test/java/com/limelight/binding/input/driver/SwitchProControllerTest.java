@@ -38,24 +38,101 @@ public class SwitchProControllerTest {
     }
 
     @Test
-    public void parseInputReportIgnoresNon0x30Reports() {
+    public void parseInputReportIgnoresNonInputReports() {
         AbstractHidGamepadController.InputState state = new AbstractHidGamepadController.InputState();
         state.buttonFlags = ControllerPacket.X_FLAG;
         state.leftStickX = 0.5f;
-
-        byte[] ack0x21 = new byte[64];
-        ack0x21[0] = 0x21;
-        assertFalse(SwitchProController.parseInputReport(ack0x21, ack0x21.length, state));
-        assertEquals(ControllerPacket.X_FLAG, state.buttonFlags);
-        assertEquals(0.5f, state.leftStickX, AXIS_EPS);
 
         byte[] usb0x81 = new byte[64];
         usb0x81[0] = (byte) 0x81;
         assertFalse(SwitchProController.parseInputReport(usb0x81, usb0x81.length, state));
         assertEquals(ControllerPacket.X_FLAG, state.buttonFlags);
+        assertEquals(0.5f, state.leftStickX, AXIS_EPS);
+
+        byte[] unknown = new byte[64];
+        unknown[0] = 0x55;
+        assertFalse(SwitchProController.parseInputReport(unknown, unknown.length, state));
+        assertEquals(ControllerPacket.X_FLAG, state.buttonFlags);
 
         assertFalse(SwitchProController.parseInputReport(null, 64, state));
         assertFalse(SwitchProController.parseInputReport(new byte[11], 11, state));
+    }
+
+    @Test
+    public void parseSubcommandReply0x21ExtractsButtonsAndSticks() {
+        byte[] reply = new byte[64];
+        reply[0] = 0x21;
+        reply[3] = (byte) (0x08 | 0x80); // A + ZR
+        reply[4] = 0x02;        // Plus
+        reply[5] = 0x01 | 0x40; // Down + L
+        packStick(reply, 6, 4095, 2048);
+        packStick(reply, 9, 2048, 0);
+        reply[13] = (byte) 0x80;
+        reply[14] = 0x03;
+
+        AbstractHidGamepadController.InputState state = new AbstractHidGamepadController.InputState();
+        assertTrue(SwitchProController.parseInputReport(reply, reply.length, state));
+        assertEquals(
+                ControllerPacket.A_FLAG | ControllerPacket.PLAY_FLAG | ControllerPacket.DOWN_FLAG | ControllerPacket.LB_FLAG,
+                state.buttonFlags);
+        assertEquals(0.0f, state.leftTrigger, 0.0001f);
+        assertEquals(1.0f, state.rightTrigger, 0.0001f);
+        assertEquals(1.0f, state.leftStickX, AXIS_EPS);
+        assertEquals(0.0f, state.leftStickY, AXIS_EPS);
+        assertEquals(0.0f, state.rightStickX, AXIS_EPS);
+        assertEquals(1.0f, state.rightStickY, AXIS_EPS);
+    }
+
+    @Test
+    public void parseSimpleInputReport0x3FButtonsHatAndAxes() {
+        byte[] report = new byte[12];
+        report[0] = 0x3F;
+        report[1] = (byte) 0xFF; // B,A,Y,X,L,R,ZL,ZR
+        report[2] = 0x3F;        // -,+,LS,RS,Home,Capture
+        report[3] = 0x01;        // Hat NE (high nibble ignored even if dirty)
+        report[3] |= (byte) 0xF0;
+        // LX=65535 (+1), LY=0 (up -> Android -1 -> Moonlight +0x7FFE)
+        report[4] = (byte) 0xFF;
+        report[5] = (byte) 0xFF;
+        report[6] = 0x00;
+        report[7] = 0x00;
+        // RX=0 (-1), RY=65535 (down -> Android +1 -> Moonlight -0x7FFE)
+        report[8] = 0x00;
+        report[9] = 0x00;
+        report[10] = (byte) 0xFF;
+        report[11] = (byte) 0xFF;
+
+        AbstractHidGamepadController.InputState state = new AbstractHidGamepadController.InputState();
+        assertTrue(SwitchProController.parseInputReport(report, report.length, state));
+
+        int expected =
+                ControllerPacket.B_FLAG | ControllerPacket.A_FLAG |
+                        ControllerPacket.Y_FLAG | ControllerPacket.X_FLAG |
+                        ControllerPacket.LB_FLAG | ControllerPacket.RB_FLAG |
+                        ControllerPacket.BACK_FLAG | ControllerPacket.PLAY_FLAG |
+                        ControllerPacket.LS_CLK_FLAG | ControllerPacket.RS_CLK_FLAG |
+                        ControllerPacket.SPECIAL_BUTTON_FLAG | ControllerPacket.MISC_FLAG |
+                        ControllerPacket.UP_FLAG | ControllerPacket.RIGHT_FLAG;
+        assertEquals(expected, state.buttonFlags);
+        assertEquals(1.0f, state.leftTrigger, 0.0001f);
+        assertEquals(1.0f, state.rightTrigger, 0.0001f);
+        assertEquals(1.0f, state.leftStickX, AXIS_EPS);
+        assertEquals(-1.0f, state.leftStickY, AXIS_EPS);
+        assertEquals(-1.0f, state.rightStickX, AXIS_EPS);
+        assertEquals(1.0f, state.rightStickY, AXIS_EPS);
+        assertEquals(0x7FFE, (short) (-state.leftStickY * 0x7FFE));
+        assertEquals(-0x7FFE, (short) (-state.rightStickY * 0x7FFE));
+
+        // Neutral hat (8) and centered sticks (0x8000).
+        byte[] neutral = {0x3F, 0x00, 0x00, 0x08, 0x00, (byte) 0x80, 0x00, (byte) 0x80, 0x00, (byte) 0x80, 0x00, (byte) 0x80};
+        assertTrue(SwitchProController.parseInputReport(neutral, neutral.length, state));
+        assertEquals(0, state.buttonFlags);
+        assertEquals(0.0f, state.leftTrigger, 0.0001f);
+        assertEquals(0.0f, state.rightTrigger, 0.0001f);
+        assertEquals(0.0f, state.leftStickX, AXIS_EPS);
+        assertEquals(0.0f, state.leftStickY, AXIS_EPS);
+        assertEquals(0.0f, state.rightStickX, AXIS_EPS);
+        assertEquals(0.0f, state.rightStickY, AXIS_EPS);
     }
 
     @Test
@@ -162,14 +239,35 @@ public class SwitchProControllerTest {
     }
 
     @Test
-    public void buildSubcommandReportContainsNeutralRumble() {
+    public void buildSubcommandReportIsPaddedTo64BytesAndContainsNeutralRumble() {
         byte[] pkt = SwitchProController.buildSubcommandReport((byte) 0x25, (byte) 0x03, new byte[]{0x30});
-        assertEquals(12, pkt.length);
+        assertEquals(64, pkt.length);
         assertEquals(0x01, pkt[0] & 0xFF);
         assertEquals(0x05, pkt[1] & 0xFF);
         assertArrayEquals(new byte[]{0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40},
                 new byte[]{pkt[2], pkt[3], pkt[4], pkt[5], pkt[6], pkt[7], pkt[8], pkt[9]});
         assertEquals(0x03, pkt[10] & 0xFF);
         assertEquals(0x30, pkt[11] & 0xFF);
+        for (int i = 12; i < pkt.length; i++) {
+            assertEquals("byte " + i + " should be zero-padded", 0, pkt[i]);
+        }
+    }
+
+    @Test
+    public void buildUsbCommandReportIsPaddedTo64Bytes() {
+        byte[] pkt = SwitchProController.buildUsbCommandReport(SwitchProController.USB_CMD_STATUS);
+        assertEquals(64, pkt.length);
+        assertEquals(0x80, pkt[0] & 0xFF);
+        assertEquals(0x01, pkt[1] & 0xFF);
+        for (int i = 2; i < pkt.length; i++) {
+            assertEquals(0, pkt[i]);
+        }
+    }
+
+    @Test
+    public void matchesPhysicalGamepadInputIgnoresNonGamepadDevices() {
+        assertTrue(UsbDriverService.matchesPhysicalGamepadInput(0x057E, 0x2009, 0x057E, 0x2009, true));
+        assertFalse(UsbDriverService.matchesPhysicalGamepadInput(0x057E, 0x2009, 0x057E, 0x2009, false));
+        assertFalse(UsbDriverService.matchesPhysicalGamepadInput(0x057E, 0x2009, 0x054C, 0x0CE6, true));
     }
 }
