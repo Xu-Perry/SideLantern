@@ -132,11 +132,14 @@ namespace SideLantern::Hid {
     0x09, 0x21,  //   Usage (Set Effect Report)
     0x85, 0x03,  //   Report ID (3)
     0xA1, 0x02,  //   Collection (Logical)
+    // Must stay a single 4-bit field (Report Size 4 / Count 1) exactly like real 045E:0B13
+    // hardware: inbox xinputhid.sys writes the actuator mask as one usage value and fails to
+    // start the stack (no XInput pad) if this becomes a 4-element 1-bit array.
     0x09, 0x97,  //     Usage (DC Enable Actuators)
     0x15, 0x00,  //     Logical Minimum (0)
     0x25, 0x01,  //     Logical Maximum (1)
-    0x75, 0x01,  //     Report Size (1)
-    0x95, 0x04,  //     Report Count (4)
+    0x75, 0x04,  //     Report Size (4)
+    0x95, 0x01,  //     Report Count (1)
     0x91, 0x02,  //     Output (Data, Var, Abs)
     0x15, 0x00,  //     Logical Minimum (0)
     0x25, 0x00,  //     Logical Maximum (0)
