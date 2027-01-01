@@ -390,7 +390,8 @@ TEST(WinSideLanternHidTest, SwitchProHdRumbleDecoding) {
   EXPECT_EQ(zero_evt.low_freq_rumble, 0U);
   EXPECT_EQ(zero_evt.high_freq_rumble, 0U);
 
-  // Subtle / half-step LF encoding (byte[2] bit 7 parity set vs clear).
+  // Exact piecewise-logarithmic amplitude checks (matching Switch HD Rumble table).
+  // Subtle / half-step LF encoding: step 1 (0x8040 -> 514), step 2 (0x0041 -> 775).
   const std::array<std::uint8_t, 10> lf_half_steps {
     0x10, 0x02,
     0x00, 0x00, 0xC0, 0x40,  // Left: 0x8040 -> step 1
@@ -398,11 +399,10 @@ TEST(WinSideLanternHidTest, SwitchProHdRumbleDecoding) {
   };
   const auto half_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x10, lf_half_steps, state);
   ASSERT_TRUE(half_evt.has_rumble);
-  EXPECT_EQ(half_evt.low_freq_rumble, slhid::scale_rumble_u100_to_u16(1));
-  EXPECT_EQ(half_evt.high_freq_rumble, slhid::scale_rumble_u100_to_u16(2));
-  EXPECT_LT(half_evt.low_freq_rumble, half_evt.high_freq_rumble);
+  EXPECT_EQ(half_evt.low_freq_rumble, 514U);
+  EXPECT_EQ(half_evt.high_freq_rumble, 775U);
 
-  // Step 3 (0x8041) and step 99 (0x8071).
+  // Step 3 (0x8041 -> 921) and step 99 (0x8071 -> 64315).
   const std::array<std::uint8_t, 10> lf_odd_steps {
     0x10, 0x03,
     0x00, 0x00, 0xA0, 0x41,  // Left: freq 0x20, bit7=1, 0x41 -> step 3
@@ -410,23 +410,45 @@ TEST(WinSideLanternHidTest, SwitchProHdRumbleDecoding) {
   };
   const auto odd_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x10, lf_odd_steps, state);
   ASSERT_TRUE(odd_evt.has_rumble);
-  EXPECT_EQ(odd_evt.low_freq_rumble, slhid::scale_rumble_u100_to_u16(3));
-  EXPECT_EQ(odd_evt.high_freq_rumble, slhid::scale_rumble_u100_to_u16(99));
+  EXPECT_EQ(odd_evt.low_freq_rumble, 921U);
+  EXPECT_EQ(odd_evt.high_freq_rumble, 64315U);
 
-  // Low, mid, and max HF amplitudes (bit 0 is HF freq MSB and must not affect amplitude).
-  const std::array<std::uint8_t, 10> hf_low_mid {
+  // Low, mid, and 0.5x-curve HF amplitudes (bit 0 is HF freq MSB and must not affect amplitude).
+  // Step 1 (0x02 -> 514), step 32 (0x40 -> 15067), step 50 (0x64 -> 22251), step 68 (0x88 -> 32861).
+  const std::array<std::uint8_t, 10> hf_low_step32 {
     0x10, 0x04,
     0x20, 0x02 | 0x01, 0x40, 0x40,  // Left: HF 0x02 (step 1) with freq bit 0 set
-    0x20, 0x64 | 0x01, 0x40, 0x40,  // Right: HF 0x64 (step 50) with freq bit 0 set
+    0x20, 0x40 | 0x01, 0x40, 0x40,  // Right: HF 0x40 (step 32) with freq bit 0 set
   };
-  const auto hf_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x10, hf_low_mid, state);
-  ASSERT_TRUE(hf_evt.has_rumble);
-  EXPECT_EQ(hf_evt.low_freq_rumble, slhid::scale_rumble_u100_to_u16(1));
-  EXPECT_EQ(hf_evt.high_freq_rumble, slhid::scale_rumble_u100_to_u16(50));
+  const auto hf_32_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x10, hf_low_step32, state);
+  ASSERT_TRUE(hf_32_evt.has_rumble);
+  EXPECT_EQ(hf_32_evt.low_freq_rumble, 514U);
+  EXPECT_EQ(hf_32_evt.high_freq_rumble, 15067U);
+
+  const std::array<std::uint8_t, 10> hf_mid_step68 {
+    0x10, 0x05,
+    0x20, 0x64 | 0x01, 0x40, 0x40,  // Left: HF 0x64 (step 50) -> 22251
+    0x20, 0x88 | 0x01, 0x40, 0x40,  // Right: HF 0x88 (step 68) -> 32861
+  };
+  const auto hf_68_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x10, hf_mid_step68, state);
+  ASSERT_TRUE(hf_68_evt.has_rumble);
+  EXPECT_EQ(hf_68_evt.low_freq_rumble, 22251U);
+  EXPECT_EQ(hf_68_evt.high_freq_rumble, 32861U);
+
+  // Equivalent LF steps match HF steps (step 32: 0x0050 -> 15067, step 68: 0x0062 -> 32861).
+  const std::array<std::uint8_t, 10> lf_curve_check {
+    0x10, 0x06,
+    0x00, 0x00, 0x40, 0x50,  // Left: LF step 32 -> 15067
+    0x00, 0x00, 0x40, 0x62,  // Right: LF step 68 -> 32861
+  };
+  const auto lf_curve_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x10, lf_curve_check, state);
+  ASSERT_TRUE(lf_curve_evt.has_rumble);
+  EXPECT_EQ(lf_curve_evt.low_freq_rumble, 15067U);
+  EXPECT_EQ(lf_curve_evt.high_freq_rumble, 32861U);
 
   // Standard max HF (0xC8) and standard max LF (0x0072) both map to 65535.
   const std::array<std::uint8_t, 10> max_standard {
-    0x10, 0x05,
+    0x10, 0x07,
     0x00, 0xC8, 0x40, 0x40,  // Left: HF max 0xC8 (step 100), LF 0
     0x00, 0x00, 0x40, 0x72,  // Right: HF 0, LF max 0x0072 (step 100)
   };
@@ -435,20 +457,43 @@ TEST(WinSideLanternHidTest, SwitchProHdRumbleDecoding) {
   EXPECT_EQ(max_evt.low_freq_rumble, 65535U);
   EXPECT_EQ(max_evt.high_freq_rumble, 65535U);
 
-  // Mid LF (0x0059 = step 50) and combined HF + LF taking the peak band per block.
+  // Mid LF (0x0059 = step 50 -> 22251) and combined HF + LF taking the peak band per block.
   const std::array<std::uint8_t, 10> combined_peak {
-    0x10, 0x06,
-    0x00, 0x20, 0x40, 0x59,  // Left: HF step 16, LF step 50 -> peak 50 (32768)
-    0x00, 0xA0, 0xC0, 0x48,  // Right: HF step 80, LF step 17 -> peak 80
+    0x10, 0x08,
+    0x00, 0x20, 0x40, 0x59,  // Left: HF step 16 (7698), LF step 50 (22251) -> peak 22251
+    0x00, 0xA0, 0xC0, 0x48,  // Right: HF step 80 (42616), LF step 17 (8039) -> peak 42616
   };
   const auto peak_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x10, combined_peak, state);
   ASSERT_TRUE(peak_evt.has_rumble);
-  EXPECT_EQ(peak_evt.low_freq_rumble, 32768U);
-  EXPECT_EQ(peak_evt.high_freq_rumble, slhid::scale_rumble_u100_to_u16(80));
+  EXPECT_EQ(peak_evt.low_freq_rumble, 22251U);
+  EXPECT_EQ(peak_evt.high_freq_rumble, 42616U);
+
+  // Strict monotonic increase across all 101 HF and LF encoded steps, with HF == LF at every step.
+  std::uint16_t prev = 0;
+  for (unsigned step = 0; step <= 100; ++step) {
+    const auto hf_byte = static_cast<std::uint8_t>(step << 1);
+    const auto lf_b2 = static_cast<std::uint8_t>((step & 1U) ? 0xC0U : 0x40U);
+    const auto lf_b3 = static_cast<std::uint8_t>(0x40U + (step >> 1));
+    const std::array<std::uint8_t, 10> sweep {
+      0x10, static_cast<std::uint8_t>(step),
+      0x00, hf_byte, 0x40, 0x40,  // Left: HF only
+      0x00, 0x00, lf_b2, lf_b3,   // Right: LF only
+    };
+    const auto sweep_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x10, sweep, state);
+    ASSERT_TRUE(sweep_evt.has_rumble);
+    EXPECT_EQ(sweep_evt.low_freq_rumble, sweep_evt.high_freq_rumble) << "step=" << step;
+    if (step == 0) {
+      EXPECT_EQ(sweep_evt.low_freq_rumble, 0U);
+    } else {
+      EXPECT_GT(sweep_evt.low_freq_rumble, prev) << "step=" << step;
+    }
+    prev = sweep_evt.low_freq_rumble;
+  }
+  EXPECT_EQ(prev, 65535U);
 
   // Sub-baseline LF (< 0x40, even with bit 7 set) clamps to 0 without underflow.
   const std::array<std::uint8_t, 10> sub_baseline {
-    0x10, 0x07,
+    0x10, 0x09,
     0x00, 0x00, 0x40, 0x00,  // Left: LF 0x00 < 0x40 -> 0
     0x00, 0x00, 0xC0, 0x3F,  // Right: LF 0x3F < 0x40 with parity bit -> 0
   };
@@ -459,7 +504,7 @@ TEST(WinSideLanternHidTest, SwitchProHdRumbleDecoding) {
 
   // Overdrive / invalid high values safely clamp to 65535 without wraparound.
   const std::array<std::uint8_t, 10> overdrive {
-    0x10, 0x08,
+    0x10, 0x0A,
     0x00, 0xFE, 0xC0, 0x72,  // Left: HF 0xFE (step 127), LF 0x8072 (step 101) -> 65535
     0x00, 0x00, 0x40, 0xC0,  // Right: LF 0xC0 (bit 7 set in byte[3], > 0x72) -> 65535 (not 0)
   };
@@ -470,14 +515,14 @@ TEST(WinSideLanternHidTest, SwitchProHdRumbleDecoding) {
 
   // Independent left vs right blocks on subcommand report 0x01.
   const std::array<std::uint8_t, 12> left_only_01 {
-    0x01, 0x09,
-    0x00, 0x64, 0x40, 0x40,  // Left: HF step 50 -> 32768
+    0x01, 0x0B,
+    0x00, 0x64, 0x40, 0x40,  // Left: HF step 50 -> 22251
     0x00, 0x01, 0x40, 0x40,  // Right: idle -> 0
     0x48, 0x01,
   };
   const auto left_01_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x01, left_only_01, state);
   ASSERT_TRUE(left_01_evt.has_rumble);
-  EXPECT_EQ(left_01_evt.low_freq_rumble, 32768U);
+  EXPECT_EQ(left_01_evt.low_freq_rumble, 22251U);
   EXPECT_EQ(left_01_evt.high_freq_rumble, 0U);
 }
 

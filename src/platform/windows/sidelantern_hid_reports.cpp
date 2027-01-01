@@ -180,10 +180,31 @@ namespace platf::windows::slhid {
     }
 
     /**
+     * @brief Switch Pro HD Rumble piecewise-logarithmic amplitude table (`step 0..100` -> `0..65535`).
+     *
+     * Maps encoded Switch HD Rumble amplitude steps (`HA 0x00..0xC8` / `LA 0x0040..0x0072`)
+     * to rounded 16-bit amplitudes (`min(65535, round(amp * 65535))`) matching the standard
+     * Nintendo Switch HD Rumble curve.
+     */
+    constexpr std::array<std::uint16_t, 101> SWITCH_HD_RUMBLE_AMP_U16 {{
+         0,   514,   775,   921,  1096,  1303,  1550,  1843,  2192,  2606,
+      3100,  3686,  4383,  5213,  6199,  7372,  7698,  8039,  8395,  8767,
+      9155,  9560,  9984, 10426, 10887, 11369, 11873, 12398, 12947, 13520,
+     14119, 14744, 15067, 15397, 15734, 16079, 16431, 16790, 17158, 17534,
+     17918, 18310, 18711, 19121, 19540, 19967, 20405, 20851, 21308, 21775,
+     22251, 22739, 23236, 23745, 24265, 24797, 25340, 25894, 26462, 27041,
+     27633, 28238, 28856, 29488, 30134, 30794, 31468, 32157, 32861, 33581,
+     34316, 35068, 35836, 36620, 37422, 38242, 39079, 39935, 40809, 41703,
+     42616, 43549, 44503, 45477, 46473, 47491, 48531, 49593, 50679, 51789,
+     52923, 54082, 55266, 56476, 57713, 58977, 60268, 61588, 62936, 64315,
+     65535,
+    }};
+
+    /**
      * @brief Convert a Switch Pro 4-byte encoded HD rumble bank into 16-bit motor strength.
      *
      * Follows the Switch HD Rumble encoding table where both bands decode to a
-     * `0..100` (`0x00..0x64`) amplitude step:
+     * `0..100` (`0x00..0x64`) amplitude step mapped through `SWITCH_HD_RUMBLE_AMP_U16`:
      * - High band: `bank[1] & 0xFE` holds `step * 2` (`0x00..0xC8`; bit 0 is HF freq MSB).
      * - Low band: `bank[3]` holds `(step >> 1) + 0x40` (`0x40..0x72`) and `bank[2]` bit 7
      *   (`0x80`) holds the odd half-step parity bit (`0x8040` = step 1, `0x0041` = step 2, ...).
@@ -199,7 +220,7 @@ namespace platf::windows::slhid {
         lf_step = std::min<unsigned>(lf_raw, 100U);
       }
       const unsigned peak_step = std::max(hf_step, lf_step);
-      return scale_rumble_u100_to_u16(static_cast<std::uint8_t>(peak_step));
+      return SWITCH_HD_RUMBLE_AMP_U16[peak_step];
     }
 
     /** @brief Build a 64-byte Switch Pro subcommand ACK (`0x21`) input report. */

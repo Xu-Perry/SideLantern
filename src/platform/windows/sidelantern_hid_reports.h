@@ -276,8 +276,7 @@ namespace platf::windows::slhid {
   /**
    * @brief Scale a percentage-range rumble amplitude (`0..100`, clamped) to 16-bit (`0..65535`).
    *
-   * Used for Xbox Series Bluetooth PID Set Effect Report magnitudes (HID logical range `0..100`)
-   * and decoded Nintendo Switch Pro HD Rumble amplitude steps (`0..100`).
+   * Used for Xbox Series Bluetooth PID Set Effect Report magnitudes (HID logical range `0..100`).
    *
    * @param strength Motor strength in `0..100` (values above `100` are clamped to `100`).
    * @return Rounded full-range 16-bit strength (`0` maps to `0`, `100` maps to `65535`).
