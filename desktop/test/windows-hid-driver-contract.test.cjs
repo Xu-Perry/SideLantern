@@ -751,6 +751,16 @@ test('all SideLanternHID report descriptors are balanced, byte-aligned, and incl
     validateHidDescriptor(name, parseDescriptorBytes(name));
   }
 
+  // xinputhid.sys only binds when Report 0x03 matches real 045E:0B13 hardware: the
+  // DC Enable Actuators usage (0x97) is one 4-bit value, not a 4 x 1-bit array.
+  const xbox = parseDescriptorBytes('kXboxOneReportDescriptor');
+  assert.equal(xbox.length, 306);
+  const xboxHex = xbox.map((b) => b.toString(16).padStart(2, '0')).join(' ');
+  assert.ok(
+    xboxHex.includes('09 97 15 00 25 01 75 04 95 01 91 02 15 00 25 00 75 04 95 01 91 03 09 70'),
+    'Xbox Report 0x03 DC Enable Actuators must be Report Size 4 / Report Count 1 (real hardware layout)'
+  );
+
   const switchBits = validateHidDescriptor('kSwitchProReportDescriptor', parseDescriptorBytes('kSwitchProReportDescriptor'));
   assert.equal(switchBits.input.get(0x3F), 11 * 8);
   assert.equal(switchBits.input.get(0x30), 63 * 8);
