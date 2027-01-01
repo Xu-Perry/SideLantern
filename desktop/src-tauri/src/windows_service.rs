@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 
 /// Maximum bytes accepted for a single protocol line from `SideLanternService`.
 pub const MAX_LINE_BYTES: usize = 1024 * 1024;
@@ -24,6 +24,12 @@ pub const CONTROL_PIPE_NAME: &str = r"\\.\pipe\SideLantern.Control.v1";
 pub const PIPE_NAME: &str = r"\\.\pipe\SideLantern.Host.v1";
 /// Default timeout for control pipe RPC calls.
 pub const DEFAULT_RPC_TIMEOUT: Duration = Duration::from_secs(12);
+/// Initial backoff interval when passively reconnecting to a restarted `SideLanternService`.
+pub const DEFAULT_RECONNECT_INTERVAL: Duration = Duration::from_millis(250);
+/// Maximum backoff interval for background control-pipe reconnect probes.
+pub const MAX_RECONNECT_BACKOFF: Duration = Duration::from_secs(2);
+/// Maximum time `ControlClient::call` waits for an in-flight reconnect before failing.
+pub const RECONNECT_WAIT_ON_CALL: Duration = Duration::from_secs(3);
 /// Windows service name.
 pub const SERVICE_NAME: &str = "SideLanternService";
 /// Error code when the service pipe disconnects unexpectedly.
@@ -50,91 +56,239 @@ impl std::fmt::Display for ServiceError {
 /// Persistent NDJSON RPC/event client connected to `\\.\pipe\SideLantern.Control.v1`.
 #[derive(Clone)]
 pub struct ControlClient {
-    cmd_tx: mpsc::UnboundedSender<String>,
+    cmd_tx: mpsc::UnboundedSender<(String, String)>,
     pending: Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>>,
     connected: Arc<AtomicBool>,
+    closed: Arc<AtomicBool>,
+    can_reconnect: bool,
+    reconnect_wake: Arc<Notify>,
+    connected_notify: Arc<Notify>,
     next_id: Arc<AtomicU64>,
     close_tx: Arc<Mutex<Option<oneshot::Sender<()>>>>,
 }
 
 impl ControlClient {
-    /// Connects over any async byte stream (real Windows named pipe or `tokio::io::duplex` in tests).
+    /// Connects over any one-shot async byte stream (without automatic reconnect).
     pub fn connect_stream<S, F>(stream: S, on_event: F) -> Self
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
         F: Fn(&str, &Value) + Send + Sync + 'static,
     {
-        let (reader, mut writer) = tokio::io::split(stream);
-        let mut lines = BufReader::new(reader);
-        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<String>();
+        Self::connect_internal::<S, F, fn() -> std::future::Ready<Result<S, String>>, std::future::Ready<Result<S, String>>>(
+            stream,
+            None,
+            DEFAULT_RECONNECT_INTERVAL,
+            on_event,
+        )
+    }
+
+    /// Connects over an async byte stream and automatically reconnects via `connector`
+    /// whenever the peer disconnects unexpectedly (until [`ControlClient::close`] is called).
+    ///
+    /// Reconnection is passive (it never restarts the Windows service itself) so it will not
+    /// interfere with installer-initiated service stops during cover-install upgrades.
+    pub fn connect_with_reconnect<S, F, C, Fut>(
+        initial_stream: S,
+        reconnect_interval: Duration,
+        connector: C,
+        on_event: F,
+    ) -> Self
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+        F: Fn(&str, &Value) + Send + Sync + 'static,
+        C: Fn() -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<S, String>> + Send + 'static,
+    {
+        Self::connect_internal(initial_stream, Some(connector), reconnect_interval, on_event)
+    }
+
+    fn connect_internal<S, F, C, Fut>(
+        initial_stream: S,
+        connector: Option<C>,
+        reconnect_interval: Duration,
+        on_event: F,
+    ) -> Self
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+        F: Fn(&str, &Value) + Send + Sync + 'static,
+        C: Fn() -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<S, String>> + Send + 'static,
+    {
+        let can_reconnect = connector.is_some();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<(String, String)>();
         let (close_tx, mut close_rx) = oneshot::channel::<()>();
         let pending: Arc<Mutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>> =
             Arc::new(Mutex::new(HashMap::new()));
         let connected = Arc::new(AtomicBool::new(true));
+        let closed = Arc::new(AtomicBool::new(false));
+        let reconnect_wake = Arc::new(Notify::new());
+        let connected_notify = Arc::new(Notify::new());
 
         let pending_reader = Arc::clone(&pending);
         let connected_reader = Arc::clone(&connected);
+        let closed_task = Arc::clone(&closed);
+        let reconnect_wake_task = Arc::clone(&reconnect_wake);
+        let connected_notify_task = Arc::clone(&connected_notify);
         let on_event = Arc::new(on_event);
+        // Dispatch events onto a dedicated OS thread (with the Tokio runtime entered) so a
+        // slow or deadlocked UI/AppHandle callback can never stall RPC responses or block
+        // `close_rx` from tearing down the named pipe during shutdown, while preserving FIFO order.
+        let (event_tx, event_rx) = std::sync::mpsc::channel::<(String, Value)>();
+        let rt_handle = tokio::runtime::Handle::try_current().ok();
+        let on_event_worker = Arc::clone(&on_event);
+        let _ = std::thread::Builder::new()
+            .name("sl-pipe-events".to_owned())
+            .spawn(move || {
+                let _guard = rt_handle.as_ref().map(|h| h.enter());
+                while let Ok((event_name, data)) = event_rx.recv() {
+                    on_event_worker(&event_name, &data);
+                }
+            });
+        let base_interval = reconnect_interval.max(Duration::from_millis(10));
+        let max_backoff = (base_interval * 8).min(MAX_RECONNECT_BACKOFF).max(base_interval);
+
         tokio::spawn(async move {
-            loop {
-                tokio::select! {
-                    _ = &mut close_rx => {
-                        break;
-                    }
-                    outgoing = cmd_rx.recv() => {
-                        match outgoing {
-                            Some(line) => {
-                                if writer.write_all(line.as_bytes()).await.is_err()
-                                    || writer.write_all(b"\n").await.is_err()
-                                    || writer.flush().await.is_err()
-                                {
+            let mut current_stream = initial_stream;
+            'outer: loop {
+                let (reader, mut writer) = tokio::io::split(current_stream);
+                let mut lines = BufReader::new(reader);
+                let mut read_buf = Vec::with_capacity(256);
+                connected_reader.store(true, Ordering::SeqCst);
+                connected_notify_task.notify_waiters();
+
+                let mut explicit_close = false;
+                loop {
+                    tokio::select! {
+                        _ = &mut close_rx => {
+                            explicit_close = true;
+                            break;
+                        }
+                        outgoing = cmd_rx.recv() => {
+                            match outgoing {
+                                Some((req_id, line)) => {
+                                    // Skip any request whose waiter was already drained on disconnect or timeout.
+                                    if !pending_reader.lock().await.contains_key(&req_id) {
+                                        continue;
+                                    }
+                                    let write_res = tokio::time::timeout(DEFAULT_RPC_TIMEOUT, async {
+                                        writer.write_all(line.as_bytes()).await?;
+                                        writer.write_all(b"\n").await?;
+                                        writer.flush().await
+                                    })
+                                    .await;
+                                    if !matches!(write_res, Ok(Ok(()))) {
+                                        break;
+                                    }
+                                }
+                                None => {
+                                    explicit_close = true;
                                     break;
                                 }
                             }
-                            None => break,
                         }
-                    }
-                    incoming = read_bounded_line(&mut lines, MAX_LINE_BYTES) => {
-                        match incoming {
-                            Ok(Some(raw)) => {
-                                let trimmed = raw.trim_end_matches(['\r', '\n']);
-                                if trimmed.is_empty() {
-                                    continue;
-                                }
-                                let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
-                                    continue;
-                                };
-                                if let Some(event_name) = val.get("event").and_then(Value::as_str) {
-                                    let data = val.get("data").unwrap_or(&Value::Null);
-                                    on_event(event_name, data);
-                                    continue;
-                                }
-                                if let Some(id) = val.get("id").and_then(Value::as_str) {
-                                    let tx = pending_reader.lock().await.remove(id);
-                                    if let Some(sender) = tx {
-                                        if val.get("ok").and_then(Value::as_bool) == Some(true) {
-                                            let result = val.get("result").cloned().unwrap_or(Value::Null);
-                                            let _ = sender.send(Ok(result));
-                                        } else {
-                                            let msg = val
-                                                .pointer("/error/message")
-                                                .and_then(Value::as_str)
-                                                .unwrap_or("SideLantern service request failed.")
-                                                .to_owned();
-                                            let _ = sender.send(Err(msg));
+                        incoming = read_bounded_line_into(&mut lines, &mut read_buf, MAX_LINE_BYTES) => {
+                            match incoming {
+                                Ok(Some(raw)) => {
+                                    let trimmed = raw.trim_end_matches(['\r', '\n']);
+                                    if trimmed.is_empty() {
+                                        continue;
+                                    }
+                                    let Ok(val) = serde_json::from_str::<Value>(trimmed) else {
+                                        continue;
+                                    };
+                                    if let Some(event_name) = val.get("event").and_then(Value::as_str) {
+                                        let data = val.get("data").cloned().unwrap_or(Value::Null);
+                                        let _ = event_tx.send((event_name.to_owned(), data));
+                                        continue;
+                                    }
+                                    if let Some(id) = val.get("id").and_then(Value::as_str) {
+                                        let tx = pending_reader.lock().await.remove(id);
+                                        if let Some(sender) = tx {
+                                            if val.get("ok").and_then(Value::as_bool) == Some(true) {
+                                                let result = val.get("result").cloned().unwrap_or(Value::Null);
+                                                let _ = sender.send(Ok(result));
+                                            } else {
+                                                let msg = val
+                                                    .pointer("/error/message")
+                                                    .and_then(Value::as_str)
+                                                    .unwrap_or("SideLantern service request failed.")
+                                                    .to_owned();
+                                                let _ = sender.send(Err(msg));
+                                            }
                                         }
                                     }
                                 }
+                                Ok(None) | Err(_) => break,
                             }
-                            Ok(None) | Err(_) => break,
                         }
                     }
                 }
-            }
-            connected_reader.store(false, Ordering::SeqCst);
-            let mut waiters = pending_reader.lock().await;
-            for (_, tx) in waiters.drain() {
-                let _ = tx.send(Err("SideLantern service disconnected.".to_owned()));
+
+                connected_reader.store(false, Ordering::SeqCst);
+                {
+                    let mut waiters = pending_reader.lock().await;
+                    for (_, tx) in waiters.drain() {
+                        let _ = tx.send(Err("SideLantern service disconnected.".to_owned()));
+                    }
+                }
+                while cmd_rx.try_recv().is_ok() {}
+
+                if explicit_close || closed_task.load(Ordering::SeqCst) {
+                    closed_task.store(true, Ordering::SeqCst);
+                    connected_notify_task.notify_waiters();
+                    break 'outer;
+                }
+
+                let Some(ref connect_fn) = connector else {
+                    connected_notify_task.notify_waiters();
+                    break 'outer;
+                };
+
+                let _ = event_tx.send(("client.disconnected".to_owned(), Value::Null));
+                let mut backoff = base_interval;
+                let mut last_attempt = tokio::time::Instant::now()
+                    .checked_sub(base_interval)
+                    .unwrap_or_else(tokio::time::Instant::now);
+
+                loop {
+                    let wait = tokio::select! {
+                        _ = &mut close_rx => {
+                            closed_task.store(true, Ordering::SeqCst);
+                            connected_notify_task.notify_waiters();
+                            break 'outer;
+                        }
+                        _ = tokio::time::sleep(backoff) => false,
+                        _ = reconnect_wake_task.notified() => true,
+                    };
+                    if closed_task.load(Ordering::SeqCst) {
+                        connected_notify_task.notify_waiters();
+                        break 'outer;
+                    }
+                    if wait {
+                        let elapsed = last_attempt.elapsed();
+                        if elapsed < base_interval {
+                            tokio::select! {
+                                _ = &mut close_rx => {
+                                    closed_task.store(true, Ordering::SeqCst);
+                                    connected_notify_task.notify_waiters();
+                                    break 'outer;
+                                }
+                                _ = tokio::time::sleep(base_interval - elapsed) => {}
+                            }
+                        }
+                    }
+                    last_attempt = tokio::time::Instant::now();
+                    match connect_fn().await {
+                        Ok(next_stream) => {
+                            current_stream = next_stream;
+                            let _ = event_tx.send(("client.reconnected".to_owned(), Value::Null));
+                            continue 'outer;
+                        }
+                        Err(_) => {
+                            backoff = (backoff * 2).min(max_backoff);
+                        }
+                    }
+                }
             }
         });
 
@@ -142,12 +296,17 @@ impl ControlClient {
             cmd_tx,
             pending,
             connected,
+            closed,
+            can_reconnect,
+            reconnect_wake,
+            connected_notify,
             next_id: Arc::new(AtomicU64::new(1)),
             close_tx: Arc::new(Mutex::new(Some(close_tx))),
         }
     }
 
-    /// Opens `\\.\pipe\SideLantern.Control.v1`, starting `SideLanternService` if stopped.
+    /// Opens `\\.\pipe\SideLantern.Control.v1`, starting `SideLanternService` if stopped,
+    /// and automatically reconnects if the service restarts while the desktop app stays open.
     #[cfg(target_os = "windows")]
     pub async fn connect_windows<F>(timeout: Duration, on_event: F) -> Result<Self, ServiceError>
     where
@@ -167,7 +326,18 @@ impl ControlClient {
                 });
             }
             match ClientOptions::new().open(CONTROL_PIPE_NAME) {
-                Ok(client) => return Ok(Self::connect_stream(client, on_event)),
+                Ok(client) => {
+                    return Ok(Self::connect_with_reconnect(
+                        client,
+                        DEFAULT_RECONNECT_INTERVAL,
+                        || async {
+                            ClientOptions::new()
+                                .open(CONTROL_PIPE_NAME)
+                                .map_err(|e| e.to_string())
+                        },
+                        on_event,
+                    ));
+                }
                 Err(err) => {
                     if !is_transient_pipe_error(&err) {
                         return Err(ServiceError {
@@ -194,16 +364,39 @@ impl ControlClient {
 
     /// Closes the pipe connection gracefully (the persistent service stays running).
     pub async fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        self.connected.store(false, Ordering::SeqCst);
         if let Some(tx) = self.close_tx.lock().await.take() {
             let _ = tx.send(());
         }
-        self.connected.store(false, Ordering::SeqCst);
+        self.connected_notify.notify_waiters();
     }
 
     /// Sends an RPC request and waits for the matching response.
+    ///
+    /// If the pipe dropped while `SideLanternService` restarted, this nudges the passive
+    /// reconnect loop and waits briefly before returning `"SideLantern service is not connected."`.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
         if !self.is_connected() {
-            return Err("SideLantern service is not connected.".to_owned());
+            if !self.can_reconnect || self.closed.load(Ordering::SeqCst) {
+                return Err("SideLantern service is not connected.".to_owned());
+            }
+            self.reconnect_wake.notify_one();
+            let deadline = tokio::time::Instant::now() + RECONNECT_WAIT_ON_CALL;
+            while !self.is_connected() {
+                if self.closed.load(Ordering::SeqCst) {
+                    return Err("SideLantern service is not connected.".to_owned());
+                }
+                let notified = self.connected_notify.notified();
+                if self.is_connected() {
+                    break;
+                }
+                let now = tokio::time::Instant::now();
+                if now >= deadline {
+                    return Err("SideLantern service is not connected.".to_owned());
+                }
+                let _ = tokio::time::timeout(deadline - now, notified).await;
+            }
         }
         let seq = self.next_id.fetch_add(1, Ordering::Relaxed);
         let id = format!("r{seq}");
@@ -215,7 +408,7 @@ impl ControlClient {
             "params": params,
         }))
         .map_err(|e| format!("Failed to serialize service request: {e}"))?;
-        if self.cmd_tx.send(line).is_err() {
+        if self.cmd_tx.send((id.clone(), line)).is_err() {
             self.pending.lock().await.remove(&id);
             return Err("SideLantern service disconnected.".to_owned());
         }
@@ -368,11 +561,12 @@ pub fn is_transient_pipe_error(err: &std::io::Error) -> bool {
     )
 }
 
-async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+/// Cancel-safe bounded line reader: retains partial bytes in `bytes` across `tokio::select!` cancellations.
+async fn read_bounded_line_into<R: AsyncBufRead + Unpin>(
     reader: &mut R,
+    bytes: &mut Vec<u8>,
     max_bytes: usize,
 ) -> Result<Option<String>, ServiceError> {
-    let mut bytes = Vec::with_capacity(64);
     loop {
         let available = reader.fill_buf().await.map_err(|_| ServiceError {
             code: ERR_DISCONNECTED.to_owned(),
@@ -383,7 +577,7 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
             return if bytes.is_empty() {
                 Ok(None)
             } else {
-                let text = String::from_utf8(bytes).map_err(|_| ServiceError {
+                let text = String::from_utf8(std::mem::take(bytes)).map_err(|_| ServiceError {
                     code: ERR_PROTOCOL.to_owned(),
                     service_error_code: None,
                     message: "The SideLantern service returned an invalid response.".to_owned(),
@@ -395,6 +589,7 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
             let take = pos + 1;
             if bytes.len() + take > max_bytes {
                 reader.consume(take);
+                bytes.clear();
                 return Err(ServiceError {
                     code: ERR_PROTOCOL.to_owned(),
                     service_error_code: None,
@@ -403,7 +598,7 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
             }
             bytes.extend_from_slice(&available[..take]);
             reader.consume(take);
-            let text = String::from_utf8(bytes).map_err(|_| ServiceError {
+            let text = String::from_utf8(std::mem::take(bytes)).map_err(|_| ServiceError {
                 code: ERR_PROTOCOL.to_owned(),
                 service_error_code: None,
                 message: "The SideLantern service returned an invalid response.".to_owned(),
@@ -413,6 +608,7 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
         let len = available.len();
         if bytes.len() + len > max_bytes {
             reader.consume(len);
+            bytes.clear();
             return Err(ServiceError {
                 code: ERR_PROTOCOL.to_owned(),
                 service_error_code: None,
@@ -422,6 +618,14 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
         bytes.extend_from_slice(available);
         reader.consume(len);
     }
+}
+
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, ServiceError> {
+    let mut bytes = Vec::with_capacity(64);
+    read_bounded_line_into(reader, &mut bytes, max_bytes).await
 }
 
 /// Runs the `OPEN <port>` / `READY` / `STOP` / `EXIT <code>` handshake on `stream`.
@@ -760,5 +964,269 @@ mod tests {
         assert_eq!(events.lock().await.len(), 1);
         assert_eq!(events.lock().await[0].0, "policy");
         client.close().await;
+    }
+
+    #[tokio::test]
+    async fn control_client_blocking_on_event_does_not_block_rpc_or_close() {
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Arc::new(std::sync::Mutex::new(Some(release_rx)));
+        let received = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let received_cb = Arc::clone(&received);
+        let client = ControlClient::connect_stream(client_io, move |name, data| {
+            let seq = data.get("seq").and_then(Value::as_i64).unwrap_or(0);
+            received_cb.lock().unwrap().push(format!("{name}:{seq}"));
+            if seq == 1 {
+                let _ = started_tx.send(());
+                if let Some(rx) = release_rx.lock().unwrap().take() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+            }
+        });
+
+        let (eof_tx, eof_rx) = oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (reader, mut writer) = tokio::io::split(server_io);
+            let mut lines = BufReader::new(reader);
+            writer
+                .write_all(b"{\"event\":\"host.state\",\"data\":{\"seq\":1}}\n")
+                .await
+                .unwrap();
+            writer
+                .write_all(b"{\"event\":\"host.state\",\"data\":{\"seq\":2}}\n")
+                .await
+                .unwrap();
+            let mut req = String::new();
+            lines.read_line(&mut req).await.unwrap();
+            let parsed: Value = serde_json::from_str(req.trim()).unwrap();
+            let id = parsed["id"].as_str().unwrap().to_owned();
+            let resp = json!({ "id": id, "ok": true, "result": { "ok": true } });
+            writer
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut rest = String::new();
+            let _ = lines.read_line(&mut rest).await;
+            let _ = eof_tx.send(());
+        });
+
+        tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(2)).unwrap())
+            .await
+            .unwrap();
+
+        // RPC must resolve promptly even while on_event is still blocked on event #1.
+        let res = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.call("attach", json!({})),
+        )
+        .await
+        .expect("RPC must not block on slow on_event")
+        .unwrap();
+        assert_eq!(res["ok"], true);
+
+        // close() must tear down the pipe immediately while on_event is still blocked.
+        client.close().await;
+        tokio::time::timeout(Duration::from_secs(2), eof_rx)
+            .await
+            .expect("pipe must detach even while on_event is blocked")
+            .unwrap();
+        server.await.unwrap();
+
+        let _ = release_tx.send(());
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(
+            *received.lock().unwrap(),
+            vec!["host.state:1".to_owned(), "host.state:2".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn control_client_read_is_cancel_safe_across_concurrent_writes() {
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel::<(String, Value)>();
+        let client = ControlClient::connect_stream(client_io, move |name, data| {
+            let _ = event_tx.send((name.to_owned(), data.clone()));
+        });
+
+        let server = tokio::spawn(async move {
+            let (reader, mut writer) = tokio::io::split(server_io);
+            let mut lines = BufReader::new(reader);
+
+            // Send first half of a JSON event line without newline so read_bounded_line_into
+            // buffers partial bytes and yields awaiting more data.
+            writer.write_all(b"{\"event\":\"host.state\",").await.unwrap();
+            writer.flush().await.unwrap();
+
+            // Wait for client's outgoing RPC (this triggers the `outgoing` branch of `select!`,
+            // cancelling the in-flight `read_bounded_line_into` future).
+            let mut req = String::new();
+            lines.read_line(&mut req).await.unwrap();
+            let parsed: Value = serde_json::from_str(req.trim()).unwrap();
+            let id = parsed["id"].as_str().unwrap().to_owned();
+
+            // Finish the split JSON event line, then send the RPC response.
+            writer
+                .write_all(b"\"data\":{\"phase\":\"running\"}}\n")
+                .await
+                .unwrap();
+            let resp = json!({ "id": id, "ok": true, "result": { "restarted": true } });
+            writer
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .unwrap();
+            writer.flush().await.unwrap();
+        });
+
+        // Give the reader loop a moment to consume the first half of the split line.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let rpc_res = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.call("host.restart", json!({})),
+        )
+        .await
+        .expect("RPC must succeed after partial-line select cancellation")
+        .unwrap();
+        assert_eq!(rpc_res["restarted"], true);
+
+        let (ev_name, ev_data) = tokio::time::timeout(Duration::from_secs(2), event_rx.recv())
+            .await
+            .expect("split event must not be corrupted or lost")
+            .unwrap();
+        assert_eq!(ev_name, "host.state");
+        assert_eq!(ev_data["phase"], "running");
+
+        client.close().await;
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn control_client_auto_reconnects_after_disconnect_and_serves_rpc() {
+        let (client_io_1, server_io_1) = tokio::io::duplex(4096);
+        let (client_io_2, server_io_2) = tokio::io::duplex(4096);
+        let next_stream = Arc::new(std::sync::Mutex::new(Some(client_io_2)));
+        let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel::<String>();
+
+        let next_stream_cb = Arc::clone(&next_stream);
+        let attempts_cb = Arc::clone(&attempts);
+        let client = ControlClient::connect_with_reconnect(
+            client_io_1,
+            Duration::from_millis(20),
+            move || {
+                let next_stream = Arc::clone(&next_stream_cb);
+                let attempts = Arc::clone(&attempts_cb);
+                async move {
+                    let n = attempts.fetch_add(1, Ordering::SeqCst);
+                    if n == 0 {
+                        // Simulate service still restarting on the first probe.
+                        return Err("pipe not ready".to_owned());
+                    }
+                    next_stream
+                        .lock()
+                        .unwrap()
+                        .take()
+                        .ok_or_else(|| "no more streams".to_owned())
+                }
+            },
+            move |name, _| {
+                let _ = event_tx.send(name.to_owned());
+            },
+        );
+
+        // Drop server 1 to simulate SideLanternService restart.
+        drop(server_io_1);
+
+        // Spawn server 2 to handle post-reconnect snapshot push and RPC.
+        let server2 = tokio::spawn(async move {
+            let (reader, mut writer) = tokio::io::split(server_io_2);
+            let mut lines = BufReader::new(reader);
+            writer
+                .write_all(b"{\"event\":\"snapshot\",\"data\":{\"policy\":{}}}\n")
+                .await
+                .unwrap();
+            let mut req = String::new();
+            lines.read_line(&mut req).await.unwrap();
+            let parsed: Value = serde_json::from_str(req.trim()).unwrap();
+            let id = parsed["id"].as_str().unwrap().to_owned();
+            let resp = json!({ "id": id, "ok": true, "result": { "gamepad": "xone" } });
+            writer
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .unwrap();
+            writer.flush().await.unwrap();
+            let mut eof = String::new();
+            let _ = lines.read_line(&mut eof).await;
+        });
+
+        let ev1 = tokio::time::timeout(Duration::from_secs(2), event_rx.recv())
+            .await
+            .expect("must emit client.disconnected")
+            .unwrap();
+        assert_eq!(ev1, "client.disconnected");
+
+        // Caller invoking RPC while disconnected must wait for reconnect and succeed.
+        let res = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.set_policy(json!({ "gamepad": "xone" })),
+        )
+        .await
+        .expect("RPC must recover across service restart")
+        .unwrap();
+        assert_eq!(res["gamepad"], "xone");
+
+        let ev2 = tokio::time::timeout(Duration::from_secs(2), event_rx.recv())
+            .await
+            .expect("must emit client.reconnected")
+            .unwrap();
+        assert_eq!(ev2, "client.reconnected");
+
+        let ev3 = tokio::time::timeout(Duration::from_secs(2), event_rx.recv())
+            .await
+            .expect("must receive post-reconnect snapshot")
+            .unwrap();
+        assert_eq!(ev3, "snapshot");
+
+        assert!(attempts.load(Ordering::SeqCst) >= 2);
+        client.close().await;
+        server2.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn control_client_close_aborts_reconnect_and_fails_waiting_rpc() {
+        let (client_io_1, server_io_1) = tokio::io::duplex(4096);
+        let (disc_tx, disc_rx) = oneshot::channel::<()>();
+        let disc_tx = Arc::new(std::sync::Mutex::new(Some(disc_tx)));
+        let client = ControlClient::connect_with_reconnect(
+            client_io_1,
+            Duration::from_millis(50),
+            || async { Err::<tokio::io::DuplexStream, String>("service stopped".to_owned()) },
+            move |name, _| {
+                if name == "client.disconnected" {
+                    if let Some(tx) = disc_tx.lock().unwrap().take() {
+                        let _ = tx.send(());
+                    }
+                }
+            },
+        );
+
+        drop(server_io_1);
+        tokio::time::timeout(Duration::from_secs(2), disc_rx)
+            .await
+            .expect("disconnect event")
+            .unwrap();
+
+        let client_for_call = client.clone();
+        let rpc = tokio::spawn(async move { client_for_call.call("attach", json!({})).await });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        client.close().await;
+
+        let err = tokio::time::timeout(Duration::from_secs(1), rpc)
+            .await
+            .expect("waiting RPC must unblock immediately on close()")
+            .unwrap()
+            .unwrap_err();
+        assert!(err.contains("not connected"), "unexpected err: {err}");
     }
 }

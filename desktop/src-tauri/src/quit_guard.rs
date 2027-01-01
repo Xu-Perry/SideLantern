@@ -8,7 +8,17 @@ use std::pin::Pin;
 use std::time::Duration;
 
 pub const DEFAULT_SESSION_REFRESH_TIMEOUT_MS: u64 = 800;
+pub const DEFAULT_GRACEFUL_STEP_TIMEOUT_MS: u64 = 5000;
 pub const DEFAULT_FORCE_STEP_TIMEOUT_MS: u64 = 4000;
+
+/// Returns the bounded per-step teardown timeout for graceful or forced quit.
+pub fn quit_step_timeout(force: bool) -> Duration {
+    Duration::from_millis(if force {
+        DEFAULT_FORCE_STEP_TIMEOUT_MS
+    } else {
+        DEFAULT_GRACEFUL_STEP_TIMEOUT_MS
+    })
+}
 
 /// Localized confirmation dialog parameters when quitting during active streams.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -178,5 +188,49 @@ mod tests {
         assert_eq!(*order.lock().unwrap(), vec!["player", "host", "helpers"]);
         assert_eq!(errors.len(), 1);
         assert_eq!(errors[0].0, "host");
+    }
+
+    #[tokio::test]
+    async fn graceful_quit_step_timeout_bounds_hung_teardown_step() {
+        assert_eq!(
+            quit_step_timeout(false),
+            Duration::from_millis(DEFAULT_GRACEFUL_STEP_TIMEOUT_MS)
+        );
+        assert_eq!(
+            quit_step_timeout(true),
+            Duration::from_millis(DEFAULT_FORCE_STEP_TIMEOUT_MS)
+        );
+
+        let logs = Arc::new(Mutex::new(Vec::<String>::new()));
+        let logs_cb = Arc::clone(&logs);
+        let ran_after = Arc::new(Mutex::new(false));
+        let ran_after_cb = Arc::clone(&ran_after);
+        let errors = run_teardown_steps(
+            vec![
+                TeardownStep {
+                    name: "hung",
+                    run: Box::new(|| Box::pin(std::future::pending())),
+                },
+                TeardownStep {
+                    name: "after",
+                    run: Box::new(move || {
+                        let flag = Arc::clone(&ran_after_cb);
+                        Box::pin(async move {
+                            *flag.lock().unwrap() = true;
+                            Ok(())
+                        })
+                    }),
+                },
+            ],
+            Some(Duration::from_millis(50)),
+            &move |line| logs_cb.lock().unwrap().push(line.to_owned()),
+        )
+        .await;
+
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].0, "hung");
+        assert!(errors[0].1.contains("timed out"));
+        assert!(*ran_after.lock().unwrap());
+        assert!(logs.lock().unwrap().iter().any(|l| l.contains("hung")));
     }
 }

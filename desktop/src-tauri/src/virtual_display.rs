@@ -523,14 +523,80 @@ pub fn format_windows_managed_status(managed: &Value) -> Value {
     out
 }
 
-/// Executes `ProbeVirtualDisplay.exe` on Windows when present.
+/// Default hard timeout for executing `ProbeVirtualDisplay.exe`.
+pub const WINDOWS_PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Runs `cmd` with piped stdout/stderr, killing the child and returning a timeout error after `timeout`.
+pub fn run_command_with_timeout(
+    cmd: &mut std::process::Command,
+    timeout: std::time::Duration,
+    label: &str,
+) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to run {label}: {e}"))?;
+
+    let stdout_reader = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_reader = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+                if remaining.is_zero() {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("{label} timed out after {}ms.", timeout.as_millis()));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(25).min(remaining));
+            }
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("Failed while waiting for {label}: {e}"));
+            }
+        }
+    };
+
+    let stdout = stdout_reader
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_reader
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+    Ok(std::process::Output {
+        status,
+        stdout,
+        stderr,
+    })
+}
+
+/// Executes `ProbeVirtualDisplay.exe` on Windows when present, bounded by [`WINDOWS_PROBE_TIMEOUT`].
 #[cfg(target_os = "windows")]
 pub fn run_windows_probe(probe_exe: &std::path::Path) -> Result<ProbeResult, String> {
     let mut cmd = std::process::Command::new(probe_exe);
     crate::platform_windows::hide_std_window(&mut cmd);
-    let output = cmd
-        .output()
-        .map_err(|e| format!("Failed to run ProbeVirtualDisplay: {e}"))?;
+    let output = run_command_with_timeout(&mut cmd, WINDOWS_PROBE_TIMEOUT, "ProbeVirtualDisplay")?;
     if !output.status.success() {
         return Err("Windows display probe exited with an error.".to_owned());
     }
@@ -720,5 +786,44 @@ mod tests {
         assert_eq!(merged_problem["enabled"], false);
         assert_eq!(merged_problem["driverState"], "problem");
         assert_eq!(merged_problem["driverProblemCode"], 43);
+    }
+
+    #[test]
+    fn run_command_with_timeout_captures_output_and_kills_hung_child() {
+        #[cfg(not(target_os = "windows"))]
+        let (mut fast, mut slow) = {
+            let mut f = std::process::Command::new("sh");
+            f.args(["-c", "printf 'present\\t0\\n'"]);
+            let mut s = std::process::Command::new("sh");
+            s.args(["-c", "sleep 10"]);
+            (f, s)
+        };
+        #[cfg(target_os = "windows")]
+        let (mut fast, mut slow) = {
+            let mut f = std::process::Command::new("cmd");
+            f.args(["/C", "echo present\t0"]);
+            let mut s = std::process::Command::new("cmd");
+            s.args(["/C", "ping -n 10 127.0.0.1 >nul"]);
+            (f, s)
+        };
+
+        let ok = run_command_with_timeout(
+            &mut fast,
+            std::time::Duration::from_secs(2),
+            "fast-probe",
+        )
+        .unwrap();
+        assert!(ok.status.success());
+        assert!(String::from_utf8_lossy(&ok.stdout).contains("present"));
+
+        let started = std::time::Instant::now();
+        let err = run_command_with_timeout(
+            &mut slow,
+            std::time::Duration::from_millis(150),
+            "ProbeVirtualDisplay",
+        )
+        .unwrap_err();
+        assert!(err.contains("timed out"), "unexpected error: {err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 }

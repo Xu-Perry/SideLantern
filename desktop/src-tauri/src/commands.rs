@@ -594,6 +594,21 @@ pub(crate) fn apply_service_event_to_controllers(
     app_handle: &Arc<Mutex<Option<AppHandle>>>,
 ) {
     match event_name {
+        "client.disconnected" => {
+            if let Ok(diag) = inner.lock().map(|g| Arc::clone(&g.diagnostics)) {
+                diag.append(
+                    "desktop",
+                    "SideLanternService control pipe disconnected; waiting to reconnect",
+                );
+            }
+            return;
+        }
+        "client.reconnected" => {
+            if let Ok(diag) = inner.lock().map(|g| Arc::clone(&g.diagnostics)) {
+                diag.append("desktop", "reconnected to SideLanternService control pipe");
+            }
+            return;
+        }
         "snapshot" => {
             if let Some(policy) = data.get("policy") {
                 apply_service_policy_to_runtime(policy, inner);
@@ -605,6 +620,25 @@ pub(crate) fn apply_service_event_to_controllers(
                 easytier.apply_broker_snapshot(et);
             }
             apply_service_vdd_status_to_runtime(data, inner);
+            if let Some(host_data) = data.get("host") {
+                let phase = host_data.get("phase").and_then(Value::as_str);
+                let err = host_data.get("error").and_then(Value::as_str).map(|s| {
+                    if s.is_empty() {
+                        None
+                    } else {
+                        Some(s.to_owned())
+                    }
+                });
+                let effect = host.apply_service_host_state(phase, err);
+                if effect.needs_reattach {
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        let host_ref = Arc::clone(host);
+                        handle.spawn(async move {
+                            let _ = host_ref.reattach_if_desired().await;
+                        });
+                    }
+                }
+            }
         }
         "vdd.status" => {
             apply_service_vdd_status_to_runtime(data, inner);
@@ -869,6 +903,18 @@ async fn sync_management_creds_to_service(
     Ok(())
 }
 
+/// Returns `true` when `path` can be opened and read as a non-empty certificate file.
+///
+/// Using a real read rather than `Path::is_file()` ensures Windows ACL denials on
+/// `C:\ProgramData\SideLantern\host\config\credentials\cacert.pem` trigger fallback
+/// to `host.get_cert` instead of looping on `ERROR_ACCESS_DENIED`.
+#[cfg(any(target_os = "windows", test))]
+fn is_readable_cert_file(path: &Path) -> bool {
+    std::fs::read(path)
+        .map(|bytes| !bytes.is_empty())
+        .unwrap_or(false)
+}
+
 /// Bounds a single startup `get_cert()` + probe iteration to `remaining` so slow calls
 /// cannot overrun `ENGINE_STARTUP_TIMEOUT`.
 #[cfg(any(target_os = "windows", test))]
@@ -943,6 +989,7 @@ impl DefaultHostOpener {
 
             #[cfg(target_os = "windows")]
             {
+                let open_started = std::time::Instant::now();
                 let maybe_client = self.service_client.lock().await.clone();
                 if let Some(client) = maybe_client {
                     // Sync per-user management credential hash (never plaintext password) so
@@ -955,19 +1002,53 @@ impl DefaultHostOpener {
                                 creds_val.get("salt").and_then(Value::as_str),
                                 creds_val.get("password").and_then(Value::as_str),
                             ) {
-                                client
-                                    .set_management_creds(u, s, p)
-                                    .await
-                                    .map_err(HostError::message)?;
+                                let creds_inst = std::time::Instant::now();
+                                match client.set_management_creds(u, s, p).await {
+                                    Ok(()) => diagnostics.append(
+                                        "desktop",
+                                        &format!(
+                                            "open_inner: set_management_creds ok ({}ms)",
+                                            creds_inst.elapsed().as_millis()
+                                        ),
+                                    ),
+                                    Err(err) => {
+                                        diagnostics.append(
+                                            "desktop",
+                                            &format!(
+                                                "open_inner: set_management_creds failed ({}ms): {err}",
+                                                creds_inst.elapsed().as_millis()
+                                            ),
+                                        );
+                                        return Err(HostError::message(err));
+                                    }
+                                }
                             }
                         }
                     }
-                    client
-                        .call("host.start", json!({}))
-                        .await
-                        .map_err(HostError::message)?;
+                    let start_rpc_inst = std::time::Instant::now();
+                    match client.call("host.start", json!({})).await {
+                        Ok(_) => diagnostics.append(
+                            "desktop",
+                            &format!(
+                                "open_inner: host.start ok ({}ms)",
+                                start_rpc_inst.elapsed().as_millis()
+                            ),
+                        ),
+                        Err(err) => {
+                            diagnostics.append(
+                                "desktop",
+                                &format!(
+                                    "open_inner: host.start failed ({}ms): {err}",
+                                    start_rpc_inst.elapsed().as_millis()
+                                ),
+                            );
+                            return Err(HostError::message(err));
+                        }
+                    }
                     let deadline = tokio::time::Instant::now() + ENGINE_STARTUP_TIMEOUT;
                     let mut last_err = String::new();
+                    let mut logged_first_err = false;
+                    let mut attempts: u32 = 0;
                     let mut cached_client = None;
                     let mut effective_profile = profile.clone();
                     let machine_cert = std::env::var("ProgramData")
@@ -980,17 +1061,27 @@ impl DefaultHostOpener {
                                 .join("credentials")
                                 .join("cacert.pem")
                         })
-                        .filter(|p| p.is_file());
+                        .filter(|p| is_readable_cert_file(p));
                     let mut temp_cert_path: Option<PathBuf> = None;
-                    if let Some(cert_path) = machine_cert {
+                    let cert_source = if let Some(cert_path) = machine_cert {
                         effective_profile.certificate = cert_path;
+                        "programdata"
                     } else if let Ok(cert_pem) = client.get_cert().await {
                         let fallback_cert = profile.root.join("service-cacert.pem");
                         if std::fs::write(&fallback_cert, cert_pem.as_bytes()).is_ok() {
                             effective_profile.certificate = fallback_cert.clone();
                             temp_cert_path = Some(fallback_cert);
+                            "service-get-cert"
+                        } else {
+                            "local"
                         }
-                    }
+                    } else {
+                        "local"
+                    };
+                    diagnostics.append(
+                        "desktop",
+                        &format!("open_inner: cert source={cert_source}"),
+                    );
                     while tokio::time::Instant::now() < deadline {
                         let remaining =
                             deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -1006,7 +1097,7 @@ impl DefaultHostOpener {
                             }
                             return Err(HostError::message("串流主机启动已取消。"));
                         }
-                        if !effective_profile.certificate.is_file() {
+                        if !is_readable_cert_file(&effective_profile.certificate) {
                             if let Ok(Ok(cert_pem)) =
                                 tokio::time::timeout(remaining, client.get_cert()).await
                             {
@@ -1014,6 +1105,10 @@ impl DefaultHostOpener {
                                 if std::fs::write(&fallback_cert, cert_pem.as_bytes()).is_ok() {
                                     effective_profile.certificate = fallback_cert.clone();
                                     temp_cert_path = Some(fallback_cert);
+                                    diagnostics.append(
+                                        "desktop",
+                                        "open_inner: cert source=service-get-cert (retry)",
+                                    );
                                 }
                             }
                         }
@@ -1022,6 +1117,7 @@ impl DefaultHostOpener {
                         if probe_remaining.is_zero() {
                             break;
                         }
+                        attempts = attempts.saturating_add(1);
                         match probe_sunshine_ready_bounded(
                             &effective_profile,
                             mgmt_port,
@@ -1041,6 +1137,13 @@ impl DefaultHostOpener {
                                     }
                                     return Err(HostError::message("串流主机启动已取消。"));
                                 }
+                                diagnostics.append(
+                                    "desktop",
+                                    &format!(
+                                        "Sunshine engine ready (elapsed={}ms, attempts={attempts}, cert={cert_source})",
+                                        open_started.elapsed().as_millis()
+                                    ),
+                                );
                                 return Ok(Arc::new(ManagedHostSession {
                                     api,
                                     initial_settings,
@@ -1049,6 +1152,16 @@ impl DefaultHostOpener {
                                 }) as Arc<dyn HostSession>);
                             }
                             Err(err) => {
+                                if !logged_first_err {
+                                    diagnostics.append(
+                                        "desktop",
+                                        &format!(
+                                            "open_inner: first probe error (attempt={attempts}, elapsed={}ms): {err}",
+                                            open_started.elapsed().as_millis()
+                                        ),
+                                    );
+                                    logged_first_err = true;
+                                }
                                 last_err = err;
                                 let sleep_for = std::time::Duration::from_millis(150).min(
                                     deadline.saturating_duration_since(tokio::time::Instant::now()),
@@ -1059,6 +1172,13 @@ impl DefaultHostOpener {
                             }
                         }
                     }
+                    diagnostics.append(
+                        "desktop",
+                        &format!(
+                            "open_inner: timed out (elapsed={}ms, attempts={attempts}): {last_err}",
+                            open_started.elapsed().as_millis()
+                        ),
+                    );
                     return Err(HostError::message(if last_err.is_empty() {
                         "串流引擎未就绪。请查看引擎日志。".to_owned()
                     } else {
@@ -2152,6 +2272,7 @@ impl SharedState {
         }
 
         let diag_host = Arc::clone(&diagnostics);
+        let diag_host_cb = Arc::clone(&diagnostics);
         let inner_host = Arc::clone(&inner);
         let app_host = Arc::clone(&app_handle);
         let prompt_host = Arc::clone(&pairing_prompt);
@@ -2168,16 +2289,17 @@ impl SharedState {
                 service_client: Arc::clone(&service_client),
             }),
             Arc::new(move |host_state| {
-                let (popup_enabled, language) = if let Ok(mut g) = inner_host.lock() {
-                    g.host_state = host_state.clone();
+                let cb_inst = std::time::Instant::now();
+                let (prev_phase, popup_enabled, language) = if let Ok(mut g) = inner_host.lock() {
+                    let prev = std::mem::replace(&mut g.host_state, host_state.clone()).phase;
                     if host_state.phase != "running" || host_state.pairings.is_empty() {
                         g.focus_pairing_id = None;
                     }
                     let enabled = resolve_pairing_popup_enabled(Some(&g.preferences));
                     let lang = g.preferences.language.clone();
-                    (enabled, lang)
+                    (prev, enabled, lang)
                 } else {
-                    (true, "zh-CN".to_owned())
+                    (String::new(), true, "zh-CN".to_owned())
                 };
                 if let Some(app) = app_host.lock().ok().and_then(|g| g.clone()) {
                     let focused = is_main_window_focused(&app);
@@ -2194,6 +2316,12 @@ impl SharedState {
                         &actions,
                         !main_window_existed,
                     );
+                    // Emit EVENT_STATE before OS tray/popup side effects so a slow Windows
+                    // Shell_NotifyIconW (os error 1460) can never delay UI phase transitions.
+                    if let Some(st) = app.try_state::<SharedState>() {
+                        let _ = app.emit(EVENT_STATE, &st.build_snapshot());
+                    }
+                    let emit_ms = cb_inst.elapsed().as_millis();
                     if !actions.is_empty() {
                         execute_prompt_actions(
                             &app,
@@ -2203,21 +2331,40 @@ impl SharedState {
                             Some(&guard_host),
                         );
                     }
-                    if let Some(st) = app.try_state::<SharedState>() {
-                        let _ = app.emit(EVENT_STATE, &st.build_snapshot());
+                    if prev_phase != host_state.phase {
+                        diag_host_cb.append(
+                            "desktop",
+                            &format!(
+                                "host on_change phase={} (emit={}ms, total={}ms)",
+                                host_state.phase,
+                                emit_ms,
+                                cb_inst.elapsed().as_millis()
+                            ),
+                        );
                     }
+                } else if prev_phase != host_state.phase {
+                    diag_host_cb.append(
+                        "desktop",
+                        &format!(
+                            "host on_change phase={} (no_app, total={}ms)",
+                            host_state.phase,
+                            cb_inst.elapsed().as_millis()
+                        ),
+                    );
                 }
             }),
             Arc::new(move |line| diag_host.append("desktop", line)),
         ));
 
         let diag_player = Arc::clone(&diagnostics);
+        let diag_player_cb = Arc::clone(&diagnostics);
         let inner_player = Arc::clone(&inner);
         let app_player = Arc::clone(&app_handle);
         let cb_player = Arc::clone(&clipboard_sync);
         let player = Arc::new(PlayerController::new(
             resolve_player_binary(None).unwrap_or_default(),
             Arc::new(move |player_state| {
+                let cb_inst = std::time::Instant::now();
                 let (prev_phase, active_sess, cb_enabled, identity_opt) =
                     if let Ok(mut g) = inner_player.lock() {
                         let prev = std::mem::replace(
@@ -2273,6 +2420,16 @@ impl SharedState {
                             let _ = app.emit(EVENT_STATE, &st.build_snapshot());
                         }
                     }
+                }
+                if prev_phase != player_state.phase {
+                    diag_player_cb.append(
+                        "desktop",
+                        &format!(
+                            "player on_change phase={} (emit_done={}ms)",
+                            player_state.phase,
+                            cb_inst.elapsed().as_millis()
+                        ),
+                    );
                 }
             }),
             Arc::new(move |line| diag_player.append("player", line)),
@@ -3323,7 +3480,8 @@ impl SharedState {
     /// `ds5`, `switch`) when `SideLanternHID` is active, with a single clean restart and rollback.
     pub async fn apply_gamepad_mode_core(&self, raw_mode: &str) -> Result<AppState, String> {
         self.ensure_host_supported()?;
-        let (language, conf_path, previous_mode) = {
+        let op_started = std::time::Instant::now();
+        let (language, conf_path, previous_mode, diagnostics) = {
             let guard = self
                 .inner
                 .lock()
@@ -3336,7 +3494,12 @@ impl SharedState {
                 let auth_path = path.clone();
                 read_configured_gamepad_mode(&auth_path)
             });
-            (guard.preferences.language.clone(), path, prev)
+            (
+                guard.preferences.language.clone(),
+                path,
+                prev,
+                Arc::clone(&guard.diagnostics),
+            )
         };
         let res_dir = self
             .resource_dir
@@ -3344,6 +3507,10 @@ impl SharedState {
             .ok()
             .and_then(|g| g.clone());
         let initial_phase = self.host.get_state().await.phase;
+        diagnostics.append(
+            "desktop",
+            &format!("apply_gamepad_mode({raw_mode}) start (host_phase={initial_phase}, prev={previous_mode})"),
+        );
         let hooks = AppGamepadModeHooks {
             inner: Arc::clone(&self.inner),
             host: Arc::clone(&self.host),
@@ -3351,6 +3518,7 @@ impl SharedState {
             resource_dir: Arc::clone(&self.resource_dir),
             display_refresh_lock: Arc::clone(&self.display_refresh_lock),
             service_client: Arc::clone(&self.service_client),
+            diagnostics: Arc::clone(&diagnostics),
             conf_path,
             setup_support_path: resolve_setup_support_path(res_dir.as_deref()),
             initial_phase: initial_phase.clone(),
@@ -3363,14 +3531,23 @@ impl SharedState {
                     guard.diagnostics.append(
                         "desktop",
                         &format!(
-                            "apply_gamepad_mode({raw_mode}) failed (host_phase={initial_phase}, snapshot_phase={}): {err}",
-                            guard.host_state.phase
+                            "apply_gamepad_mode({raw_mode}) failed (host_phase={initial_phase}, snapshot_phase={}, elapsed={}ms): {err}",
+                            guard.host_state.phase,
+                            op_started.elapsed().as_millis()
                         ),
                     );
                 }
                 return Err(err);
             }
         };
+        diagnostics.append(
+            "desktop",
+            &format!(
+                "apply_gamepad_mode({raw_mode}) ok (elapsed={}ms, restarted={})",
+                op_started.elapsed().as_millis(),
+                applied.restarted
+            ),
+        );
         if let Ok(mut guard) = self.inner.lock() {
             if guard.service_gamepad_mode.is_some() {
                 guard.service_gamepad_mode = Some(applied.mode.clone());
@@ -4040,6 +4217,7 @@ struct AppGamepadModeHooks {
     resource_dir: Arc<Mutex<Option<PathBuf>>>,
     display_refresh_lock: Arc<tokio::sync::Mutex<()>>,
     service_client: Arc<tokio::sync::Mutex<Option<Arc<ControlClient>>>>,
+    diagnostics: Arc<DiagnosticsLog>,
     conf_path: PathBuf,
     setup_support_path: Option<PathBuf>,
     initial_phase: String,
@@ -4087,36 +4265,66 @@ impl GamepadModeHooks for AppGamepadModeHooks {
         )
     }
     async fn sync_mode_config(&self, mode: &str, defer_restart: bool) -> Result<bool, String> {
-        if let Some(client) = self.service_client.lock().await.clone() {
+        let inst = std::time::Instant::now();
+        let res = if let Some(client) = self.service_client.lock().await.clone() {
             client
                 .set_policy(json!({
                     "gamepad": mode,
                     "deferRestart": defer_restart,
                 }))
                 .await?;
-            return sync_gamepad_mode(&self.conf_path, mode);
-        }
-        sync_gamepad_mode(&self.conf_path, mode)
+            sync_gamepad_mode(&self.conf_path, mode)
+        } else {
+            sync_gamepad_mode(&self.conf_path, mode)
+        };
+        self.diagnostics.append(
+            "desktop",
+            &format!(
+                "apply_gamepad_mode: sync_mode_config({mode}, defer={defer_restart}) done ({}ms, ok={})",
+                inst.elapsed().as_millis(),
+                res.is_ok()
+            ),
+        );
+        res
     }
     async fn restart_host(&self) -> Result<(), String> {
-        let st = if let Some(client) = self.service_client.lock().await.clone() {
+        let inst = std::time::Instant::now();
+        let res = if let Some(client) = self.service_client.lock().await.clone() {
             self.host
                 .restart_with_inplace(move || async move { client.host_restart().await })
-                .await?
+                .await
         } else {
-            self.host.restart().await?
+            self.host.restart().await
         };
+        self.diagnostics.append(
+            "desktop",
+            &format!(
+                "apply_gamepad_mode: restart_host done ({}ms, ok={})",
+                inst.elapsed().as_millis(),
+                res.is_ok()
+            ),
+        );
+        let st = res?;
         if let Ok(mut guard) = self.inner.lock() {
             guard.host_state = st;
         }
         Ok(())
     }
     async fn sync_remote_access(&self) -> Result<(), String> {
+        let inst = std::time::Instant::now();
         let payload = self.network_router.get_remote_access_payload();
         let _ = self.host.set_remote_access(payload).await;
+        self.diagnostics.append(
+            "desktop",
+            &format!(
+                "apply_gamepad_mode: sync_remote_access done ({}ms)",
+                inst.elapsed().as_millis()
+            ),
+        );
         Ok(())
     }
     async fn refresh_display(&self, force: bool) -> Result<(), String> {
+        let inst = std::time::Instant::now();
         refresh_display_impl(
             &self.inner,
             &self.host,
@@ -4127,6 +4335,13 @@ impl GamepadModeHooks for AppGamepadModeHooks {
             true,
         )
         .await;
+        self.diagnostics.append(
+            "desktop",
+            &format!(
+                "apply_gamepad_mode: refresh_display({force}) done ({}ms)",
+                inst.elapsed().as_millis()
+            ),
+        );
         Ok(())
     }
     fn translate(&self, key: &str) -> String {
@@ -8819,6 +9034,7 @@ mod tests {
         *shared.service_client.lock().await = Some(client);
 
         shared.host.start().await.unwrap();
+        let diagnostics = Arc::clone(&shared.inner.lock().unwrap().diagnostics);
         let hooks = WindowsModeProbeHooks(AppGamepadModeHooks {
             inner: Arc::clone(&shared.inner),
             host: Arc::clone(&shared.host),
@@ -8826,6 +9042,7 @@ mod tests {
             resource_dir: Arc::clone(&shared.resource_dir),
             display_refresh_lock: Arc::clone(&shared.display_refresh_lock),
             service_client: Arc::clone(&shared.service_client),
+            diagnostics,
             conf_path: conf_path.clone(),
             setup_support_path: None,
             initial_phase: "running".to_owned(),
@@ -9187,6 +9404,43 @@ mod tests {
         .err()
         .unwrap();
         assert!(err.contains("Timed out"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn is_readable_cert_file_rejects_missing_empty_dir_and_unreadable() {
+        let base = item190_temp_dir("readable-cert");
+        let missing = base.join("missing.pem");
+        assert!(!is_readable_cert_file(&missing));
+        assert!(!is_readable_cert_file(&base));
+
+        let empty = base.join("empty.pem");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(!is_readable_cert_file(&empty));
+
+        let valid = base.join("valid.pem");
+        std::fs::write(&valid, b"-----BEGIN CERTIFICATE-----\nABC\n-----END CERTIFICATE-----\n")
+            .unwrap();
+        assert!(is_readable_cert_file(&valid));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let unreadable = base.join("unreadable.pem");
+            std::fs::write(&unreadable, b"-----BEGIN CERTIFICATE-----\nABC\n").unwrap();
+            let mut perms = std::fs::metadata(&unreadable).unwrap().permissions();
+            perms.set_mode(0o000);
+            std::fs::set_permissions(&unreadable, perms).unwrap();
+            // Root ignores 0o000 mode bits in some containers, so assert only when non-root.
+            if unsafe { libc::geteuid() } != 0 {
+                assert!(unreadable.is_file());
+                assert!(!is_readable_cert_file(&unreadable));
+            }
+            let mut restore = std::fs::metadata(&unreadable).unwrap().permissions();
+            restore.set_mode(0o600);
+            let _ = std::fs::set_permissions(&unreadable, restore);
+        }
+
         let _ = std::fs::remove_dir_all(&base);
     }
 
