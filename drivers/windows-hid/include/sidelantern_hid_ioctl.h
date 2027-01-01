@@ -80,10 +80,14 @@ static const SLHID_PROTOCOL_VERSION SLHID_CURRENT_PROTOCOL_VERSION = {1, 0, 0, 0
 static const char SLHID_CTRL_HARDWARE_ID[] = "Root\\SideLantern\\HID";
 /** @brief Wide-character Control node Hardware ID registered by SideLanternHID.inf. */
 static const wchar_t SLHID_CTRL_HARDWARE_ID_W[] = L"Root\\SideLantern\\HID";
-/** @brief Dynamic slot node Hardware ID registered by SideLanternHID.inf. */
+/** @brief Dynamic slot node Hardware ID registered by SideLanternHID.inf (VHF). */
 static const char SLHID_SLOT_HARDWARE_ID[] = "SWD\\SideLantern\\HID_Slot";
-/** @brief Wide-character dynamic slot node Hardware ID registered by SideLanternHID.inf. */
+/** @brief Wide-character dynamic slot node Hardware ID registered by SideLanternHID.inf (VHF). */
 static const wchar_t SLHID_SLOT_HARDWARE_ID_W[] = L"SWD\\SideLantern\\HID_Slot";
+/** @brief Dynamic DualSense slot node Hardware ID registered by SideLanternHID.inf (UMDF 2 mshidumdf). */
+static const char SLHID_DUALSENSE_SLOT_HARDWARE_ID[] = "SWD\\SideLantern\\HID_DualSense";
+/** @brief Wide-character dynamic DualSense slot node Hardware ID registered by SideLanternHID.inf (UMDF 2 mshidumdf). */
+static const wchar_t SLHID_DUALSENSE_SLOT_HARDWARE_ID_W[] = L"SWD\\SideLantern\\HID_DualSense";
 /** @brief Control node NT global symbolic link path (UMDF 2 requires `\Global\`). */
 static const wchar_t SLHID_CTRL_SYMLINK_W[] = L"\\DosDevices\\Global\\SideLanternHID";
 /** @brief Control node Win32 device path. */

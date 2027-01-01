@@ -16,6 +16,7 @@ internal static class InstallVirtualHid
 {
     private const string SideLanternHardwareId = @"Root\SideLantern\HID";
     private const string SideLanternSlotHardwareId = @"SWD\SideLantern\HID_Slot";
+    private const string SideLanternDualSenseSlotHardwareId = @"SWD\SideLantern\HID_DualSense";
     private const string SideLanternDeviceName = "SideLanternHID";
     private const string SideLanternDeviceDescription = "SideLantern Virtual Gamepad Controller";
     private const string SideLanternRegistryKey = @"SOFTWARE\SideLantern\HID";
@@ -37,7 +38,8 @@ internal static class InstallVirtualHid
     private const string PinnedReleaseCertThumbprint = "";
 
     private static readonly string[] ControlHardwareIds = new[] { SideLanternHardwareId };
-    private static readonly string[] AllHidHardwareIds = new[] { SideLanternSlotHardwareId, SideLanternHardwareId };
+    private static readonly string[] SlotHardwareIds = new[] { SideLanternSlotHardwareId, SideLanternDualSenseSlotHardwareId };
+    private static readonly string[] AllHidHardwareIds = new[] { SideLanternSlotHardwareId, SideLanternDualSenseSlotHardwareId, SideLanternHardwareId };
 
     private static readonly Regex OemInfNameRegex = new Regex(@"^oem\d+\.inf$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
     private static readonly Regex Sha1ThumbprintRegex = new Regex(@"^[0-9A-F]{40}$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -1149,7 +1151,7 @@ internal static class InstallVirtualHid
             if (needsCleanReimport && hadExistingInstall)
             {
                 int purgeFailures = 0;
-                RemoveDevicesMatchingHardwareIds(new[] { SideLanternSlotHardwareId }, ref rebootRequired, ref purgeFailures);
+                RemoveDevicesMatchingHardwareIds(SlotHardwareIds, ref rebootRequired, ref purgeFailures);
                 RemoveDevicesMatchingHardwareIds(ControlHardwareIds, ref rebootRequired, ref purgeFailures);
                 RecycleStaleWudfHostProcesses();
                 UninstallOemInfPackages(existingOemInfs, ref purgeFailures);
@@ -1255,7 +1257,7 @@ internal static class InstallVirtualHid
         int failures = 0;
 
         // Remove active dynamic slot nodes before removing the control node and driver package.
-        RemoveDevicesMatchingHardwareIds(new[] { SideLanternSlotHardwareId }, ref rebootRequired, ref failures);
+        RemoveDevicesMatchingHardwareIds(SlotHardwareIds, ref rebootRequired, ref failures);
         RemoveDevicesMatchingHardwareIds(ControlHardwareIds, ref rebootRequired, ref failures);
         string[] failedInfs = UninstallOemInfPackages(oemInfs, ref failures);
 

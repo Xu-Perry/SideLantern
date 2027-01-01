@@ -18,6 +18,7 @@ DriverVer= ; Set by stampinf
 [Standard.NT$ARCH$]
 %CtrlDeviceName%=SideLanternHID_Ctrl_Install, Root\SideLantern\HID
 %SlotDeviceName%=SideLanternHID_Slot_Install, SWD\SideLantern\HID_Slot
+%DualSenseSlotDeviceName%=SideLanternHID_DualSense_Install, SWD\SideLantern\HID_DualSense
 
 [SourceDisksFiles]
 SideLanternHID.dll=1
@@ -78,6 +79,41 @@ UmdfHostProcessSharing=ProcessSharingDisabled
 UmdfMethodNeitherAction=Copy
 UmdfFsContextUsePolicy=CanUseFsContext2
 
+; =================== Dynamic DualSense Slot Node (UMDF 2 mshidumdf) ==========
+
+[SideLanternHID_DualSense_Install.NT]
+CopyFiles=UMDriverCopy
+
+[SideLanternHID_DualSense_Install.NT.hw]
+AddReg=SideLanternHID_DualSense_HardwareDeviceSettings
+
+[SideLanternHID_DualSense_HardwareDeviceSettings]
+HKR,, "LowerFilters", %REG_MULTI_SZ_APPEND%, "WUDFRd"
+HKR, "WUDF", "DeviceGroupId", %REG_SZ%, "SideLanternHIDGroup"
+HKR,, "DeviceCharacteristics", %REG_DWORD%, 0x00000100 ; FILE_DEVICE_SECURE_OPEN
+; Restrict raw PDO access strictly to SYSTEM and Administrators; hidclass child PDO remains user-accessible.
+HKR,, "Security",, "D:P(A;;GA;;;SY)(A;;GA;;;BA)"
+
+[SideLanternHID_DualSense_Install.NT.Services]
+AddService=mshidumdf,0x00000002,mshidumdf_ServiceInstall
+AddService=WUDFRd,0x000001f8,WUDFRD_ServiceInstall
+
+[mshidumdf_ServiceInstall]
+DisplayName=%MsHidUmdfDisplayName%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%12%\mshidumdf.sys
+
+[SideLanternHID_DualSense_Install.NT.Wdf]
+UmdfService=SideLanternHID,SideLanternHID_WdfInstall
+UmdfServiceOrder=SideLanternHID
+UmdfKernelModeClientPolicy=AllowKernelModeClients
+UmdfFileObjectPolicy=AllowNullAndUnknownFileObjects
+UmdfHostProcessSharing=ProcessSharingDisabled
+UmdfMethodNeitherAction=Copy
+UmdfFsContextUsePolicy=CanUseFsContext2
+
 ; =================== Shared UMDF Service Definition ==========================
 
 [SideLanternHID_WdfInstall]
@@ -104,6 +140,8 @@ ManufacturerName="SideLantern"
 DiskName="SideLanternHID Installation Disk"
 CtrlDeviceName="SideLantern Virtual Gamepad Control"
 SlotDeviceName="SideLantern Virtual Gamepad"
+DualSenseSlotDeviceName="SideLantern Virtual DualSense"
+MsHidUmdfDisplayName="Pass-through HID to UMDF Driver"
 WudfRdDisplayName="Windows Driver Foundation - User-mode Driver Framework Reflector"
 
 REG_SZ              = 0x00000000

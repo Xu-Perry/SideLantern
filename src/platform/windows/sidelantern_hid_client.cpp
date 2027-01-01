@@ -496,8 +496,11 @@ namespace platf::windows::slhid {
     GUID container_guid {};
     static_cast<void>(CoCreateGuid(&container_guid));
 
-    // Double-NUL-terminated hardware ID for `SideLanternHID.inf` slot node section.
-    constexpr wchar_t slot_hwids[] = L"SWD\\SideLantern\\HID_Slot\0";
+    const bool use_dualsense_mini = (profile == profile_e::dualsense);
+    // Double-NUL-terminated hardware IDs for `SideLanternHID.inf` slot node sections.
+    constexpr wchar_t vhf_slot_hwids[] = L"SWD\\SideLantern\\HID_Slot\0";
+    constexpr wchar_t dualsense_mini_hwids[] = L"SWD\\SideLantern\\HID_DualSense\0";
+    const wchar_t *slot_hwids = use_dualsense_mini ? dualsense_mini_hwids : vhf_slot_hwids;
     const std::wstring instance_name = L"Slot_" + std::to_wstring(id.globalIndex) + L"_" + std::to_wstring(GetTickCount64());
 
     SW_DEVICE_CREATE_INFO create_info {};
@@ -507,7 +510,7 @@ namespace platf::windows::slhid {
     create_info.pszzCompatibleIds = slot_hwids;
     create_info.pContainerId = &container_guid;
     create_info.CapabilityFlags = SWDeviceCapabilitiesRemovable | SWDeviceCapabilitiesSilentInstall | SWDeviceCapabilitiesDriverRequired;
-    create_info.pszDeviceDescription = L"SideLantern Virtual Gamepad";
+    create_info.pszDeviceDescription = use_dualsense_mini ? L"DualSense Wireless Controller" : L"SideLantern Virtual Gamepad";
 
     sw_create_sync_t sync {};
     win_handle_t done_evt {CreateEventW(nullptr, TRUE, FALSE, nullptr)};
@@ -540,24 +543,35 @@ namespace platf::windows::slhid {
       return -1;
     }
 
-    const std::wstring iface_path = wait_for_slot_interface(sync.instance_id, 5000ms);
-    if (iface_path.empty()) {
-      BOOST_LOG(warning) << "SideLanternHID slot interface did not arrive for "sv << id.globalIndex;
-      return -1;
-    }
+    win_handle_t dev_handle;
+    if (use_dualsense_mini) {
+      DWORD open_err = 0;
+      dev_handle = open_control_device(&open_err);
+      if (!dev_handle.valid()) {
+        BOOST_LOG(warning) << "Failed to open SideLanternHID control sideband for DualSense slot "sv << id.globalIndex
+                           << " (error "sv << open_err << ')';
+        return -1;
+      }
+    } else {
+      const std::wstring iface_path = wait_for_slot_interface(sync.instance_id, 5000ms);
+      if (iface_path.empty()) {
+        BOOST_LOG(warning) << "SideLanternHID slot interface did not arrive for "sv << id.globalIndex;
+        return -1;
+      }
 
-    win_handle_t dev_handle {CreateFileW(
-      iface_path.c_str(),
-      GENERIC_READ | GENERIC_WRITE,
-      0,  // Exclusive single-owner handle enforced both here and in driver.
-      nullptr,
-      OPEN_EXISTING,
-      FILE_FLAG_OVERLAPPED,
-      nullptr
-    )};
-    if (!dev_handle.valid()) {
-      BOOST_LOG(warning) << "Failed to open SideLanternHID slot "sv << id.globalIndex << " (error "sv << GetLastError() << ')';
-      return -1;
+      dev_handle.reset(CreateFileW(
+        iface_path.c_str(),
+        GENERIC_READ | GENERIC_WRITE,
+        0,  // Exclusive single-owner handle enforced both here and in driver.
+        nullptr,
+        OPEN_EXISTING,
+        FILE_FLAG_OVERLAPPED,
+        nullptr
+      ));
+      if (!dev_handle.valid()) {
+        BOOST_LOG(warning) << "Failed to open SideLanternHID slot "sv << id.globalIndex << " (error "sv << GetLastError() << ')';
+        return -1;
+      }
     }
 
     auto slot = std::make_unique<slot_t>();
@@ -568,19 +582,20 @@ namespace platf::windows::slhid {
     slot->state.mac = generate_slot_mac(id.globalIndex, config::input.virtualhid_randomize_mac);
     slot->last_report_ts = std::chrono::steady_clock::now();
 
-    // Upload cached Feature Reports before starting VHF so SDL3/Steam read them immediately on arrival.
-    const auto feature_reports = build_default_feature_reports(profile, slot->state.mac);
-    for (const auto &fr : feature_reports) {
-      SLHID::SLHID_FEATURE_REPORT payload {};
-      payload.ReportId = fr.report_id;
-      payload.Length = static_cast<UINT32>(std::min<std::size_t>(fr.data.size(), SLHID_MAX_FEATURE_BYTES));
-      std::memcpy(payload.Data, fr.data.data(), payload.Length);
-      if (!ioctl_sync(dev_handle.get(), SLHID_IOCTL_SET_FEATURE_REPORT, &payload, sizeof(payload), nullptr, 0)) {
-        BOOST_LOG(warning) << "SLHID_IOCTL_SET_FEATURE_REPORT failed for slot "sv << id.globalIndex
-                           << " (reportId=0x"sv << std::hex << static_cast<unsigned>(fr.report_id) << std::dec
-                           << ", error "sv << GetLastError() << ')';
+    const auto upload_features = [&]() {
+      const auto feature_reports = build_default_feature_reports(profile, slot->state.mac);
+      for (const auto &fr : feature_reports) {
+        SLHID::SLHID_FEATURE_REPORT payload {};
+        payload.ReportId = fr.report_id;
+        payload.Length = static_cast<UINT32>(std::min<std::size_t>(fr.data.size(), SLHID_MAX_FEATURE_BYTES));
+        std::memcpy(payload.Data, fr.data.data(), payload.Length);
+        if (!ioctl_sync(dev_handle.get(), SLHID_IOCTL_SET_FEATURE_REPORT, &payload, sizeof(payload), nullptr, 0)) {
+          BOOST_LOG(warning) << "SLHID_IOCTL_SET_FEATURE_REPORT failed for slot "sv << id.globalIndex
+                             << " (reportId=0x"sv << std::hex << static_cast<unsigned>(fr.report_id) << std::dec
+                             << ", error "sv << GetLastError() << ')';
+        }
       }
-    }
+    };
 
     SLHID::SLHID_CREATE_DEVICE_PARAMS params {};
     params.Profile = static_cast<UINT32>(profile);
@@ -592,9 +607,36 @@ namespace platf::windows::slhid {
 
     SLHID::SLHID_CREATE_DEVICE_OUT out_info {};
     DWORD returned = 0;
-    if (!ioctl_sync(dev_handle.get(), SLHID_IOCTL_CREATE_DEVICE, &params, sizeof(params), &out_info, sizeof(out_info), &returned)) {
-      BOOST_LOG(warning) << "SLHID_IOCTL_CREATE_DEVICE failed for slot "sv << id.globalIndex << " (error "sv << GetLastError() << ')';
-      return -1;
+
+    if (use_dualsense_mini) {
+      // Wait for `mshidumdf` + `DualSenseMini_Initialize` to register this ContainerGuid.
+      bool bound = false;
+      DWORD last_err = 0;
+      const auto deadline = std::chrono::steady_clock::now() + 5000ms;
+      while (std::chrono::steady_clock::now() < deadline) {
+        if (ioctl_sync(dev_handle.get(), SLHID_IOCTL_CREATE_DEVICE, &params, sizeof(params), &out_info, sizeof(out_info), &returned)) {
+          bound = true;
+          break;
+        }
+        last_err = GetLastError();
+        if (last_err != ERROR_NOT_FOUND && last_err != ERROR_FILE_NOT_FOUND) {
+          break;
+        }
+        Sleep(25);
+      }
+      if (!bound) {
+        BOOST_LOG(warning) << "SLHID_IOCTL_CREATE_DEVICE (DualSense mshidumdf) failed for slot "sv << id.globalIndex
+                           << " (error "sv << last_err << ')';
+        return -1;
+      }
+      upload_features();
+    } else {
+      // Upload cached Feature Reports before starting VHF so SDL3/Steam read them immediately on arrival.
+      upload_features();
+      if (!ioctl_sync(dev_handle.get(), SLHID_IOCTL_CREATE_DEVICE, &params, sizeof(params), &out_info, sizeof(out_info), &returned)) {
+        BOOST_LOG(warning) << "SLHID_IOCTL_CREATE_DEVICE failed for slot "sv << id.globalIndex << " (error "sv << GetLastError() << ')';
+        return -1;
+      }
     }
 
     slot->stop_event.reset(CreateEventW(nullptr, TRUE, FALSE, nullptr));

@@ -178,6 +178,7 @@ test('InstallVirtualHid.cs obeys strict C# 5.0 syntax and enforces cert, manifes
 
   assert.match(hidCs, /SideLanternHardwareId\s*=\s*@"Root\\SideLantern\\HID"/);
   assert.match(hidCs, /SideLanternSlotHardwareId\s*=\s*@"SWD\\SideLantern\\HID_Slot"/);
+  assert.match(hidCs, /SideLanternDualSenseSlotHardwareId\s*=\s*@"SWD\\SideLantern\\HID_DualSense"/);
   assert.match(hidCs, /CodeSigningEkuOid\s*=\s*"1\.3\.6\.1\.5\.5\.7\.3\.3"/);
   assert.match(hidCs, /ServerAuthEkuOid\s*=\s*"1\.3\.6\.1\.5\.5\.7\.3\.1"/);
   assert.match(hidCs, /basicConstraints\.CertificateAuthority/);
@@ -185,7 +186,7 @@ test('InstallVirtualHid.cs obeys strict C# 5.0 syntax and enforces cert, manifes
   assert.match(hidCs, /ImportCertIntoStore\(StoreName\.TrustedPublisher,\s*cert\)/);
   assert.match(hidCs, /ReadVddManagedCertThumbprints\(\)/);
   assert.match(hidCs, /CleanupStaleOemInfs\(installedInf\)/);
-  assert.match(hidCs, /RemoveDevicesMatchingHardwareIds\(new\[\]\s*\{\s*SideLanternSlotHardwareId\s*\}/);
+  assert.match(hidCs, /RemoveDevicesMatchingHardwareIds\(SlotHardwareIds,/);
   assert.match(hidCs, /RemoveDevicesMatchingHardwareIds\(ControlHardwareIds/);
   assert.match(hidCs, /IsInstalledDllMatching\(expectedDllSha\)/);
   assert.match(hidCs, /HasStaleWudfHostOlderThanInstalledDll\(\)/);
@@ -267,32 +268,51 @@ test('SideLanternHID driver package enforces INF, SDDL, IOCTL, clean-room, and i
   assert.match(inf, /^CatalogFile=sidelanternhid\.cat$/m);
   assert.match(inf, /SideLanternHID_Ctrl_Install,\s*Root\\SideLantern\\HID/);
   assert.match(inf, /SideLanternHID_Slot_Install,\s*SWD\\SideLantern\\HID_Slot/);
+  assert.match(inf, /SideLanternHID_DualSense_Install,\s*SWD\\SideLantern\\HID_DualSense/);
   assert.match(inf, /UmdfKernelModeClientPolicy=AllowKernelModeClients/);
   assert.match(inf, /UmdfFileObjectPolicy=AllowNullAndUnknownFileObjects/);
   assert.match(inf, /"DeviceGroupId",\s*%REG_SZ%,\s*"SideLanternHIDGroup"/);
   assert.match(inf, /"DeviceCharacteristics",\s*%REG_DWORD%,\s*0x00000100/);
 
-  // Strict SDDL on both nodes: SYSTEM + Administrators only (never AU or WD).
+  // Strict SDDL on all three nodes: SYSTEM + Administrators only (never AU or WD).
   const sddlMatches = inf.match(/"Security",,\s*"[^"]+"/g) || [];
-  assert.equal(sddlMatches.length, 2, 'Both control and slot nodes must define explicit Security SDDL');
+  assert.equal(sddlMatches.length, 3, 'Control, VHF slot, and DualSense mshidumdf nodes must all define explicit Security SDDL');
   for (const entry of sddlMatches) {
     assert.match(entry, /"D:P\(A;;GA;;;SY\)\(A;;GA;;;BA\)"/);
   }
   assert.doesNotMatch(inf, /;;;AU|;;;WD/);
 
-  // LowerFilters = vhf MUST appear only on the slot node, never on the control node.
+  // LowerFilters = vhf MUST appear only on the VHF slot node; DualSense node uses mshidumdf + WUDFRd LowerFilter.
   const ctrlSection = inf.slice(inf.indexOf('[SideLanternHID_Ctrl_HardwareDeviceSettings]'), inf.indexOf('[SideLanternHID_Ctrl_Install.NT.Services]'));
   const slotSection = inf.slice(inf.indexOf('[SideLanternHID_Slot_HardwareDeviceSettings]'), inf.indexOf('[SideLanternHID_Slot_Install.NT.Services]'));
+  const dsSection = inf.slice(inf.indexOf('[SideLanternHID_DualSense_HardwareDeviceSettings]'), inf.indexOf('[SideLanternHID_DualSense_Install.NT.Services]'));
+  const dsServices = inf.slice(inf.indexOf('[SideLanternHID_DualSense_Install.NT.Services]'), inf.indexOf('[SideLanternHID_DualSense_Install.NT.Wdf]'));
   assert.doesNotMatch(ctrlSection, /LowerFilters/i);
   assert.match(slotSection, /"LowerFilters",\s*%REG_MULTI_SZ_APPEND%,\s*"vhf"/);
   assert.match(slotSection, /"VhfMode",\s*%REG_DWORD%,\s*0x00000001/);
+  assert.match(dsSection, /"LowerFilters",\s*%REG_MULTI_SZ_APPEND%,\s*"WUDFRd"/);
+  assert.doesNotMatch(dsSection, /\bvhf\b/i);
+  assert.match(dsServices, /AddService=mshidumdf,0x00000002,mshidumdf_ServiceInstall/);
+  assert.match(dsServices, /ServiceBinary=%12%\\mshidumdf\.sys/);
   const ctrlWdfSection = inf.slice(inf.indexOf('[SideLanternHID_Ctrl_Install.NT.Wdf]'), inf.indexOf('[SideLanternHID_Slot_Install.NT]'));
   assert.match(ctrlWdfSection, /^UmdfHostProcessSharing=ProcessSharingDisabled$/m);
-  const slotWdfSection = inf.slice(inf.indexOf('[SideLanternHID_Slot_Install.NT.Wdf]'), inf.indexOf('[SideLanternHID_WdfInstall]'));
+  const slotWdfSection = inf.slice(inf.indexOf('[SideLanternHID_Slot_Install.NT.Wdf]'), inf.indexOf('[SideLanternHID_DualSense_Install.NT]'));
   assert.match(slotWdfSection, /^UmdfHostProcessSharing=ProcessSharingDisabled$/m);
   assert.match(slotWdfSection, /^UmdfMethodNeitherAction=Copy$/m);
   assert.match(slotWdfSection, /^UmdfFsContextUsePolicy=CanUseFsContext2$/m);
+  const dsWdfSection = inf.slice(inf.indexOf('[SideLanternHID_DualSense_Install.NT.Wdf]'), inf.indexOf('[SideLanternHID_WdfInstall]'));
+  assert.match(dsWdfSection, /^UmdfHostProcessSharing=ProcessSharingDisabled$/m);
+  assert.match(dsWdfSection, /^UmdfMethodNeitherAction=Copy$/m);
+  assert.match(dsWdfSection, /^UmdfFsContextUsePolicy=CanUseFsContext2$/m);
   assert.match(inf, /SideLanternHID\.dll,,,0x00004000/);
+
+  const dsMiniCpp = readText('drivers/windows-hid/src/DualSenseMiniDevice.cpp');
+  assert.match(dsMiniCpp, /IOCTL_HID_GET_STRING/);
+  assert.match(dsMiniCpp, /L"Sony Interactive Entertainment"/);
+  assert.match(dsMiniCpp, /L"DualSense Wireless Controller"/);
+  assert.match(dsMiniCpp, /IOCTL_UMDF_HID_GET_FEATURE/);
+  assert.match(dsMiniCpp, /IOCTL_HID_WRITE_REPORT/);
+  assert.match(vcxproj, /DualSenseMiniDevice\.cpp/);
 
   const descriptors = readText('drivers/windows-hid/src/HidDescriptors.h');
   assert.match(descriptors, /L"VHF\\\\VID_045E&PID_0B13&IG_00\\0"/);
