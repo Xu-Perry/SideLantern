@@ -367,6 +367,13 @@ Section "Virtual gamepad driver (SideLanternHID)" HidComponent
 SectionEnd
 !endif
 
+Section -StartService
+  ; Start the persistent Windows service only after all driver sections (ViGEmBus,
+  ; SideLanternVDD, SideLanternHID) have finished installing or upgrading.
+  nsExec::ExecToLog '"$INSTDIR\resources\SetupSupport.exe" start-service'
+  Pop $0
+SectionEnd
+
 Function .onInit
   ${IfNot} ${IsNativeAMD64}
     MessageBox MB_OK|MB_ICONSTOP "This SideLantern package requires x64 Windows." /SD IDOK

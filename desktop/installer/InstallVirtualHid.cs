@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security;
@@ -8,6 +9,7 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Microsoft.Win32;
 
 internal static class InstallVirtualHid
@@ -968,6 +970,150 @@ internal static class InstallVirtualHid
         }
     }
 
+    private static bool IsExclusiveSideLanternHidWudfHost(Process process)
+    {
+        bool hasSideLanternHid = false;
+        try
+        {
+            foreach (ProcessModule module in process.Modules)
+            {
+                string fileName = module.FileName;
+                if (String.IsNullOrEmpty(fileName))
+                    continue;
+                if (fileName.IndexOf(@"\drivers\umdf\", StringComparison.OrdinalIgnoreCase) < 0)
+                    continue;
+                string moduleName = Path.GetFileName(fileName);
+                if (String.Equals(moduleName, DllFileName, StringComparison.OrdinalIgnoreCase))
+                {
+                    hasSideLanternHid = true;
+                }
+                else
+                {
+                    return false;
+                }
+            }
+        }
+        catch (Win32Exception)
+        {
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+        return hasSideLanternHid;
+    }
+
+    private static bool HasStaleWudfHostOlderThanInstalledDll()
+    {
+        string sysDir = Environment.GetFolderPath(Environment.SpecialFolder.System);
+        if (String.IsNullOrEmpty(sysDir))
+            return false;
+        string installedDll = Path.Combine(sysDir, "drivers", "UMDF", DllFileName);
+        if (!File.Exists(installedDll))
+            return false;
+
+        DateTime dllWriteUtc;
+        try
+        {
+            dllWriteUtc = File.GetLastWriteTimeUtc(installedDll);
+        }
+        catch (IOException)
+        {
+            return false;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return false;
+        }
+
+        Process[] hosts = Process.GetProcessesByName("WUDFHost");
+        try
+        {
+            foreach (Process host in hosts)
+            {
+                try
+                {
+                    if (!IsExclusiveSideLanternHidWudfHost(host))
+                        continue;
+                    if (host.StartTime.ToUniversalTime() < dllWriteUtc)
+                        return true;
+                }
+                catch (Win32Exception) { }
+                catch (InvalidOperationException) { }
+            }
+        }
+        finally
+        {
+            foreach (Process host in hosts)
+            {
+                host.Dispose();
+            }
+        }
+        return false;
+    }
+
+    private static void RecycleStaleWudfHostProcesses()
+    {
+        // Give UMDF up to 2.5s to tear down its host process cleanly after device removal.
+        for (int attempt = 0; attempt < 10; attempt++)
+        {
+            bool anyRunning = false;
+            Process[] hosts = Process.GetProcessesByName("WUDFHost");
+            try
+            {
+                foreach (Process host in hosts)
+                {
+                    if (IsExclusiveSideLanternHidWudfHost(host))
+                    {
+                        anyRunning = true;
+                        break;
+                    }
+                }
+            }
+            finally
+            {
+                foreach (Process host in hosts)
+                {
+                    host.Dispose();
+                }
+            }
+            if (!anyRunning)
+                return;
+            Thread.Sleep(250);
+        }
+
+        // Legacy pooled SideLanternHID INF builds omit ProcessSharingDisabled, leaving an idle
+        // WUDFHost.exe alive with the old DLL mapped in memory. Only terminate hosts that are
+        // strictly dedicated to SideLanternHID.dll with zero other UMDF drivers loaded.
+        Process[] lingering = Process.GetProcessesByName("WUDFHost");
+        try
+        {
+            foreach (Process host in lingering)
+            {
+                if (!IsExclusiveSideLanternHidWudfHost(host))
+                    continue;
+                try
+                {
+                    host.Kill();
+                    host.WaitForExit(5000);
+                }
+                catch (Win32Exception error)
+                {
+                    Console.Error.WriteLine("Could not recycle stale SideLanternHID WUDFHost (PID " + host.Id + "): " + error.Message);
+                }
+                catch (InvalidOperationException) { }
+            }
+        }
+        finally
+        {
+            foreach (Process host in lingering)
+            {
+                host.Dispose();
+            }
+        }
+    }
+
     internal static int Install(string package)
     {
         if (String.IsNullOrWhiteSpace(package) || !Directory.Exists(package))
@@ -992,7 +1138,7 @@ internal static class InstallVirtualHid
             ProbeControlNode(DigcfPresent, out hasProblem);
             string expectedDllSha;
             manifest.Sha256.TryGetValue(DllFileName, out expectedDllSha);
-            bool needsCleanReimport = hasProblem || !IsInstalledDllMatching(expectedDllSha);
+            bool needsCleanReimport = hasProblem || !IsInstalledDllMatching(expectedDllSha) || HasStaleWudfHostOlderThanInstalledDll();
             string[] existingOemInfs = FindMatchingOemInfFiles(
                 AllHidHardwareIds,
                 new[] { SideLanternHardwareId, DllFileName, CatFileName },
@@ -1005,6 +1151,7 @@ internal static class InstallVirtualHid
                 int purgeFailures = 0;
                 RemoveDevicesMatchingHardwareIds(new[] { SideLanternSlotHardwareId }, ref rebootRequired, ref purgeFailures);
                 RemoveDevicesMatchingHardwareIds(ControlHardwareIds, ref rebootRequired, ref purgeFailures);
+                RecycleStaleWudfHostProcesses();
                 UninstallOemInfPackages(existingOemInfs, ref purgeFailures);
                 if (purgeFailures > 0)
                     Console.Error.WriteLine("Clean DriverStore purge completed with " + purgeFailures + " warning(s); proceeding with forced driver install.");

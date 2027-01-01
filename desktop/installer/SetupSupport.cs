@@ -699,8 +699,6 @@ internal static class SetupSupport
                 AddDesktopMdnsBlockRule(rules, AppPath);
                 createdDesktopMdnsBlock = true;
             }
-            // Start the persistent auto-start service so pre-login host & overlays come online immediately.
-            TryStartServiceBestEffort();
         }
         catch (Exception cause)
         {
@@ -724,6 +722,12 @@ internal static class SetupSupport
     private sealed class RecoveryRequiredException : Exception
     {
         public RecoveryRequiredException(string message, Exception inner) : base(message, inner) {}
+    }
+
+    private static void StartServiceAfterInstall()
+    {
+        VerifyPackage(true);
+        TryStartServiceBestEffort();
     }
 
     private static void TryStartServiceBestEffort()
@@ -1075,6 +1079,7 @@ internal static class SetupSupport
             switch (args[0])
             {
                 case "install": Install(); return 0;
+                case "start-service": StartServiceAfterInstall(); return 0;
                 case "uninstall": Uninstall(); return 0;
                 case "launch-app": LaunchApp(); return 0;
                 case "vigem-status": return ViGemBusStatus();
