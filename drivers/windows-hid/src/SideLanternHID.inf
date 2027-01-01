@@ -47,6 +47,7 @@ UmdfService=SideLanternHID,SideLanternHID_WdfInstall
 UmdfServiceOrder=SideLanternHID
 UmdfKernelModeClientPolicy=AllowKernelModeClients
 UmdfFileObjectPolicy=AllowNullAndUnknownFileObjects
+UmdfHostProcessSharing=ProcessSharingDisabled
 
 ; =================== Dynamic Slot Node (1:1 VHF lower filter) ================
 
@@ -73,6 +74,7 @@ UmdfService=SideLanternHID,SideLanternHID_WdfInstall
 UmdfServiceOrder=SideLanternHID
 UmdfKernelModeClientPolicy=AllowKernelModeClients
 UmdfFileObjectPolicy=AllowNullAndUnknownFileObjects
+UmdfHostProcessSharing=ProcessSharingDisabled
 UmdfMethodNeitherAction=Copy
 UmdfFsContextUsePolicy=CanUseFsContext2
 

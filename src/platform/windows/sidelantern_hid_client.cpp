@@ -621,8 +621,8 @@ namespace platf::windows::slhid {
     }
 
     request_motion_events(profile, id.clientRelativeIndex, feedback_queue);
-    if (profile == profile_e::ds4) {
-      schedule_ds4_keepalive(id.globalIndex);
+    if (profile == profile_e::ds4 || profile == profile_e::switch_pro) {
+      schedule_input_keepalive(id.globalIndex);
     }
 
     BOOST_LOG(info) << "Allocated SideLanternHID slot "sv << id.globalIndex << " (profile="sv << static_cast<int>(profile) << ')';
@@ -718,12 +718,12 @@ namespace platf::windows::slhid {
     return ioctl_sync(device_handle, SLHID_IOCTL_SUBMIT_INPUT_REPORT, &req, sizeof(req), nullptr, 0) ? 0 : -1;
   }
 
-  void sidelantern_hid_t::schedule_ds4_keepalive(int nr) {
+  void sidelantern_hid_t::schedule_input_keepalive(int nr) {
     std::lock_guard lock(m_mutex);
-    schedule_ds4_keepalive_locked(nr);
+    schedule_input_keepalive_locked(nr);
   }
 
-  void sidelantern_hid_t::schedule_ds4_keepalive_locked(int nr) {
+  void sidelantern_hid_t::schedule_input_keepalive_locked(int nr) {
     if (nr < 0 || nr >= static_cast<int>(m_slots.size()) || !m_slots[nr]) {
       return;
     }
@@ -731,6 +731,9 @@ namespace platf::windows::slhid {
     if (slot.repeat_task) {
       task_pool.cancel(slot.repeat_task);
     }
+    // Switch Pro USB SDL/Steam polling triggers synchronous 0x80 0x04 ForceUSB retries
+    // after 100ms without an input report, so keep Switch Pro reports flowing at 50ms.
+    const auto interval = slot.profile == profile_e::switch_pro ? 50ms : 100ms;
     slot.repeat_task = task_pool.pushDelayed([this, nr]() {
       std::lock_guard guard(m_mutex);
       if (nr < 0 || nr >= static_cast<int>(m_slots.size()) || !m_slots[nr]) {
@@ -745,8 +748,8 @@ namespace platf::windows::slhid {
         static_cast<void>(send_input_report_locked(s));
       }
       s.repeat_task = nullptr;
-      schedule_ds4_keepalive_locked(nr);
-    }, 100ms).task_id;
+      schedule_input_keepalive_locked(nr);
+    }, interval).task_id;
   }
 
   void sidelantern_hid_t::gamepad_update(int nr, const gamepad_state_t &state) {
@@ -915,6 +918,7 @@ namespace platf::windows::slhid {
       bool send_rgb = false;
       std::uint8_t switch_reply_id = 0;
       bool send_mode_report = false;
+      bool send_force_usb_report = false;
       bool current_switch_full_mode = false;
       {
         std::lock_guard state_lock(slot->state_mutex);
@@ -937,7 +941,13 @@ namespace platf::windows::slhid {
           static_cast<void>(ioctl_sync(slot->device_handle.get(), SLHID_IOCTL_SUBMIT_INPUT_REPORT, &reply_req, sizeof(reply_req), nullptr, 0));
         }
         send_mode_report = (slot->profile == profile_e::switch_pro && current_switch_full_mode != prev_switch_full_mode);
-        if (send_mode_report) {
+        send_force_usb_report = (
+          slot->profile == profile_e::switch_pro &&
+          evt.ReportId == 0x80 &&
+          ((raw_data.size() >= 2 && raw_data[0] == 0x80 && raw_data[1] == 0x04) ||
+           (raw_data.size() >= 1 && raw_data[0] == 0x04))
+        );
+        if (send_mode_report || send_force_usb_report) {
           static_cast<void>(send_input_report_locked(*slot));
         }
       }
@@ -950,16 +960,16 @@ namespace platf::windows::slhid {
                         << ", has_rumble="sv << decoded.has_rumble << ", low="sv << decoded.low_freq_rumble
                         << ", high="sv << decoded.high_freq_rumble
                         << ", switch_reply=0x"sv << std::hex << static_cast<unsigned>(switch_reply_id) << std::dec << ')';
-      } else if (slot->profile == profile_e::switch_pro && (evt.ReportId == 0x80 || evt.ReportId == 0x01 || send_mode_report)) {
-        BOOST_LOG(info) << "SideLanternHID slot "sv << nr << " Switch Pro cmd (reportId=0x"sv << std::hex
-                        << static_cast<unsigned>(evt.ReportId) << ", reply=0x"sv << static_cast<unsigned>(switch_reply_id)
-                        << std::dec << ", len="sv << evt.Length << ", full_mode="sv << current_switch_full_mode << ')';
+      } else if (send_mode_report) {
+        BOOST_LOG(info) << "SideLanternHID slot "sv << nr << " Switch Pro input mode switched (full_mode="sv
+                        << current_switch_full_mode << ')';
       } else {
         BOOST_LOG(debug) << "SideLanternHID slot "sv << nr << " output report (profile="sv
                          << static_cast<int>(slot->profile) << ", reportId=0x"sv << std::hex
                          << static_cast<unsigned>(evt.ReportId) << std::dec << ", len="sv << evt.Length
                          << ", has_rumble="sv << decoded.has_rumble << ", low="sv << decoded.low_freq_rumble
-                         << ", high="sv << decoded.high_freq_rumble << ')';
+                         << ", high="sv << decoded.high_freq_rumble
+                         << ", switch_reply=0x"sv << std::hex << static_cast<unsigned>(switch_reply_id) << std::dec << ')';
       }
 
       if (fb_queue) {

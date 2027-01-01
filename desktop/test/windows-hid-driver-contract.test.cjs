@@ -188,14 +188,21 @@ test('InstallVirtualHid.cs obeys strict C# 5.0 syntax and enforces cert, manifes
   assert.match(hidCs, /RemoveDevicesMatchingHardwareIds\(new\[\]\s*\{\s*SideLanternSlotHardwareId\s*\}/);
   assert.match(hidCs, /RemoveDevicesMatchingHardwareIds\(ControlHardwareIds/);
   assert.match(hidCs, /IsInstalledDllMatching\(expectedDllSha\)/);
+  assert.match(hidCs, /HasStaleWudfHostOlderThanInstalledDll\(\)/);
+  assert.match(hidCs, /IsExclusiveSideLanternHidWudfHost\(/);
+  assert.match(hidCs, /RecycleStaleWudfHostProcesses\(\)/);
   assert.match(hidCs, /Path\.Combine\(sysDir,\s*"drivers",\s*"UMDF",\s*DllFileName\)/);
   assert.match(hidCs, /needsCleanReimport\s*&&\s*hadExistingInstall/);
   const installBody = hidCs.slice(hidCs.indexOf('internal static int Install(string package)'), hidCs.indexOf('internal static int Uninstall()'));
+  const removeCtrlIdx = installBody.indexOf('RemoveDevicesMatchingHardwareIds(ControlHardwareIds');
+  const recycleIdx = installBody.indexOf('RecycleStaleWudfHostProcesses()');
   const purgeIdx = installBody.indexOf('UninstallOemInfPackages(existingOemInfs');
   const updateIdx = installBody.indexOf('UpdateDriverForPlugAndPlayDevicesW(');
-  assert.ok(purgeIdx > 0 && updateIdx > purgeIdx, 'Install must purge stale OEM INFs before UpdateDriverForPlugAndPlayDevicesW');
+  assert.ok(removeCtrlIdx > 0 && recycleIdx > removeCtrlIdx && purgeIdx > recycleIdx && updateIdx > purgeIdx,
+    'Install must remove devices, recycle stale SideLanternHID-only WUDFHost, and purge stale OEM INFs before UpdateDriverForPlugAndPlayDevicesW');
   assert.match(hidCs, /return rebootRequired \? 3010 : 0;/);
 
+  assert.match(setupCs, /case "start-service": StartServiceAfterInstall\(\); return 0;/);
   assert.match(setupCs, /case "hid-status": return InstallVirtualHid\.Status\(\);/);
   assert.match(setupCs, /case "hid-install": return InstallHid\(\);/);
   assert.match(setupCs, /case "hid-uninstall": return UninstallHid\(\);/);
@@ -204,6 +211,11 @@ test('InstallVirtualHid.cs obeys strict C# 5.0 syntax and enforces cert, manifes
   assert.match(nsi, /Section "Virtual gamepad driver \(SideLanternHID\)" HidComponent\n  SectionIn RO/);
   assert.match(nsi, /SetupSupport\.exe" hid-install/);
   assert.match(nsi, /SetupSupport\.exe" hid-uninstall/);
+  const vddInstallIdx = nsi.indexOf('SetupSupport.exe" vdd-install');
+  const hidInstallIdx = nsi.indexOf('SetupSupport.exe" hid-install');
+  const startServiceIdx = nsi.indexOf('SetupSupport.exe" start-service');
+  assert.ok(vddInstallIdx > 0 && hidInstallIdx > vddInstallIdx && startServiceIdx > hidInstallIdx,
+    'NSIS must start SideLanternService only after SideLanternVDD and SideLanternHID driver sections finish');
   assert.match(nsi, /RMDir "\$INSTDIR\\resources\\hid-driver"/);
   assert.match(nsi, /Section "ViGEmBus virtual gamepad support" ViGemComponent/);
   const vigemSection = nsi.slice(nsi.indexOf('Section "ViGEmBus virtual gamepad support" ViGemComponent'), nsi.indexOf('!ifdef VDD_PACKAGE'));
@@ -274,7 +286,10 @@ test('SideLanternHID driver package enforces INF, SDDL, IOCTL, clean-room, and i
   assert.doesNotMatch(ctrlSection, /LowerFilters/i);
   assert.match(slotSection, /"LowerFilters",\s*%REG_MULTI_SZ_APPEND%,\s*"vhf"/);
   assert.match(slotSection, /"VhfMode",\s*%REG_DWORD%,\s*0x00000001/);
+  const ctrlWdfSection = inf.slice(inf.indexOf('[SideLanternHID_Ctrl_Install.NT.Wdf]'), inf.indexOf('[SideLanternHID_Slot_Install.NT]'));
+  assert.match(ctrlWdfSection, /^UmdfHostProcessSharing=ProcessSharingDisabled$/m);
   const slotWdfSection = inf.slice(inf.indexOf('[SideLanternHID_Slot_Install.NT.Wdf]'), inf.indexOf('[SideLanternHID_WdfInstall]'));
+  assert.match(slotWdfSection, /^UmdfHostProcessSharing=ProcessSharingDisabled$/m);
   assert.match(slotWdfSection, /^UmdfMethodNeitherAction=Copy$/m);
   assert.match(slotWdfSection, /^UmdfFsContextUsePolicy=CanUseFsContext2$/m);
   assert.match(inf, /SideLanternHID\.dll,,,0x00004000/);
