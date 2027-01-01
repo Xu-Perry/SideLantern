@@ -520,8 +520,12 @@ namespace platf::windows::slhid {
     sync.done_event = done_evt.get();
 
     HSWDEVICE raw_sw = nullptr;
+    // For `mshidumdf` DualSense, `hidclass` derives the child PDO DeviceID (`HID\<enumerator>`)
+    // from the parent SWD enumerator name, so using `VID_054C&PID_0CE6&MI_03` exposes the exact
+    // `\\?\hid#vid_054c&pid_0ce6&mi_03#...` path expected by native DualSense consumers.
+    const wchar_t *sw_enumerator = use_dualsense_mini ? L"VID_054C&PID_0CE6&MI_03" : L"SideLanternHID";
     const HRESULT hr = sw_api.create(
-      L"SideLanternHID",
+      sw_enumerator,
       L"HTREE\\ROOT\\0",
       &create_info,
       0,
