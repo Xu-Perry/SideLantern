@@ -363,6 +363,49 @@ namespace SideLantern::Hid {
     0x09, 0x05,  // Usage (Gamepad)
     0xA1, 0x01,  // Collection (Application)
 
+    // Input Report 0x3F (simple HID state, 11 bytes payload = 12 bytes total)
+    0x85, 0x3F,  //   Report ID (0x3F)
+    // 16 buttons: B, A, Y, X, L, R, ZL, ZR, -, +, LS, RS, Home, Capture, reserved x2
+    0x05, 0x09,  //   Usage Page (Button)
+    0x19, 0x01,  //   Usage Minimum (1)
+    0x29, 0x10,  //   Usage Maximum (16)
+    0x15, 0x00,  //   Logical Minimum (0)
+    0x25, 0x01,  //   Logical Maximum (1)
+    0x75, 0x01,  //   Report Size (1)
+    0x95, 0x10,  //   Report Count (16)
+    0x81, 0x02,  //   Input (Data, Var, Abs)
+    // Hat switch (0..7, null=8) + 4-bit padding
+    0x05, 0x01,  //   Usage Page (Generic Desktop)
+    0x09, 0x39,  //   Usage (Hat Switch)
+    0x15, 0x00,  //   Logical Minimum (0)
+    0x25, 0x07,  //   Logical Maximum (7)
+    0x35, 0x00,  //   Physical Minimum (0)
+    0x46, 0x3B, 0x01,  // Physical Maximum (315)
+    0x65, 0x14,  //   Unit (Eng Rot: Degree)
+    0x75, 0x04,  //   Report Size (4)
+    0x95, 0x01,  //   Report Count (1)
+    0x81, 0x42,  //   Input (Data, Var, Abs, Null)
+    0x15, 0x00,  //   Logical Minimum (0)
+    0x25, 0x00,  //   Logical Maximum (0)
+    0x35, 0x00,  //   Physical Minimum (0)
+    0x45, 0x00,  //   Physical Maximum (0)
+    0x65, 0x00,  //   Unit (None)
+    0x75, 0x04,  //   Report Size (4)
+    0x95, 0x01,  //   Report Count (1)
+    0x81, 0x03,  //   Input (Const, Var, Abs)
+    // 4x16-bit unsigned axes: Left Stick (X, Y), Right Stick (Z, Rz)
+    0x05, 0x01,  //   Usage Page (Generic Desktop)
+    0x09, 0x30,  //   Usage (X)
+    0x09, 0x31,  //   Usage (Y)
+    0x09, 0x32,  //   Usage (Z)
+    0x09, 0x35,  //   Usage (Rz)
+    0x15, 0x00,  //   Logical Minimum (0)
+    0x27, 0xFF, 0xFF, 0x00, 0x00,  // Logical Maximum (65535)
+    0x75, 0x10,  //   Report Size (16)
+    0x95, 0x04,  //   Report Count (4)
+    0x81, 0x02,  //   Input (Data, Var, Abs)
+
+    // Vendor-defined Switch Pro reports (63 bytes payload = 64 bytes total each)
     0x06, 0x00, 0xFF,  // Usage Page (Vendor Defined 0xFF00)
     0x15, 0x00,  // Logical Minimum (0)
     0x26, 0xFF, 0x00,  // Logical Maximum (255)
@@ -380,16 +423,28 @@ namespace SideLantern::Hid {
     0x95, 0x3F,  //   Report Count (63)
     0x81, 0x02,  //   Input (Data, Var, Abs)
 
+    // Input Report 0x81 (USB handshake reply, 63 bytes payload = 64 total)
+    0x85, 0x81,  //   Report ID (0x81)
+    0x09, 0x03,  //   Usage (0x03)
+    0x95, 0x3F,  //   Report Count (63)
+    0x81, 0x02,  //   Input (Data, Var, Abs)
+
     // Output Report 0x01 (subcommand + rumble, 63 bytes payload = 64 total)
     0x85, 0x01,  //   Report ID (0x01)
-    0x09, 0x03,  //   Usage (0x03)
+    0x09, 0x04,  //   Usage (0x04)
     0x95, 0x3F,  //   Report Count (63)
     0x91, 0x02,  //   Output (Data, Var, Abs)
 
-    // Output Report 0x10 (rumble-only, 9 bytes payload = 10 total)
+    // Output Report 0x10 (rumble-only, 63 bytes payload = 64 total)
     0x85, 0x10,  //   Report ID (0x10)
-    0x09, 0x04,  //   Usage (0x04)
-    0x95, 0x09,  //   Report Count (9)
+    0x09, 0x05,  //   Usage (0x05)
+    0x95, 0x3F,  //   Report Count (63)
+    0x91, 0x02,  //   Output (Data, Var, Abs)
+
+    // Output Report 0x80 (USB proprietary command, 63 bytes payload = 64 total)
+    0x85, 0x80,  //   Report ID (0x80)
+    0x09, 0x06,  //   Usage (0x06)
+    0x95, 0x3F,  //   Report Count (63)
     0x91, 0x02,  //   Output (Data, Var, Abs)
 
     0xC0         // End Collection
@@ -546,16 +601,14 @@ namespace SideLantern::Hid {
         return true;
 
       case SLHID::SLHID_PROFILE_SWITCH_PRO:
-        outBuffer[0] = 0x30;
-        outBuffer[2] = 0x80;  // Battery full, USB Pro.
-        // Centered 12-bit sticks (0x800, 0x800) => { 0x00, 0x08, 0x80 }.
-        outBuffer[6] = 0x00;
-        outBuffer[7] = 0x08;
-        outBuffer[8] = 0x80;
-        outBuffer[9] = 0x00;
-        outBuffer[10] = 0x08;
+        outBuffer[0] = 0x3F;
+        outBuffer[3] = 0x08;  // D-pad neutral.
+        // Centered 16-bit unsigned sticks (0x8000 LE).
+        outBuffer[5] = 0x80;
+        outBuffer[7] = 0x80;
+        outBuffer[9] = 0x80;
         outBuffer[11] = 0x80;
-        *outLength = 64;
+        *outLength = 12;
         return true;
 
       default:

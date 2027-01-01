@@ -444,7 +444,29 @@ TEST(WinSideLanternHidTest, SwitchProEncodeRumbleAndSubcommandReplies) {
   accel.z = slhid::EARTH_G;
   ASSERT_TRUE(slhid::apply_motion(slhid::profile_e::switch_pro, state, accel));
 
+  // Default mode is simple HID 0x3F (12 bytes) for DirectInput/joy.cpl/browser compatibility.
   std::array<std::uint8_t, slhid::MAX_REPORT_BYTES> buf {};
+  EXPECT_FALSE(state.switch_full_mode);
+  ASSERT_EQ(slhid::encode_input_report(slhid::profile_e::switch_pro, state, buf), 12U);
+  EXPECT_EQ(buf[0], 0x3F);
+  EXPECT_EQ(buf[1], 0x02 | 0x40 | 0x80);  // A + ZL + ZR
+  EXPECT_EQ(buf[2], 0x02 | 0x10);  // Plus + Home
+  EXPECT_EQ(buf[3], 4U);  // D-pad Down
+  EXPECT_EQ(read_le16(&buf[4]), 32768U);
+  EXPECT_EQ(read_le16(&buf[6]), 32767U);
+  EXPECT_EQ(read_le16(&buf[8]), 32768U);
+  EXPECT_EQ(read_le16(&buf[10]), 32767U);
+
+  // Subcommand 0x03 0x30 switches to full 0x30 input report mode.
+  const std::array<std::uint8_t, 12> mode_full_cmd {0x01, 0x00, 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40, 0x03, 0x30};
+  const auto mode_full_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x01, mode_full_cmd, state);
+  ASSERT_TRUE(mode_full_evt.has_switch_reply);
+  EXPECT_EQ(mode_full_evt.switch_reply[0], 0x21);
+  EXPECT_EQ(mode_full_evt.switch_reply[13], 0x80);
+  EXPECT_EQ(mode_full_evt.switch_reply[14], 0x03);
+  EXPECT_TRUE(state.switch_full_mode);
+  EXPECT_EQ(state.switch_input_mode, 0x30);
+
   ASSERT_EQ(slhid::encode_input_report(slhid::profile_e::switch_pro, state, buf), 64U);
   EXPECT_EQ(buf[0], 0x30);
   EXPECT_EQ(buf[3] & 0x88, 0x88);  // A + ZR
@@ -452,6 +474,15 @@ TEST(WinSideLanternHidTest, SwitchProEncodeRumbleAndSubcommandReplies) {
   EXPECT_EQ(buf[5] & 0x81, 0x81);  // Down + ZL
   EXPECT_EQ(static_cast<std::int16_t>(read_le16(&buf[17])), 4096);  // Accel Z frame 0
   EXPECT_EQ(static_cast<std::int16_t>(read_le16(&buf[29])), 4096);  // Accel Z frame 1
+
+  // Subcommand 0x03 0x3F switches back to simple HID 0x3F mode.
+  const std::array<std::uint8_t, 12> mode_simple_cmd {0x01, 0x00, 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40, 0x03, 0x3F};
+  const auto mode_simple_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x01, mode_simple_cmd, state);
+  ASSERT_TRUE(mode_simple_evt.has_switch_reply);
+  EXPECT_FALSE(state.switch_full_mode);
+  EXPECT_EQ(state.switch_input_mode, 0x3F);
+  ASSERT_EQ(slhid::encode_input_report(slhid::profile_e::switch_pro, state, buf), 12U);
+  EXPECT_EQ(buf[0], 0x3F);
 
   // Idle rumble bank should decode to 0.
   const std::array<std::uint8_t, 10> idle_rumble {0x10, 0x00, 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40};
@@ -468,16 +499,176 @@ TEST(WinSideLanternHidTest, SwitchProEncodeRumbleAndSubcommandReplies) {
   EXPECT_EQ(info_evt.switch_reply[0], 0x21);
   EXPECT_EQ(info_evt.switch_reply[13], 0x82);
   EXPECT_EQ(info_evt.switch_reply[14], 0x02);
+  EXPECT_EQ(info_evt.switch_reply[15], 0x03);  // Firmware 3.48
+  EXPECT_EQ(info_evt.switch_reply[16], 0x48);
+  EXPECT_EQ(info_evt.switch_reply[17], 0x03);  // Pro Controller
   EXPECT_EQ(info_evt.switch_reply[19], 0x02);
   EXPECT_EQ(info_evt.switch_reply[24], 0x55);
+  EXPECT_EQ(info_evt.switch_reply[26], 0x01);  // Use SPI colors
   EXPECT_GT(info_evt.low_freq_rumble, 0U);
 
-  // Subcommand 0x30 (player LEDs).
+  // Subcommand 0x30 (player LEDs), 0x40 (IMU), and 0x48 (vibration).
   const std::array<std::uint8_t, 12> led_cmd {0x01, 0x02, 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40, 0x30, 0x05};
   const auto led_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x01, led_cmd, state);
   ASSERT_TRUE(led_evt.has_player_led);
   EXPECT_EQ(led_evt.player_led, 0x05);
   EXPECT_EQ(state.switch_player_leds, 0x05);
+
+  const std::array<std::uint8_t, 12> imu_cmd {0x01, 0x03, 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40, 0x40, 0x01};
+  const auto imu_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x01, imu_cmd, state);
+  ASSERT_TRUE(imu_evt.has_switch_reply);
+  EXPECT_EQ(imu_evt.switch_reply[13], 0x80);
+  EXPECT_EQ(imu_evt.switch_reply[14], 0x40);
+  EXPECT_TRUE(state.switch_imu_enabled);
+
+  const std::array<std::uint8_t, 12> vib_cmd {0x01, 0x04, 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40, 0x48, 0x01};
+  const auto vib_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x01, vib_cmd, state);
+  ASSERT_TRUE(vib_evt.has_switch_reply);
+  EXPECT_EQ(vib_evt.switch_reply[13], 0x80);
+  EXPECT_EQ(vib_evt.switch_reply[14], 0x48);
+  EXPECT_TRUE(state.switch_rumble_enabled);
+}
+
+TEST(WinSideLanternHidTest, SwitchProSimpleReportButtonsHatAndAxes) {
+  slhid::report_state_t state;
+  state.buttons.buttonFlags =
+    platf::B | platf::A | platf::Y | platf::X |
+    platf::LEFT_BUTTON | platf::RIGHT_BUTTON |
+    platf::BACK | platf::START |
+    platf::LEFT_STICK | platf::RIGHT_STICK |
+    platf::HOME | platf::MISC_BUTTON |
+    platf::DPAD_UP | platf::DPAD_LEFT;
+  state.buttons.lt = 255;
+  state.buttons.rt = 255;
+  state.buttons.lsX = 32767;
+  state.buttons.lsY = 32767;  // +up -> HID Y near 0
+  state.buttons.rsX = -32768;
+  state.buttons.rsY = -32767;  // -down -> HID Y near 65535
+
+  std::array<std::uint8_t, slhid::MAX_REPORT_BYTES> buf {};
+  ASSERT_EQ(slhid::encode_switch_pro_simple_report(state, buf), 12U);
+  EXPECT_EQ(buf[0], 0x3F);
+  EXPECT_EQ(buf[1], 0xFF);
+  EXPECT_EQ(buf[2], 0x3F);
+  EXPECT_EQ(buf[3], 7U);  // North-West
+  EXPECT_EQ(read_le16(&buf[4]), 65535U);
+  EXPECT_EQ(read_le16(&buf[6]), 0U);
+  EXPECT_EQ(read_le16(&buf[8]), 0U);
+  EXPECT_EQ(read_le16(&buf[10]), 65534U);
+
+  state.buttons = {};
+  ASSERT_EQ(slhid::encode_switch_pro_simple_report(state, buf), 12U);
+  EXPECT_EQ(buf[1], 0x00);
+  EXPECT_EQ(buf[2], 0x00);
+  EXPECT_EQ(buf[3], 8U);  // Neutral hat
+}
+
+TEST(WinSideLanternHidTest, SwitchProUsbHandshakeAndSpiFactoryCalibration) {
+  slhid::report_state_t state;
+  state.mac = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+
+  // 0x80 0x01: status + reversed MAC.
+  const std::array<std::uint8_t, 2> status_cmd {0x80, 0x01};
+  const auto status_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x80, status_cmd, state);
+  ASSERT_TRUE(status_evt.has_switch_reply);
+  ASSERT_EQ(status_evt.switch_reply.size(), 64U);
+  EXPECT_EQ(status_evt.switch_reply[0], 0x81);
+  EXPECT_EQ(status_evt.switch_reply[1], 0x01);
+  EXPECT_EQ(status_evt.switch_reply[3], 0x03);
+  EXPECT_EQ(status_evt.switch_reply[4], 0x55);
+  EXPECT_EQ(status_evt.switch_reply[9], 0x02);
+
+  // 0x80 0x02: handshake ACK.
+  const std::array<std::uint8_t, 2> hs_cmd {0x80, 0x02};
+  const auto hs_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x80, hs_cmd, state);
+  ASSERT_TRUE(hs_evt.has_switch_reply);
+  EXPECT_EQ(hs_evt.switch_reply.size(), 64U);
+  EXPECT_EQ(hs_evt.switch_reply[0], 0x81);
+  EXPECT_EQ(hs_evt.switch_reply[1], 0x02);
+
+  // 0x80 0x03: 3Mbit baud switch ACK.
+  const std::array<std::uint8_t, 2> baud_cmd {0x80, 0x03};
+  const auto baud_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x80, baud_cmd, state);
+  ASSERT_TRUE(baud_evt.has_switch_reply);
+  EXPECT_EQ(baud_evt.switch_reply[0], 0x81);
+  EXPECT_EQ(baud_evt.switch_reply[1], 0x03);
+
+  // 0x80 0x04 / 0x05: force USB / allow timeout without spurious 0x81 reply, preserving 0x3F mode until 0x01 0x03 0x30.
+  const std::array<std::uint8_t, 2> force_cmd {0x80, 0x04};
+  const auto force_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x80, force_cmd, state);
+  EXPECT_FALSE(force_evt.has_switch_reply);
+  EXPECT_TRUE(state.switch_usb_force_hid);
+  EXPECT_FALSE(state.switch_full_mode);
+
+  const std::array<std::uint8_t, 2> allow_cmd {0x80, 0x05};
+  const auto allow_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x80, allow_cmd, state);
+  EXPECT_FALSE(allow_evt.has_switch_reply);
+  EXPECT_FALSE(state.switch_usb_force_hid);
+
+  // SPI 0x603D: factory stick calibration (18 bytes: left then right).
+  const std::array<std::uint8_t, 16> stick_spi {
+    0x01, 0x05, 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40,
+    0x10, 0x3D, 0x60, 0x00, 0x00, 18,
+  };
+  const auto stick_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x01, stick_spi, state);
+  ASSERT_TRUE(stick_evt.has_switch_reply);
+  EXPECT_EQ(stick_evt.switch_reply[13], 0x90);
+  EXPECT_EQ(stick_evt.switch_reply[14], 0x10);
+  const auto unpack_x = [](const std::uint8_t *p) -> std::uint16_t {
+    return static_cast<std::uint16_t>(p[0] | ((p[1] & 0x0FU) << 8));
+  };
+  const auto unpack_y = [](const std::uint8_t *p) -> std::uint16_t {
+    return static_cast<std::uint16_t>((p[1] >> 4) | (p[2] << 4));
+  };
+  const std::uint8_t *lcal = &stick_evt.switch_reply[20];
+  EXPECT_EQ(unpack_x(&lcal[0]), 0x07FFU);  // max_above
+  EXPECT_EQ(unpack_y(&lcal[0]), 0x07FFU);
+  EXPECT_EQ(unpack_x(&lcal[3]), 0x0800U);  // center
+  EXPECT_EQ(unpack_y(&lcal[3]), 0x0800U);
+  EXPECT_EQ(unpack_x(&lcal[6]), 0x0800U);  // min_below
+  EXPECT_EQ(unpack_y(&lcal[6]), 0x0800U);
+  const std::uint8_t *rcal = &stick_evt.switch_reply[29];
+  EXPECT_EQ(unpack_x(&rcal[0]), 0x0800U);  // center
+  EXPECT_EQ(unpack_y(&rcal[0]), 0x0800U);
+  EXPECT_EQ(unpack_x(&rcal[3]), 0x0800U);  // min_below
+  EXPECT_EQ(unpack_y(&rcal[3]), 0x0800U);
+  EXPECT_EQ(unpack_x(&rcal[6]), 0x07FFU);  // max_above
+  EXPECT_EQ(unpack_y(&rcal[6]), 0x07FFU);
+
+  // SPI 0x6020: factory IMU calibration (24 bytes).
+  const std::array<std::uint8_t, 16> imu_spi {
+    0x01, 0x06, 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40,
+    0x10, 0x20, 0x60, 0x00, 0x00, 24,
+  };
+  const auto imu_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x01, imu_spi, state);
+  ASSERT_TRUE(imu_evt.has_switch_reply);
+  EXPECT_EQ(read_le16(&imu_evt.switch_reply[20]), 0x0000U);
+  EXPECT_EQ(read_le16(&imu_evt.switch_reply[26]), 0x4000U);
+  EXPECT_EQ(read_le16(&imu_evt.switch_reply[32]), 0x0000U);
+  EXPECT_EQ(read_le16(&imu_evt.switch_reply[38]), 0x343BU);
+
+  // SPI 0x6050: factory colors (12 bytes).
+  const std::array<std::uint8_t, 16> color_spi {
+    0x01, 0x07, 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40,
+    0x10, 0x50, 0x60, 0x00, 0x00, 12,
+  };
+  const auto color_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x01, color_spi, state);
+  ASSERT_TRUE(color_evt.has_switch_reply);
+  EXPECT_EQ(color_evt.switch_reply[20], 0x32);
+  EXPECT_EQ(color_evt.switch_reply[23], 0xE6);
+  EXPECT_EQ(color_evt.switch_reply[26], 0x32);
+  EXPECT_EQ(color_evt.switch_reply[29], 0x32);
+
+  // SPI 0x8010: user calibration absent (all 0xFF).
+  const std::array<std::uint8_t, 16> user_spi {
+    0x01, 0x08, 0x00, 0x01, 0x40, 0x40, 0x00, 0x01, 0x40, 0x40,
+    0x10, 0x10, 0x80, 0x00, 0x00, 22,
+  };
+  const auto user_evt = slhid::decode_output_report(slhid::profile_e::switch_pro, 0x01, user_spi, state);
+  ASSERT_TRUE(user_evt.has_switch_reply);
+  for (std::size_t i = 0; i < 22; ++i) {
+    EXPECT_EQ(user_evt.switch_reply[20 + i], 0xFF) << "i=" << i;
+  }
 }
 
 TEST(WinSideLanternHidTest, SwitchProHdRumbleDecoding) {

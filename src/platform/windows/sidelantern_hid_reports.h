@@ -129,7 +129,9 @@ namespace platf::windows::slhid {
     std::uint8_t switch_player_leds {0};  ///< Cached Switch Pro player LED bitmask.
     bool switch_imu_enabled {false};  ///< Whether Switch Pro host enabled 6-axis IMU reports.
     bool switch_rumble_enabled {false};  ///< Whether Switch Pro host enabled vibration reports.
-    std::uint8_t switch_input_mode {0x30};  ///< Current Switch Pro input report mode.
+    bool switch_full_mode {false};  ///< True after host requests full `0x30` reports; false emits simple HID `0x3F`.
+    bool switch_usb_force_hid {false};  ///< True after host sends USB command `0x80 0x04` (disable timeout).
+    std::uint8_t switch_input_mode {0x3F};  ///< Current Switch Pro input report mode (`0x3F` or `0x30`).
     touch_tracker_t touch;  ///< Two-finger touchpad contact tracker (DS4 / DualSense).
     std::array<std::uint8_t, MAC_BYTES> mac {0x02, 0x00, 0x00, 0x00, 0x00, 0x01};  ///< Deterministic or randomized private MAC.
   };
@@ -153,8 +155,8 @@ namespace platf::windows::slhid {
     bool has_left_trigger_effect {false};  ///< Phase 2 hook: DualSense left adaptive trigger block valid.
     std::array<std::uint8_t, TRIGGER_EFFECT_BYTES> left_trigger_effect {};  ///< DualSense Report `0x02` bytes `22..32`.
 
-    bool has_switch_reply {false};  ///< True when Switch Pro subcommand requires an `0x21` ACK input report.
-    std::vector<std::uint8_t> switch_reply;  ///< Encoded Switch Pro `0x21` reply report.
+    bool has_switch_reply {false};  ///< True when Switch Pro command requires an `0x21` or `0x81` input report reply.
+    std::vector<std::uint8_t> switch_reply;  ///< Encoded Switch Pro `0x21` or `0x81` reply report.
   };
 
   /**
@@ -293,7 +295,11 @@ namespace platf::windows::slhid {
   std::size_t encode_ds4_input(const report_state_t &state, std::array<std::uint8_t, MAX_REPORT_BYTES> &out) noexcept;
   /** @brief Encode a DualSense USB HID input report (`0x01`, 64 bytes). */
   std::size_t encode_dualsense_input(const report_state_t &state, std::array<std::uint8_t, MAX_REPORT_BYTES> &out) noexcept;
-  /** @brief Encode a Nintendo Switch Pro HID input report (`0x30`, 64 bytes). */
+  /** @brief Encode a Nintendo Switch Pro simple HID input report (`0x3F`, 12 bytes). */
+  std::size_t encode_switch_pro_simple_report(const report_state_t &state, std::array<std::uint8_t, MAX_REPORT_BYTES> &out) noexcept;
+  /** @brief Encode a Nintendo Switch Pro full HID input report (`0x30`, 64 bytes). */
+  std::size_t encode_switch_pro_full_report(const report_state_t &state, std::array<std::uint8_t, MAX_REPORT_BYTES> &out) noexcept;
+  /** @brief Encode the active Nintendo Switch Pro input report (`0x3F` or `0x30` based on `switch_full_mode`). */
   std::size_t encode_switch_pro_input(const report_state_t &state, std::array<std::uint8_t, MAX_REPORT_BYTES> &out) noexcept;
 
   /** @brief Dispatch input report encoding by `profile`. */

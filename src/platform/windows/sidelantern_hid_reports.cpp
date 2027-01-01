@@ -223,6 +223,105 @@ namespace platf::windows::slhid {
       return SWITCH_HD_RUMBLE_AMP_U16[peak_step];
     }
 
+    /** @brief Pack a pair of 12-bit Switch Pro values (`0..4095`) into 3 bytes. */
+    void pack_switch_12bit_pair(std::uint8_t *dst, std::uint16_t a, std::uint16_t b) noexcept {
+      pack_switch_stick(dst, a, b);
+    }
+
+    /** @brief Fill a virtual Switch Pro SPI flash slice (`addr`, `len`) with factory calibration and defaults. */
+    void fill_switch_pro_spi_slice(std::uint32_t addr, std::uint8_t *dst, std::size_t len) noexcept {
+      // Default to 0xFF (unprogrammed flash) so user calibration at 0x8010/0x8026 cleanly falls back to factory.
+      std::memset(dst, 0xFF, len);
+
+      constexpr std::uint32_t kImuCalAddr = 0x6020U;
+      constexpr std::uint32_t kLeftStickCalAddr = 0x603DU;
+      constexpr std::uint32_t kRightStickCalAddr = 0x6046U;
+      constexpr std::uint32_t kColorsAddr = 0x6050U;
+
+      // Factory 6-axis IMU calibration (0x6020, 24 bytes): neutral offsets, nominal Pro sensitivities.
+      std::array<std::uint8_t, 24> imu_cal {};
+      write_le16(&imu_cal[6], 0x4000U);   // accel X sensitivity
+      write_le16(&imu_cal[8], 0x4000U);   // accel Y sensitivity
+      write_le16(&imu_cal[10], 0x4000U);  // accel Z sensitivity
+      write_le16(&imu_cal[18], 0x343BU);  // gyro X sensitivity
+      write_le16(&imu_cal[20], 0x343BU);  // gyro Y sensitivity
+      write_le16(&imu_cal[22], 0x343BU);  // gyro Z sensitivity
+
+      // Factory left stick calibration (0x603D, 9 bytes): max_above, center, min_below.
+      std::array<std::uint8_t, 9> left_cal {};
+      pack_switch_12bit_pair(&left_cal[0], 0x07FFU, 0x07FFU);
+      pack_switch_12bit_pair(&left_cal[3], 0x0800U, 0x0800U);
+      pack_switch_12bit_pair(&left_cal[6], 0x0800U, 0x0800U);
+
+      // Factory right stick calibration (0x6046, 9 bytes): center, min_below, max_above.
+      std::array<std::uint8_t, 9> right_cal {};
+      pack_switch_12bit_pair(&right_cal[0], 0x0800U, 0x0800U);
+      pack_switch_12bit_pair(&right_cal[3], 0x0800U, 0x0800U);
+      pack_switch_12bit_pair(&right_cal[6], 0x07FFU, 0x07FFU);
+
+      // Default charcoal Pro Controller shell/button/grip colors (0x6050, 12 bytes).
+      constexpr std::array<std::uint8_t, 12> colors {{
+        0x32, 0x32, 0x32,  // body
+        0xE6, 0xE6, 0xE6,  // buttons
+        0x32, 0x32, 0x32,  // left grip
+        0x32, 0x32, 0x32,  // right grip
+      }};
+
+      const auto overlay = [&](std::uint32_t base, std::span<const std::uint8_t> src) {
+        const std::uint32_t src_end = base + static_cast<std::uint32_t>(src.size());
+        const std::uint32_t dst_end = addr + static_cast<std::uint32_t>(len);
+        const std::uint32_t overlap_start = std::max(addr, base);
+        const std::uint32_t overlap_end = std::min(dst_end, src_end);
+        if (overlap_start < overlap_end) {
+          std::memcpy(
+            dst + (overlap_start - addr),
+            src.data() + (overlap_start - base),
+            overlap_end - overlap_start
+          );
+        }
+      };
+
+      overlay(kImuCalAddr, imu_cal);
+      overlay(kLeftStickCalAddr, left_cal);
+      overlay(kRightStickCalAddr, right_cal);
+      overlay(kColorsAddr, colors);
+    }
+
+    /** @brief Build a 64-byte Switch Pro USB proprietary command reply (`0x81`), or empty if no reply is expected. */
+    std::vector<std::uint8_t> build_switch_pro_usb_reply(
+      std::uint8_t usb_cmd,
+      report_state_t &state
+    ) {
+      std::vector<std::uint8_t> reply(64, 0);
+      reply[0] = 0x81;
+      reply[1] = usb_cmd;
+
+      switch (usb_cmd) {
+        case 0x01:  // Status / MAC query (MAC is reversed relative to subcommand 0x02)
+          reply[2] = 0x00;
+          reply[3] = 0x03;  // Pro Controller
+          for (std::size_t i = 0; i < MAC_BYTES; ++i) {
+            reply[4 + i] = state.mac[MAC_BYTES - 1 - i];
+          }
+          return reply;
+
+        case 0x02:  // USB handshake
+        case 0x03:  // Switch UART baud rate to 3 Mbit
+          return reply;
+
+        case 0x04:  // Force USB / disable timeout (no reply on real hardware / SDL / hid-nintendo)
+          state.switch_usb_force_hid = true;
+          return {};
+
+        case 0x05:  // Allow USB timeout (no reply)
+          state.switch_usb_force_hid = false;
+          return {};
+
+        default:
+          return {};
+      }
+    }
+
     /** @brief Build a 64-byte Switch Pro subcommand ACK (`0x21`) input report. */
     std::vector<std::uint8_t> build_switch_pro_reply(
       std::uint8_t subcmd,
@@ -230,7 +329,7 @@ namespace platf::windows::slhid {
       report_state_t &state
     ) {
       std::array<std::uint8_t, MAX_REPORT_BYTES> hdr {};
-      encode_switch_pro_input(state, hdr);
+      encode_switch_pro_full_report(state, hdr);
 
       std::vector<std::uint8_t> reply(64, 0);
       std::memcpy(reply.data(), hdr.data(), 13);
@@ -240,24 +339,29 @@ namespace platf::windows::slhid {
         case 0x02:  // Request device info
           reply[13] = 0x82;
           reply[14] = 0x02;
-          reply[15] = 0x04;  // Firmware major
-          reply[16] = 0x33;  // Firmware minor
+          reply[15] = 0x03;  // Firmware major (3.48)
+          reply[16] = 0x48;  // Firmware minor
           reply[17] = 0x03;  // Pro Controller type
           reply[18] = 0x02;  // Reserved
           std::memcpy(&reply[19], state.mac.data(), MAC_BYTES);
           reply[25] = 0x01;
-          reply[26] = 0x01;
+          reply[26] = 0x01;  // Use SPI colors
           break;
 
         case 0x03:  // Set input report mode
           if (!args.empty()) {
             state.switch_input_mode = args[0];
+            if (args[0] == 0x30) {
+              state.switch_full_mode = true;
+            } else if (args[0] == 0x3F) {
+              state.switch_full_mode = false;
+            }
           }
           reply[13] = 0x80;
           reply[14] = 0x03;
           break;
 
-        case 0x10: {  // SPI flash read (stick/IMU calibration)
+        case 0x10: {  // SPI flash read (stick/IMU calibration, colors)
           reply[13] = 0x90;
           reply[14] = 0x10;
           const std::size_t copy_len = std::min<std::size_t>(args.size(), 5);
@@ -265,8 +369,14 @@ namespace platf::windows::slhid {
             std::memcpy(&reply[15], args.data(), copy_len);
           }
           const std::uint8_t read_len = args.size() >= 5 ? std::min<std::uint8_t>(args[4], 29) : 0;
-          // Fill calibration reads with safe neutral/default bytes (0xFF signals uncalibrated fallback to SDL3/Linux).
-          std::memset(&reply[20], 0xFF, read_len);
+          if (read_len > 0) {
+            const std::uint32_t spi_addr =
+              static_cast<std::uint32_t>(args[0]) |
+              (static_cast<std::uint32_t>(args[1]) << 8) |
+              (static_cast<std::uint32_t>(args[2]) << 16) |
+              (static_cast<std::uint32_t>(args[3]) << 24);
+            fill_switch_pro_spi_slice(spi_addr, &reply[20], read_len);
+          }
           break;
         }
 
@@ -801,7 +911,75 @@ namespace platf::windows::slhid {
     return 64;
   }
 
-  std::size_t encode_switch_pro_input(const report_state_t &state, std::array<std::uint8_t, MAX_REPORT_BYTES> &out) noexcept {
+  std::size_t encode_switch_pro_simple_report(const report_state_t &state, std::array<std::uint8_t, MAX_REPORT_BYTES> &out) noexcept {
+    out.fill(0);
+    const auto &s = state.buttons;
+    const std::uint32_t f = s.buttonFlags;
+
+    out[0] = 0x3F;
+
+    // Byte 1: B, A, Y, X, L, R, ZL, ZR (Nintendo label order matching 0x30).
+    std::uint8_t b1 = 0;
+    if (f & B) {
+      b1 |= 0x01U;
+    }
+    if (f & A) {
+      b1 |= 0x02U;
+    }
+    if (f & Y) {
+      b1 |= 0x04U;
+    }
+    if (f & X) {
+      b1 |= 0x08U;
+    }
+    if (f & LEFT_BUTTON) {
+      b1 |= 0x10U;
+    }
+    if (f & RIGHT_BUTTON) {
+      b1 |= 0x20U;
+    }
+    if (s.lt > 16) {
+      b1 |= 0x40U;
+    }
+    if (s.rt > 16) {
+      b1 |= 0x80U;
+    }
+    out[1] = b1;
+
+    // Byte 2: Minus, Plus, LS, RS, Home, Capture.
+    std::uint8_t b2 = 0;
+    if (f & BACK) {
+      b2 |= 0x01U;
+    }
+    if (f & START) {
+      b2 |= 0x02U;
+    }
+    if (f & LEFT_STICK) {
+      b2 |= 0x04U;
+    }
+    if (f & RIGHT_STICK) {
+      b2 |= 0x08U;
+    }
+    if (f & HOME) {
+      b2 |= 0x10U;
+    }
+    if (f & MISC_BUTTON) {
+      b2 |= 0x20U;
+    }
+    out[2] = b2;
+
+    // Byte 3: Hat switch (0..7 clockwise from North, 8 = neutral).
+    out[3] = ps_hat(f);
+
+    // Bytes 4..11: 4x uint16 LE sticks (standard HID Y is +down, inverted from Moonlight +up).
+    write_le16(&out[4], s16_to_u16_axis(s.lsX));
+    write_le16(&out[6], s16_to_u16_axis_inverted(s.lsY));
+    write_le16(&out[8], s16_to_u16_axis(s.rsX));
+    write_le16(&out[10], s16_to_u16_axis_inverted(s.rsY));
+    return 12;
+  }
+
+  std::size_t encode_switch_pro_full_report(const report_state_t &state, std::array<std::uint8_t, MAX_REPORT_BYTES> &out) noexcept {
     out.fill(0);
     const auto &s = state.buttons;
     const std::uint32_t f = s.buttonFlags;
@@ -903,6 +1081,13 @@ namespace platf::windows::slhid {
     }
 
     return 64;
+  }
+
+  std::size_t encode_switch_pro_input(const report_state_t &state, std::array<std::uint8_t, MAX_REPORT_BYTES> &out) noexcept {
+    if (!state.switch_full_mode) {
+      return encode_switch_pro_simple_report(state, out);
+    }
+    return encode_switch_pro_full_report(state, out);
   }
 
   std::size_t encode_input_report(profile_e profile, const report_state_t &state, std::array<std::uint8_t, MAX_REPORT_BYTES> &out) noexcept {
@@ -1119,6 +1304,12 @@ namespace platf::windows::slhid {
           if (subcmd == 0x30) {
             evt.has_player_led = true;
             evt.player_led = state.switch_player_leds;
+          }
+        } else if (buf[0] == 0x80 && buf.size() >= 2) {
+          auto usb_reply = build_switch_pro_usb_reply(buf[1], state);
+          if (!usb_reply.empty()) {
+            evt.has_switch_reply = true;
+            evt.switch_reply = std::move(usb_reply);
           }
         }
         break;
