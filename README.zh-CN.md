@@ -59,6 +59,27 @@ SideLantern 支持多台已配对设备同时从同一台主机串流。下表�
 
 ---
 
+## 推荐串流设置
+
+以下为各客户端平台的推荐基础设置，兼顾画面清晰度、帧率流畅度与操作延迟：
+
+| 客户端平台 | 视频编解码器 | 帧平滑 / 帧节奏（Frame Pacing） | 帧率与硬件建议 |
+| --- | --- | --- | --- |
+| **macOS（Apple Silicon）** | **局域网**：HEVC<br>**公网低码率**：AV1（M3+） / HEVC（M1/M2） | **无需调整**（直通低延迟零拷贝管线，默认关闭垂直同步） | 匹配显示器刷新率（`120Hz` → `120fps`，`60Hz` → `60fps`）；M1/M2 无 AV1 硬件解码。 |
+| **Windows（桌面客户端）** | **局域网**：HEVC<br>**公网低码率**：AV1（RTX 30+ / RX 6000+ / Intel 11 代+） / HEVC（其他显卡） | **无需调整**（直通低延迟零拷贝管线，默认关闭垂直同步，配合 DWM/VRR） | 匹配显示器刷新率；建议开启 **G-Sync / FreeSync**。 |
+| **Steam Deck（Linux）** | **局域网**：HEVC<br>**公网**：HEVC | **无需调整**（VA-API 零拷贝 + Gamescope 帧节奏控制） | **OLED `90fps` / LCD `60fps`**；避免使用 AV1（Steam Deck AMD Van Gogh 芯片无 AV1 硬件解码）。 |
+| **iOS / iPadOS** | **局域网**：HEVC<br>**公网低码率**：AV1（iPhone 15 Pro+ / M3+ iPad） / HEVC（M1/M2 及更早机型） | **优先流畅**（Prefer Smoothness；1 帧抖动缓冲，120Hz 下约 8 ms，可消除鼠标微卡顿；仅在 120Hz 屏幕上以 60fps 玩竞技游戏时才考虑 **优先低延迟** / Prefer Lowest Latency） | 匹配屏幕刷新率（ProMotion 设 `120fps` / 常规 `60fps`）；M1/M2 iPad 无 AV1 硬件解码。 |
+| **Android 手机 / 平板** | **局域网**：HEVC（或自动）<br>**公网低码率**：AV1（骁龙 8 Gen 2+ / 天玑 9000+） / HEVC（其他机型） | **有 FPS 限制的平衡**（Balanced with FPS limit，适合游戏/匹配屏幕刷新率）或 **优先最低延迟**（Prefer Lowest Latency，适合桌面鼠标办公 / 竞技 FPS / 高刷屏运行较低串流帧率）；避免 **优先视频流畅度**（Prefer Smoothness，会增加 2–3 帧延迟） | 匹配屏幕刷新率（`60` / `90` / `120fps`）。 |
+| **Android TV / 智能电视** | **局域网**：HEVC（或自动）<br>**公网**：HEVC | **有 FPS 限制的平衡**（Balanced with FPS limit）或 **平衡**（Balanced） | 请开启 **电视游戏模式（Game Mode）**；避免使用 AV1（多数电视芯片的 AV1 硬解上限为 `4K60`，而 HEVC 可达 `120fps` 且解码延迟更低）。 |
+
+**三条快速原则：**
+
+- **局域网默认用 HEVC**：全平台高码率下画质几乎一致，且 **HEVC** 拥有最广泛的 `120fps` 硬解支持和更低的解码延迟。
+- **公网低码率（< 25 Mbps）**：仅当客户端支持目标帧率下的 **AV1** 硬件解码时再选用 AV1；否则统一使用 **HEVC**。
+- **帧节奏设置**：**桌面端与 Steam Deck** 无需额外调整；**iOS / iPadOS** 选 **优先流畅**（Prefer Smoothness）；**Android** 在帧率匹配屏幕刷新率时选 **有 FPS 限制的平衡**（Balanced with FPS limit），用于桌面鼠标办公或在高刷屏上跑较低串流帧率时选 **优先最低延迟**（Prefer Lowest Latency）。
+
+---
+
 ## 当前状态与限制
 
 - **macOS 系统要求**：仅支持 Apple Silicon（`arm64`）且需要 **macOS 15.0+**，不支持 Intel Mac。
