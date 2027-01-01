@@ -1,36 +1,36 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-31T14:15:48Z",
-  "latestTag": "v0.0.6-rc.8",
-  "releaseDate": "2026-12-31",
+  "updatedAt": "2027-01-01T15:30:02Z",
+  "latestTag": "v0.0.6-rc.9",
+  "releaseDate": "2027-01-01",
   "repoUrl": "https://github.com/Xu-Perry/SideLantern",
-  "checksumsUrl": "https://dl.sidelantern.com/v0.0.6-rc.8/SHA256SUMS.txt",
+  "checksumsUrl": "https://dl.sidelantern.com/v0.0.6-rc.9/SHA256SUMS.txt",
   "platforms": {
     "macos-arm64": {
-      "version": "0.0.6-rc.8",
+      "version": "0.0.6-rc.9",
       "channel": "prerelease",
-      "tag": "v0.0.6-rc.8",
-      "publishedAt": "2026-12-31T14:15:48Z",
-      "filename": "SideLantern-0.0.6-rc.8-arm64.dmg",
-      "url": "https://dl.sidelantern.com/v0.0.6-rc.8/SideLantern-0.0.6-rc.8-arm64.dmg",
-      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.8/SideLantern-0.0.6-rc.8-arm64.dmg",
-      "sha256": "d1fa75f00bf757810f81e98a66a8c471fc4f06dea93d8b4bb3f3f3f2500af14e",
-      "sizeBytes": 23710468,
+      "tag": "v0.0.6-rc.9",
+      "publishedAt": "2027-01-01T15:30:02Z",
+      "filename": "SideLantern-0.0.6-rc.9-arm64.dmg",
+      "url": "https://dl.sidelantern.com/v0.0.6-rc.9/SideLantern-0.0.6-rc.9-arm64.dmg",
+      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.9/SideLantern-0.0.6-rc.9-arm64.dmg",
+      "sha256": "42b1d56b24b13a6b841cb85e1a78ae547f3fdb544bef00d01c154ac27c7c8120",
+      "sizeBytes": 22798019,
       "minOs": "15.0",
       "notes": {
         "zh": [
-          "Windows 主机新增新一代内置虚拟手柄驱动（安装时自动预装，可在「主机设置」中一键开启体验，原有驱动继续保留作为兜底），支持 Xbox、PlayStation 与 Switch 手柄以及体感陀螺仪、触控板、震动与灯条，无需再依赖停更的第三方驱动；",
-          "iPhone / iPad 新增「用设备自带传感器模拟手柄陀螺仪」开关（外部设置 → 输入），连接不带陀螺仪的手柄或使用屏幕虚拟手柄时，也能通过转动手机/平板实现体感瞄准；",
-          "修复 iPad / iPhone 连接 PS5 手柄时键鼠与手柄反复切换、按键异常以及体感陀螺仪方向不准的问题；",
-          "桌面端输入与性能体验优化：修复 Mac 串流时顶部 F1–F12 功能键未正常传入主机、全屏串流时 Alt+Tab 与 Alt+F4 未正确透传的问题；开始串流后主窗口自动退到后台减少资源占用；",
-          "远程组网（EasyTier）连接稳定性升级：修复移动端重连或切回前台后端口偶发冲突与远程连接失效的问题。"
+          "新增「虚拟手柄模拟方式」选项，可在自动、Xbox、PS4、PS5、Switch Pro 之间自由切换",
+          "修复多台设备来回切换串流时旧手柄占住 1 号位导致游戏无法操作的问题",
+          "修复 Xbox、Switch Pro、PS 手柄的震动、识别及升级后需重启才能生效的问题",
+          "修复 Windows 虚拟副屏断开时的偶发崩溃，提升后台服务重连、状态同步与退出稳定性",
+          "隐藏桌面播放器右上角的麦克风提示图标，观影与游戏画面更清爽"
         ],
         "en": [
-          "New built-in virtual gamepad driver on Windows hosts: Pre-installed automatically and available as an opt-in switch in Host Settings (with the previous driver kept as a fallback), supporting Xbox, PlayStation, and Switch controllers with motion controls, touchpad, rumble, and lightbar without relying on discontinued third-party drivers.",
-          "Device motion emulation for iPhone & iPad: Added a switch under Settings → Input to use your device's built-in motion sensors when using a controller without gyro or on-screen controls.",
-          "Fixed PS5 controller issues on iPad & iPhone: Resolved rapid keyboard/gamepad prompt switching, erratic button behavior, and inaccurate gyro orientation.",
-          "Desktop input & efficiency improvements: Fixed macOS top-row F1–F12 keys and fullscreen Alt+Tab / Alt+F4 forwarding during streaming, and moved the main desktop window to the background while streaming to reduce overhead.",
-          "Improved EasyTier remote connection reliability: Fixed occasional port conflicts on reconnect and broken remote sessions after returning from the background on mobile."
+          "Added a virtual gamepad emulation mode selector (Auto, Xbox, PS4, PS5, Switch Pro)",
+          "Fixed an issue where switching between devices could leave a previous controller occupying Player 1",
+          "Fixed Xbox, Switch Pro, and PlayStation controller vibration, recognition, and upgrade reload issues",
+          "Fixed an occasional crash when disconnecting a Windows virtual display, and improved background service reconnection and exit stability",
+          "Hid the microphone indicator in the top-right corner of the desktop player"
         ]
       },
       "website": {
@@ -40,36 +40,36 @@
         "badgeEn": "Apple Silicon · Notarized",
         "requirementZh": "macOS 15.0+ (arm64)",
         "requirementEn": "macOS 15.0+ (arm64)",
-        "size": "23 MB",
+        "size": "22 MB",
         "noteZh": "双角色桌面端，含原生虚拟屏",
         "noteEn": "Host & client, native virtual display"
       }
     },
     "windows-x64": {
-      "version": "0.0.6-rc.8",
+      "version": "0.0.6-rc.9",
       "channel": "prerelease",
-      "tag": "v0.0.6-rc.8",
-      "publishedAt": "2026-12-31T14:15:48Z",
-      "filename": "SideLantern-0.0.6-rc.8-win-x64-setup.exe",
-      "url": "https://dl.sidelantern.com/v0.0.6-rc.8/SideLantern-0.0.6-rc.8-win-x64-setup.exe",
-      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.8/SideLantern-0.0.6-rc.8-win-x64-setup.exe",
-      "sha256": "fb3ac622b2ae806e63b4f4eb96fb858f4ab83c5b576b7fd6a52456a702b1652d",
-      "sizeBytes": 35285620,
+      "tag": "v0.0.6-rc.9",
+      "publishedAt": "2027-01-01T15:30:02Z",
+      "filename": "SideLantern-0.0.6-rc.9-win-x64-setup.exe",
+      "url": "https://dl.sidelantern.com/v0.0.6-rc.9/SideLantern-0.0.6-rc.9-win-x64-setup.exe",
+      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.9/SideLantern-0.0.6-rc.9-win-x64-setup.exe",
+      "sha256": "136b14738c8f61cb6a8a09b505e69d1b954ee20c1f0a91cae723769fb970f6be",
+      "sizeBytes": 35336476,
       "minOs": "10.0.19041",
       "notes": {
         "zh": [
-          "Windows 主机新增新一代内置虚拟手柄驱动（安装时自动预装，可在「主机设置」中一键开启体验，原有驱动继续保留作为兜底），支持 Xbox、PlayStation 与 Switch 手柄以及体感陀螺仪、触控板、震动与灯条，无需再依赖停更的第三方驱动；",
-          "iPhone / iPad 新增「用设备自带传感器模拟手柄陀螺仪」开关（外部设置 → 输入），连接不带陀螺仪的手柄或使用屏幕虚拟手柄时，也能通过转动手机/平板实现体感瞄准；",
-          "修复 iPad / iPhone 连接 PS5 手柄时键鼠与手柄反复切换、按键异常以及体感陀螺仪方向不准的问题；",
-          "桌面端输入与性能体验优化：修复 Mac 串流时顶部 F1–F12 功能键未正常传入主机、全屏串流时 Alt+Tab 与 Alt+F4 未正确透传的问题；开始串流后主窗口自动退到后台减少资源占用；",
-          "远程组网（EasyTier）连接稳定性升级：修复移动端重连或切回前台后端口偶发冲突与远程连接失效的问题。"
+          "新增「虚拟手柄模拟方式」选项，可在自动、Xbox、PS4、PS5、Switch Pro 之间自由切换",
+          "修复多台设备来回切换串流时旧手柄占住 1 号位导致游戏无法操作的问题",
+          "修复 Xbox、Switch Pro、PS 手柄的震动、识别及升级后需重启才能生效的问题",
+          "修复 Windows 虚拟副屏断开时的偶发崩溃，提升后台服务重连、状态同步与退出稳定性",
+          "隐藏桌面播放器右上角的麦克风提示图标，观影与游戏画面更清爽"
         ],
         "en": [
-          "New built-in virtual gamepad driver on Windows hosts: Pre-installed automatically and available as an opt-in switch in Host Settings (with the previous driver kept as a fallback), supporting Xbox, PlayStation, and Switch controllers with motion controls, touchpad, rumble, and lightbar without relying on discontinued third-party drivers.",
-          "Device motion emulation for iPhone & iPad: Added a switch under Settings → Input to use your device's built-in motion sensors when using a controller without gyro or on-screen controls.",
-          "Fixed PS5 controller issues on iPad & iPhone: Resolved rapid keyboard/gamepad prompt switching, erratic button behavior, and inaccurate gyro orientation.",
-          "Desktop input & efficiency improvements: Fixed macOS top-row F1–F12 keys and fullscreen Alt+Tab / Alt+F4 forwarding during streaming, and moved the main desktop window to the background while streaming to reduce overhead.",
-          "Improved EasyTier remote connection reliability: Fixed occasional port conflicts on reconnect and broken remote sessions after returning from the background on mobile."
+          "Added a virtual gamepad emulation mode selector (Auto, Xbox, PS4, PS5, Switch Pro)",
+          "Fixed an issue where switching between devices could leave a previous controller occupying Player 1",
+          "Fixed Xbox, Switch Pro, and PlayStation controller vibration, recognition, and upgrade reload issues",
+          "Fixed an occasional crash when disconnecting a Windows virtual display, and improved background service reconnection and exit stability",
+          "Hid the microphone indicator in the top-right corner of the desktop player"
         ]
       },
       "website": {
@@ -85,30 +85,30 @@
       }
     },
     "linux-x64": {
-      "version": "0.0.6-rc.8",
+      "version": "0.0.6-rc.9",
       "channel": "prerelease",
-      "tag": "v0.0.6-rc.8",
-      "publishedAt": "2026-12-31T14:15:48Z",
-      "filename": "SideLantern-0.0.6-rc.8-linux-x86_64-AppImage.zip",
-      "url": "https://dl.sidelantern.com/v0.0.6-rc.8/SideLantern-0.0.6-rc.8-linux-x86_64-AppImage.zip",
-      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.8/SideLantern-0.0.6-rc.8-linux-x86_64-AppImage.zip",
-      "sha256": "222ad27e069c06667c6b54631790d925afffe8ad794496cf44725dd597766cf1",
-      "sizeBytes": 77891685,
+      "tag": "v0.0.6-rc.9",
+      "publishedAt": "2027-01-01T15:30:02Z",
+      "filename": "SideLantern-0.0.6-rc.9-linux-x86_64-AppImage.zip",
+      "url": "https://dl.sidelantern.com/v0.0.6-rc.9/SideLantern-0.0.6-rc.9-linux-x86_64-AppImage.zip",
+      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.9/SideLantern-0.0.6-rc.9-linux-x86_64-AppImage.zip",
+      "sha256": "406bd6c9e60fe7ba0d7e413f0d76b6527dbad9930ea613f11d9065495749cff3",
+      "sizeBytes": 77912165,
       "minOs": "SteamOS 3.5+ / glibc 2.35+",
       "notes": {
         "zh": [
-          "Windows 主机新增新一代内置虚拟手柄驱动（安装时自动预装，可在「主机设置」中一键开启体验，原有驱动继续保留作为兜底），支持 Xbox、PlayStation 与 Switch 手柄以及体感陀螺仪、触控板、震动与灯条，无需再依赖停更的第三方驱动；",
-          "iPhone / iPad 新增「用设备自带传感器模拟手柄陀螺仪」开关（外部设置 → 输入），连接不带陀螺仪的手柄或使用屏幕虚拟手柄时，也能通过转动手机/平板实现体感瞄准；",
-          "修复 iPad / iPhone 连接 PS5 手柄时键鼠与手柄反复切换、按键异常以及体感陀螺仪方向不准的问题；",
-          "桌面端输入与性能体验优化：修复 Mac 串流时顶部 F1–F12 功能键未正常传入主机、全屏串流时 Alt+Tab 与 Alt+F4 未正确透传的问题；开始串流后主窗口自动退到后台减少资源占用；",
-          "远程组网（EasyTier）连接稳定性升级：修复移动端重连或切回前台后端口偶发冲突与远程连接失效的问题。"
+          "新增「虚拟手柄模拟方式」选项，可在自动、Xbox、PS4、PS5、Switch Pro 之间自由切换",
+          "修复多台设备来回切换串流时旧手柄占住 1 号位导致游戏无法操作的问题",
+          "修复 Xbox、Switch Pro、PS 手柄的震动、识别及升级后需重启才能生效的问题",
+          "修复 Windows 虚拟副屏断开时的偶发崩溃，提升后台服务重连、状态同步与退出稳定性",
+          "隐藏桌面播放器右上角的麦克风提示图标，观影与游戏画面更清爽"
         ],
         "en": [
-          "New built-in virtual gamepad driver on Windows hosts: Pre-installed automatically and available as an opt-in switch in Host Settings (with the previous driver kept as a fallback), supporting Xbox, PlayStation, and Switch controllers with motion controls, touchpad, rumble, and lightbar without relying on discontinued third-party drivers.",
-          "Device motion emulation for iPhone & iPad: Added a switch under Settings → Input to use your device's built-in motion sensors when using a controller without gyro or on-screen controls.",
-          "Fixed PS5 controller issues on iPad & iPhone: Resolved rapid keyboard/gamepad prompt switching, erratic button behavior, and inaccurate gyro orientation.",
-          "Desktop input & efficiency improvements: Fixed macOS top-row F1–F12 keys and fullscreen Alt+Tab / Alt+F4 forwarding during streaming, and moved the main desktop window to the background while streaming to reduce overhead.",
-          "Improved EasyTier remote connection reliability: Fixed occasional port conflicts on reconnect and broken remote sessions after returning from the background on mobile."
+          "Added a virtual gamepad emulation mode selector (Auto, Xbox, PS4, PS5, Switch Pro)",
+          "Fixed an issue where switching between devices could leave a previous controller occupying Player 1",
+          "Fixed Xbox, Switch Pro, and PlayStation controller vibration, recognition, and upgrade reload issues",
+          "Fixed an occasional crash when disconnecting a Windows virtual display, and improved background service reconnection and exit stability",
+          "Hid the microphone indicator in the top-right corner of the desktop player"
         ]
       },
       "website": {
@@ -125,31 +125,23 @@
     },
     "ios-testflight": {
       "version": "0.0.6",
-      "displayVersion": "0.0.6-rc.8",
+      "displayVersion": "0.0.6-rc.9",
       "channel": "prerelease",
-      "tag": "v0.0.6-rc.8",
-      "publishedAt": "2026-12-31T14:15:48Z",
-      "buildNumber": 18,
+      "tag": "v0.0.6-rc.9",
+      "publishedAt": "2027-01-01T15:30:02Z",
+      "buildNumber": 20,
       "minOs": "15.0",
       "testflightUrl": "https://testflight.apple.com/join/xTmRE2n1",
-      "unsignedIpaUrl": "https://dl.sidelantern.com/v0.0.6-rc.8/SideLantern-0.0.6-rc.8-ios-unsigned.ipa",
-      "unsignedIpaFallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.8/SideLantern-0.0.6-rc.8-ios-unsigned.ipa",
-      "unsignedIpaSha256": "aa0cbff9889c556821ad49ff5895122b337b75b77e257bdbda331b16825371f7",
-      "unsignedIpaSizeBytes": 17069830,
+      "unsignedIpaUrl": "https://dl.sidelantern.com/v0.0.6-rc.9/SideLantern-0.0.6-rc.9-ios-unsigned.ipa",
+      "unsignedIpaFallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.9/SideLantern-0.0.6-rc.9-ios-unsigned.ipa",
+      "unsignedIpaSha256": "c55a93a85b8562275f3dfb56ceb27c6a34ce812ea79fac3f7899ed83554236ba",
+      "unsignedIpaSizeBytes": 17073833,
       "notes": {
         "zh": [
-          "Windows 主机新增新一代内置虚拟手柄驱动（安装时自动预装，可在「主机设置」中一键开启体验，原有驱动继续保留作为兜底），支持 Xbox、PlayStation 与 Switch 手柄以及体感陀螺仪、触控板、震动与灯条，无需再依赖停更的第三方驱动；",
-          "iPhone / iPad 新增「用设备自带传感器模拟手柄陀螺仪」开关（外部设置 → 输入），连接不带陀螺仪的手柄或使用屏幕虚拟手柄时，也能通过转动手机/平板实现体感瞄准；",
-          "修复 iPad / iPhone 连接 PS5 手柄时键鼠与手柄反复切换、按键异常以及体感陀螺仪方向不准的问题；",
-          "桌面端输入与性能体验优化：修复 Mac 串流时顶部 F1–F12 功能键未正常传入主机、全屏串流时 Alt+Tab 与 Alt+F4 未正确透传的问题；开始串流后主窗口自动退到后台减少资源占用；",
-          "远程组网（EasyTier）连接稳定性升级：修复移动端重连或切回前台后端口偶发冲突与远程连接失效的问题。"
+          "修复切换后台或音频中断后手柄震动失效的问题，提升震动稳定性"
         ],
         "en": [
-          "New built-in virtual gamepad driver on Windows hosts: Pre-installed automatically and available as an opt-in switch in Host Settings (with the previous driver kept as a fallback), supporting Xbox, PlayStation, and Switch controllers with motion controls, touchpad, rumble, and lightbar without relying on discontinued third-party drivers.",
-          "Device motion emulation for iPhone & iPad: Added a switch under Settings → Input to use your device's built-in motion sensors when using a controller without gyro or on-screen controls.",
-          "Fixed PS5 controller issues on iPad & iPhone: Resolved rapid keyboard/gamepad prompt switching, erratic button behavior, and inaccurate gyro orientation.",
-          "Desktop input & efficiency improvements: Fixed macOS top-row F1–F12 keys and fullscreen Alt+Tab / Alt+F4 forwarding during streaming, and moved the main desktop window to the background while streaming to reduce overhead.",
-          "Improved EasyTier remote connection reliability: Fixed occasional port conflicts on reconnect and broken remote sessions after returning from the background on mobile."
+          "Fixed controller vibration stopping after switching apps or audio interruptions"
         ]
       },
       "website": {
@@ -159,8 +151,8 @@
         "badgeEn": "TestFlight Public Beta",
         "requirementZh": "iOS / iPadOS 15.0+",
         "requirementEn": "iOS / iPadOS 15.0+",
-        "filename": "TestFlight · 0.0.6 (18)",
-        "size": "TestFlight",
+        "filename": "TestFlight · 0.0.6 (20)",
+        "size": "16 MB",
         "secondaryLabelZh": "未签名 IPA (16.3 MB)",
         "secondaryLabelEn": "Unsigned IPA (16.3 MB)",
         "noteZh": "移动客户端，含触控板与远程 P2P",
@@ -168,31 +160,23 @@
       }
     },
     "android-apk": {
-      "version": "0.0.6-rc.8",
+      "version": "0.0.6-rc.9",
       "channel": "prerelease",
-      "tag": "v0.0.6-rc.8",
-      "publishedAt": "2026-12-31T14:15:48Z",
-      "versionCode": 334,
+      "tag": "v0.0.6-rc.9",
+      "publishedAt": "2027-01-01T15:30:02Z",
+      "versionCode": 335,
       "minSdk": 21,
-      "filename": "SideLantern-0.0.6-rc.8-android.apk",
-      "url": "https://dl.sidelantern.com/v0.0.6-rc.8/SideLantern-0.0.6-rc.8-android.apk",
-      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.8/SideLantern-0.0.6-rc.8-android.apk",
-      "sha256": "f1b950bd3224d0ae13eafe1672e8fd4d0939a070b31712a31b56e32034e982dd",
-      "sizeBytes": 53587772,
+      "filename": "SideLantern-0.0.6-rc.9-android.apk",
+      "url": "https://dl.sidelantern.com/v0.0.6-rc.9/SideLantern-0.0.6-rc.9-android.apk",
+      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.9/SideLantern-0.0.6-rc.9-android.apk",
+      "sha256": "9c5878df4dca90a70e17b77bd1bf2da76e63940f484c52d1a583fdd0e8109a54",
+      "sizeBytes": 53595509,
       "notes": {
         "zh": [
-          "Windows 主机新增新一代内置虚拟手柄驱动（安装时自动预装，可在「主机设置」中一键开启体验，原有驱动继续保留作为兜底），支持 Xbox、PlayStation 与 Switch 手柄以及体感陀螺仪、触控板、震动与灯条，无需再依赖停更的第三方驱动；",
-          "iPhone / iPad 新增「用设备自带传感器模拟手柄陀螺仪」开关（外部设置 → 输入），连接不带陀螺仪的手柄或使用屏幕虚拟手柄时，也能通过转动手机/平板实现体感瞄准；",
-          "修复 iPad / iPhone 连接 PS5 手柄时键鼠与手柄反复切换、按键异常以及体感陀螺仪方向不准的问题；",
-          "桌面端输入与性能体验优化：修复 Mac 串流时顶部 F1–F12 功能键未正常传入主机、全屏串流时 Alt+Tab 与 Alt+F4 未正确透传的问题；开始串流后主窗口自动退到后台减少资源占用；",
-          "远程组网（EasyTier）连接稳定性升级：修复移动端重连或切回前台后端口偶发冲突与远程连接失效的问题。"
+          "新增 PS5、PS4、Switch Pro 手柄有线连接原生支持，改善部分手机和平板插线无法识别或按键异常的问题"
         ],
         "en": [
-          "New built-in virtual gamepad driver on Windows hosts: Pre-installed automatically and available as an opt-in switch in Host Settings (with the previous driver kept as a fallback), supporting Xbox, PlayStation, and Switch controllers with motion controls, touchpad, rumble, and lightbar without relying on discontinued third-party drivers.",
-          "Device motion emulation for iPhone & iPad: Added a switch under Settings → Input to use your device's built-in motion sensors when using a controller without gyro or on-screen controls.",
-          "Fixed PS5 controller issues on iPad & iPhone: Resolved rapid keyboard/gamepad prompt switching, erratic button behavior, and inaccurate gyro orientation.",
-          "Desktop input & efficiency improvements: Fixed macOS top-row F1–F12 keys and fullscreen Alt+Tab / Alt+F4 forwarding during streaming, and moved the main desktop window to the background while streaming to reduce overhead.",
-          "Improved EasyTier remote connection reliability: Fixed occasional port conflicts on reconnect and broken remote sessions after returning from the background on mobile."
+          "Added native wired USB controller support for PS5, PS4, and Switch Pro gamepads"
         ]
       },
       "website": {
