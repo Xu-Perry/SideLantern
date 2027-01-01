@@ -100,6 +100,7 @@
       setHostPort: value => invoke('set_host_port', { value }),
       setRemoteOnlyMode: value => invoke('set_remote_only_mode', { value }),
       applyVirtualDisplay: value => invoke('apply_virtual_display', { value }),
+      restartVirtualDisplay: () => invoke('restart_virtual_display'),
       installVirtualMic: () => invoke('install_virtual_mic'),
       uninstallVirtualMic: () => invoke('uninstall_virtual_mic'),
       getGamepadDriverStatus: () => invoke('get_gamepad_driver_status'),

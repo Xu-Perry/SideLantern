@@ -157,6 +157,7 @@ pub fn run() {
             commands::set_host_port,
             commands::set_remote_only_mode,
             commands::apply_virtual_display,
+            commands::restart_virtual_display,
             commands::install_virtual_mic,
             commands::uninstall_virtual_mic,
             commands::get_gamepad_driver_status,

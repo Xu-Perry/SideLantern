@@ -46,6 +46,7 @@ AddService=WUDFRd,0x000001fa,WUDFRD_ServiceInstall
 UmdfService=SideLanternVDD,SideLanternVDD_Install
 UmdfServiceOrder=SideLanternVDD
 UmdfKernelModeClientPolicy = AllowKernelModeClients
+UmdfHostProcessSharing = ProcessSharingDisabled
 
 [SideLanternVDD_Install]
 UmdfLibraryVersion=$UMDFVERSION$
@@ -64,7 +65,7 @@ ServiceBinary = %12%\WUDFRd.sys
 UMDriverCopy=12,UMDF ; copy to drivers\umdf
 
 [UMDriverCopy]
-SideLanternVDD.dll
+SideLanternVDD.dll,,,0x00004000 ; COPYFLG_IN_USE_RENAME
 
 ; =================== Generic ==================================
 

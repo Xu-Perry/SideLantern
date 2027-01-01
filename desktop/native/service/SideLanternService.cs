@@ -676,6 +676,11 @@ namespace SideLantern.HostService
         private bool engineRunning;
         private long engineExitSeq;
         private string lastLaunchError = "";
+        private readonly object vddGate = new object();
+        private readonly List<DateTime> vddAutoRecoveryAttempts = new List<DateTime>();
+        private DateTime nextVddCheckUtc = DateTime.MinValue;
+        private string lastVddState = "unknown";
+        private uint lastVddProblemCode;
         private Thread startupThread;
         private Thread hostThread;
         private Thread pipeThread;
@@ -1013,6 +1018,7 @@ namespace SideLantern.HostService
             int crashAttempts = 0;
             while (!stop.WaitOne(0))
             {
+                MaybeCheckVddHealth();
                 ServicePolicy p = GetPolicySnapshot();
                 if (hostManuallyStopped || !ServiceConfigPolicy.ShouldRunHost(p, clientAttached))
                 {
@@ -1191,6 +1197,7 @@ namespace SideLantern.HostService
                                 break;
                             }
                         }
+                        MaybeCheckVddHealth();
                         hostWake.WaitOne(500);
                     }
 
@@ -1242,6 +1249,10 @@ namespace SideLantern.HostService
             snap["policy"] = GetPolicySnapshot().ToDictionary();
             snap["tailscale"] = tsnet.BuildSnapshot();
             snap["easytier"] = easytier.BuildSnapshot();
+            VddHealth.Status vdd = VddHealth.Query();
+            UpdateVddStateCache(vdd, false);
+            snap["vddState"] = vdd.State;
+            snap["vddProblemCode"] = (int)vdd.ProblemCode;
             return snap;
         }
 
@@ -1773,6 +1784,20 @@ namespace SideLantern.HostService
                 return sup.SendCommand(cmd);
             }
 
+            if (method == "vdd.restart")
+            {
+                bool restarted;
+                VddHealth.Status after = VddHealth.Restart(out restarted);
+                UpdateVddStateCache(after, true);
+                serviceLog.Append("vdd.restart completed (restarted=" + (restarted ? "true" : "false") +
+                    ", state=" + after.State + ", problem=" + after.ProblemCode.ToString(CultureInfo.InvariantCulture) + ")");
+                var result = new Dictionary<string, object>(StringComparer.Ordinal);
+                result["restarted"] = restarted;
+                result["vddState"] = after.State;
+                result["vddProblemCode"] = (int)after.ProblemCode;
+                return result;
+            }
+
             if (method == "logs.tail")
             {
                 string source = SimpleJson.GetString(p, "source", "service");
@@ -1860,6 +1885,75 @@ namespace SideLantern.HostService
             return null;
         }
 
+        private void UpdateVddStateCache(VddHealth.Status status, bool forcePush)
+        {
+            bool changed = false;
+            lock (vddGate)
+            {
+                if (!String.Equals(lastVddState, status.State, StringComparison.Ordinal) ||
+                    lastVddProblemCode != status.ProblemCode)
+                {
+                    lastVddState = status.State;
+                    lastVddProblemCode = status.ProblemCode;
+                    changed = true;
+                }
+            }
+            if (changed || forcePush)
+            {
+                var payload = new Dictionary<string, object>(StringComparer.Ordinal);
+                payload["vddState"] = status.State;
+                payload["vddProblemCode"] = (int)status.ProblemCode;
+                PushEvent("vdd.status", payload);
+            }
+        }
+
+        private void MaybeCheckVddHealth()
+        {
+            DateTime now = DateTime.UtcNow;
+            lock (vddGate)
+            {
+                if (now < nextVddCheckUtc) return;
+                nextVddCheckUtc = now.AddSeconds(30);
+            }
+            try
+            {
+                VddHealth.Status status = VddHealth.Query();
+                UpdateVddStateCache(status, false);
+                if (!VddHealth.ShouldAutoRecover(status.ProblemCode))
+                    return;
+
+                bool allowed = false;
+                lock (vddGate)
+                {
+                    DateTime cutoff = now.AddHours(-1);
+                    for (int i = vddAutoRecoveryAttempts.Count - 1; i >= 0; i--)
+                    {
+                        if (vddAutoRecoveryAttempts[i] < cutoff)
+                            vddAutoRecoveryAttempts.RemoveAt(i);
+                    }
+                    if (vddAutoRecoveryAttempts.Count < VddHealth.MaxAutoRecoveryPerHour)
+                    {
+                        vddAutoRecoveryAttempts.Add(now);
+                        allowed = true;
+                    }
+                }
+                if (!allowed)
+                    return;
+
+                serviceLog.Append("auto-recovering SideLanternVDD from transient problem=" +
+                    status.ProblemCode.ToString(CultureInfo.InvariantCulture));
+                bool restarted;
+                VddHealth.Status after = VddHealth.Restart(out restarted);
+                UpdateVddStateCache(after, true);
+                serviceLog.Append("auto-recovery finished (restarted=" + (restarted ? "true" : "false") +
+                    ", state=" + after.State + ", problem=" + after.ProblemCode.ToString(CultureInfo.InvariantCulture) + ")");
+            }
+            catch (Exception error)
+            {
+                serviceLog.Append("vdd health check failed: " + error.Message);
+            }
+        }
+
         private static void SyncFirewallRules(int port)
         {
             try
@@ -1942,6 +2036,182 @@ namespace SideLantern.HostService
                 }, IntPtr.Zero);
                 return posted ? 0 : 3;
             }
+        }
+    }
+
+    internal static class VddHealth
+    {
+        internal const uint DnHasProblem = 0x00000400;
+        internal const uint CrNoSuchDevnode = 13;
+        internal const uint CmProbFailedStart = 10;
+        internal const uint CmProbDisabled = 22;
+        internal const uint CmProbFailedPostStart = 43;
+        internal const uint CmDisableUiNotOk = 0x00000002;
+        internal const uint HardwareIdsProperty = 2;
+        internal const int MaxAutoRecoveryPerHour = 2;
+
+        private static readonly IntPtr InvalidHandle = new IntPtr(-1);
+        private static readonly Guid DisplayClassGuid = new Guid("4d36e968-e325-11ce-bfc1-08002be10318");
+        private static readonly string[] TargetHardwareIds = new[] { @"Root\SideLantern\VDD", "SideLanternVDD" };
+
+        internal struct Status
+        {
+            internal string State;
+            internal uint ProblemCode;
+            internal bool Found;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DeviceInfo
+        {
+            public uint Size;
+            public Guid ClassId;
+            public uint Node;
+            public IntPtr Reserved;
+        }
+
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern IntPtr SetupDiGetClassDevs(ref Guid classId, string enumerator, IntPtr parent, uint flags);
+
+        [DllImport("setupapi.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetupDiEnumDeviceInfo(IntPtr set, uint index, ref DeviceInfo info);
+
+        [DllImport("setupapi.dll")]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+
+        [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+        private static extern uint CM_Get_DevNode_Registry_Property(uint node, uint property,
+            out uint propertyType, [Out] byte[] buffer, ref uint length, uint flags);
+
+        [DllImport("cfgmgr32.dll")]
+        private static extern uint CM_Get_DevNode_Status(out uint status, out uint problemNumber, uint devInst, uint flags);
+
+        [DllImport("cfgmgr32.dll")]
+        private static extern uint CM_Disable_DevNode(uint devInst, uint flags);
+
+        [DllImport("cfgmgr32.dll")]
+        private static extern uint CM_Enable_DevNode(uint devInst, uint flags);
+
+        internal static bool ShouldAutoRecover(uint problemCode)
+        {
+            return problemCode == CmProbFailedPostStart || problemCode == CmProbFailedStart;
+        }
+
+        private static bool MatchesHardwareIds(uint node)
+        {
+            var ids = new byte[4096];
+            uint length = (uint)ids.Length;
+            uint type;
+            if (CM_Get_DevNode_Registry_Property(node, HardwareIdsProperty, out type, ids, ref length, 0) != 0 ||
+                length > ids.Length)
+                return false;
+            string[] entries = Encoding.Unicode.GetString(ids, 0, (int)length).Split('\0');
+            for (int i = 0; i < entries.Length; i++)
+            {
+                for (int j = 0; j < TargetHardwareIds.Length; j++)
+                {
+                    if (String.Equals(entries[i], TargetHardwareIds[j], StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            return false;
+        }
+
+        private static List<uint> FindNodes()
+        {
+            var nodes = new List<uint>();
+            Guid classGuid = DisplayClassGuid;
+            IntPtr set = SetupDiGetClassDevs(ref classGuid, null, IntPtr.Zero, 0);
+            if (set == InvalidHandle) return nodes;
+            try
+            {
+                for (uint index = 0; ; index++)
+                {
+                    var device = new DeviceInfo { Size = (uint)Marshal.SizeOf(typeof(DeviceInfo)) };
+                    if (!SetupDiEnumDeviceInfo(set, index, ref device))
+                        break;
+                    if (MatchesHardwareIds(device.Node))
+                        nodes.Add(device.Node);
+                }
+            }
+            finally
+            {
+                SetupDiDestroyDeviceInfoList(set);
+            }
+            return nodes;
+        }
+
+        internal static Status Query()
+        {
+            List<uint> nodes = FindNodes();
+            if (nodes.Count == 0)
+                return new Status { Found = false, State = "absent", ProblemCode = 0 };
+
+            Status best = new Status { Found = false, State = "unknown", ProblemCode = 0 };
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                uint devStatus = 0;
+                uint problem = 0;
+                uint cr = CM_Get_DevNode_Status(out devStatus, out problem, nodes[i], 0);
+                // Skip non-present phantom devnodes left behind by uninstalled/superseded installs.
+                if (cr == CrNoSuchDevnode)
+                    continue;
+                if (cr != 0)
+                {
+                    if (!best.Found)
+                        best = new Status { Found = true, State = "unknown", ProblemCode = cr };
+                    continue;
+                }
+                bool disabled = (problem == CmProbDisabled);
+                bool hasProblem = ((devStatus & DnHasProblem) != 0 && problem != 0);
+                Status candidate = new Status
+                {
+                    Found = true,
+                    ProblemCode = problem,
+                    State = disabled ? "disabled" : (hasProblem ? "problem" : "ready")
+                };
+                if (!best.Found || String.Equals(candidate.State, "ready", StringComparison.Ordinal))
+                    best = candidate;
+                if (String.Equals(best.State, "ready", StringComparison.Ordinal))
+                    return best;
+            }
+            return best;
+        }
+
+        internal static Status Restart(out bool restarted)
+        {
+            restarted = false;
+            List<uint> nodes = FindNodes();
+            if (nodes.Count == 0)
+                return new Status { Found = false, State = "absent", ProblemCode = 0 };
+
+            for (int i = 0; i < nodes.Count; i++)
+            {
+                uint devStatus = 0;
+                uint problem = 0;
+                uint cr = CM_Get_DevNode_Status(out devStatus, out problem, nodes[i], 0);
+                if (cr == CrNoSuchDevnode)
+                    continue;
+                if (cr != 0 || problem != CmProbDisabled)
+                {
+                    CM_Disable_DevNode(nodes[i], CmDisableUiNotOk);
+                    Thread.Sleep(300);
+                }
+                if (CM_Enable_DevNode(nodes[i], 0) == 0)
+                    restarted = true;
+            }
+
+            Status finalStatus = Query();
+            for (int attempt = 0; attempt < 6; attempt++)
+            {
+                if (String.Equals(finalStatus.State, "ready", StringComparison.Ordinal))
+                    break;
+                Thread.Sleep(500);
+                finalStatus = Query();
+            }
+            return finalStatus;
         }
     }
 }

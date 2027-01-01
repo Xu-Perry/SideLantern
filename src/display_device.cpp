@@ -663,7 +663,10 @@ namespace display_device {
      */
     struct active_sidelantern_vdd_t {
       std::mutex lifecycle_mutex {};  ///< Serializes idempotent teardown across claim/revert/deinit paths.
+      std::mutex handle_mutex {};  ///< Leaf lock guarding `handle` across watchdog pings, health checks, and teardown.
       std::atomic_bool torn_down {false};  ///< True once RemoveVirtualDisplay, watchdog join, and handle close ran.
+      std::atomic_bool handle_stale {false};  ///< True once a fatal IOCTL error closed/invalidated `handle`.
+      std::atomic_uint32_t consecutive_ping_failures {0};  ///< Consecutive transient watchdog ping failures.
       SLVDD::DriverHandle handle;  ///< Synchronous RAII device handle for SideLanternVDD.
       GUID monitor_guid {};  ///< Deterministic container GUID passed to SLVDD_IOCTL_ADD_VIRTUAL_DISPLAY.
       SLVDD::SLVDD_ADD_OUT add_out {};  ///< Adapter LUID and CCD TargetId returned by driver.
@@ -2203,6 +2206,145 @@ namespace display_device {
       return std::memcmp(&lhs, &rhs, sizeof(GUID)) == 0;
     }
 
+    constexpr std::uint32_t kMaxConsecutiveVddPingFailures = 5;
+
+    /**
+     * @brief Report whether a Win32 error from SideLanternVDD IOCTL indicates a dead or removed handle.
+     * @param err Win32 error code captured immediately after `DeviceIoControl` failed.
+     * @return True when retrying on the same handle cannot succeed.
+     */
+    bool is_fatal_vdd_io_error(const DWORD err) noexcept {
+      switch (err) {
+        case ERROR_DEVICE_NOT_CONNECTED:
+        case ERROR_INVALID_HANDLE:
+        case ERROR_GEN_FAILURE:
+        case ERROR_FILE_NOT_FOUND:
+        case ERROR_PATH_NOT_FOUND:
+        case ERROR_BAD_COMMAND:
+        case ERROR_OPERATION_ABORTED:
+#ifdef ERROR_NO_SUCH_DEVICE
+        case ERROR_NO_SUCH_DEVICE:
+#endif
+#ifdef ERROR_DEVICE_REMOVED
+        case ERROR_DEVICE_REMOVED:
+#endif
+          return true;
+        default:
+          return false;
+      }
+    }
+
+    /**
+     * @brief Log SideLanternVDD devnode problem state once per state change when the interface cannot be opened.
+     * @param reset True when the device opened cleanly (clears last logged state so future faults log again).
+     */
+    void log_sidelantern_vdd_devnode_status_if_changed(const bool reset = false) {
+      static std::mutex log_mutex;
+      static bool has_logged = false;
+      static bool last_found = false;
+      static ULONG last_status = 0;
+      static ULONG last_problem = 0;
+
+      if (reset) {
+        std::lock_guard guard {log_mutex};
+        has_logged = false;
+        return;
+      }
+
+      bool found = false;
+      ULONG dev_status = 0;
+      ULONG dev_problem = 0;
+      GUID display_class {0x4d36e968, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}};
+      const HDEVINFO devices = SetupDiGetClassDevsW(&display_class, nullptr, nullptr, 0);
+      if (devices != INVALID_HANDLE_VALUE) {
+        const std::unique_ptr<void, decltype(&SetupDiDestroyDeviceInfoList)> cleanup {devices, SetupDiDestroyDeviceInfoList};
+        for (DWORD index = 0;; ++index) {
+          SP_DEVINFO_DATA device {.cbSize = sizeof(SP_DEVINFO_DATA)};
+          if (!SetupDiEnumDeviceInfo(devices, index, &device)) {
+            break;
+          }
+          if (!is_sidelantern_vdd_devnode(device.DevInst)) {
+            continue;
+          }
+          ULONG node_status = 0;
+          ULONG node_problem = 0;
+          const CONFIGRET cr = CM_Get_DevNode_Status(&node_status, &node_problem, device.DevInst, 0);
+          // Skip non-present phantom devnodes left behind by uninstalled/superseded installs.
+          if (cr == CR_NO_SUCH_DEVNODE) {
+            continue;
+          }
+          found = true;
+          dev_status = node_status;
+          dev_problem = node_problem;
+          break;
+        }
+      }
+
+      std::lock_guard guard {log_mutex};
+      if (has_logged && last_found == found && last_status == dev_status && last_problem == dev_problem) {
+        return;
+      }
+      has_logged = true;
+      last_found = found;
+      last_status = dev_status;
+      last_problem = dev_problem;
+
+      if (found) {
+        BOOST_LOG(warning) << "SideLanternVDD interface unavailable (devnode status=0x"
+                           << std::hex << dev_status << std::dec << ", problem=" << dev_problem << ").";
+      }
+    }
+
+    /**
+     * @brief Ping a SideLanternVDD session under its leaf lock, retrying transient errors and closing stale handles on fatal errors.
+     * @param session Active driver session owning `handle`.
+     * @param is_heartbeat True when invoked by the periodic watchdog thread (applies transient retry cap).
+     * @return True when the session handle remains healthy (or a transient heartbeat retry is still allowed).
+     */
+    bool ping_sidelantern_vdd_session(active_sidelantern_vdd_t &session, const bool is_heartbeat) {
+      bool should_continue = true;
+      bool has_err = false;
+      DWORD captured_err = 0;
+      std::uint32_t fail_count = 0;
+      bool closed_stale = false;
+
+      {
+        std::lock_guard handle_lock {session.handle_mutex};
+        if (session.handle_stale.load(std::memory_order_acquire) || !session.handle.valid()) {
+          return false;
+        }
+        SetLastError(ERROR_SUCCESS);
+        if (SLVDD::PingDriver(session.handle.get())) {
+          session.consecutive_ping_failures.store(0, std::memory_order_release);
+          return true;
+        }
+        captured_err = GetLastError();
+        has_err = true;
+        fail_count = session.consecutive_ping_failures.fetch_add(1, std::memory_order_acq_rel) + 1;
+        const bool fatal = is_fatal_vdd_io_error(captured_err) || fail_count >= kMaxConsecutiveVddPingFailures;
+        if (fatal) {
+          session.handle_stale.store(true, std::memory_order_release);
+          // Close the stale handle immediately so sunshine.exe never blocks a Device Manager restart.
+          session.handle.reset();
+          closed_stale = true;
+          should_continue = false;
+        } else if (!is_heartbeat) {
+          should_continue = false;
+        }
+      }
+
+      if (has_err) {
+        if (closed_stale) {
+          BOOST_LOG(warning) << "SideLanternVDD watchdog ping failed fatally (error " << captured_err
+                             << ", consecutive=" << fail_count << "); closed stale driver handle.";
+        } else {
+          BOOST_LOG(warning) << "SideLanternVDD watchdog ping failed (error " << captured_err
+                             << ", consecutive=" << fail_count << '/' << kMaxConsecutiveVddPingFailures << "); retrying.";
+        }
+      }
+      return should_continue;
+    }
+
     /**
      * @brief Open a SideLanternVDD device handle and verify protocol compatibility (`Major == 1`).
      * @return Valid RAII DriverHandle when present and compatible, otherwise an invalid handle.
@@ -2210,12 +2352,15 @@ namespace display_device {
     SLVDD::DriverHandle open_compatible_sidelantern_vdd() {
       auto handle = SLVDD::OpenDevice();
       if (!handle.valid()) {
+        log_sidelantern_vdd_devnode_status_if_changed(false);
         return {};
       }
+      SetLastError(ERROR_SUCCESS);
       SLVDD::SLVDD_GET_PROTOCOL_VERSION_OUT version_out = {};
       if (!SLVDD::GetProtocolVersion(handle.get(), version_out)) {
+        const DWORD err = GetLastError();
         BOOST_LOG(warning) << "SideLanternVDD device opened but SLVDD_IOCTL_GET_PROTOCOL_VERSION failed (error "
-                           << GetLastError() << ").";
+                           << err << ").";
         return {};
       }
       if (version_out.Version.Major != 1 || !SLVDD::IsProtocolCompatible(version_out.Version)) {
@@ -2226,6 +2371,7 @@ namespace display_device {
                            << " is incompatible with host major version 1.";
         return {};
       }
+      log_sidelantern_vdd_devnode_status_if_changed(true);
       return handle;
     }
 
@@ -2235,12 +2381,14 @@ namespace display_device {
     /**
      * @brief Report whether a compatible SideLanternVDD driver is currently installed and reachable.
      * @note Caller may hold `DD_DATA.mutex`.
-     * @return True when an active handle is open or a compatible driver probe succeeds.
+     * @return True when an active session handle responds to ping or a compatible driver probe succeeds.
      */
     bool sidelantern_vdd_driver_ready() {
       for (const auto &[_, session] : DD_DATA.active_sidelantern_vdds) {
-        if (session && !session->torn_down.load() && session->handle.valid()) {
-          return true;
+        if (session && !session->torn_down.load() && !session->handle_stale.load()) {
+          if (ping_sidelantern_vdd_session(*session, false)) {
+            return true;
+          }
         }
       }
       auto probe = open_compatible_sidelantern_vdd();
@@ -2477,7 +2625,9 @@ namespace display_device {
       run_dynamic_vdd_teardown(dynamic_vdd_teardown_ops_t {
         .restore_topology = {},
         .remove_virtual_display = [&] {
-          if (session->handle.valid()) {
+          std::lock_guard handle_lock {session->handle_mutex};
+          if (session->handle.valid() && !session->handle_stale.load(std::memory_order_acquire)) {
+            SetLastError(ERROR_SUCCESS);
             if (!SLVDD::RemoveVirtualDisplay(session->handle.get(), session->monitor_guid)) {
               const DWORD err = GetLastError();
               if (err != ERROR_NOT_FOUND) {
@@ -2489,6 +2639,8 @@ namespace display_device {
         .stop_watchdog_and_close = [&] {
           // Stop and join BEFORE closing the handle so the heartbeat thread never touches a closed HANDLE.
           session->watchdog.stop();
+          std::lock_guard handle_lock {session->handle_mutex};
+          session->handle_stale.store(true, std::memory_order_release);
           session->handle.reset();
         },
       });
@@ -2579,15 +2731,16 @@ namespace display_device {
      * @param session Active driver session owning the open handle.
      */
     void start_sidelantern_vdd_watchdog(active_sidelantern_vdd_t &session) {
-      const HANDLE raw_handle = session.handle.get();
-      const auto interval = sidelantern_vdd_ping_interval(raw_handle);
+      std::chrono::milliseconds interval {1000};
+      {
+        std::lock_guard handle_lock {session.handle_mutex};
+        if (session.handle.valid() && !session.handle_stale.load(std::memory_order_acquire)) {
+          interval = sidelantern_vdd_ping_interval(session.handle.get());
+        }
+      }
       session.watchdog.start(
-        [raw_handle] {
-          if (!SLVDD::PingDriver(raw_handle)) {
-            BOOST_LOG(warning) << "SideLanternVDD watchdog ping failed (error " << GetLastError() << ").";
-            return false;
-          }
-          return true;
+        [&session] {
+          return ping_sidelantern_vdd_session(session, true);
         },
         interval
       );
@@ -2626,10 +2779,10 @@ namespace display_device {
       if (const auto existing_it = DD_DATA.active_sidelantern_vdds.find(map_key);
           existing_it != DD_DATA.active_sidelantern_vdds.end()) {
         auto existing = existing_it->second;
-        if (existing && !existing->torn_down.load() && existing->handle.valid()) {
+        if (existing && !existing->torn_down.load() && !existing->handle_stale.load()) {
           if (guids_equal(existing->monitor_guid, win_guid) && existing->mode == mode && !existing->device_id.empty()) {
             const WinApiLayer api;
-            const bool ping_ok = SLVDD::PingDriver(existing->handle.get());
+            const bool ping_ok = ping_sidelantern_vdd_session(*existing, false);
             const bool target_ok = ping_ok && is_sidelantern_vdd_target_available(api, existing->add_out);
             if (target_ok) {
               if (!existing->watchdog.is_running()) {

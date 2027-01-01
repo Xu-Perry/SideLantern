@@ -1707,6 +1707,26 @@
     "Apply mode",
     "应用模式"
   ],
+  "restartVirtualDisplay": [
+    "Restart driver",
+    "重启驱动"
+  ],
+  "virtualDisplayDisabledTitle": [
+    "Virtual display driver disabled",
+    "虚拟显示驱动已被禁用"
+  ],
+  "virtualDisplayProblemTitle": [
+    "Virtual display driver error",
+    "虚拟显示驱动异常"
+  ],
+  "virtualDisplayDisabledReason": [
+    "SideLantern virtual display driver is disabled by Windows (Code {code}). Click Restart driver to recover.",
+    "SideLantern 虚拟显示驱动已被系统禁用（代码 {code}），请点击重启驱动恢复。"
+  ],
+  "virtualDisplayProblemReason": [
+    "SideLantern virtual display driver reported an error (Code {code}). Click Restart driver to recover.",
+    "SideLantern 虚拟显示驱动异常（代码 {code}），请点击重启驱动恢复。"
+  ],
   "systemPermissions": [
     "System permissions",
     "系统权限"

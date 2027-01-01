@@ -101,6 +101,7 @@ pub const MAIN_COMMAND_NAMES: &[&str] = &[
     "set_host_port",
     "set_remote_only_mode",
     "apply_virtual_display",
+    "restart_virtual_display",
     "install_virtual_mic",
     "uninstall_virtual_mic",
     "get_gamepad_driver_status",
@@ -512,6 +513,74 @@ fn make_overlay_broker_rpc(client: Arc<ControlClient>) -> crate::tailscale::Over
 }
 
 #[cfg(any(target_os = "windows", test))]
+fn apply_service_vdd_status_to_runtime(data: &Value, inner: &Arc<Mutex<RuntimeState>>) {
+    let raw_state = data.get("vddState").and_then(Value::as_str);
+    let raw_code = data
+        .get("vddProblemCode")
+        .and_then(Value::as_u64)
+        .map(|v| v as u32);
+    if raw_state.is_none() && raw_code.is_none() {
+        return;
+    }
+    let Ok(mut g) = inner.lock() else {
+        return;
+    };
+    if let Some(state) = raw_state {
+        g.service_vdd_state = Some(state.to_owned());
+    }
+    if raw_code.is_some() {
+        g.service_vdd_problem_code = raw_code;
+    }
+    if matches!(g.service_vdd_state.as_deref(), Some("disabled" | "problem")) {
+        let state = g
+            .service_vdd_state
+            .as_deref()
+            .unwrap_or("problem")
+            .to_owned();
+        let code = g
+            .service_vdd_problem_code
+            .unwrap_or(if state == "disabled" { 22 } else { 0 });
+        g.display = json!({
+            "available": false,
+            "controllable": false,
+            "detected": true,
+            "installed": true,
+            "driverPresent": true,
+            "driver": "sidelantern-vdd",
+            "driverState": state,
+            "driverProblemCode": code,
+            "enabled": false,
+            "modes": [],
+            "outputs": [],
+            "reason": crate::virtual_display::format_unhealthy_vdd_reason(&state, Some(code)),
+        });
+    } else if g.service_vdd_state.as_deref() == Some("ready") {
+        let was_unhealthy = g
+            .display
+            .get("driverState")
+            .and_then(Value::as_str)
+            .is_some_and(|s| matches!(s, "disabled" | "problem"));
+        if was_unhealthy {
+            g.next_display_refresh = None;
+            g.display = json!({
+                "available": true,
+                "controllable": false,
+                "detected": true,
+                "installed": true,
+                "driverPresent": true,
+                "driver": "sidelantern-vdd",
+                "driverState": "ready",
+                "driverProblemCode": 0,
+                "enabled": false,
+                "modes": [],
+                "outputs": [],
+                "reason": "SideLantern 虚拟显示驱动已就绪，支持无线副屏的客户端连接时会按需自动创建虚拟屏。",
+            });
+        }
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
 pub(crate) fn apply_service_event_to_controllers(
     event_name: &str,
     data: &Value,
@@ -531,6 +600,10 @@ pub(crate) fn apply_service_event_to_controllers(
             if let Some(et) = data.get("easytier") {
                 easytier.apply_broker_snapshot(et);
             }
+            apply_service_vdd_status_to_runtime(data, inner);
+        }
+        "vdd.status" => {
+            apply_service_vdd_status_to_runtime(data, inner);
         }
         "policy" => {
             apply_service_policy_to_runtime(data, inner);
@@ -1108,6 +1181,26 @@ fn format_windows_probe_status(
     engine_outputs: Option<&[Value]>,
     engine_stopped: bool,
 ) -> Value {
+    if probe.is_unhealthy_driver() {
+        let state = probe.state.as_deref().unwrap_or("problem");
+        let code = probe
+            .problem_code
+            .unwrap_or(if state == "disabled" { 22 } else { 0 });
+        return json!({
+            "available": false,
+            "controllable": false,
+            "detected": true,
+            "installed": true,
+            "driverPresent": true,
+            "driver": "sidelantern-vdd",
+            "driverState": state,
+            "driverProblemCode": code,
+            "enabled": false,
+            "modes": [],
+            "outputs": [],
+            "reason": crate::virtual_display::format_unhealthy_vdd_reason(state, Some(code)),
+        });
+    }
     if !probe.detected {
         return json!({
             "available": false,
@@ -1289,10 +1382,11 @@ fn apply_windows_probe_result(inner: &Arc<Mutex<RuntimeState>>, probe: ProbeResu
             .driver
             .as_deref()
             .is_some_and(is_sidelantern_vdd_driver);
-    if host_running && has_managed_display {
+    let probe_is_unhealthy = probe.is_unhealthy_driver();
+    if host_running && has_managed_display && !probe_is_unhealthy {
         return false;
     }
-    let next = if host_running && probe_is_sidelantern {
+    let next = if host_running && (probe_is_sidelantern || probe_is_unhealthy) {
         let merged = merge_windows_managed_with_probe(&g.display, Some(&probe));
         format_windows_managed_status(&merged)
     } else {
@@ -1433,6 +1527,8 @@ pub struct RuntimeState {
     pub display: Value,
     pub next_display_refresh: Option<std::time::Instant>,
     pub last_windows_probe: Option<ProbeResult>,
+    pub service_vdd_state: Option<String>,
+    pub service_vdd_problem_code: Option<u32>,
     pub virtual_mic: Value,
     pub virtual_mic_needs_reboot: bool,
     pub gamepad_driver: GamepadDriverStatus,
@@ -1511,6 +1607,8 @@ impl RuntimeState {
             display,
             next_display_refresh: None,
             last_windows_probe: None,
+            service_vdd_state: None,
+            service_vdd_problem_code: None,
             virtual_mic,
             virtual_mic_needs_reboot: false,
             gamepad_driver,
@@ -3307,6 +3405,34 @@ async fn refresh_display_impl(
     let Ok(mut g) = inner.lock() else {
         return false;
     };
+    let next = if platform == "win32"
+        && matches!(g.service_vdd_state.as_deref(), Some("disabled" | "problem"))
+    {
+        let state = g
+            .service_vdd_state
+            .as_deref()
+            .unwrap_or("problem")
+            .to_owned();
+        let code = g
+            .service_vdd_problem_code
+            .unwrap_or(if state == "disabled" { 22 } else { 0 });
+        json!({
+            "available": false,
+            "controllable": false,
+            "detected": true,
+            "installed": true,
+            "driverPresent": true,
+            "driver": "sidelantern-vdd",
+            "driverState": state,
+            "driverProblemCode": code,
+            "enabled": false,
+            "modes": [],
+            "outputs": [],
+            "reason": crate::virtual_display::format_unhealthy_vdd_reason(&state, Some(code)),
+        })
+    } else {
+        next
+    };
     if g.display != next {
         g.display = next;
         true
@@ -4151,6 +4277,79 @@ pub async fn apply_virtual_display(
         let mut guard = lock_state(&state)?;
         guard.display = format_virtual_display_status(node_platform_name(), Some(&fresh), None);
     }
+    let snapshot = state.build_snapshot();
+    emit_state(&app, &snapshot);
+    Ok(snapshot)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn encode_powershell_utf16le_base64(script: &str) -> String {
+    use base64::Engine as _;
+    let mut bytes = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn build_elevated_vdd_restart_command(powershell_exe: &str) -> String {
+    let inner_script = concat!(
+        "$ErrorActionPreference = 'Stop'; ",
+        "$devs = @(Get-PnpDevice | Where-Object { ",
+        "$_.InstanceId -like 'ROOT\\SIDELANTERNVDD\\*' -or $_.HardwareID -contains 'Root\\SideLantern\\VDD' ",
+        "}); ",
+        "if ($devs.Count -eq 0) { exit 2 }; ",
+        "foreach ($d in $devs) { ",
+        "if ($d.Status -ne 'Error') { ",
+        "Disable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction SilentlyContinue | Out-Null; ",
+        "Start-Sleep -Milliseconds 300 ",
+        "}; ",
+        "Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction Stop | Out-Null ",
+        "}"
+    );
+    let encoded = encode_powershell_utf16le_base64(inner_script);
+    let escaped_ps = powershell_exe.replace('\'', "''");
+    format!(
+        "$p = Start-Process -Verb RunAs -Wait -PassThru -WindowStyle Hidden -FilePath '{escaped_ps}' -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{encoded}'; exit $p.ExitCode"
+    )
+}
+
+#[tauri::command]
+pub async fn restart_virtual_display(
+    app: tauri::AppHandle,
+    state: State<'_, SharedState>,
+) -> Result<AppState, String> {
+    state.ensure_host_supported()?;
+    #[cfg(target_os = "windows")]
+    {
+        let maybe_client = state.service_client.lock().await.clone();
+        if let Some(client) = maybe_client {
+            let res = client.restart_virtual_display().await?;
+            apply_service_vdd_status_to_runtime(&res, &state.inner);
+        } else {
+            let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+            let ps = format!(r"{sys_root}\System32\WindowsPowerShell\v1.0\powershell.exe");
+            let script = build_elevated_vdd_restart_command(&ps);
+            let output = tokio::task::spawn_blocking(move || {
+                let mut cmd = std::process::Command::new(ps);
+                crate::platform_windows::hide_std_window(&mut cmd);
+                cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script])
+                    .output()
+            })
+            .await
+            .map_err(|e| format!("Failed to restart SideLanternVDD: {e}"))?
+            .map_err(|e| format!("Failed to elevate SideLanternVDD restart: {e}"))?;
+            if !output.status.success() {
+                return Err("无法重启虚拟显示驱动（请以管理员权限重试）。".to_owned());
+            }
+            if let Ok(mut g) = state.inner.lock() {
+                g.service_vdd_state = None;
+                g.service_vdd_problem_code = None;
+            }
+        }
+    }
+    state.refresh_display(true).await;
     let snapshot = state.build_snapshot();
     emit_state(&app, &snapshot);
     Ok(snapshot)
@@ -5878,7 +6077,7 @@ mod tests {
     fn command_registry_matches_live_66_endpoint_contract() {
         let main_unique: BTreeSet<&str> = MAIN_COMMAND_NAMES.iter().copied().collect();
         let pairing_unique: BTreeSet<&str> = PAIRING_COMMAND_NAMES.iter().copied().collect();
-        assert_eq!(main_unique.len(), 63, "expected 63 unique main window commands");
+        assert_eq!(main_unique.len(), 64, "expected 64 unique main window commands");
         assert_eq!(pairing_unique.len(), 4, "expected 4 unique pairing popup commands");
         assert!(
             main_unique.is_disjoint(&pairing_unique),
@@ -5890,7 +6089,8 @@ mod tests {
         assert!(main_unique.contains("get_gamepad_driver_status"));
         assert!(main_unique.contains("apply_gamepad_driver"));
         assert!(main_unique.contains("apply_gamepad_mode"));
-        assert_eq!(main_unique.len() + 3, 66);
+        assert!(main_unique.contains("restart_virtual_display"));
+        assert_eq!(main_unique.len() + 3, 67);
         assert_eq!(pairing_unique.len() + 1, 5);
     }
 
@@ -6113,6 +6313,7 @@ mod tests {
                     refresh_rate: 60,
                 }],
             }],
+            ..Default::default()
         };
         let win_probe_status = format_virtual_display_status("win32", None, Some(&probe));
         assert_eq!(win_probe_status["detected"], true);
@@ -6987,6 +7188,7 @@ mod tests {
             detected: true,
             driver: Some("mttvdd".to_owned()),
             outputs: vec![],
+            ..Default::default()
         };
         let stopped_status =
             format_virtual_display_status_detailed("win32", None, Some(&probe_idle), None, true);
@@ -7009,6 +7211,7 @@ mod tests {
                 mode: Some(mode_1080.clone()),
                 modes: vec![mode_1080.clone()],
             }],
+            ..Default::default()
         };
         let engine_outputs = vec![
             json!({ "display_name": r"\\.\DISPLAY1", "device_id": win_other }),
@@ -7042,6 +7245,7 @@ mod tests {
                     modes: vec![mode_1080],
                 },
             ],
+            ..Default::default()
         };
         let legacy_multi = format_virtual_display_status_detailed(
             "win32",
@@ -7361,6 +7565,7 @@ mod tests {
                     refresh_rate: 60,
                 }],
             }],
+            ..Default::default()
         });
         let changed = refresh_display_impl(
             &shared.inner,
@@ -7393,6 +7598,7 @@ mod tests {
             detected: true,
             driver: Some("mttvdd".to_owned()),
             outputs: vec![],
+            ..Default::default()
         };
 
         // Host stopped: records probe and sets start-service reason.
@@ -7444,8 +7650,60 @@ mod tests {
         let slvdd_probe = ProbeResult {
             detected: true,
             driver: Some("sidelantern-vdd".to_owned()),
+            installed: true,
+            state: Some("ready".to_owned()),
+            problem_code: Some(0),
             outputs: vec![],
         };
+        let disabled_probe = ProbeResult {
+            detected: false,
+            driver: Some("sidelantern-vdd".to_owned()),
+            installed: true,
+            state: Some("disabled".to_owned()),
+            problem_code: Some(22),
+            outputs: vec![],
+        };
+        assert!(apply_windows_probe_result(&inner, disabled_probe));
+        {
+            let g = inner.lock().unwrap();
+            assert_eq!(g.display["available"], false);
+            assert_eq!(g.display["installed"], true);
+            assert_eq!(g.display["driverState"], "disabled");
+            assert_eq!(g.display["driverProblemCode"], 22);
+        }
+
+        // Service transition disabled -> ready clears unhealthy UI state and next_display_refresh.
+        {
+            let mut g = inner.lock().unwrap();
+            g.next_display_refresh = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        }
+        apply_service_vdd_status_to_runtime(
+            &json!({ "vddState": "disabled", "vddProblemCode": 22 }),
+            &inner,
+        );
+        assert_eq!(inner.lock().unwrap().display["driverState"], "disabled");
+        assert_eq!(inner.lock().unwrap().display["available"], false);
+
+        apply_service_vdd_status_to_runtime(
+            &json!({ "vddState": "ready", "vddProblemCode": 0 }),
+            &inner,
+        );
+        {
+            let g = inner.lock().unwrap();
+            assert_eq!(g.service_vdd_state.as_deref(), Some("ready"));
+            assert_eq!(g.service_vdd_problem_code, Some(0));
+            assert_eq!(g.display["available"], true);
+            assert_eq!(g.display["driverState"], "ready");
+            assert_eq!(g.display["driverProblemCode"], 0);
+            assert!(g.next_display_refresh.is_none());
+        }
+
+        // Verify elevated fallback script passes exit code via -PassThru and uses -EncodedCommand.
+        let elevated_cmd = build_elevated_vdd_restart_command(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+        assert!(elevated_cmd.contains("-PassThru"));
+        assert!(elevated_cmd.contains("exit $p.ExitCode"));
+        assert!(elevated_cmd.contains("-EncodedCommand"));
+        assert!(!elevated_cmd.contains("/deviceid"));
         let slvdd_status =
             format_virtual_display_status_detailed("win32", None, Some(&slvdd_probe), None, true);
         assert_eq!(slvdd_status["available"], true);

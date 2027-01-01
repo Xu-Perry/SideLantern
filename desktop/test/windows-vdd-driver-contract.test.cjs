@@ -86,6 +86,24 @@ test('SideLanternVDD IOCTL header and INF stay consistent and isolated from Sudo
 
   // Verify client wrapper does not open overlapped handles for synchronous IOCTLs.
   assert.doesNotMatch(clientHeader, /FILE_FLAG_OVERLAPPED/);
+
+  // Verify departure race fix, INF isolation, monotonic stamping, and symbol upload contracts.
+  assert.match(inf, /UmdfHostProcessSharing\s*=\s*ProcessSharingDisabled/);
+  assert.match(inf, /SideLanternVDD\.dll,,,0x00004000/);
+  assert.match(driverCpp, /PrepareForDeparture\(\)/);
+  assert.match(driverCpp, /CancelDeparture\(\)/);
+  assert.match(driverCpp, /m_departing/);
+  assert.match(driverCpp, /m_activeStops/);
+  assert.match(driverCpp, /DetachSwapChainWithoutDelete\(\)/);
+  assert.match(driverCpp, /DeleteSwapChainOnce\(\)/);
+  assert.match(driverCpp, /ResolveConfiguredRenderAdapter\(\)/);
+  assert.doesNotMatch(driverCpp, /g_watchdog_timeout\.store\(0\)/);
+  // Ensure IndirectMonitorContextWrapper is declared before DisconnectAllMonitors uses it.
+  assert.ok(
+    driverCpp.indexOf('WDF_DECLARE_CONTEXT_TYPE(IndirectMonitorContextWrapper);') <
+      driverCpp.indexOf('void DisconnectAllMonitors()'),
+    'WDF_DECLARE_CONTEXT_TYPE(IndirectMonitorContextWrapper) must precede DisconnectAllMonitors()',
+  );
 });
 
 test('generate-signing-cert.ps1 restricts EKU strictly to Code Signing without serverAuth', () => {

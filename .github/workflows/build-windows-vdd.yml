@@ -241,6 +241,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
+      - name: Upload SideLanternVDD Symbols
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: sidelantern-vdd-x64-symbols
+          path: drivers/windows-vdd/dist/symbols/SideLanternVDD.pdb
+          if-no-files-found: warn
+          retention-days: 30
+
   publish_release:
     name: Publish Signed SideLanternVDD Release
     needs: build_vdd

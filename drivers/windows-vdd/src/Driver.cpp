@@ -26,10 +26,45 @@ using namespace SideLantern::IndirectDisp;
 using namespace Microsoft::WRL;
 using namespace SLVDD;
 
+struct IndirectDeviceContextWrapper {
+  IndirectDeviceContext *pContext {nullptr};
+
+  void Cleanup() {
+    delete pContext;
+    pContext = nullptr;
+  }
+};
+
+struct IndirectMonitorContextWrapper {
+  IndirectMonitorContext *pContext {nullptr};
+
+  void Cleanup() {
+    delete pContext;
+    pContext = nullptr;
+  }
+};
+
+WDF_DECLARE_CONTEXT_TYPE(IndirectDeviceContextWrapper);
+WDF_DECLARE_CONTEXT_TYPE(IndirectMonitorContextWrapper);
+
 namespace {
+  struct ActiveStopGuard {
+    std::mutex &mutex;
+    std::condition_variable &cv;
+    size_t &active_stops;
+
+    ~ActiveStopGuard() {
+      std::lock_guard<std::mutex> lock(mutex);
+      --active_stops;
+      cv.notify_all();
+    }
+  };
   std::mutex g_adapter_mutex;
+  std::wstring g_configured_gpu_name;
   LUID g_preferred_adapter_luid {};
   bool g_preferred_adapter_changed {false};
+  UINT g_preferred_adapter_attempts {0};
+  constexpr UINT kMaxPreferredAdapterAttempts = 2;
 
   std::mutex g_monitor_mutex;
   std::queue<UINT> g_free_connector_slots;
@@ -38,12 +73,14 @@ namespace {
   bool g_is_hdr_supported {false};
   bool g_test_mode {false};
 
-  std::atomic<DWORD> g_watchdog_timeout {3};  ///< Watchdog timeout in seconds (0 disables).
+  std::atomic<DWORD> g_watchdog_timeout {15};  ///< Watchdog timeout in seconds (0 disables).
   std::atomic<DWORD> g_watchdog_countdown {0};  ///< Remaining seconds before auto-departure.
   std::mutex g_watchdog_mutex;
   std::condition_variable g_watchdog_cv;
   bool g_watchdog_stop {false};
   std::thread g_watchdog_thread;
+  std::shared_ptr<std::atomic<bool>> g_watchdog_done;
+  constexpr auto kStopWatchdogTimeout = std::chrono::seconds(10);
 
   DWORD g_max_virtual_monitor_count {10};
   IDDCX_BITS_PER_COMPONENT g_sdr_bits {IDDCX_BITS_PER_COMPONENT_8};
@@ -392,11 +429,9 @@ namespace {
         (type == REG_SZ || type == REG_EXPAND_SZ)) {
       gpu_name[ARRAYSIZE(gpu_name) - 1] = L'\0';
       if (gpu_name[0] != L'\0') {
-        AdapterOption adapter_opt;
-        adapter_opt.SelectGPU(gpu_name);
+        // Defer CreateDXGIFactory1 out of DriverEntry into AdapterInitFinished to avoid loader/DXGI stalls.
         std::lock_guard<std::mutex> lock(g_adapter_mutex);
-        g_preferred_adapter_luid = adapter_opt.adapterLuid;
-        g_preferred_adapter_changed = adapter_opt.hasTargetAdapter;
+        g_configured_gpu_name = gpu_name;
       }
     }
 
@@ -434,7 +469,29 @@ namespace {
     RegCloseKey(hkey);
   }
 
-  /** @brief Depart all active virtual monitors safely without holding g_monitor_mutex across IddCx calls. */
+  /** @brief Resolve any configured gpuName from registry outside DriverEntry. */
+  void ResolveConfiguredRenderAdapter() {
+    std::wstring gpu_name;
+    {
+      std::lock_guard<std::mutex> lock(g_adapter_mutex);
+      if (g_configured_gpu_name.empty()) {
+        return;
+      }
+      gpu_name = std::move(g_configured_gpu_name);
+      g_configured_gpu_name.clear();
+    }
+
+    AdapterOption adapter_opt;
+    adapter_opt.SelectGPU(gpu_name);
+    if (adapter_opt.hasTargetAdapter) {
+      std::lock_guard<std::mutex> lock(g_adapter_mutex);
+      g_preferred_adapter_luid = adapter_opt.adapterLuid;
+      g_preferred_adapter_changed = true;
+      g_preferred_adapter_attempts = 0;
+    }
+  }
+
+  /** @brief Depart all active virtual monitors safely after quiescing each monitor's swap-chain. */
   void DisconnectAllMonitors() {
     std::vector<std::pair<std::shared_ptr<MonitorEntry>, IDDCX_MONITOR>> to_depart;
     {
@@ -442,22 +499,37 @@ namespace {
       for (const auto &entry : g_monitor_entries) {
         if (entry->state == MonitorEntryState::Active && entry->monitorHandle != nullptr) {
           entry->state = MonitorEntryState::Departing;
+          WdfObjectReference(static_cast<WDFOBJECT>(entry->monitorHandle));
           to_depart.emplace_back(entry, entry->monitorHandle);
         }
       }
     }
 
     for (const auto &[entry, monitor_handle] : to_depart) {
+      auto *wrapper = WdfObjectGet_IndirectMonitorContextWrapper(monitor_handle);
+      if (wrapper && wrapper->pContext) {
+        // Quiesce and delete the swap-chain before IddCxMonitorDeparture to prevent IddCx teardown races.
+        wrapper->pContext->PrepareForDeparture();
+      }
+
       const NTSTATUS status = IddCxMonitorDeparture(monitor_handle);
-      std::lock_guard<std::mutex> lock(g_monitor_mutex);
-      if (NT_SUCCESS(status)) {
-        ReleaseMonitorEntryLocked(entry);
-      } else {
-        auto it = std::find(g_monitor_entries.begin(), g_monitor_entries.end(), entry);
-        if (it != g_monitor_entries.end() && entry->state == MonitorEntryState::Departing) {
-          entry->state = MonitorEntryState::Active;
+      if (!NT_SUCCESS(status) && wrapper && wrapper->pContext) {
+        wrapper->pContext->CancelDeparture();
+      }
+
+      {
+        std::lock_guard<std::mutex> lock(g_monitor_mutex);
+        if (NT_SUCCESS(status)) {
+          ReleaseMonitorEntryLocked(entry);
+        } else {
+          auto it = std::find(g_monitor_entries.begin(), g_monitor_entries.end(), entry);
+          if (it != g_monitor_entries.end() && entry->state == MonitorEntryState::Departing) {
+            entry->state = MonitorEntryState::Active;
+          }
         }
       }
+
+      WdfObjectDereference(static_cast<WDFOBJECT>(monitor_handle));
     }
   }
 
@@ -474,64 +546,87 @@ namespace {
     }
     g_watchdog_stop = false;
     g_watchdog_countdown.store(timeout);
+    auto done = std::make_shared<std::atomic<bool>>(false);
+    g_watchdog_done = done;
 
-    g_watchdog_thread = std::thread([] {
-      std::unique_lock<std::mutex> lock(g_watchdog_mutex);
-      while (!g_watchdog_stop) {
-        g_watchdog_cv.wait_for(lock, std::chrono::seconds(1), [] {
-          return g_watchdog_stop;
-        });
-        if (g_watchdog_stop) {
-          break;
-        }
-
-        const DWORD timeout_now = g_watchdog_timeout.load();
-        if (timeout_now == 0) {
-          break;
-        }
-
-        bool has_active_monitors = false;
-        {
-          std::lock_guard<std::mutex> monitor_lock(g_monitor_mutex);
-          has_active_monitors = std::any_of(g_monitor_entries.begin(), g_monitor_entries.end(), [](const auto &entry) {
-            return entry->state == MonitorEntryState::Active;
+    g_watchdog_thread = std::thread([done] {
+      try {
+        std::unique_lock<std::mutex> lock(g_watchdog_mutex);
+        while (!g_watchdog_stop) {
+          g_watchdog_cv.wait_for(lock, std::chrono::seconds(1), [] {
+            return g_watchdog_stop;
           });
-        }
-        if (!has_active_monitors) {
-          g_watchdog_countdown.store(timeout_now);
-          continue;
-        }
+          if (g_watchdog_stop) {
+            break;
+          }
 
-        DWORD current = g_watchdog_countdown.load();
-        if (current > 0) {
-          if (g_watchdog_countdown.compare_exchange_strong(current, current - 1) && current == 1) {
-            lock.unlock();
-            DisconnectAllMonitors();
-            lock.lock();
-            g_watchdog_countdown.store(g_watchdog_timeout.load());
+          const DWORD timeout_now = g_watchdog_timeout.load();
+          if (timeout_now == 0) {
+            break;
+          }
+
+          bool has_active_monitors = false;
+          {
+            std::lock_guard<std::mutex> monitor_lock(g_monitor_mutex);
+            has_active_monitors = std::any_of(g_monitor_entries.begin(), g_monitor_entries.end(), [](const auto &entry) {
+              return entry->state == MonitorEntryState::Active;
+            });
+          }
+          if (!has_active_monitors) {
+            g_watchdog_countdown.store(timeout_now);
+            continue;
+          }
+
+          DWORD current = g_watchdog_countdown.load();
+          if (current > 0) {
+            if (g_watchdog_countdown.compare_exchange_strong(current, current - 1) && current == 1) {
+              lock.unlock();
+              DisconnectAllMonitors();
+              lock.lock();
+              g_watchdog_countdown.store(g_watchdog_timeout.load());
+            }
           }
         }
+        lock.unlock();
+        DisconnectAllMonitors();
+      } catch (...) {
       }
-      lock.unlock();
-      DisconnectAllMonitors();
+      {
+        std::lock_guard<std::mutex> lock(g_watchdog_mutex);
+        done->store(true, std::memory_order_release);
+      }
+      g_watchdog_cv.notify_all();
     });
   }
 
-  /** @brief Idempotently signal and join the watchdog thread, departing active monitors before device teardown. */
+  /** @brief Idempotently signal and bound-wait the watchdog thread without disabling g_watchdog_timeout. */
   void StopWatchdog() {
     std::thread thread_to_join;
+    std::shared_ptr<std::atomic<bool>> done;
     {
       std::lock_guard<std::mutex> lock(g_watchdog_mutex);
       g_watchdog_stop = true;
       if (g_watchdog_thread.joinable()) {
         thread_to_join = std::move(g_watchdog_thread);
+        done = g_watchdog_done;
       }
     }
-    g_watchdog_timeout.store(0);
     g_watchdog_cv.notify_all();
 
     if (thread_to_join.joinable()) {
-      thread_to_join.join();
+      bool finished = true;
+      if (done) {
+        std::unique_lock<std::mutex> lock(g_watchdog_mutex);
+        finished = g_watchdog_cv.wait_for(lock, kStopWatchdogTimeout, [&done] {
+          return done->load(std::memory_order_acquire);
+        });
+      }
+      if (finished) {
+        thread_to_join.join();
+      } else {
+        // Avoid exceeding UMDF's ~60s teardown timeout if IddCx stalled inside DisconnectAllMonitors.
+        thread_to_join.detach();
+      }
     } else {
       DisconnectAllMonitors();
     }
@@ -571,27 +666,6 @@ VOID SideLanternVDDIoDeviceControl(
   _In_ ULONG io_control_code
 );
 
-struct IndirectDeviceContextWrapper {
-  IndirectDeviceContext *pContext {nullptr};
-
-  void Cleanup() {
-    delete pContext;
-    pContext = nullptr;
-  }
-};
-
-struct IndirectMonitorContextWrapper {
-  IndirectMonitorContext *pContext {nullptr};
-
-  void Cleanup() {
-    delete pContext;
-    pContext = nullptr;
-  }
-};
-
-WDF_DECLARE_CONTEXT_TYPE(IndirectDeviceContextWrapper);
-WDF_DECLARE_CONTEXT_TYPE(IndirectMonitorContextWrapper);
-
 extern "C" BOOL WINAPI DllMain(
   _In_ HINSTANCE instance,
   _In_ UINT reason,
@@ -608,34 +682,42 @@ extern "C" NTSTATUS DriverEntry(
   PDRIVER_OBJECT driver_object,
   PUNICODE_STRING registry_path
 ) {
-  LoadSettings();
+  try {
+    LoadSettings();
 
-  WDF_OBJECT_ATTRIBUTES attributes;
-  WDF_OBJECT_ATTRIBUTES_INIT(&attributes);
+    WDF_OBJECT_ATTRIBUTES attributes;
+    WDF_OBJECT_ATTRIBUTES_INIT(&attributes);
 
-  WDF_DRIVER_CONFIG config;
-  WDF_DRIVER_CONFIG_INIT(&config, SideLanternVDDDeviceAdd);
-  config.EvtDriverUnload = SideLanternVDDDriverUnload;
+    WDF_DRIVER_CONFIG config;
+    WDF_DRIVER_CONFIG_INIT(&config, SideLanternVDDDeviceAdd);
+    config.EvtDriverUnload = SideLanternVDDDriverUnload;
 
-  const NTSTATUS status = WdfDriverCreate(driver_object, registry_path, &attributes, &config, WDF_NO_HANDLE);
-  if (!NT_SUCCESS(status)) {
+    const NTSTATUS status = WdfDriverCreate(driver_object, registry_path, &attributes, &config, WDF_NO_HANDLE);
+    if (!NT_SUCCESS(status)) {
+      return status;
+    }
+
+    SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
     return status;
+  } catch (...) {
+    return STATUS_UNSUCCESSFUL;
   }
-
-  SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
-  return status;
 }
 
 _Use_decl_annotations_
 void SideLanternVDDDriverUnload(_In_ WDFDRIVER driver) {
   UNREFERENCED_PARAMETER(driver);
-  // Idempotent safety net; primary teardown runs earlier in EvtDeviceSelfManagedIoCleanup.
-  StopWatchdog();
+  try {
+    // Idempotent safety net; primary teardown runs earlier in EvtDeviceSelfManagedIoCleanup.
+    StopWatchdog();
+  } catch (...) {
+  }
 }
 
 _Use_decl_annotations_
 NTSTATUS SideLanternVDDDeviceAdd(WDFDRIVER driver, PWDFDEVICE_INIT device_init) {
   UNREFERENCED_PARAMETER(driver);
+  try {
 
   WDF_PNPPOWER_EVENT_CALLBACKS pnp_power_callbacks;
   WDF_PNPPOWER_EVENT_CALLBACKS_INIT(&pnp_power_callbacks);
@@ -706,24 +788,33 @@ NTSTATUS SideLanternVDDDeviceAdd(WDFDRIVER driver, PWDFDEVICE_INIT device_init) 
   wrapper->pContext = device_ctx;
   StartWatchdog();
   return STATUS_SUCCESS;
+  } catch (...) {
+    return STATUS_UNSUCCESSFUL;
+  }
 }
 
 _Use_decl_annotations_
 NTSTATUS SideLanternVDDDeviceD0Entry(WDFDEVICE device, WDF_POWER_DEVICE_STATE previous_state) {
   UNREFERENCED_PARAMETER(previous_state);
-
-  auto *wrapper = WdfObjectGet_IndirectDeviceContextWrapper(device);
-  if (wrapper && wrapper->pContext) {
-    wrapper->pContext->InitAdapter();
+  try {
+    auto *wrapper = WdfObjectGet_IndirectDeviceContextWrapper(device);
+    if (wrapper && wrapper->pContext) {
+      wrapper->pContext->InitAdapter();
+    }
+    return STATUS_SUCCESS;
+  } catch (...) {
+    return STATUS_UNSUCCESSFUL;
   }
-  return STATUS_SUCCESS;
 }
 
 _Use_decl_annotations_
 void SideLanternVDDDeviceSelfManagedIoCleanup(WDFDEVICE device) {
   UNREFERENCED_PARAMETER(device);
-  // Depart monitors and stop the watchdog before the WDF device/adapter objects are torn down.
-  StopWatchdog();
+  try {
+    // Depart monitors and stop the watchdog before the WDF device/adapter objects are torn down.
+    StopWatchdog();
+  } catch (...) {
+  }
 }
 
 Direct3DDevice::Direct3DDevice(LUID adapter_luid) :
@@ -765,27 +856,51 @@ SwapChainProcessor::SwapChainProcessor(
     m_hSwapChain(swap_chain),
     m_Device(std::move(device)),
     m_hAvailableBufferEvent(new_frame_event) {
-  m_hTerminateEvent.Attach(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+  m_hTerminateEvent.Attach(CreateEventW(nullptr, TRUE, FALSE, nullptr));
   if (m_hTerminateEvent.IsValid()) {
     m_hThread.Attach(CreateThread(nullptr, 0, RunThread, this, 0, nullptr));
   }
 }
 
+bool SwapChainProcessor::IsStarted() const noexcept {
+  return m_hThread.IsValid();
+}
+
+void SwapChainProcessor::DetachSwapChainWithoutDelete() noexcept {
+  m_hSwapChain.store(nullptr, std::memory_order_release);
+}
+
+bool SwapChainProcessor::IsTerminateRequested() const noexcept {
+  if (m_terminateRequested.load(std::memory_order_acquire)) {
+    return true;
+  }
+  return m_hTerminateEvent.IsValid() && WaitForSingleObject(m_hTerminateEvent.Get(), 0) == WAIT_OBJECT_0;
+}
+
+void SwapChainProcessor::DeleteSwapChainOnce() noexcept {
+  IDDCX_SWAPCHAIN swap_chain = m_hSwapChain.exchange(nullptr, std::memory_order_acq_rel);
+  if (swap_chain != nullptr) {
+    WdfObjectDelete(static_cast<WDFOBJECT>(swap_chain));
+  }
+}
+
 SwapChainProcessor::~SwapChainProcessor() {
+  m_terminateRequested.store(true, std::memory_order_release);
   if (m_hTerminateEvent.IsValid()) {
     SetEvent(m_hTerminateEvent.Get());
   }
   if (m_hThread.IsValid()) {
     WaitForSingleObject(m_hThread.Get(), INFINITE);
-  } else if (m_hSwapChain != nullptr) {
-    // Worker thread never started; delete swap-chain here so it is not leaked.
-    WdfObjectDelete(static_cast<WDFOBJECT>(m_hSwapChain));
-    m_hSwapChain = nullptr;
   }
+  // Delete the swap-chain strictly on this thread once the worker has exited (or never started).
+  DeleteSwapChainOnce();
 }
 
 DWORD CALLBACK SwapChainProcessor::RunThread(LPVOID argument) {
-  reinterpret_cast<SwapChainProcessor *>(argument)->Run();
+  try {
+    reinterpret_cast<SwapChainProcessor *>(argument)->Run();
+  } catch (...) {
+  }
   return 0;
 }
 
@@ -795,9 +910,10 @@ void SwapChainProcessor::Run() {
 
   RunCore();
 
-  if (m_hSwapChain != nullptr) {
-    WdfObjectDelete(static_cast<WDFOBJECT>(m_hSwapChain));
-    m_hSwapChain = nullptr;
+  // Only delete m_hSwapChain on the worker thread for self-initiated error exits;
+  // when termination was requested, ~SwapChainProcessor() deletes it after WaitForSingleObject.
+  if (!m_terminateRequested.load(std::memory_order_acquire)) {
+    DeleteSwapChainOnce();
   }
 
   if (av_task_handle != nullptr) {
@@ -806,20 +922,38 @@ void SwapChainProcessor::Run() {
 }
 
 void SwapChainProcessor::RunCore() {
+  if (IsTerminateRequested()) {
+    return;
+  }
+
   ComPtr<IDXGIDevice> dxgi_device;
   HRESULT hr = m_Device->Device.As(&dxgi_device);
-  if (FAILED(hr)) {
+  if (FAILED(hr) || IsTerminateRequested()) {
+    return;
+  }
+
+  IDDCX_SWAPCHAIN swap_chain = m_hSwapChain.load(std::memory_order_acquire);
+  if (swap_chain == nullptr) {
     return;
   }
 
   IDARG_IN_SWAPCHAINSETDEVICE set_device = {};
   set_device.pDevice = dxgi_device.Get();
-  hr = IddCxSwapChainSetDevice(m_hSwapChain, &set_device);
+  hr = IddCxSwapChainSetDevice(swap_chain, &set_device);
   if (FAILED(hr)) {
     return;
   }
 
   for (;;) {
+    if (IsTerminateRequested()) {
+      break;
+    }
+
+    swap_chain = m_hSwapChain.load(std::memory_order_acquire);
+    if (swap_chain == nullptr) {
+      break;
+    }
+
     ComPtr<IDXGIResource> acquired_buffer;
     IDXGIResource *surface = nullptr;
 
@@ -827,21 +961,24 @@ void SwapChainProcessor::RunCore() {
       IDARG_IN_RELEASEANDACQUIREBUFFER2 in_args = {};
       in_args.Size = sizeof(in_args);
       IDARG_OUT_RELEASEANDACQUIREBUFFER2 out_args = {};
-      hr = IddCxSwapChainReleaseAndAcquireBuffer2(m_hSwapChain, &in_args, &out_args);
+      hr = IddCxSwapChainReleaseAndAcquireBuffer2(swap_chain, &in_args, &out_args);
       surface = out_args.MetaData.pSurface;
     } else {
       IDARG_OUT_RELEASEANDACQUIREBUFFER out_args = {};
-      hr = IddCxSwapChainReleaseAndAcquireBuffer(m_hSwapChain, &out_args);
+      hr = IddCxSwapChainReleaseAndAcquireBuffer(swap_chain, &out_args);
       surface = out_args.MetaData.pSurface;
     }
 
     if (hr == E_PENDING) {
+      if (IsTerminateRequested()) {
+        break;
+      }
       HANDLE wait_handles[] = {
         m_hAvailableBufferEvent,
         m_hTerminateEvent.Get()
       };
       const DWORD wait_result = WaitForMultipleObjects(ARRAYSIZE(wait_handles), wait_handles, FALSE, INFINITE);
-      if (wait_result == WAIT_OBJECT_0) {
+      if (wait_result == WAIT_OBJECT_0 && !IsTerminateRequested()) {
         continue;
       }
       break;
@@ -851,7 +988,11 @@ void SwapChainProcessor::RunCore() {
       acquired_buffer.Attach(surface);
       acquired_buffer.Reset();
 
-      hr = IddCxSwapChainFinishedProcessingFrame(m_hSwapChain);
+      if (IsTerminateRequested()) {
+        break;
+      }
+
+      hr = IddCxSwapChainFinishedProcessingFrame(swap_chain);
       if (FAILED(hr)) {
         break;
       }
@@ -877,7 +1018,7 @@ IndirectDeviceContext::~IndirectDeviceContext() = default;
 
 void IndirectDeviceContext::InitAdapter() {
   // EvtDeviceD0Entry fires again on sleep/resume (D3 -> D0); initialize the adapter only once.
-  if (m_Adapter != nullptr) {
+  if (m_Adapter.load(std::memory_order_acquire) != nullptr) {
     return;
   }
 
@@ -914,19 +1055,20 @@ void IndirectDeviceContext::InitAdapter() {
   IDARG_OUT_ADAPTER_INIT adapter_init_out = {};
   const NTSTATUS status = IddCxAdapterInitAsync(&adapter_init, &adapter_init_out);
   if (NT_SUCCESS(status)) {
-    m_Adapter = adapter_init_out.AdapterObject;
+    m_Adapter.store(adapter_init_out.AdapterObject, std::memory_order_release);
     auto *wrapper = WdfObjectGet_IndirectDeviceContextWrapper(adapter_init_out.AdapterObject);
     wrapper->pContext = this;
   }
 }
 
 void IndirectDeviceContext::SetRenderAdapter(const LUID &adapter_luid) {
-  if (m_Adapter == nullptr) {
+  IDDCX_ADAPTER adapter = m_Adapter.load(std::memory_order_acquire);
+  if (adapter == nullptr) {
     return;
   }
   IDARG_IN_ADAPTERSETRENDERADAPTER in_args = {};
   in_args.PreferredRenderAdapter = adapter_luid;
-  IddCxAdapterSetRenderAdapter(m_Adapter, &in_args);
+  IddCxAdapterSetRenderAdapter(adapter, &in_args);
 }
 
 NTSTATUS IndirectDeviceContext::CreateMonitor(
@@ -936,7 +1078,8 @@ NTSTATUS IndirectDeviceContext::CreateMonitor(
   LUID &out_adapter_luid,
   UINT &out_target_id
 ) {
-  if (m_Adapter == nullptr) {
+  IDDCX_ADAPTER adapter = m_Adapter.load(std::memory_order_acquire);
+  if (adapter == nullptr) {
     FreeEdidIfHeap(edid_data);
     return STATUS_DEVICE_NOT_READY;
   }
@@ -1008,7 +1151,7 @@ NTSTATUS IndirectDeviceContext::CreateMonitor(
   monitor_create.pMonitorInfo = &monitor_info;
 
   IDARG_OUT_MONITORCREATE monitor_create_out = {};
-  NTSTATUS status = IddCxMonitorCreate(m_Adapter, &monitor_create, &monitor_create_out);
+  NTSTATUS status = IddCxMonitorCreate(adapter, &monitor_create, &monitor_create_out);
   if (!NT_SUCCESS(status)) {
     rollback_pending();
     return status;
@@ -1024,7 +1167,7 @@ NTSTATUS IndirectDeviceContext::CreateMonitor(
   // Ownership of edid_data transfers to ctx.
   ctx->pEdidData = edid_data;
   ctx->preferredMode = preferred_mode;
-  ctx->m_Adapter = m_Adapter;
+  ctx->m_Adapter = adapter;
   auto *wrapper = WdfObjectGet_IndirectMonitorContextWrapper(monitor_create_out.MonitorObject);
   wrapper->pContext = ctx;
 
@@ -1089,7 +1232,7 @@ IndirectMonitorContext::IndirectMonitorContext(_In_ IDDCX_MONITOR monitor, std::
 }
 
 IndirectMonitorContext::~IndirectMonitorContext() {
-  m_ProcessingThread.reset();
+  PrepareForDeparture();
   if (m_entry) {
     std::lock_guard<std::mutex> lock(g_monitor_mutex);
     ReleaseMonitorEntryLocked(m_entry);
@@ -1103,28 +1246,82 @@ IDDCX_MONITOR IndirectMonitorContext::GetMonitor() const noexcept {
   return m_Monitor;
 }
 
-void IndirectMonitorContext::AssignSwapChain(
+void IndirectMonitorContext::PrepareForDeparture() {
+  std::unique_ptr<SwapChainProcessor> to_stop;
+  {
+    std::lock_guard<std::mutex> lock(m_swapchainMutex);
+    m_departing = true;
+    to_stop = std::move(m_ProcessingThread);
+    if (to_stop) {
+      ++m_activeStops;
+    }
+  }
+  if (to_stop) {
+    ActiveStopGuard guard {m_swapchainMutex, m_swapchainCv, m_activeStops};
+    // Destroy outside m_swapchainMutex so the worker exits and swap-chain deletes before IddCxMonitorDeparture.
+    to_stop.reset();
+  }
+  // Wait for any concurrent UnassignSwapChain/AssignSwapChain stop executing outside m_swapchainMutex.
+  std::unique_lock<std::mutex> lock(m_swapchainMutex);
+  m_swapchainCv.wait(lock, [this] {
+    return m_activeStops == 0;
+  });
+}
+
+void IndirectMonitorContext::CancelDeparture() {
+  std::lock_guard<std::mutex> lock(m_swapchainMutex);
+  m_departing = false;
+}
+
+NTSTATUS IndirectMonitorContext::AssignSwapChain(
   const IDDCX_MONITOR &monitor_object,
   const IDDCX_SWAPCHAIN &swap_chain,
   const LUID &render_adapter,
   const HANDLE &new_frame_event
 ) {
-  m_ProcessingThread.reset();
+  std::unique_ptr<SwapChainProcessor> old_processor;
+  {
+    std::lock_guard<std::mutex> lock(m_swapchainMutex);
+    if (m_departing) {
+      // Per IddCx 1.4+ contract, abandon without deleting swap_chain while departing.
+      return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;
+    }
+    old_processor = std::move(m_ProcessingThread);
+    if (old_processor) {
+      ++m_activeStops;
+    }
+  }
+  if (old_processor) {
+    ActiveStopGuard guard {m_swapchainMutex, m_swapchainCv, m_activeStops};
+    old_processor.reset();
+  }
 
   auto device = std::make_shared<Direct3DDevice>(render_adapter);
   if (FAILED(device->Init())) {
-    WdfObjectDelete(swap_chain);
-    return;
+    // Per IddCx 1.4+ contract, return ABANDON_SWAPCHAIN without deleting swap_chain on init failure.
+    return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;
   }
 
-  m_ProcessingThread = std::make_unique<SwapChainProcessor>(swap_chain, std::move(device), new_frame_event);
+  {
+    std::lock_guard<std::mutex> lock(m_swapchainMutex);
+    if (m_departing) {
+      return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;
+    }
+    auto next_processor = std::make_unique<SwapChainProcessor>(swap_chain, std::move(device), new_frame_event);
+    if (!next_processor->IsStarted()) {
+      // Do not delete swap_chain when returning ABANDON_SWAPCHAIN (IddCx 1.4+ contract).
+      next_processor->DetachSwapChainWithoutDelete();
+      return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;
+    }
+    m_ProcessingThread = std::move(next_processor);
+  }
 
   if (!m_hCursorEvent.IsValid()) {
     // Unnamed per-monitor event avoids cross-monitor collisions and handle leaks.
     m_hCursorEvent.Attach(CreateEventW(nullptr, FALSE, FALSE, nullptr));
   }
   if (!m_hCursorEvent.IsValid()) {
-    return;
+    return STATUS_SUCCESS;
   }
 
   IDDCX_CURSOR_CAPS cursor_info = {};
@@ -1139,42 +1336,61 @@ void IndirectMonitorContext::AssignSwapChain(
   hw_cursor.hNewCursorDataAvailable = m_hCursorEvent.Get();
 
   IddCxMonitorSetupHardwareCursor(monitor_object, &hw_cursor);
+  return STATUS_SUCCESS;
 }
 
 void IndirectMonitorContext::UnassignSwapChain() {
-  m_ProcessingThread.reset();
+  std::unique_ptr<SwapChainProcessor> to_stop;
+  {
+    std::lock_guard<std::mutex> lock(m_swapchainMutex);
+    to_stop = std::move(m_ProcessingThread);
+    if (to_stop) {
+      ++m_activeStops;
+    }
+  }
+  if (to_stop) {
+    ActiveStopGuard guard {m_swapchainMutex, m_swapchainCv, m_activeStops};
+    to_stop.reset();
+  }
 }
 
 _Use_decl_annotations_
 NTSTATUS SideLanternVDDAdapterInitFinished(IDDCX_ADAPTER adapter_object, const IDARG_IN_ADAPTER_INIT_FINISHED *in_args) {
-  if (NT_SUCCESS(in_args->AdapterInitStatus)) {
-    LUID adapter_luid {};
-    bool should_set = false;
-    {
-      std::lock_guard<std::mutex> lock(g_adapter_mutex);
-      if (g_preferred_adapter_changed) {
-        adapter_luid = g_preferred_adapter_luid;
-        g_preferred_adapter_changed = false;
-        should_set = true;
-      }
-    }
-    if (should_set) {
-      IDARG_IN_ADAPTERSETRENDERADAPTER set_args = {};
-      set_args.PreferredRenderAdapter = adapter_luid;
-      IddCxAdapterSetRenderAdapter(adapter_object, &set_args);
-    }
+  try {
+    if (NT_SUCCESS(in_args->AdapterInitStatus)) {
+      ResolveConfiguredRenderAdapter();
 
-    if (g_test_mode) {
-      auto *wrapper = WdfObjectGet_IndirectDeviceContextWrapper(adapter_object);
-      if (wrapper && wrapper->pContext) {
-        for (size_t i = 0; i < 3; ++i) {
-          wrapper->pContext->CreateTestMonitor();
+      LUID adapter_luid {};
+      bool should_set = false;
+      {
+        std::lock_guard<std::mutex> lock(g_adapter_mutex);
+        if (g_preferred_adapter_changed) {
+          adapter_luid = g_preferred_adapter_luid;
+          g_preferred_adapter_changed = false;
+          g_preferred_adapter_attempts = 0;
+          should_set = true;
+        }
+      }
+      if (should_set) {
+        IDARG_IN_ADAPTERSETRENDERADAPTER set_args = {};
+        set_args.PreferredRenderAdapter = adapter_luid;
+        IddCxAdapterSetRenderAdapter(adapter_object, &set_args);
+      }
+
+      if (g_test_mode) {
+        auto *wrapper = WdfObjectGet_IndirectDeviceContextWrapper(adapter_object);
+        if (wrapper && wrapper->pContext) {
+          for (size_t i = 0; i < 3; ++i) {
+            wrapper->pContext->CreateTestMonitor();
+          }
         }
       }
     }
-  }
 
-  return in_args->AdapterInitStatus;
+    return in_args->AdapterInitStatus;
+  } catch (...) {
+    return STATUS_UNSUCCESSFUL;
+  }
 }
 
 _Use_decl_annotations_
@@ -1196,35 +1412,39 @@ NTSTATUS SideLanternVDDParseMonitorDescription(
   const IDARG_IN_PARSEMONITORDESCRIPTION *in_args,
   IDARG_OUT_PARSEMONITORDESCRIPTION *out_args
 ) {
-  if (in_args->MonitorDescription.DataSize != sizeof(g_slvdd_edid_base)) {
-    return STATUS_INVALID_PARAMETER;
-  }
+  try {
+    if (in_args->MonitorDescription.DataSize != sizeof(g_slvdd_edid_base)) {
+      return STATUS_INVALID_PARAMETER;
+    }
 
-  VirtualMonitorMode preferred {};
-  const bool has_preferred = LookupPreferredModeByEdid(
-    in_args->MonitorDescription.pData,
-    in_args->MonitorDescription.DataSize,
-    preferred
-  );
-
-  UINT preferred_idx = 0;
-  const std::vector<VirtualMonitorMode> modes = BuildMonitorModeList(has_preferred ? &preferred : nullptr, preferred_idx);
-  out_args->MonitorModeBufferOutputCount = static_cast<UINT>(modes.size());
-  out_args->PreferredMonitorModeIdx = preferred_idx;
-
-  if (in_args->MonitorModeBufferInputCount < out_args->MonitorModeBufferOutputCount) {
-    return in_args->MonitorModeBufferInputCount > 0 ? STATUS_BUFFER_TOO_SMALL : STATUS_SUCCESS;
-  }
-
-  for (size_t i = 0; i < modes.size(); ++i) {
-    in_args->pMonitorModes[i] = CreateIddCxMonitorMode(
-      modes[i].Width,
-      modes[i].Height,
-      modes[i].VSync,
-      IDDCX_MONITOR_MODE_ORIGIN_MONITORDESCRIPTOR
+    VirtualMonitorMode preferred {};
+    const bool has_preferred = LookupPreferredModeByEdid(
+      in_args->MonitorDescription.pData,
+      in_args->MonitorDescription.DataSize,
+      preferred
     );
+
+    UINT preferred_idx = 0;
+    const std::vector<VirtualMonitorMode> modes = BuildMonitorModeList(has_preferred ? &preferred : nullptr, preferred_idx);
+    out_args->MonitorModeBufferOutputCount = static_cast<UINT>(modes.size());
+    out_args->PreferredMonitorModeIdx = preferred_idx;
+
+    if (in_args->MonitorModeBufferInputCount < out_args->MonitorModeBufferOutputCount) {
+      return in_args->MonitorModeBufferInputCount > 0 ? STATUS_BUFFER_TOO_SMALL : STATUS_SUCCESS;
+    }
+
+    for (size_t i = 0; i < modes.size(); ++i) {
+      in_args->pMonitorModes[i] = CreateIddCxMonitorMode(
+        modes[i].Width,
+        modes[i].Height,
+        modes[i].VSync,
+        IDDCX_MONITOR_MODE_ORIGIN_MONITORDESCRIPTOR
+      );
+    }
+    return STATUS_SUCCESS;
+  } catch (...) {
+    return STATUS_UNSUCCESSFUL;
   }
-  return STATUS_SUCCESS;
 }
 
 _Use_decl_annotations_
@@ -1232,35 +1452,39 @@ NTSTATUS SideLanternVDDParseMonitorDescription2(
   const IDARG_IN_PARSEMONITORDESCRIPTION2 *in_args,
   IDARG_OUT_PARSEMONITORDESCRIPTION *out_args
 ) {
-  if (in_args->MonitorDescription.DataSize != sizeof(g_slvdd_edid_base)) {
-    return STATUS_INVALID_PARAMETER;
-  }
+  try {
+    if (in_args->MonitorDescription.DataSize != sizeof(g_slvdd_edid_base)) {
+      return STATUS_INVALID_PARAMETER;
+    }
 
-  VirtualMonitorMode preferred {};
-  const bool has_preferred = LookupPreferredModeByEdid(
-    in_args->MonitorDescription.pData,
-    in_args->MonitorDescription.DataSize,
-    preferred
-  );
-
-  UINT preferred_idx = 0;
-  const std::vector<VirtualMonitorMode> modes = BuildMonitorModeList(has_preferred ? &preferred : nullptr, preferred_idx);
-  out_args->MonitorModeBufferOutputCount = static_cast<UINT>(modes.size());
-  out_args->PreferredMonitorModeIdx = preferred_idx;
-
-  if (in_args->MonitorModeBufferInputCount < out_args->MonitorModeBufferOutputCount) {
-    return in_args->MonitorModeBufferInputCount > 0 ? STATUS_BUFFER_TOO_SMALL : STATUS_SUCCESS;
-  }
-
-  for (size_t i = 0; i < modes.size(); ++i) {
-    in_args->pMonitorModes[i] = CreateIddCxMonitorMode2(
-      modes[i].Width,
-      modes[i].Height,
-      modes[i].VSync,
-      IDDCX_MONITOR_MODE_ORIGIN_MONITORDESCRIPTOR
+    VirtualMonitorMode preferred {};
+    const bool has_preferred = LookupPreferredModeByEdid(
+      in_args->MonitorDescription.pData,
+      in_args->MonitorDescription.DataSize,
+      preferred
     );
+
+    UINT preferred_idx = 0;
+    const std::vector<VirtualMonitorMode> modes = BuildMonitorModeList(has_preferred ? &preferred : nullptr, preferred_idx);
+    out_args->MonitorModeBufferOutputCount = static_cast<UINT>(modes.size());
+    out_args->PreferredMonitorModeIdx = preferred_idx;
+
+    if (in_args->MonitorModeBufferInputCount < out_args->MonitorModeBufferOutputCount) {
+      return in_args->MonitorModeBufferInputCount > 0 ? STATUS_BUFFER_TOO_SMALL : STATUS_SUCCESS;
+    }
+
+    for (size_t i = 0; i < modes.size(); ++i) {
+      in_args->pMonitorModes[i] = CreateIddCxMonitorMode2(
+        modes[i].Width,
+        modes[i].Height,
+        modes[i].VSync,
+        IDDCX_MONITOR_MODE_ORIGIN_MONITORDESCRIPTOR
+      );
+    }
+    return STATUS_SUCCESS;
+  } catch (...) {
+    return STATUS_UNSUCCESSFUL;
   }
-  return STATUS_SUCCESS;
 }
 
 _Use_decl_annotations_
@@ -1299,22 +1523,26 @@ NTSTATUS SideLanternVDDMonitorQueryModes(
   const IDARG_IN_QUERYTARGETMODES *in_args,
   IDARG_OUT_QUERYTARGETMODES *out_args
 ) {
-  auto *wrapper = WdfObjectGet_IndirectMonitorContextWrapper(monitor_object);
-  const VirtualMonitorMode preferred = (wrapper && wrapper->pContext) ? wrapper->pContext->preferredMode : VirtualMonitorMode {};
-  const bool has_preferred = preferred.Width > 0 && preferred.Height > 0 && preferred.VSync > 0;
+  try {
+    auto *wrapper = WdfObjectGet_IndirectMonitorContextWrapper(monitor_object);
+    const VirtualMonitorMode preferred = (wrapper && wrapper->pContext) ? wrapper->pContext->preferredMode : VirtualMonitorMode {};
+    const bool has_preferred = preferred.Width > 0 && preferred.Height > 0 && preferred.VSync > 0;
 
-  UINT preferred_idx = 0;
-  const std::vector<VirtualMonitorMode> modes = BuildMonitorModeList(has_preferred ? &preferred : nullptr, preferred_idx);
-  out_args->TargetModeBufferOutputCount = static_cast<UINT>(modes.size());
+    UINT preferred_idx = 0;
+    const std::vector<VirtualMonitorMode> modes = BuildMonitorModeList(has_preferred ? &preferred : nullptr, preferred_idx);
+    out_args->TargetModeBufferOutputCount = static_cast<UINT>(modes.size());
 
-  if (in_args->TargetModeBufferInputCount < out_args->TargetModeBufferOutputCount) {
-    return in_args->TargetModeBufferInputCount == 0 ? STATUS_SUCCESS : STATUS_BUFFER_TOO_SMALL;
+    if (in_args->TargetModeBufferInputCount < out_args->TargetModeBufferOutputCount) {
+      return in_args->TargetModeBufferInputCount == 0 ? STATUS_SUCCESS : STATUS_BUFFER_TOO_SMALL;
+    }
+
+    for (size_t i = 0; i < modes.size(); ++i) {
+      in_args->pTargetModes[i] = CreateIddCxTargetMode(modes[i].Width, modes[i].Height, modes[i].VSync);
+    }
+    return STATUS_SUCCESS;
+  } catch (...) {
+    return STATUS_UNSUCCESSFUL;
   }
-
-  for (size_t i = 0; i < modes.size(); ++i) {
-    in_args->pTargetModes[i] = CreateIddCxTargetMode(modes[i].Width, modes[i].Height, modes[i].VSync);
-  }
-  return STATUS_SUCCESS;
 }
 
 _Use_decl_annotations_
@@ -1323,61 +1551,92 @@ NTSTATUS SideLanternVDDMonitorQueryModes2(
   const IDARG_IN_QUERYTARGETMODES2 *in_args,
   IDARG_OUT_QUERYTARGETMODES *out_args
 ) {
-  auto *wrapper = WdfObjectGet_IndirectMonitorContextWrapper(monitor_object);
-  const VirtualMonitorMode preferred = (wrapper && wrapper->pContext) ? wrapper->pContext->preferredMode : VirtualMonitorMode {};
-  const bool has_preferred = preferred.Width > 0 && preferred.Height > 0 && preferred.VSync > 0;
+  try {
+    auto *wrapper = WdfObjectGet_IndirectMonitorContextWrapper(monitor_object);
+    const VirtualMonitorMode preferred = (wrapper && wrapper->pContext) ? wrapper->pContext->preferredMode : VirtualMonitorMode {};
+    const bool has_preferred = preferred.Width > 0 && preferred.Height > 0 && preferred.VSync > 0;
 
-  UINT preferred_idx = 0;
-  const std::vector<VirtualMonitorMode> modes = BuildMonitorModeList(has_preferred ? &preferred : nullptr, preferred_idx);
-  out_args->TargetModeBufferOutputCount = static_cast<UINT>(modes.size());
+    UINT preferred_idx = 0;
+    const std::vector<VirtualMonitorMode> modes = BuildMonitorModeList(has_preferred ? &preferred : nullptr, preferred_idx);
+    out_args->TargetModeBufferOutputCount = static_cast<UINT>(modes.size());
 
-  if (in_args->TargetModeBufferInputCount < out_args->TargetModeBufferOutputCount) {
-    return in_args->TargetModeBufferInputCount == 0 ? STATUS_SUCCESS : STATUS_BUFFER_TOO_SMALL;
+    if (in_args->TargetModeBufferInputCount < out_args->TargetModeBufferOutputCount) {
+      return in_args->TargetModeBufferInputCount == 0 ? STATUS_SUCCESS : STATUS_BUFFER_TOO_SMALL;
+    }
+
+    for (size_t i = 0; i < modes.size(); ++i) {
+      in_args->pTargetModes[i] = CreateIddCxTargetMode2(modes[i].Width, modes[i].Height, modes[i].VSync);
+    }
+    return STATUS_SUCCESS;
+  } catch (...) {
+    return STATUS_UNSUCCESSFUL;
   }
-
-  for (size_t i = 0; i < modes.size(); ++i) {
-    in_args->pTargetModes[i] = CreateIddCxTargetMode2(modes[i].Width, modes[i].Height, modes[i].VSync);
-  }
-  return STATUS_SUCCESS;
 }
 
 _Use_decl_annotations_
 NTSTATUS SideLanternVDDMonitorAssignSwapChain(IDDCX_MONITOR monitor_object, const IDARG_IN_SETSWAPCHAIN *in_args) {
-  auto *wrapper = WdfObjectGet_IndirectMonitorContextWrapper(monitor_object);
-  if (!wrapper || !wrapper->pContext) {
-    // Per IddCx 1.4+ contract, return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN without deleting hSwapChain.
+  try {
+    auto *wrapper = WdfObjectGet_IndirectMonitorContextWrapper(monitor_object);
+    if (!wrapper || !wrapper->pContext) {
+      // Per IddCx 1.4+ contract, return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN without deleting hSwapChain.
+      return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;
+    }
+
+    LUID preferred_luid {};
+    bool retry_preferred = false;
+    {
+      std::lock_guard<std::mutex> lock(g_adapter_mutex);
+      if (g_preferred_adapter_changed) {
+        if (std::memcmp(&in_args->RenderAdapterLuid, &g_preferred_adapter_luid, sizeof(LUID)) != 0) {
+          if (g_preferred_adapter_attempts < kMaxPreferredAdapterAttempts) {
+            preferred_luid = g_preferred_adapter_luid;
+            ++g_preferred_adapter_attempts;
+            retry_preferred = true;
+          } else {
+            // Bound retries so an unavailable GPU LUID cannot loop ABANDON_SWAPCHAIN forever.
+            g_preferred_adapter_changed = false;
+            g_preferred_adapter_attempts = 0;
+          }
+        } else {
+          g_preferred_adapter_changed = false;
+          g_preferred_adapter_attempts = 0;
+        }
+      }
+    }
+
+    if (retry_preferred) {
+      IDDCX_ADAPTER adapter = wrapper->pContext->m_Adapter;
+      if (adapter != nullptr) {
+        IDARG_IN_ADAPTERSETRENDERADAPTER set_args = {};
+        set_args.PreferredRenderAdapter = preferred_luid;
+        // Never hold g_adapter_mutex across IddCxAdapterSetRenderAdapter.
+        IddCxAdapterSetRenderAdapter(adapter, &set_args);
+      }
+      return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;
+    }
+
+    return wrapper->pContext->AssignSwapChain(
+      monitor_object,
+      in_args->hSwapChain,
+      in_args->RenderAdapterLuid,
+      in_args->hNextSurfaceAvailable
+    );
+  } catch (...) {
     return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;
   }
-
-  {
-    std::lock_guard<std::mutex> lock(g_adapter_mutex);
-    if (g_preferred_adapter_changed) {
-      if (std::memcmp(&in_args->RenderAdapterLuid, &g_preferred_adapter_luid, sizeof(LUID)) != 0) {
-        IDARG_IN_ADAPTERSETRENDERADAPTER set_args = {};
-        set_args.PreferredRenderAdapter = g_preferred_adapter_luid;
-        IddCxAdapterSetRenderAdapter(wrapper->pContext->m_Adapter, &set_args);
-        return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;
-      }
-      g_preferred_adapter_changed = false;
-    }
-  }
-
-  wrapper->pContext->AssignSwapChain(
-    monitor_object,
-    in_args->hSwapChain,
-    in_args->RenderAdapterLuid,
-    in_args->hNextSurfaceAvailable
-  );
-  return STATUS_SUCCESS;
 }
 
 _Use_decl_annotations_
 NTSTATUS SideLanternVDDMonitorUnassignSwapChain(IDDCX_MONITOR monitor_object) {
-  auto *wrapper = WdfObjectGet_IndirectMonitorContextWrapper(monitor_object);
-  if (wrapper && wrapper->pContext) {
-    wrapper->pContext->UnassignSwapChain();
+  try {
+    auto *wrapper = WdfObjectGet_IndirectMonitorContextWrapper(monitor_object);
+    if (wrapper && wrapper->pContext) {
+      wrapper->pContext->UnassignSwapChain();
+    }
+    return STATUS_SUCCESS;
+  } catch (...) {
+    return STATUS_UNSUCCESSFUL;
   }
-  return STATUS_SUCCESS;
 }
 
 _Use_decl_annotations_
@@ -1424,6 +1683,7 @@ VOID SideLanternVDDIoDeviceControl(
   NTSTATUS status = STATUS_INVALID_DEVICE_REQUEST;
   size_t bytes_returned = 0;
 
+  try {
   switch (io_control_code) {
     case SLVDD_IOCTL_ADD_VIRTUAL_DISPLAY: {
       if (input_buffer_length < sizeof(SLVDD_ADD_PARAMS) || output_buffer_length < sizeof(SLVDD_ADD_OUT)) {
@@ -1509,6 +1769,7 @@ VOID SideLanternVDDIoDeviceControl(
             entry->state = MonitorEntryState::Departing;
             target_entry = entry;
             monitor_to_depart = entry->monitorHandle;
+            WdfObjectReference(static_cast<WDFOBJECT>(monitor_to_depart));
             break;
           }
         }
@@ -1522,7 +1783,16 @@ VOID SideLanternVDDIoDeviceControl(
         break;
       }
 
+      auto *monitor_wrapper = WdfObjectGet_IndirectMonitorContextWrapper(monitor_to_depart);
+      if (monitor_wrapper && monitor_wrapper->pContext) {
+        monitor_wrapper->pContext->PrepareForDeparture();
+      }
+
       status = IddCxMonitorDeparture(monitor_to_depart);
+      if (!NT_SUCCESS(status) && monitor_wrapper && monitor_wrapper->pContext) {
+        monitor_wrapper->pContext->CancelDeparture();
+      }
+
       {
         std::lock_guard<std::mutex> lock(g_monitor_mutex);
         if (NT_SUCCESS(status)) {
@@ -1534,6 +1804,7 @@ VOID SideLanternVDDIoDeviceControl(
           }
         }
       }
+      WdfObjectDereference(static_cast<WDFOBJECT>(monitor_to_depart));
       break;
     }
 
@@ -1566,6 +1837,7 @@ VOID SideLanternVDDIoDeviceControl(
         std::lock_guard<std::mutex> lock(g_adapter_mutex);
         g_preferred_adapter_luid = params->AdapterLuid;
         g_preferred_adapter_changed = true;
+        g_preferred_adapter_attempts = 0;
       }
       wrapper->pContext->SetRenderAdapter(params->AdapterLuid);
       status = STATUS_SUCCESS;
@@ -1630,6 +1902,10 @@ VOID SideLanternVDDIoDeviceControl(
     default:
       status = STATUS_INVALID_DEVICE_REQUEST;
       break;
+  }
+  } catch (...) {
+    status = STATUS_UNSUCCESSFUL;
+    bytes_returned = 0;
   }
 
   WdfRequestCompleteWithInformation(request, status, bytes_returned);
