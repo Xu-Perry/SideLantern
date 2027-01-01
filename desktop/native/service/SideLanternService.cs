@@ -2042,6 +2042,7 @@ namespace SideLantern.HostService
     internal static class VddHealth
     {
         internal const uint DnHasProblem = 0x00000400;
+        internal const uint CrNoSuchDevnode = 13;
         internal const uint CmProbFailedStart = 10;
         internal const uint CmProbDisabled = 22;
         internal const uint CmProbFailedPostStart = 43;
@@ -2154,6 +2155,9 @@ namespace SideLantern.HostService
                 uint devStatus = 0;
                 uint problem = 0;
                 uint cr = CM_Get_DevNode_Status(out devStatus, out problem, nodes[i], 0);
+                // Skip non-present phantom devnodes left behind by uninstalled/superseded installs.
+                if (cr == CrNoSuchDevnode)
+                    continue;
                 if (cr != 0)
                 {
                     if (!best.Found)
@@ -2188,6 +2192,8 @@ namespace SideLantern.HostService
                 uint devStatus = 0;
                 uint problem = 0;
                 uint cr = CM_Get_DevNode_Status(out devStatus, out problem, nodes[i], 0);
+                if (cr == CrNoSuchDevnode)
+                    continue;
                 if (cr != 0 || problem != CmProbDisabled)
                 {
                     CM_Disable_DevNode(nodes[i], CmDisableUiNotOk);

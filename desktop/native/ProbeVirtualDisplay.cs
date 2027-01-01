@@ -14,6 +14,7 @@ internal static class ProbeVirtualDisplay
     private const uint HardwareIdsProperty = 2;
     private const uint CurrentMode = UInt32.MaxValue;
     private const uint DnHasProblem = 0x00000400;
+    private const uint CrNoSuchDevnode = 13;
     private const uint CmProbDisabled = 22;
     private const int InsufficientBuffer = 122;
     private const int NoMoreItems = 259;
@@ -208,6 +209,9 @@ internal static class ProbeVirtualDisplay
                 uint status = 0;
                 uint problem = 0;
                 uint cr = CM_Get_DevNode_Status(out status, out problem, device.Node, 0);
+                // Skip non-present phantom devnodes left behind by uninstalled/superseded installs.
+                if (cr == CrNoSuchDevnode)
+                    continue;
                 bool disabled = (cr == 0 && problem == CmProbDisabled);
                 bool hasProblem = (cr == 0 && ((status & DnHasProblem) != 0 && problem != 0));
                 bool healthy = (cr == 0 && !disabled && !hasProblem);

@@ -554,6 +554,29 @@ fn apply_service_vdd_status_to_runtime(data: &Value, inner: &Arc<Mutex<RuntimeSt
             "outputs": [],
             "reason": crate::virtual_display::format_unhealthy_vdd_reason(&state, Some(code)),
         });
+    } else if g.service_vdd_state.as_deref() == Some("ready") {
+        let was_unhealthy = g
+            .display
+            .get("driverState")
+            .and_then(Value::as_str)
+            .is_some_and(|s| matches!(s, "disabled" | "problem"));
+        if was_unhealthy {
+            g.next_display_refresh = None;
+            g.display = json!({
+                "available": true,
+                "controllable": false,
+                "detected": true,
+                "installed": true,
+                "driverPresent": true,
+                "driver": "sidelantern-vdd",
+                "driverState": "ready",
+                "driverProblemCode": 0,
+                "enabled": false,
+                "modes": [],
+                "outputs": [],
+                "reason": "SideLantern 虚拟显示驱动已就绪，支持无线副屏的客户端连接时会按需自动创建虚拟屏。",
+            });
+        }
     }
 }
 
@@ -4259,6 +4282,39 @@ pub async fn apply_virtual_display(
     Ok(snapshot)
 }
 
+#[cfg(any(target_os = "windows", test))]
+fn encode_powershell_utf16le_base64(script: &str) -> String {
+    use base64::Engine as _;
+    let mut bytes = Vec::with_capacity(script.len() * 2);
+    for unit in script.encode_utf16() {
+        bytes.extend_from_slice(&unit.to_le_bytes());
+    }
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn build_elevated_vdd_restart_command(powershell_exe: &str) -> String {
+    let inner_script = concat!(
+        "$ErrorActionPreference = 'Stop'; ",
+        "$devs = @(Get-PnpDevice | Where-Object { ",
+        "$_.InstanceId -like 'ROOT\\SIDELANTERNVDD\\*' -or $_.HardwareID -contains 'Root\\SideLantern\\VDD' ",
+        "}); ",
+        "if ($devs.Count -eq 0) { exit 2 }; ",
+        "foreach ($d in $devs) { ",
+        "if ($d.Status -ne 'Error') { ",
+        "Disable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction SilentlyContinue | Out-Null; ",
+        "Start-Sleep -Milliseconds 300 ",
+        "}; ",
+        "Enable-PnpDevice -InstanceId $d.InstanceId -Confirm:$false -ErrorAction Stop | Out-Null ",
+        "}"
+    );
+    let encoded = encode_powershell_utf16le_base64(inner_script);
+    let escaped_ps = powershell_exe.replace('\'', "''");
+    format!(
+        "$p = Start-Process -Verb RunAs -Wait -PassThru -WindowStyle Hidden -FilePath '{escaped_ps}' -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','{encoded}'; exit $p.ExitCode"
+    )
+}
+
 #[tauri::command]
 pub async fn restart_virtual_display(
     app: tauri::AppHandle,
@@ -4274,11 +4330,11 @@ pub async fn restart_virtual_display(
         } else {
             let sys_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
             let ps = format!(r"{sys_root}\System32\WindowsPowerShell\v1.0\powershell.exe");
-            let script = "Start-Process -Verb RunAs -Wait -WindowStyle Hidden -FilePath 'pnputil.exe' -ArgumentList '/restart-device','/deviceid','Root\\SideLantern\\VDD'";
+            let script = build_elevated_vdd_restart_command(&ps);
             let output = tokio::task::spawn_blocking(move || {
                 let mut cmd = std::process::Command::new(ps);
                 crate::platform_windows::hide_std_window(&mut cmd);
-                cmd.args(["-NoProfile", "-NonInteractive", "-Command", script])
+                cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script])
                     .output()
             })
             .await
@@ -7615,6 +7671,39 @@ mod tests {
             assert_eq!(g.display["driverState"], "disabled");
             assert_eq!(g.display["driverProblemCode"], 22);
         }
+
+        // Service transition disabled -> ready clears unhealthy UI state and next_display_refresh.
+        {
+            let mut g = inner.lock().unwrap();
+            g.next_display_refresh = Some(std::time::Instant::now() + std::time::Duration::from_secs(60));
+        }
+        apply_service_vdd_status_to_runtime(
+            &json!({ "vddState": "disabled", "vddProblemCode": 22 }),
+            &inner,
+        );
+        assert_eq!(inner.lock().unwrap().display["driverState"], "disabled");
+        assert_eq!(inner.lock().unwrap().display["available"], false);
+
+        apply_service_vdd_status_to_runtime(
+            &json!({ "vddState": "ready", "vddProblemCode": 0 }),
+            &inner,
+        );
+        {
+            let g = inner.lock().unwrap();
+            assert_eq!(g.service_vdd_state.as_deref(), Some("ready"));
+            assert_eq!(g.service_vdd_problem_code, Some(0));
+            assert_eq!(g.display["available"], true);
+            assert_eq!(g.display["driverState"], "ready");
+            assert_eq!(g.display["driverProblemCode"], 0);
+            assert!(g.next_display_refresh.is_none());
+        }
+
+        // Verify elevated fallback script passes exit code via -PassThru and uses -EncodedCommand.
+        let elevated_cmd = build_elevated_vdd_restart_command(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe");
+        assert!(elevated_cmd.contains("-PassThru"));
+        assert!(elevated_cmd.contains("exit $p.ExitCode"));
+        assert!(elevated_cmd.contains("-EncodedCommand"));
+        assert!(!elevated_cmd.contains("/deviceid"));
         let slvdd_status =
             format_virtual_display_status_detailed("win32", None, Some(&slvdd_probe), None, true);
         assert_eq!(slvdd_status["available"], true);

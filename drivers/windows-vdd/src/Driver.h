@@ -8,6 +8,7 @@
 
 // standard includes
 #include <atomic>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <queue>
@@ -88,6 +89,8 @@ namespace SideLantern {
 
       /** @brief Return whether the worker thread was successfully created. */
       [[nodiscard]] bool IsStarted() const noexcept;
+      /** @brief Release ownership of m_hSwapChain without calling WdfObjectDelete (for ABANDON_SWAPCHAIN paths). */
+      void DetachSwapChainWithoutDelete() noexcept;
 
     private:
       static DWORD CALLBACK RunThread(LPVOID argument);
@@ -132,7 +135,9 @@ namespace SideLantern {
     private:
       IDDCX_MONITOR m_Monitor {nullptr};  ///< Underlying IddCx monitor object.
       std::shared_ptr<MonitorEntry> m_entry;  ///< Shared tracking entry removed from global list on cleanup.
-      std::mutex m_swapchainMutex;  ///< Guards m_departing and m_ProcessingThread ownership handoff.
+      std::mutex m_swapchainMutex;  ///< Guards m_departing, m_activeStops, and m_ProcessingThread handoff.
+      std::condition_variable m_swapchainCv;  ///< Signaled when in-flight unlocked SwapChainProcessor stops finish.
+      size_t m_activeStops {0};  ///< Count of threads currently destroying a moved-out SwapChainProcessor.
       bool m_departing {false};  ///< True while PrepareForDeparture/IddCxMonitorDeparture executes.
       std::unique_ptr<SwapChainProcessor> m_ProcessingThread;  ///< Active swap-chain worker.
       Microsoft::WRL::Wrappers::Event m_hCursorEvent;  ///< Unnamed per-monitor hardware cursor event.

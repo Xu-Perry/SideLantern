@@ -2266,8 +2266,16 @@ namespace display_device {
           if (!is_sidelantern_vdd_devnode(device.DevInst)) {
             continue;
           }
+          ULONG node_status = 0;
+          ULONG node_problem = 0;
+          const CONFIGRET cr = CM_Get_DevNode_Status(&node_status, &node_problem, device.DevInst, 0);
+          // Skip non-present phantom devnodes left behind by uninstalled/superseded installs.
+          if (cr == CR_NO_SUCH_DEVNODE) {
+            continue;
+          }
           found = true;
-          CM_Get_DevNode_Status(&dev_status, &dev_problem, device.DevInst, 0);
+          dev_status = node_status;
+          dev_problem = node_problem;
           break;
         }
       }

@@ -26,7 +26,39 @@ using namespace SideLantern::IndirectDisp;
 using namespace Microsoft::WRL;
 using namespace SLVDD;
 
+struct IndirectDeviceContextWrapper {
+  IndirectDeviceContext *pContext {nullptr};
+
+  void Cleanup() {
+    delete pContext;
+    pContext = nullptr;
+  }
+};
+
+struct IndirectMonitorContextWrapper {
+  IndirectMonitorContext *pContext {nullptr};
+
+  void Cleanup() {
+    delete pContext;
+    pContext = nullptr;
+  }
+};
+
+WDF_DECLARE_CONTEXT_TYPE(IndirectDeviceContextWrapper);
+WDF_DECLARE_CONTEXT_TYPE(IndirectMonitorContextWrapper);
+
 namespace {
+  struct ActiveStopGuard {
+    std::mutex &mutex;
+    std::condition_variable &cv;
+    size_t &active_stops;
+
+    ~ActiveStopGuard() {
+      std::lock_guard<std::mutex> lock(mutex);
+      --active_stops;
+      cv.notify_all();
+    }
+  };
   std::mutex g_adapter_mutex;
   std::wstring g_configured_gpu_name;
   LUID g_preferred_adapter_luid {};
@@ -634,27 +666,6 @@ VOID SideLanternVDDIoDeviceControl(
   _In_ ULONG io_control_code
 );
 
-struct IndirectDeviceContextWrapper {
-  IndirectDeviceContext *pContext {nullptr};
-
-  void Cleanup() {
-    delete pContext;
-    pContext = nullptr;
-  }
-};
-
-struct IndirectMonitorContextWrapper {
-  IndirectMonitorContext *pContext {nullptr};
-
-  void Cleanup() {
-    delete pContext;
-    pContext = nullptr;
-  }
-};
-
-WDF_DECLARE_CONTEXT_TYPE(IndirectDeviceContextWrapper);
-WDF_DECLARE_CONTEXT_TYPE(IndirectMonitorContextWrapper);
-
 extern "C" BOOL WINAPI DllMain(
   _In_ HINSTANCE instance,
   _In_ UINT reason,
@@ -853,6 +864,10 @@ SwapChainProcessor::SwapChainProcessor(
 
 bool SwapChainProcessor::IsStarted() const noexcept {
   return m_hThread.IsValid();
+}
+
+void SwapChainProcessor::DetachSwapChainWithoutDelete() noexcept {
+  m_hSwapChain.store(nullptr, std::memory_order_release);
 }
 
 bool SwapChainProcessor::IsTerminateRequested() const noexcept {
@@ -1237,9 +1252,20 @@ void IndirectMonitorContext::PrepareForDeparture() {
     std::lock_guard<std::mutex> lock(m_swapchainMutex);
     m_departing = true;
     to_stop = std::move(m_ProcessingThread);
+    if (to_stop) {
+      ++m_activeStops;
+    }
   }
-  // Destroy outside m_swapchainMutex so the worker exits and swap-chain deletes before IddCxMonitorDeparture.
-  to_stop.reset();
+  if (to_stop) {
+    ActiveStopGuard guard {m_swapchainMutex, m_swapchainCv, m_activeStops};
+    // Destroy outside m_swapchainMutex so the worker exits and swap-chain deletes before IddCxMonitorDeparture.
+    to_stop.reset();
+  }
+  // Wait for any concurrent UnassignSwapChain/AssignSwapChain stop executing outside m_swapchainMutex.
+  std::unique_lock<std::mutex> lock(m_swapchainMutex);
+  m_swapchainCv.wait(lock, [this] {
+    return m_activeStops == 0;
+  });
 }
 
 void IndirectMonitorContext::CancelDeparture() {
@@ -1261,8 +1287,14 @@ NTSTATUS IndirectMonitorContext::AssignSwapChain(
       return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;
     }
     old_processor = std::move(m_ProcessingThread);
+    if (old_processor) {
+      ++m_activeStops;
+    }
   }
-  old_processor.reset();
+  if (old_processor) {
+    ActiveStopGuard guard {m_swapchainMutex, m_swapchainCv, m_activeStops};
+    old_processor.reset();
+  }
 
   auto device = std::make_shared<Direct3DDevice>(render_adapter);
   if (FAILED(device->Init())) {
@@ -1275,7 +1307,13 @@ NTSTATUS IndirectMonitorContext::AssignSwapChain(
     if (m_departing) {
       return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;
     }
-    m_ProcessingThread = std::make_unique<SwapChainProcessor>(swap_chain, std::move(device), new_frame_event);
+    auto next_processor = std::make_unique<SwapChainProcessor>(swap_chain, std::move(device), new_frame_event);
+    if (!next_processor->IsStarted()) {
+      // Do not delete swap_chain when returning ABANDON_SWAPCHAIN (IddCx 1.4+ contract).
+      next_processor->DetachSwapChainWithoutDelete();
+      return STATUS_GRAPHICS_INDIRECT_DISPLAY_ABANDON_SWAPCHAIN;
+    }
+    m_ProcessingThread = std::move(next_processor);
   }
 
   if (!m_hCursorEvent.IsValid()) {
@@ -1306,8 +1344,14 @@ void IndirectMonitorContext::UnassignSwapChain() {
   {
     std::lock_guard<std::mutex> lock(m_swapchainMutex);
     to_stop = std::move(m_ProcessingThread);
+    if (to_stop) {
+      ++m_activeStops;
+    }
   }
-  to_stop.reset();
+  if (to_stop) {
+    ActiveStopGuard guard {m_swapchainMutex, m_swapchainCv, m_activeStops};
+    to_stop.reset();
+  }
 }
 
 _Use_decl_annotations_
