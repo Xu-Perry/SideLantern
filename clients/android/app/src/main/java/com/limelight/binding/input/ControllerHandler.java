@@ -2637,6 +2637,14 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                 }
             }
         }
+
+        for (int i = 0; i < usbDeviceContexts.size(); i++) {
+            UsbDeviceContext deviceContext = usbDeviceContexts.valueAt(i);
+
+            if (deviceContext.controllerNumber == controllerNumber) {
+                deviceContext.device.setControllerLed(r, g, b);
+            }
+        }
     }
 
     public boolean handleButtonUp(KeyEvent event) {

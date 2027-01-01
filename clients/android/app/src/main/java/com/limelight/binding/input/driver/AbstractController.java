@@ -67,6 +67,10 @@ public abstract class AbstractController {
 
     public abstract void rumbleTriggers(short leftTrigger, short rightTrigger);
 
+    public void setControllerLed(byte r, byte g, byte b) {
+        // Default no-op for controllers without RGB LED support
+    }
+
     protected void notifyDeviceRemoved() {
         listener.deviceRemoved(this);
     }

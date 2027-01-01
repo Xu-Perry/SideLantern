@@ -181,10 +181,10 @@
     <string name="title_seekbar_deadzone">Adjust analog stick deadzone</string>
     <string name="summary_seekbar_deadzone">Note: Some games can enforce a larger deadzone than what SideLantern is configured to use.</string>
     <string name="suffix_seekbar_deadzone">%</string>
-    <string name="title_checkbox_xb1_driver">Xbox 360/One USB gamepad driver</string>
-    <string name="summary_checkbox_xb1_driver">Enables a built-in USB driver for devices without native Xbox controller support</string>
-    <string name="title_checkbox_usb_bind_all">Override native Xbox gamepad support</string>
-    <string name="summary_checkbox_usb_bind_all">Use SideLantern\'s USB driver for all supported gamepads, even if native Xbox controller support is present</string>
+    <string name="title_checkbox_xb1_driver">Built-in USB gamepad driver</string>
+    <string name="summary_checkbox_xb1_driver">Enables a built-in USB driver for Xbox 360/One, PS4, PS5, and Switch Pro controllers when native support is missing</string>
+    <string name="title_checkbox_usb_bind_all">Override native USB gamepad support</string>
+    <string name="summary_checkbox_usb_bind_all">Use SideLantern\'s USB driver for all supported gamepads (Xbox, PS4, PS5, Switch Pro), even if native controller support is present</string>
     <string name="title_checkbox_mouse_emulation">Mouse emulation via gamepad</string>
     <string name="summary_checkbox_mouse_emulation">Long pressing the Start button will switch the gamepad into mouse mode</string>
     <string name="title_checkbox_flip_face_buttons">Flip face buttons</string>

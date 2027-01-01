@@ -183,19 +183,9 @@ public class UsbDriverService extends Service implements UsbDriverListener {
             }
 
 
-            AbstractController controller;
-
-            if (XboxOneController.canClaimDevice(device)) {
-                controller = new XboxOneController(device, connection, nextDeviceId++, this);
-            }
-            else if (Xbox360Controller.canClaimDevice(device)) {
-                controller = new Xbox360Controller(device, connection, nextDeviceId++, this);
-            }
-            else if (Xbox360WirelessDongle.canClaimDevice(device)) {
-                controller = new Xbox360WirelessDongle(device, connection, nextDeviceId++, this);
-            }
-            else {
-                // Unreachable
+            AbstractController controller = createController(device, connection, nextDeviceId++, this);
+            if (controller == null) {
+                connection.close();
                 return;
             }
 
@@ -208,6 +198,31 @@ public class UsbDriverService extends Service implements UsbDriverListener {
             // Add this controller to the list
             controllers.add(controller);
         }
+    }
+
+    static AbstractController createController(UsbDevice device,
+                                               UsbDeviceConnection connection,
+                                               int deviceId,
+                                               UsbDriverListener listener) {
+        if (XboxOneController.canClaimDevice(device)) {
+            return new XboxOneController(device, connection, deviceId, listener);
+        }
+        else if (Xbox360Controller.canClaimDevice(device)) {
+            return new Xbox360Controller(device, connection, deviceId, listener);
+        }
+        else if (Xbox360WirelessDongle.canClaimDevice(device)) {
+            return new Xbox360WirelessDongle(device, connection, deviceId, listener);
+        }
+        else if (DualSenseController.canClaimDevice(device)) {
+            return new DualSenseController(device, connection, deviceId, listener);
+        }
+        else if (DualShock4Controller.canClaimDevice(device)) {
+            return new DualShock4Controller(device, connection, deviceId, listener);
+        }
+        else if (SwitchProController.canClaimDevice(device)) {
+            return new SwitchProController(device, connection, deviceId, listener);
+        }
+        return null;
     }
 
     public static boolean isRecognizedInputDevice(UsbDevice device) {
@@ -275,10 +290,14 @@ public class UsbDriverService extends Service implements UsbDriverListener {
     }
 
     public static boolean shouldClaimDevice(UsbDevice device, boolean claimAllAvailable) {
-        return ((!kernelSupportsXboxOne() || !isRecognizedInputDevice(device) || claimAllAvailable) && XboxOneController.canClaimDevice(device)) ||
-                ((!isRecognizedInputDevice(device) || claimAllAvailable) && Xbox360Controller.canClaimDevice(device)) ||
+        boolean recognized = isRecognizedInputDevice(device);
+        return ((!kernelSupportsXboxOne() || !recognized || claimAllAvailable) && XboxOneController.canClaimDevice(device)) ||
+                ((!recognized || claimAllAvailable) && Xbox360Controller.canClaimDevice(device)) ||
                 // We must not call isRecognizedInputDevice() because wireless controllers don't share the same product ID as the dongle
-                ((!kernelSupportsXbox360W() || claimAllAvailable) && Xbox360WirelessDongle.canClaimDevice(device));
+                ((!kernelSupportsXbox360W() || claimAllAvailable) && Xbox360WirelessDongle.canClaimDevice(device)) ||
+                ((!recognized || claimAllAvailable) && DualSenseController.canClaimDevice(device)) ||
+                ((!recognized || claimAllAvailable) && DualShock4Controller.canClaimDevice(device)) ||
+                ((!recognized || claimAllAvailable) && SwitchProController.canClaimDevice(device));
     }
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")

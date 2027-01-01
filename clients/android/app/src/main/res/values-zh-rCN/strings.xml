@@ -132,10 +132,10 @@
     <string name="summary_checkbox_vibrate_fallback"> 如果你的手柄不支持震动，则震动设备以模拟游戏震动效果 </string>
     <string name="title_seekbar_deadzone"> 调整摇杆死区 </string>
     <string name="suffix_seekbar_deadzone">%</string>
-    <string name="title_checkbox_xb1_driver">Xbox 360/One 手柄驱动 </string>
-    <string name="summary_checkbox_xb1_driver"> 为缺少原生Xbox手柄支持的设备启用内置USB驱动 </string>
-    <string name="title_checkbox_usb_bind_all"> 覆盖安卓手柄支持 </string>
-    <string name="summary_checkbox_usb_bind_all">强制使用 SideLantern 的 USB 驱动接管所有受支持的 Xbox 手柄</string>
+    <string name="title_checkbox_xb1_driver">内置 USB 手柄驱动</string>
+    <string name="summary_checkbox_xb1_driver">为缺少原生支持的设备启用内置 USB 驱动（支持 Xbox 360/One、PS4、PS5、Switch Pro）</string>
+    <string name="title_checkbox_usb_bind_all">覆盖原生 USB 手柄支持</string>
+    <string name="summary_checkbox_usb_bind_all">强制使用 SideLantern 的 USB 驱动接管所有受支持的手柄（Xbox、PS4、PS5、Switch Pro），即使系统已有原生支持</string>
     <string name="title_checkbox_mouse_emulation"> 通过手柄模拟鼠标 </string>
     <string name="summary_checkbox_mouse_emulation"> 长按开始键将手柄切换为鼠标模式 </string>
     <string name="title_checkbox_mouse_nav_buttons"> 启用前进后退鼠标键 </string>
