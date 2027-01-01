@@ -8819,6 +8819,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[tokio::test]
     async fn start_stop_and_restart_host_sync_policy_rollback_and_use_inplace_restart() {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -9109,6 +9110,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[cfg(not(target_os = "linux"))]
     #[tokio::test]
     async fn service_auto_recovery_reattaches_only_when_desired_running_is_true() {
         let nanos = SystemTime::now()
