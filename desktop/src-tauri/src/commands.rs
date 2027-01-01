@@ -594,6 +594,21 @@ pub(crate) fn apply_service_event_to_controllers(
     app_handle: &Arc<Mutex<Option<AppHandle>>>,
 ) {
     match event_name {
+        "client.disconnected" => {
+            if let Ok(diag) = inner.lock().map(|g| Arc::clone(&g.diagnostics)) {
+                diag.append(
+                    "desktop",
+                    "SideLanternService control pipe disconnected; waiting to reconnect",
+                );
+            }
+            return;
+        }
+        "client.reconnected" => {
+            if let Ok(diag) = inner.lock().map(|g| Arc::clone(&g.diagnostics)) {
+                diag.append("desktop", "reconnected to SideLanternService control pipe");
+            }
+            return;
+        }
         "snapshot" => {
             if let Some(policy) = data.get("policy") {
                 apply_service_policy_to_runtime(policy, inner);
@@ -605,6 +620,25 @@ pub(crate) fn apply_service_event_to_controllers(
                 easytier.apply_broker_snapshot(et);
             }
             apply_service_vdd_status_to_runtime(data, inner);
+            if let Some(host_data) = data.get("host") {
+                let phase = host_data.get("phase").and_then(Value::as_str);
+                let err = host_data.get("error").and_then(Value::as_str).map(|s| {
+                    if s.is_empty() {
+                        None
+                    } else {
+                        Some(s.to_owned())
+                    }
+                });
+                let effect = host.apply_service_host_state(phase, err);
+                if effect.needs_reattach {
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        let host_ref = Arc::clone(host);
+                        handle.spawn(async move {
+                            let _ = host_ref.reattach_if_desired().await;
+                        });
+                    }
+                }
+            }
         }
         "vdd.status" => {
             apply_service_vdd_status_to_runtime(data, inner);
