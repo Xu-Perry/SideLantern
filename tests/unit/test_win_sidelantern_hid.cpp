@@ -326,6 +326,110 @@ TEST(WinSideLanternHidTest, DualSenseEncodeAndPhase2AdaptiveTriggerHook) {
   EXPECT_EQ(features[1].report_id, 0x09);
   EXPECT_EQ(features[2].report_id, 0x20);
   EXPECT_EQ(features[2].data.size(), 64U);
+  EXPECT_GE(read_le16(&features[2].data[44]), 0x0224U);
+}
+
+TEST(WinSideLanternHidTest, DualSenseEnhancedRumbleStopAndBluetoothReports) {
+  slhid::report_state_t state;
+
+  // Modern SDL enhanced_rumble USB Report 0x02: ucEnableBits1=0x02 (bit 0 clear), ucEnableBits3=0x04 at buf[39].
+  std::array<std::uint8_t, 48> enhanced_usb {};
+  enhanced_usb[0] = 0x02;
+  enhanced_usb[1] = 0x02;  // HAPTICS_SELECT only
+  enhanced_usb[3] = 0x80;  // Right high-freq motor
+  enhanced_usb[4] = 0xFF;  // Left low-freq motor
+  enhanced_usb[39] = 0x04;  // ucEnableBits3: enhanced rumble emulation
+  const auto enh_evt = slhid::decode_output_report(slhid::profile_e::dualsense, 0x02, enhanced_usb, state);
+  ASSERT_TRUE(enh_evt.has_rumble);
+  EXPECT_EQ(enh_evt.high_freq_rumble, slhid::scale_rumble_u8_to_u16(0x80));
+  EXPECT_EQ(enh_evt.low_freq_rumble, 65535U);
+
+  // Legacy USB Report 0x02 (valid0 & 0x01) continues to work.
+  std::array<std::uint8_t, 48> legacy_usb {};
+  legacy_usb[0] = 0x02;
+  legacy_usb[1] = 0x03;  // COMPATIBLE_VIBRATION | HAPTICS_SELECT
+  legacy_usb[3] = 0x40;
+  legacy_usb[4] = 0xC0;
+  const auto leg_evt = slhid::decode_output_report(slhid::profile_e::dualsense, 0x02, legacy_usb, state);
+  ASSERT_TRUE(leg_evt.has_rumble);
+  EXPECT_EQ(leg_evt.high_freq_rumble, slhid::scale_rumble_u8_to_u16(0x40));
+  EXPECT_EQ(leg_evt.low_freq_rumble, slhid::scale_rumble_u8_to_u16(0xC0));
+
+  // Explicit stop-rumble USB Report 0x02 (all enable bits cleared).
+  std::array<std::uint8_t, 48> stop_usb {};
+  stop_usb[0] = 0x02;
+  const auto stop_evt = slhid::decode_output_report(slhid::profile_e::dualsense, 0x02, stop_usb, state);
+  ASSERT_TRUE(stop_evt.has_rumble);
+  EXPECT_EQ(stop_evt.high_freq_rumble, 0U);
+  EXPECT_EQ(stop_evt.low_freq_rumble, 0U);
+
+  // k_EDS5EffectRumbleStart USB Report 0x02 (valid0=0x02, valid1=0x00, valid2=0x00).
+  std::array<std::uint8_t, 48> start_usb {};
+  start_usb[0] = 0x02;
+  start_usb[1] = 0x02;
+  const auto start_evt = slhid::decode_output_report(slhid::profile_e::dualsense, 0x02, start_usb, state);
+  ASSERT_TRUE(start_evt.has_rumble);
+  EXPECT_EQ(start_evt.high_freq_rumble, 0U);
+  EXPECT_EQ(start_evt.low_freq_rumble, 0U);
+
+  // Pure LED-only update must not clobber active rumble.
+  std::array<std::uint8_t, 48> led_only {};
+  led_only[0] = 0x02;
+  led_only[1] = 0x00;
+  led_only[2] = 0x04;  // Lightbar update only
+  led_only[45] = 0x11;
+  led_only[46] = 0x22;
+  led_only[47] = 0x33;
+  const auto led_evt = slhid::decode_output_report(slhid::profile_e::dualsense, 0x02, led_only, state);
+  EXPECT_FALSE(led_evt.has_rumble);
+  ASSERT_TRUE(led_evt.has_rgb_led);
+  EXPECT_EQ(led_evt.led_r, 0x11);
+  EXPECT_EQ(led_evt.led_g, 0x22);
+  EXPECT_EQ(led_evt.led_b, 0x33);
+
+  // Pure trigger-effect-only update must not clobber active rumble.
+  std::array<std::uint8_t, 48> trig_only {};
+  trig_only[0] = 0x02;
+  trig_only[1] = 0x04;  // Right trigger effect only
+  trig_only[11] = 0x26;
+  const auto trig_evt = slhid::decode_output_report(slhid::profile_e::dualsense, 0x02, trig_only, state);
+  EXPECT_FALSE(trig_evt.has_rumble);
+  EXPECT_TRUE(trig_evt.has_right_trigger_effect);
+
+  // Bluetooth Report 0x31 (78 bytes): DS5EffectsState_t starts at buf[3], ucEnableBits3 at buf[41].
+  std::array<std::uint8_t, 78> bt_out {};
+  bt_out[0] = 0x31;
+  bt_out[1] = 0x01;  // Sequence tag
+  bt_out[2] = 0x10;
+  bt_out[3] = 0x02 | 0x04 | 0x08;  // HAPTICS_SELECT + Right/Left trigger effects
+  bt_out[4] = 0x04 | 0x10;  // Lightbar + Player LED
+  bt_out[5] = 0x60;  // Right high-freq motor
+  bt_out[6] = 0xA0;  // Left low-freq motor
+  bt_out[13] = 0x26;  // RT effect byte 0 (eff[10])
+  bt_out[23] = 0x7E;  // RT effect byte 10 (eff[20])
+  bt_out[24] = 0x21;  // LT effect byte 0 (eff[21])
+  bt_out[34] = 0x5B;  // LT effect byte 10 (eff[31])
+  bt_out[41] = 0x04;  // ucEnableBits3 (eff[38]): enhanced rumble emulation
+  bt_out[46] = 0x08;  // Player LED (eff[43])
+  bt_out[47] = 0xAA;  // R (eff[44])
+  bt_out[48] = 0xBB;  // G (eff[45])
+  bt_out[49] = 0xCC;  // B (eff[46])
+  const auto bt_evt = slhid::decode_output_report(slhid::profile_e::dualsense, 0x31, bt_out, state);
+  ASSERT_TRUE(bt_evt.has_rumble);
+  EXPECT_EQ(bt_evt.high_freq_rumble, slhid::scale_rumble_u8_to_u16(0x60));
+  EXPECT_EQ(bt_evt.low_freq_rumble, slhid::scale_rumble_u8_to_u16(0xA0));
+  ASSERT_TRUE(bt_evt.has_right_trigger_effect);
+  EXPECT_EQ(bt_evt.right_trigger_effect[0], 0x26);
+  EXPECT_EQ(bt_evt.right_trigger_effect[10], 0x7E);
+  ASSERT_TRUE(bt_evt.has_left_trigger_effect);
+  EXPECT_EQ(bt_evt.left_trigger_effect[0], 0x21);
+  EXPECT_EQ(bt_evt.left_trigger_effect[10], 0x5B);
+  ASSERT_TRUE(bt_evt.has_player_led);
+  EXPECT_EQ(bt_evt.player_led, 0x08);
+  ASSERT_TRUE(bt_evt.has_rgb_led);
+  EXPECT_EQ(bt_evt.led_r, 0xAA);
+  EXPECT_EQ(bt_evt.led_g, 0xBB);
+  EXPECT_EQ(bt_evt.led_b, 0xCC);
 }
 
 TEST(WinSideLanternHidTest, SwitchProEncodeRumbleAndSubcommandReplies) {

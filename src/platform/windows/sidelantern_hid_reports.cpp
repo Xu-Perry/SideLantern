@@ -998,11 +998,13 @@ namespace platf::windows::slhid {
       reports.push_back(std::move(pairing));
 
       // Feature 0x20: Firmware version info (64 bytes).
+      // Report fw version 0x0300 (>= 0x0224) at [44..45] so SDL/Steam uses full-range enhanced rumble.
       feature_report_t fw {.report_id = 0x20, .data = std::vector<std::uint8_t>(64, 0)};
       fw.data[0] = 0x20;
       fw.data[24] = 0x02;
       fw.data[28] = 0x01;
-      fw.data[44] = 0x01;
+      fw.data[44] = 0x00;
+      fw.data[45] = 0x03;
       reports.push_back(std::move(fw));
     }
 
@@ -1050,37 +1052,57 @@ namespace platf::windows::slhid {
         }
         break;
 
-      case profile_e::dualsense:
-        // Report 0x02: [0]=ID, [1]=valid0, [2]=valid1, [3]=right, [4]=left, [11..21]=RT, [22..32]=LT, [44]=player, [45..47]=RGB
+      case profile_e::dualsense: {
+        // USB Report 0x02: DS5EffectsState_t starts at buf[1].
+        // BT Report 0x31:  DS5EffectsState_t starts at buf[3].
+        std::size_t eff_offset = 0;
         if (buf[0] == 0x02 && buf.size() >= 5) {
-          const std::uint8_t valid0 = buf[1];
-          const std::uint8_t valid1 = buf[2];
-          if (valid0 & 0x01U) {
-            evt.has_rumble = true;
-            evt.high_freq_rumble = scale_rumble_u8_to_u16(buf[3]);
-            evt.low_freq_rumble = scale_rumble_u8_to_u16(buf[4]);
-          }
-          // Phase 2 adaptive trigger effect extraction (zero ABI changes required).
-          if ((valid0 & 0x04U) && buf.size() >= 22) {
-            evt.has_right_trigger_effect = true;
-            std::memcpy(evt.right_trigger_effect.data(), &buf[11], TRIGGER_EFFECT_BYTES);
-          }
-          if ((valid0 & 0x08U) && buf.size() >= 33) {
-            evt.has_left_trigger_effect = true;
-            std::memcpy(evt.left_trigger_effect.data(), &buf[22], TRIGGER_EFFECT_BYTES);
-          }
-          if ((valid1 & 0x10U) && buf.size() >= 45) {
-            evt.has_player_led = true;
-            evt.player_led = static_cast<std::uint8_t>(buf[44] & 0x1FU);
-          }
-          if ((valid1 & 0x04U) && buf.size() >= 48) {
-            evt.has_rgb_led = true;
-            evt.led_r = buf[45];
-            evt.led_g = buf[46];
-            evt.led_b = buf[47];
-          }
+          eff_offset = 1;
+        } else if (buf[0] == 0x31 && buf.size() >= 7) {
+          eff_offset = 3;
+        } else {
+          break;
+        }
+
+        const auto eff = std::span<const std::uint8_t>(buf).subspan(eff_offset);
+        const std::uint8_t valid0 = eff[0];  // ucEnableBits1
+        const std::uint8_t valid1 = eff[1];  // ucEnableBits2
+        const std::uint8_t right = eff[2];  // ucRumbleRight
+        const std::uint8_t left = eff[3];  // ucRumbleLeft
+        const std::uint8_t valid2 = eff.size() >= 39 ? eff[38] : 0;  // ucEnableBits3 (buf[39] USB, buf[41] BT)
+
+        if ((valid0 & 0x01U) != 0 || (valid2 & 0x04U) != 0) {
+          evt.has_rumble = true;
+          evt.high_freq_rumble = scale_rumble_u8_to_u16(right);
+          evt.low_freq_rumble = scale_rumble_u8_to_u16(left);
+        } else if ((valid0 & ~0x02U) == 0 && valid1 == 0) {
+          // Explicit rumble-off / haptics-reset packet (e.g. SDL RumbleJoystick(0, 0) or k_EDS5EffectRumbleStart).
+          evt.has_rumble = true;
+          evt.high_freq_rumble = 0;
+          evt.low_freq_rumble = 0;
+        }
+
+        // Phase 2 adaptive trigger effect extraction (zero ABI changes required).
+        if ((valid0 & 0x04U) && eff.size() >= 21) {
+          evt.has_right_trigger_effect = true;
+          std::memcpy(evt.right_trigger_effect.data(), &eff[10], TRIGGER_EFFECT_BYTES);
+        }
+        if ((valid0 & 0x08U) && eff.size() >= 32) {
+          evt.has_left_trigger_effect = true;
+          std::memcpy(evt.left_trigger_effect.data(), &eff[21], TRIGGER_EFFECT_BYTES);
+        }
+        if ((valid1 & 0x10U) && eff.size() >= 44) {
+          evt.has_player_led = true;
+          evt.player_led = static_cast<std::uint8_t>(eff[43] & 0x1FU);
+        }
+        if ((valid1 & 0x04U) && eff.size() >= 47) {
+          evt.has_rgb_led = true;
+          evt.led_r = eff[44];
+          evt.led_g = eff[45];
+          evt.led_b = eff[46];
         }
         break;
+      }
 
       case profile_e::switch_pro:
         // Report 0x01 (subcommand + rumble) or 0x10 (rumble-only): [2..5]=left bank, [6..9]=right bank.

@@ -575,7 +575,11 @@ namespace platf::windows::slhid {
       payload.ReportId = fr.report_id;
       payload.Length = static_cast<UINT32>(std::min<std::size_t>(fr.data.size(), SLHID_MAX_FEATURE_BYTES));
       std::memcpy(payload.Data, fr.data.data(), payload.Length);
-      static_cast<void>(ioctl_sync(dev_handle.get(), SLHID_IOCTL_SET_FEATURE_REPORT, &payload, sizeof(payload), nullptr, 0));
+      if (!ioctl_sync(dev_handle.get(), SLHID_IOCTL_SET_FEATURE_REPORT, &payload, sizeof(payload), nullptr, 0)) {
+        BOOST_LOG(warning) << "SLHID_IOCTL_SET_FEATURE_REPORT failed for slot "sv << id.globalIndex
+                           << " (reportId=0x"sv << std::hex << static_cast<unsigned>(fr.report_id) << std::dec
+                           << ", error "sv << GetLastError() << ')';
+      }
     }
 
     SLHID::SLHID_CREATE_DEVICE_PARAMS params {};
@@ -823,13 +827,27 @@ namespace platf::windows::slhid {
     m_raw_output_hook = std::move(hook);
   }
 
-  void sidelantern_hid_t::output_reader_loop(int /*nr*/, slot_t *slot) {
+  void sidelantern_hid_t::output_reader_loop(int nr, slot_t *slot) {
     win_handle_t io_evt {CreateEventW(nullptr, TRUE, FALSE, nullptr)};
     if (!io_evt.valid()) {
+      BOOST_LOG(warning) << "SideLanternHID slot "sv << nr << " output reader failed to create event (error "sv << GetLastError() << ')';
       return;
     }
 
+    BOOST_LOG(debug) << "SideLanternHID slot "sv << nr << " output reader started (profile="sv << static_cast<int>(slot->profile) << ')';
     HANDLE waits[2] = {slot->stop_event.get(), io_evt.get()};
+    bool logged_first_output = false;
+    std::uint32_t error_count = 0;
+    auto last_error_log = std::chrono::steady_clock::time_point {};
+    const auto log_io_error = [&](const char *op, DWORD err) {
+      ++error_count;
+      const auto now = std::chrono::steady_clock::now();
+      if (error_count == 1 || (error_count % 100U) == 0 || (now - last_error_log) >= 5s) {
+        last_error_log = now;
+        BOOST_LOG(warning) << "SideLanternHID slot "sv << nr << ' ' << op
+                           << " failed (error "sv << err << ", count="sv << error_count << ')';
+      }
+    };
 
     while (!slot->stopping.load(std::memory_order_acquire)) {
       ResetEvent(io_evt.get());
@@ -854,6 +872,7 @@ namespace platf::windows::slhid {
           if (slot->stopping.load(std::memory_order_acquire) || err == ERROR_OPERATION_ABORTED) {
             break;
           }
+          log_io_error("SLHID_IOCTL_READ_OUTPUT_REPORT", err);
           Sleep(10);
           continue;
         }
@@ -870,6 +889,7 @@ namespace platf::windows::slhid {
           if (ov_err == ERROR_OPERATION_ABORTED || slot->stopping.load(std::memory_order_acquire)) {
             break;
           }
+          log_io_error("GetOverlappedResult(READ_OUTPUT_REPORT)", ov_err);
           continue;
         }
       }
@@ -912,6 +932,21 @@ namespace platf::windows::slhid {
         }
       }
 
+      if (!logged_first_output) {
+        logged_first_output = true;
+        BOOST_LOG(info) << "SideLanternHID slot "sv << nr << " first output report (profile="sv
+                        << static_cast<int>(slot->profile) << ", reportId=0x"sv << std::hex
+                        << static_cast<unsigned>(evt.ReportId) << std::dec << ", len="sv << evt.Length
+                        << ", has_rumble="sv << decoded.has_rumble << ", low="sv << decoded.low_freq_rumble
+                        << ", high="sv << decoded.high_freq_rumble << ')';
+      } else {
+        BOOST_LOG(debug) << "SideLanternHID slot "sv << nr << " output report (profile="sv
+                         << static_cast<int>(slot->profile) << ", reportId=0x"sv << std::hex
+                         << static_cast<unsigned>(evt.ReportId) << std::dec << ", len="sv << evt.Length
+                         << ", has_rumble="sv << decoded.has_rumble << ", low="sv << decoded.low_freq_rumble
+                         << ", high="sv << decoded.high_freq_rumble << ')';
+      }
+
       if (fb_queue) {
         if (send_rumble) {
           fb_queue->raise(gamepad_feedback_msg_t::make_rumble(client_idx, decoded.low_freq_rumble, decoded.high_freq_rumble));
@@ -921,6 +956,8 @@ namespace platf::windows::slhid {
         }
       }
     }
+
+    BOOST_LOG(debug) << "SideLanternHID slot "sv << nr << " output reader exited (errors="sv << error_count << ')';
   }
 
 }  // namespace platf::windows::slhid
