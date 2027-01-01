@@ -1172,13 +1172,9 @@ namespace sidelantern::player {
           break;
         case IpcCommandType::SetMicMode:
           mic_forwarder_.set_mode(parse_mic_mode(cmd.mic_mode));
-          mic_hud_dirty_.store(true, std::memory_order_release);
-          render_if_needed(true);
           break;
         case IpcCommandType::ToggleMicMute:
           mic_forwarder_.toggle_mute_or_manual();
-          mic_hud_dirty_.store(true, std::memory_order_release);
-          render_if_needed(true);
           break;
         case IpcCommandType::Stop:
           exited_by_stdin_ = true;
@@ -1299,8 +1295,6 @@ namespace sidelantern::player {
     if (hotkey == LocalHotkey::ToggleMic) {
       release_pressed_keys();
       mic_forwarder_.toggle_mute_or_manual();
-      mic_hud_dirty_.store(true, std::memory_order_release);
-      render_if_needed(true);
       return true;
     }
     return false;
@@ -1630,18 +1624,6 @@ namespace sidelantern::player {
           }
           if (!streaming_.load(std::memory_order_acquire)) {
             return;
-          }
-          if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !mouse_captured_ && window_ != nullptr && renderer_ != nullptr) {
-            float rx = 0.0f;
-            float ry = 0.0f;
-            if (window_to_render_coords(ev.button.x, ev.button.y, rx, ry) && mic_hud_rect_.w > 0.0f && mic_hud_rect_.h > 0.0f) {
-              if (rx >= mic_hud_rect_.x && rx <= mic_hud_rect_.x + mic_hud_rect_.w && ry >= mic_hud_rect_.y && ry <= mic_hud_rect_.y + mic_hud_rect_.h) {
-                mic_forwarder_.toggle_mute_or_manual();
-                mic_hud_dirty_.store(true, std::memory_order_release);
-                render_if_needed(true);
-                return;
-              }
-            }
           }
           if (ev.type == SDL_EVENT_MOUSE_BUTTON_DOWN && !mouse_captured_ && !absolute_mouse_mode_) {
             mouse_captured_ = true;
@@ -2050,9 +2032,8 @@ namespace sidelantern::player {
     if (live_fps > 0) {
       present_gate_.set_stream_fps(static_cast<double>(live_fps));
     }
-    const bool mic_pending = mic_hud_dirty_.load(std::memory_order_acquire);
     const bool hdr_pending = (texture_ != nullptr && texture_hdr_ != current_hdr);
-    if (!force_redraw && !mic_pending && !hdr_pending) {
+    if (!force_redraw && !hdr_pending) {
       if (!present_gate_.allow_present(MacosPresentGate::Clock::now())) {
         deferred_frame_ = true;
         return;
@@ -2061,9 +2042,8 @@ namespace sidelantern::player {
     deferred_frame_ = false;
 #endif
     const bool got_frame = video_decoder_.consume_latest_frame(pending_frame_);
-    const bool mic_dirty = mic_hud_dirty_.exchange(false, std::memory_order_acq_rel);
     const bool hdr_changed = (texture_ != nullptr && texture_hdr_ != current_hdr);
-    if (!got_frame && !force_redraw && !hdr_changed && !mic_dirty) {
+    if (!got_frame && !force_redraw && !hdr_changed) {
       return;
     }
 
@@ -2556,7 +2536,6 @@ namespace sidelantern::player {
       metrics.is_10bit = video_decoder_.is_10bit();
       stats_overlay_cache_.render(renderer_, out_w, out_h, metrics);
     }
-    mic_hud_rect_ = render_mic_hud_pill(renderer_, out_w, out_h, mic_forwarder_.status());
     if (gamepad_overlay_.is_open()) {
       overlay_layout_ = gamepad_overlay_cache_.render(
         renderer_,
@@ -3093,7 +3072,6 @@ namespace sidelantern::player {
         return;
       case GamepadOverlayAction::ToggleMic:
         mic_forwarder_.toggle_mute_or_manual();
-        mic_hud_dirty_.store(true, std::memory_order_release);
         return;
       case GamepadOverlayAction::ToggleGamepadMouse:
         {
@@ -3215,16 +3193,12 @@ namespace sidelantern::player {
       mic_cfg.client_key_pem = self->active_start_.client_key_pem;
       mic_cfg.server_cert_pem = self->active_start_.server_cert_pem;
       mic_cfg.initial_mode = parse_mic_mode(self->active_start_.mic_mode);
-      auto shared_copy = self->shared_;
       self->mic_forwarder_.start(
         std::move(mic_cfg),
         [self](bool duck) {
           self->audio_player_.set_ducking(duck);
         },
-        [self, shared_copy]() {
-          self->mic_hud_dirty_.store(true, std::memory_order_release);
-          push_sdl_wake_event(shared_copy);
-        }
+        {}
       );
     }
     self->shared_->emitter->emit_state("streaming", "Streaming");

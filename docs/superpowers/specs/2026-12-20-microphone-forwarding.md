@@ -116,7 +116,7 @@ Byte 8..N: raw Opus payload (must be non-empty when !DTX_SILENCE; max 1500 bytes
 - Host applies a **400 ms debounce** when transitioning `active: true -> false` so brief `StartIO -> StopIO -> StartIO` reconfiguration bursts do not oscillate client audio sessions.
 - Clients support three modes:
   - `auto` (default): Capture runs while `mic_demand.active == true`, plus a `hold_hint_ms` (default `10000 ms`) grace window after `active: false` to avoid Bluetooth HFP/A2DP thrashing during multi-turn voice dictation.
-  - `manual`: User explicitly toggles capture via hotkey or HUD control.
+  - `manual`: User explicitly toggles capture via hotkey (`Ctrl+Alt+Shift+M`) or the in-stream controller overlay.
   - `off`: Forwarding disabled locally; ignores `mic_demand`.
 - Desktop clients apply **auto-ducking (-15 dB)** to playback audio while actively capturing to prevent speaker-to-mic acoustic feedback, restoring full volume smoothly when capture stops.
 
