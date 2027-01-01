@@ -179,17 +179,27 @@ namespace platf::windows::slhid {
       return normalized;
     }
 
-    /** @brief Convert Switch Pro 4-byte encoded HD rumble bank into approximate 16-bit motor strength. */
+    /**
+     * @brief Convert a Switch Pro 4-byte encoded HD rumble bank into 16-bit motor strength.
+     *
+     * Follows the Switch HD Rumble encoding table where both bands decode to a
+     * `0..100` (`0x00..0x64`) amplitude step:
+     * - High band: `bank[1] & 0xFE` holds `step * 2` (`0x00..0xC8`; bit 0 is HF freq MSB).
+     * - Low band: `bank[3]` holds `(step >> 1) + 0x40` (`0x40..0x72`) and `bank[2]` bit 7
+     *   (`0x80`) holds the odd half-step parity bit (`0x8040` = step 1, `0x0041` = step 2, ...).
+     *
+     * @param bank Pointer to the 4-byte Switch Pro HD rumble bank.
+     * @return Full-range 16-bit motor strength (`0..65535`), taking the peak of both bands.
+     */
     std::uint16_t decode_switch_rumble_bank(const std::uint8_t *bank) noexcept {
-      // Standard Switch Pro rumble bank: byte 1 holds high-band amplitude, byte 3 holds low-band amplitude.
-      const std::uint8_t hi_amp = static_cast<std::uint8_t>(bank[1] & 0xFEU);
-      const std::uint8_t lo_amp = static_cast<std::uint8_t>(bank[3] & 0x7FU);
-      const std::uint8_t peak = std::max(hi_amp, static_cast<std::uint8_t>(std::min<unsigned>(lo_amp * 2U, 255U)));
-      // Neutral idle bytes (0x00, 0x01, 0x40, 0x40) map to zero rumble.
-      if (bank[0] == 0x00 && bank[1] == 0x01 && bank[2] == 0x40 && bank[3] == 0x40) {
-        return 0;
+      const unsigned hf_step = std::min<unsigned>((bank[1] & 0xFEU) >> 1, 100U);
+      unsigned lf_step = 0;
+      if (bank[3] >= 0x40U) {
+        const unsigned lf_raw = (static_cast<unsigned>(bank[3] - 0x40U) << 1) | ((bank[2] & 0x80U) ? 1U : 0U);
+        lf_step = std::min<unsigned>(lf_raw, 100U);
       }
-      return scale_rumble_u8_to_u16(peak);
+      const unsigned peak_step = std::max(hf_step, lf_step);
+      return scale_rumble_u100_to_u16(static_cast<std::uint8_t>(peak_step));
     }
 
     /** @brief Build a 64-byte Switch Pro subcommand ACK (`0x21`) input report. */
@@ -511,6 +521,11 @@ namespace platf::windows::slhid {
 
   std::uint16_t scale_rumble_u8_to_u16(std::uint8_t strength) noexcept {
     return static_cast<std::uint16_t>(static_cast<std::uint16_t>(strength) * 257U);
+  }
+
+  std::uint16_t scale_rumble_u100_to_u16(std::uint8_t strength) noexcept {
+    const std::uint32_t clamped = std::min<std::uint32_t>(strength, 100U);
+    return static_cast<std::uint16_t>((clamped * 65535U + 50U) / 100U);
   }
 
   std::size_t encode_xbox_one_input(const report_state_t &state, std::array<std::uint8_t, MAX_REPORT_BYTES> &out) noexcept {
@@ -985,13 +1000,14 @@ namespace platf::windows::slhid {
     switch (profile) {
       case profile_e::xbox_one:
         // Report 0x03: [0]=ID, [1]=actuators, [2]=lt_imp, [3]=rt_imp, [4]=left_heavy, [5]=right_light, [6..8]=timing
+        // HID descriptor defines Magnitude logical range 0..100 (0x00..0x64).
         if (buf[0] == 0x03 && buf.size() >= 6) {
           const std::uint8_t mask = buf[1];
           const std::uint8_t left = (mask & 0x02U) ? buf[4] : 0;
           const std::uint8_t right = (mask & 0x01U) ? buf[5] : 0;
           evt.has_rumble = true;
-          evt.low_freq_rumble = scale_rumble_u8_to_u16(left);
-          evt.high_freq_rumble = scale_rumble_u8_to_u16(right);
+          evt.low_freq_rumble = scale_rumble_u100_to_u16(left);
+          evt.high_freq_rumble = scale_rumble_u100_to_u16(right);
         }
         break;
 
