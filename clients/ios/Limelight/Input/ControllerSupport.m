@@ -102,8 +102,10 @@ static inline void SLRunOnMainQueue(dispatch_block_t block) {
         return;
     }
     
-    [controller.lowFreqMotor setMotorAmplitude:lowFreqMotor];
-    [controller.highFreqMotor setMotorAmplitude:highFreqMotor];
+    [HapticContext applyLowFreqAmplitude:lowFreqMotor
+                        highFreqAmplitude:highFreqMotor
+                               toLowMotor:controller.lowFreqMotor
+                                highMotor:controller.highFreqMotor];
 }
 
 -(void) rumbleTriggers:(uint16_t)controllerNumber leftTrigger:(uint16_t)leftTrigger rightTrigger:(uint16_t)rightTrigger
@@ -715,18 +717,52 @@ static inline void SLRunOnMainQueue(dispatch_block_t block) {
 
 -(void) initializeControllerHaptics:(Controller*) controller
 {
-    controller.lowFreqMotor = [HapticContext createContextForLowFreqMotor:controller.gamepad];
-    controller.highFreqMotor = [HapticContext createContextForHighFreqMotor:controller.gamepad];
-    controller.leftTriggerMotor = [HapticContext createContextForLeftTrigger:controller.gamepad];
-    controller.rightTriggerMotor = [HapticContext createContextForRightTrigger:controller.gamepad];
+    if (@available(iOS 14.0, tvOS 14.0, *)) {
+        GCHapticsLocality lowLocality = [HapticContext resolveMotorLocalityForGamepad:controller.gamepad
+                                                                            preferred:GCHapticsLocalityLeftHandle];
+        GCHapticsLocality highLocality = [HapticContext resolveMotorLocalityForGamepad:controller.gamepad
+                                                                             preferred:GCHapticsLocalityRightHandle];
+        if (lowLocality != nil && highLocality != nil && [lowLocality isEqualToString:highLocality]) {
+            // Share one HapticContext when both motors map to the same fallback locality so
+            // low/high packets combine with max(low, high) instead of overwriting each other.
+            HapticContext *sharedMotor = [HapticContext createContextForGamepad:controller.gamepad
+                                                                       locality:lowLocality];
+            controller.lowFreqMotor = sharedMotor;
+            controller.highFreqMotor = sharedMotor;
+        }
+        else {
+            controller.lowFreqMotor = [HapticContext createContextForLowFreqMotor:controller.gamepad];
+            controller.highFreqMotor = [HapticContext createContextForHighFreqMotor:controller.gamepad];
+        }
+        controller.leftTriggerMotor = [HapticContext createContextForLeftTrigger:controller.gamepad];
+        controller.rightTriggerMotor = [HapticContext createContextForRightTrigger:controller.gamepad];
+    }
+    else {
+        controller.lowFreqMotor = nil;
+        controller.highFreqMotor = nil;
+        controller.leftTriggerMotor = nil;
+        controller.rightTriggerMotor = nil;
+    }
 }
 
 -(void) cleanupControllerHaptics:(Controller*) controller
 {
-    [controller.lowFreqMotor cleanup];
-    [controller.highFreqMotor cleanup];
-    [controller.leftTriggerMotor cleanup];
-    [controller.rightTriggerMotor cleanup];
+    HapticContext *lowMotor = controller.lowFreqMotor;
+    HapticContext *highMotor = controller.highFreqMotor;
+    HapticContext *leftTriggerMotor = controller.leftTriggerMotor;
+    HapticContext *rightTriggerMotor = controller.rightTriggerMotor;
+
+    controller.lowFreqMotor = nil;
+    controller.highFreqMotor = nil;
+    controller.leftTriggerMotor = nil;
+    controller.rightTriggerMotor = nil;
+
+    [lowMotor cleanup];
+    if (highMotor != lowMotor) {
+        [highMotor cleanup];
+    }
+    [leftTriggerMotor cleanup];
+    [rightTriggerMotor cleanup];
 }
 
 -(void) cleanupControllerMotion:(Controller*) controller
@@ -910,10 +946,14 @@ static inline void SLRunOnMainQueue(dispatch_block_t block) {
             
             // Detect supported haptics localities
             if (controller.haptics) {
-                if ([controller.haptics.supportedLocalities containsObject:GCHapticsLocalityHandles]) {
+                NSSet<GCHapticsLocality> *localities = controller.haptics.supportedLocalities;
+                if ([HapticContext resolveMotorLocalityFromSupportedLocalities:localities preferred:GCHapticsLocalityLeftHandle] != nil ||
+                    [HapticContext resolveMotorLocalityFromSupportedLocalities:localities preferred:GCHapticsLocalityRightHandle] != nil) {
                     capabilities |= LI_CCAP_RUMBLE;
                 }
-                if ([controller.haptics.supportedLocalities containsObject:GCHapticsLocalityTriggers]) {
+                if ([localities containsObject:GCHapticsLocalityTriggers] ||
+                    [localities containsObject:GCHapticsLocalityLeftTrigger] ||
+                    [localities containsObject:GCHapticsLocalityRightTrigger]) {
                     capabilities |= LI_CCAP_TRIGGER_RUMBLE;
                 }
             }
