@@ -75,7 +75,22 @@ impl ControlClient {
         let pending_reader = Arc::clone(&pending);
         let connected_reader = Arc::clone(&connected);
         let on_event = Arc::new(on_event);
+        // Dispatch events onto a dedicated OS thread (with the Tokio runtime entered) so a
+        // slow or deadlocked UI/AppHandle callback can never stall RPC responses or block
+        // `close_rx` from tearing down the named pipe during shutdown, while preserving FIFO order.
+        let (event_tx, event_rx) = std::sync::mpsc::channel::<(String, Value)>();
+        let rt_handle = tokio::runtime::Handle::try_current().ok();
+        let on_event_worker = Arc::clone(&on_event);
+        let _ = std::thread::Builder::new()
+            .name("sl-pipe-events".to_owned())
+            .spawn(move || {
+                let _guard = rt_handle.as_ref().map(|h| h.enter());
+                while let Ok((event_name, data)) = event_rx.recv() {
+                    on_event_worker(&event_name, &data);
+                }
+            });
         tokio::spawn(async move {
+            let mut read_buf = Vec::with_capacity(256);
             loop {
                 tokio::select! {
                     _ = &mut close_rx => {
@@ -84,17 +99,20 @@ impl ControlClient {
                     outgoing = cmd_rx.recv() => {
                         match outgoing {
                             Some(line) => {
-                                if writer.write_all(line.as_bytes()).await.is_err()
-                                    || writer.write_all(b"\n").await.is_err()
-                                    || writer.flush().await.is_err()
-                                {
+                                let write_res = tokio::time::timeout(DEFAULT_RPC_TIMEOUT, async {
+                                    writer.write_all(line.as_bytes()).await?;
+                                    writer.write_all(b"\n").await?;
+                                    writer.flush().await
+                                })
+                                .await;
+                                if !matches!(write_res, Ok(Ok(()))) {
                                     break;
                                 }
                             }
                             None => break,
                         }
                     }
-                    incoming = read_bounded_line(&mut lines, MAX_LINE_BYTES) => {
+                    incoming = read_bounded_line_into(&mut lines, &mut read_buf, MAX_LINE_BYTES) => {
                         match incoming {
                             Ok(Some(raw)) => {
                                 let trimmed = raw.trim_end_matches(['\r', '\n']);
@@ -105,8 +123,8 @@ impl ControlClient {
                                     continue;
                                 };
                                 if let Some(event_name) = val.get("event").and_then(Value::as_str) {
-                                    let data = val.get("data").unwrap_or(&Value::Null);
-                                    on_event(event_name, data);
+                                    let data = val.get("data").cloned().unwrap_or(Value::Null);
+                                    let _ = event_tx.send((event_name.to_owned(), data));
                                     continue;
                                 }
                                 if let Some(id) = val.get("id").and_then(Value::as_str) {
@@ -368,11 +386,12 @@ pub fn is_transient_pipe_error(err: &std::io::Error) -> bool {
     )
 }
 
-async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+/// Cancel-safe bounded line reader: retains partial bytes in `bytes` across `tokio::select!` cancellations.
+async fn read_bounded_line_into<R: AsyncBufRead + Unpin>(
     reader: &mut R,
+    bytes: &mut Vec<u8>,
     max_bytes: usize,
 ) -> Result<Option<String>, ServiceError> {
-    let mut bytes = Vec::with_capacity(64);
     loop {
         let available = reader.fill_buf().await.map_err(|_| ServiceError {
             code: ERR_DISCONNECTED.to_owned(),
@@ -383,7 +402,7 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
             return if bytes.is_empty() {
                 Ok(None)
             } else {
-                let text = String::from_utf8(bytes).map_err(|_| ServiceError {
+                let text = String::from_utf8(std::mem::take(bytes)).map_err(|_| ServiceError {
                     code: ERR_PROTOCOL.to_owned(),
                     service_error_code: None,
                     message: "The SideLantern service returned an invalid response.".to_owned(),
@@ -395,6 +414,7 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
             let take = pos + 1;
             if bytes.len() + take > max_bytes {
                 reader.consume(take);
+                bytes.clear();
                 return Err(ServiceError {
                     code: ERR_PROTOCOL.to_owned(),
                     service_error_code: None,
@@ -403,7 +423,7 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
             }
             bytes.extend_from_slice(&available[..take]);
             reader.consume(take);
-            let text = String::from_utf8(bytes).map_err(|_| ServiceError {
+            let text = String::from_utf8(std::mem::take(bytes)).map_err(|_| ServiceError {
                 code: ERR_PROTOCOL.to_owned(),
                 service_error_code: None,
                 message: "The SideLantern service returned an invalid response.".to_owned(),
@@ -413,6 +433,7 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
         let len = available.len();
         if bytes.len() + len > max_bytes {
             reader.consume(len);
+            bytes.clear();
             return Err(ServiceError {
                 code: ERR_PROTOCOL.to_owned(),
                 service_error_code: None,
@@ -422,6 +443,14 @@ async fn read_bounded_line<R: AsyncBufRead + Unpin>(
         bytes.extend_from_slice(available);
         reader.consume(len);
     }
+}
+
+async fn read_bounded_line<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    max_bytes: usize,
+) -> Result<Option<String>, ServiceError> {
+    let mut bytes = Vec::with_capacity(64);
+    read_bounded_line_into(reader, &mut bytes, max_bytes).await
 }
 
 /// Runs the `OPEN <port>` / `READY` / `STOP` / `EXIT <code>` handshake on `stream`.
@@ -760,5 +789,140 @@ mod tests {
         assert_eq!(events.lock().await.len(), 1);
         assert_eq!(events.lock().await[0].0, "policy");
         client.close().await;
+    }
+
+    #[tokio::test]
+    async fn control_client_blocking_on_event_does_not_block_rpc_or_close() {
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let (started_tx, started_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let release_rx = Arc::new(std::sync::Mutex::new(Some(release_rx)));
+        let received = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let received_cb = Arc::clone(&received);
+        let client = ControlClient::connect_stream(client_io, move |name, data| {
+            let seq = data.get("seq").and_then(Value::as_i64).unwrap_or(0);
+            received_cb.lock().unwrap().push(format!("{name}:{seq}"));
+            if seq == 1 {
+                let _ = started_tx.send(());
+                if let Some(rx) = release_rx.lock().unwrap().take() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+            }
+        });
+
+        let (eof_tx, eof_rx) = oneshot::channel::<()>();
+        let server = tokio::spawn(async move {
+            let (reader, mut writer) = tokio::io::split(server_io);
+            let mut lines = BufReader::new(reader);
+            writer
+                .write_all(b"{\"event\":\"host.state\",\"data\":{\"seq\":1}}\n")
+                .await
+                .unwrap();
+            writer
+                .write_all(b"{\"event\":\"host.state\",\"data\":{\"seq\":2}}\n")
+                .await
+                .unwrap();
+            let mut req = String::new();
+            lines.read_line(&mut req).await.unwrap();
+            let parsed: Value = serde_json::from_str(req.trim()).unwrap();
+            let id = parsed["id"].as_str().unwrap().to_owned();
+            let resp = json!({ "id": id, "ok": true, "result": { "ok": true } });
+            writer
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut rest = String::new();
+            let _ = lines.read_line(&mut rest).await;
+            let _ = eof_tx.send(());
+        });
+
+        tokio::task::spawn_blocking(move || started_rx.recv_timeout(Duration::from_secs(2)).unwrap())
+            .await
+            .unwrap();
+
+        // RPC must resolve promptly even while on_event is still blocked on event #1.
+        let res = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.call("attach", json!({})),
+        )
+        .await
+        .expect("RPC must not block on slow on_event")
+        .unwrap();
+        assert_eq!(res["ok"], true);
+
+        // close() must tear down the pipe immediately while on_event is still blocked.
+        client.close().await;
+        tokio::time::timeout(Duration::from_secs(2), eof_rx)
+            .await
+            .expect("pipe must detach even while on_event is blocked")
+            .unwrap();
+        server.await.unwrap();
+
+        let _ = release_tx.send(());
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(
+            *received.lock().unwrap(),
+            vec!["host.state:1".to_owned(), "host.state:2".to_owned()]
+        );
+    }
+
+    #[tokio::test]
+    async fn control_client_read_is_cancel_safe_across_concurrent_writes() {
+        let (client_io, server_io) = tokio::io::duplex(4096);
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel::<(String, Value)>();
+        let client = ControlClient::connect_stream(client_io, move |name, data| {
+            let _ = event_tx.send((name.to_owned(), data.clone()));
+        });
+
+        let server = tokio::spawn(async move {
+            let (reader, mut writer) = tokio::io::split(server_io);
+            let mut lines = BufReader::new(reader);
+
+            // Send first half of a JSON event line without newline so read_bounded_line_into
+            // buffers partial bytes and yields awaiting more data.
+            writer.write_all(b"{\"event\":\"host.state\",").await.unwrap();
+            writer.flush().await.unwrap();
+
+            // Wait for client's outgoing RPC (this triggers the `outgoing` branch of `select!`,
+            // cancelling the in-flight `read_bounded_line_into` future).
+            let mut req = String::new();
+            lines.read_line(&mut req).await.unwrap();
+            let parsed: Value = serde_json::from_str(req.trim()).unwrap();
+            let id = parsed["id"].as_str().unwrap().to_owned();
+
+            // Finish the split JSON event line, then send the RPC response.
+            writer
+                .write_all(b"\"data\":{\"phase\":\"running\"}}\n")
+                .await
+                .unwrap();
+            let resp = json!({ "id": id, "ok": true, "result": { "restarted": true } });
+            writer
+                .write_all(format!("{resp}\n").as_bytes())
+                .await
+                .unwrap();
+            writer.flush().await.unwrap();
+        });
+
+        // Give the reader loop a moment to consume the first half of the split line.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let rpc_res = tokio::time::timeout(
+            Duration::from_secs(2),
+            client.call("host.restart", json!({})),
+        )
+        .await
+        .expect("RPC must succeed after partial-line select cancellation")
+        .unwrap();
+        assert_eq!(rpc_res["restarted"], true);
+
+        let (ev_name, ev_data) = tokio::time::timeout(Duration::from_secs(2), event_rx.recv())
+            .await
+            .expect("split event must not be corrupted or lost")
+            .unwrap();
+        assert_eq!(ev_name, "host.state");
+        assert_eq!(ev_data["phase"], "running");
+
+        client.close().await;
+        server.await.unwrap();
     }
 }

@@ -482,6 +482,7 @@ impl HostController {
 
         let cancel_rx = self.cancel_tx.subscribe();
         let cancel_gen = *cancel_rx.borrow();
+        let start_inst = std::time::Instant::now();
         match self.opener.open_cancellable(cancel_rx, cancel_gen).await {
             Ok(session) => {
                 if *self.cancel_tx.borrow() != cancel_gen {
@@ -513,10 +514,31 @@ impl HostController {
                     inner.mutation_gen = inner.mutation_gen.wrapping_add(1);
                     inner.state.clone()
                 };
+                (self.on_log)(&format!(
+                    "host start_internal: phase=running emit_state start (open={}ms)",
+                    start_inst.elapsed().as_millis()
+                ));
+                let emit_inst = std::time::Instant::now();
                 self.emit_state(&snap).await;
-                self.refresh().await
+                (self.on_log)(&format!(
+                    "host start_internal: emit_state done ({}ms), refresh start",
+                    emit_inst.elapsed().as_millis()
+                ));
+                let refresh_inst = std::time::Instant::now();
+                let res = self.refresh().await;
+                (self.on_log)(&format!(
+                    "host start_internal: refresh done ({}ms, ok={})",
+                    refresh_inst.elapsed().as_millis(),
+                    res.is_ok()
+                ));
+                res
             }
             Err(err) => {
+                (self.on_log)(&format!(
+                    "host start_internal: phase=error (open={}ms): {}",
+                    start_inst.elapsed().as_millis(),
+                    err.message
+                ));
                 let snap = {
                     let mut inner = self.lock_inner();
                     if err.is_non_recoverable() {

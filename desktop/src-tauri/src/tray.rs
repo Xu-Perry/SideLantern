@@ -8,8 +8,8 @@ use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use crate::commands::SharedState;
 use crate::i18n;
 use crate::quit_guard::{
-    evaluate_quit_guard, run_teardown_steps, QuitDecision, TeardownStep,
-    DEFAULT_FORCE_STEP_TIMEOUT_MS, DEFAULT_SESSION_REFRESH_TIMEOUT_MS,
+    evaluate_quit_guard, quit_step_timeout, run_teardown_steps, QuitDecision, TeardownStep,
+    DEFAULT_SESSION_REFRESH_TIMEOUT_MS,
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -721,13 +721,24 @@ pub fn request_app_quit(app: AppHandle, source: &'static str, force: bool) {
                 Arc::clone(&guard.diagnostics),
             )
         };
+        let quit_started = std::time::Instant::now();
         diagnostics.append(
             "desktop",
             &format!("quit requested (source={source}, force={force})"),
         );
 
-        let host_sessions = if host.get_state().await.phase == "running" {
-            match tokio::time::timeout(
+        let phase_inst = std::time::Instant::now();
+        let host_phase = host.get_state().await.phase;
+        diagnostics.append(
+            "desktop",
+            &format!(
+                "quit phase: host.get_state done ({}ms, phase={host_phase})",
+                phase_inst.elapsed().as_millis()
+            ),
+        );
+        let host_sessions = if host_phase == "running" {
+            let refresh_inst = std::time::Instant::now();
+            let sessions = match tokio::time::timeout(
                 Duration::from_millis(DEFAULT_SESSION_REFRESH_TIMEOUT_MS),
                 host.refresh(),
             )
@@ -740,15 +751,33 @@ pub fn request_app_quit(app: AppHandle, source: &'static str, force: bool) {
                     .sessions
                     .map(|s| s.len())
                     .unwrap_or(0),
-            }
+            };
+            diagnostics.append(
+                "desktop",
+                &format!(
+                    "quit phase: host.refresh done ({}ms, sessions={sessions})",
+                    refresh_inst.elapsed().as_millis()
+                ),
+            );
+            sessions
         } else {
             0
         };
+        let player_inst = std::time::Instant::now();
         let player_active = player.is_player_active().await;
+        diagnostics.append(
+            "desktop",
+            &format!(
+                "quit phase: player.is_player_active done ({}ms, active={player_active})",
+                player_inst.elapsed().as_millis()
+            ),
+        );
 
         let decision = if force || (host_sessions == 0 && !player_active) {
             QuitDecision::Proceed
         } else {
+            let dialog_inst = std::time::Instant::now();
+            diagnostics.append("desktop", "quit phase: dialog start");
             let dialog = crate::quit_guard::build_quit_dialog_options(
                 &language,
                 host_sessions,
@@ -781,6 +810,13 @@ pub fn request_app_quit(app: AppHandle, source: &'static str, force: bool) {
             } else {
                 false
             };
+            diagnostics.append(
+                "desktop",
+                &format!(
+                    "quit phase: dialog done ({}ms, confirmed={confirmed})",
+                    dialog_inst.elapsed().as_millis()
+                ),
+            );
             evaluate_quit_guard(force, &language, host_sessions, player_active, |_| confirmed)
                 .await
         };
@@ -808,6 +844,10 @@ pub fn request_app_quit(app: AppHandle, source: &'static str, force: bool) {
 
         let log_diag = Arc::clone(&diagnostics);
         let log_fn = move |line: &str| log_diag.append("desktop", line);
+        let cb_diag = Arc::clone(&diagnostics);
+        let pl_diag = Arc::clone(&diagnostics);
+        let host_diag = Arc::clone(&diagnostics);
+        let helper_diag = Arc::clone(&diagnostics);
         let player_step = Arc::clone(&player);
         let host_step = Arc::clone(&host);
         let clipboard_step = app
@@ -830,12 +870,18 @@ pub fn request_app_quit(app: AppHandle, source: &'static str, force: bool) {
                 name: "clipboardSync",
                 run: Box::new(move || {
                     Box::pin(async move {
+                        let inst = std::time::Instant::now();
+                        cb_diag.append("desktop", "quit step clipboardSync start");
                         if let Some(sg) = sleep_step {
                             sg.stop();
                         }
                         if let Some(cb) = clipboard_step {
                             cb.stop("app_quit").await;
                         }
+                        cb_diag.append(
+                            "desktop",
+                            &format!("quit step clipboardSync done ({}ms)", inst.elapsed().as_millis()),
+                        );
                         Ok(())
                     })
                 }),
@@ -844,7 +890,13 @@ pub fn request_app_quit(app: AppHandle, source: &'static str, force: bool) {
                 name: "player",
                 run: Box::new(move || {
                     Box::pin(async move {
+                        let inst = std::time::Instant::now();
+                        pl_diag.append("desktop", "quit step player start");
                         let _ = player_step.stop().await;
+                        pl_diag.append(
+                            "desktop",
+                            &format!("quit step player done ({}ms)", inst.elapsed().as_millis()),
+                        );
                         Ok(())
                     })
                 }),
@@ -853,20 +905,36 @@ pub fn request_app_quit(app: AppHandle, source: &'static str, force: bool) {
                 name: "host",
                 run: Box::new(move || {
                     Box::pin(async move {
+                        let inst = std::time::Instant::now();
                         // On persistent Windows service mode, detaching the pipe keeps the host
                         // and overlay tunnels online when preLoginEnabled is true.
                         let has_service = match service_step.as_ref() {
                             Some(slot) => slot.lock().await.is_some(),
                             None => false,
                         };
+                        host_diag.append(
+                            "desktop",
+                            &format!("quit step host start (has_service={has_service})"),
+                        );
                         if has_service {
                             if let Some(slot) = service_step {
                                 if let Some(client) = slot.lock().await.take() {
                                     client.close().await;
+                                    host_diag.append(
+                                        "desktop",
+                                        &format!(
+                                            "quit step host client.close done ({}ms)",
+                                            inst.elapsed().as_millis()
+                                        ),
+                                    );
                                 }
                             }
                         } else {
                             let _ = host_step.stop().await;
+                            host_diag.append(
+                                "desktop",
+                                &format!("quit step host stop done ({}ms)", inst.elapsed().as_millis()),
+                            );
                         }
                         Ok(())
                     })
@@ -876,20 +944,33 @@ pub fn request_app_quit(app: AppHandle, source: &'static str, force: bool) {
                 name: "helpers",
                 run: Box::new(move || {
                     Box::pin(async move {
+                        let inst = std::time::Instant::now();
+                        helper_diag.append("desktop", "quit step helpers start");
                         if let Some(lan) = lan_step {
                             lan.stop();
                         }
                         if let Some(router) = router_step {
                             router.teardown().await;
                         }
+                        helper_diag.append(
+                            "desktop",
+                            &format!("quit step helpers done ({}ms)", inst.elapsed().as_millis()),
+                        );
                         Ok(())
                     })
                 }),
             },
         ];
 
-        let timeout = force.then(|| Duration::from_millis(DEFAULT_FORCE_STEP_TIMEOUT_MS));
+        let timeout = Some(quit_step_timeout(force));
         let _ = run_teardown_steps(steps, timeout, &log_fn).await;
+        diagnostics.append(
+            "desktop",
+            &format!(
+                "quit phase: calling app.exit(0) (total={}ms)",
+                quit_started.elapsed().as_millis()
+            ),
+        );
         app.exit(0);
     });
 }
