@@ -855,9 +855,10 @@ internal static class InstallVirtualDisplay
 
     internal static int Status()
     {
-        if (ProbeVirtualDisplay.SideLanternDriverIsPresent(DigcfPresent)) return 0;
-        if (ProbeVirtualDisplay.SideLanternDriverIsPresent(0)) return 21;
-        return 10;
+        ProbeVirtualDisplay.AdapterNodeStatus status = ProbeVirtualDisplay.QuerySideLanternStatus(0);
+        if (!status.Found) return 10;
+        if (!status.Healthy) return 21;
+        return 0;
     }
 
     internal static int Install(string package)

@@ -7,7 +7,9 @@
 #define NOMINMAX
 
 // standard includes
+#include <atomic>
 #include <memory>
+#include <mutex>
 #include <queue>
 
 // platform includes
@@ -84,12 +86,18 @@ namespace SideLantern {
       SwapChainProcessor(const SwapChainProcessor &) = delete;
       SwapChainProcessor &operator=(const SwapChainProcessor &) = delete;
 
+      /** @brief Return whether the worker thread was successfully created. */
+      [[nodiscard]] bool IsStarted() const noexcept;
+
     private:
       static DWORD CALLBACK RunThread(LPVOID argument);
       void Run();
       void RunCore();
+      [[nodiscard]] bool IsTerminateRequested() const noexcept;
+      void DeleteSwapChainOnce() noexcept;
 
-      IDDCX_SWAPCHAIN m_hSwapChain {nullptr};  ///< Active IddCx swap-chain object.
+      std::atomic<IDDCX_SWAPCHAIN> m_hSwapChain {nullptr};  ///< Active IddCx swap-chain object (deleted exactly once).
+      std::atomic<bool> m_terminateRequested {false};  ///< Set by destructor before signaling m_hTerminateEvent.
       std::shared_ptr<Direct3DDevice> m_Device;  ///< D3D11 render device bound to the swap-chain.
       HANDLE m_hAvailableBufferEvent {nullptr};  ///< OS-signaled event for new desktop frames.
       Microsoft::WRL::Wrappers::Thread m_hThread;  ///< Worker thread handle.
@@ -109,19 +117,23 @@ namespace SideLantern {
       IndirectMonitorContext(const IndirectMonitorContext &) = delete;
       IndirectMonitorContext &operator=(const IndirectMonitorContext &) = delete;
 
-      void AssignSwapChain(
+      NTSTATUS AssignSwapChain(
         const IDDCX_MONITOR &monitor_object,
         const IDDCX_SWAPCHAIN &swap_chain,
         const LUID &render_adapter,
         const HANDLE &new_frame_event
       );
       void UnassignSwapChain();
+      void PrepareForDeparture();
+      void CancelDeparture();
 
       [[nodiscard]] IDDCX_MONITOR GetMonitor() const noexcept;
 
     private:
       IDDCX_MONITOR m_Monitor {nullptr};  ///< Underlying IddCx monitor object.
       std::shared_ptr<MonitorEntry> m_entry;  ///< Shared tracking entry removed from global list on cleanup.
+      std::mutex m_swapchainMutex;  ///< Guards m_departing and m_ProcessingThread ownership handoff.
+      bool m_departing {false};  ///< True while PrepareForDeparture/IddCxMonitorDeparture executes.
       std::unique_ptr<SwapChainProcessor> m_ProcessingThread;  ///< Active swap-chain worker.
       Microsoft::WRL::Wrappers::Event m_hCursorEvent;  ///< Unnamed per-monitor hardware cursor event.
     };
@@ -153,7 +165,7 @@ namespace SideLantern {
 
     protected:
       WDFDEVICE m_WdfDevice {nullptr};  ///< Owning WDF device handle.
-      IDDCX_ADAPTER m_Adapter {nullptr};  ///< Initialized IddCx adapter handle (initialized once).
+      std::atomic<IDDCX_ADAPTER> m_Adapter {nullptr};  ///< Initialized IddCx adapter handle (initialized once).
     };
   }  // namespace IndirectDisp
 }  // namespace SideLantern

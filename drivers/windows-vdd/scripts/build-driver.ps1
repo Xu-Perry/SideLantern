@@ -260,6 +260,16 @@ if ($dllFiles.Count -eq 0) {
 }
 $builtDll = $dllFiles[0].FullName
 Copy-Item -LiteralPath $builtDll -Destination (Join-Path $stageDir 'SideLanternVDD.dll') -Force
+
+# Preserve SideLanternVDD.pdb outside stageDir so CI archives symbols without polluting the signed driver zip.
+$symbolsDir = Join-Path $OutputDirectory 'symbols'
+$pdbFiles = @(Get-ChildItem -Path $buildOutDir -Filter 'SideLanternVDD.pdb' -Recurse -File -ErrorAction SilentlyContinue)
+if ($pdbFiles.Count -gt 0) {
+  New-Item -ItemType Directory -Path $symbolsDir -Force | Out-Null
+  Copy-Item -LiteralPath $pdbFiles[0].FullName -Destination (Join-Path $symbolsDir 'SideLanternVDD.pdb') -Force
+  Write-Host "Preserved symbol file: $(Join-Path $symbolsDir 'SideLanternVDD.pdb')"
+}
+
 Copy-Item -LiteralPath (Join-Path $srcDir 'SideLanternVDD.inf') -Destination (Join-Path $stageDir 'SideLanternVDD.inf') -Force
 Copy-Item -LiteralPath (Join-Path $driverRoot 'LICENSE.txt') -Destination (Join-Path $stageDir 'LICENSE.txt') -Force
 Copy-Item -LiteralPath (Join-Path $driverRoot 'NOTICE.txt') -Destination (Join-Path $stageDir 'NOTICE.txt') -Force
@@ -267,7 +277,19 @@ Copy-Item -LiteralPath (Join-Path $driverRoot 'NOTICE.txt') -Destination (Join-P
 # Step 3: Stamp INF version/date/architecture.
 $infPath = Join-Path $stageDir 'SideLanternVDD.inf'
 $infArch = if ($Platform -ieq 'x64') { 'amd64' } elseif ($Platform -ieq 'ARM64') { 'arm64' } else { $Platform }
-$infVer = if ($Version -match '^\d+\.\d+\.\d+\.\d+$') { $Version } elseif ($Version -match '^\d+\.\d+\.\d+$') { "$Version.0" } else { '1.0.0.0' }
+$infVer = if ($Version -match '^\d+\.\d+\.\d+\.\d+$') {
+  $Version
+} elseif ($Version -match '^\d+\.\d+\.\d+$') {
+  $runNum = 0
+  if (-not [string]::IsNullOrWhiteSpace($env:GITHUB_RUN_NUMBER) -and [int]::TryParse($env:GITHUB_RUN_NUMBER, [ref]$runNum) -and $runNum -gt 0) {
+    $buildNum = 1 + ($runNum % 65534)
+    "$Version.$buildNum"
+  } else {
+    "$Version.0"
+  }
+} else {
+  '1.0.0.0'
+}
 # Align stampinf date with inf2cat /uselocaltime (local runner clock).
 $stampDate = (Get-Date).ToString('MM/dd/yyyy')
 

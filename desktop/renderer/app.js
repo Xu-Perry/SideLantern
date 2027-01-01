@@ -1834,11 +1834,29 @@ function parseModeKey(value) {
 
 function renderDisplay(snapshot) {
   const display = snapshot.display;
-  setText('display-title', t(display?.enabled ? 'displayExtended'
-    : display?.detected ? 'displayDriverDetected' : 'displayUnavailable'));
-  const reason = display?.reason;
-  const translatedReason = displayReasons.get(reason);
-  setText('display-reason', translatedReason ? t(translatedReason) : reason || t('displayWaiting'));
+  const driverState = display?.driverState;
+  const isUnhealthy = driverState === 'disabled' || driverState === 'problem';
+  const problemCode = Number.isFinite(display?.driverProblemCode)
+    ? display.driverProblemCode
+    : (driverState === 'disabled' ? 22 : 0);
+  if (isUnhealthy) {
+    setText('display-title', t(driverState === 'disabled'
+      ? 'virtualDisplayDisabledTitle' : 'virtualDisplayProblemTitle'));
+    const template = t(driverState === 'disabled'
+      ? 'virtualDisplayDisabledReason' : 'virtualDisplayProblemReason');
+    setText('display-reason', template.replace('{code}', String(problemCode)));
+  } else {
+    setText('display-title', t(display?.enabled ? 'displayExtended'
+      : display?.detected ? 'displayDriverDetected' : 'displayUnavailable'));
+    const reason = display?.reason;
+    const translatedReason = displayReasons.get(reason);
+    setText('display-reason', translatedReason ? t(translatedReason) : reason || t('displayWaiting'));
+  }
+  const restartButton = byId('display-restart');
+  if (restartButton) {
+    restartButton.hidden = !isUnhealthy;
+    restartButton.disabled = busy || !isUnhealthy || typeof api?.restartVirtualDisplay !== 'function';
+  }
   const mode = display?.outputs?.[0]?.mode;
   setStatusMessage('display-mode', mode ? `${mode.width} × ${mode.height} · ${mode.refreshRate} Hz` : '');
 
@@ -3721,6 +3739,13 @@ byId('logs-open-folder')?.addEventListener('click', async () => {
   } catch (error) {
     setLogsFeedback(errorText(error), true);
   }
+});
+
+byId('display-restart')?.addEventListener('click', () => {
+  if (!state || busy || typeof api?.restartVirtualDisplay !== 'function') return;
+  const driverState = state.display?.driverState;
+  if (driverState !== 'disabled' && driverState !== 'problem') return;
+  void run(() => api.restartVirtualDisplay());
 });
 
 byId('display-toggle')?.addEventListener('click', () => {

@@ -36,7 +36,25 @@ pub struct ProbeOutput {
 pub struct ProbeResult {
     pub detected: bool,
     pub driver: Option<String>,
+    pub installed: bool,
+    pub state: Option<String>,
+    pub problem_code: Option<u32>,
     pub outputs: Vec<ProbeOutput>,
+}
+
+impl ProbeResult {
+    /// Returns `true` when the probe found a SideLanternVDD devnode in a disabled or problem state.
+    pub fn is_unhealthy_driver(&self) -> bool {
+        let is_slvdd = self
+            .driver
+            .as_deref()
+            .is_some_and(is_sidelantern_vdd_driver);
+        let bad_state = self
+            .state
+            .as_deref()
+            .is_some_and(|s| matches!(s, "disabled" | "problem"));
+        is_slvdd && (bad_state || self.problem_code.is_some_and(|c| c != 0))
+    }
 }
 
 /// Returns `true` when the driver identifier refers to `SideLanternVDD`.
@@ -82,6 +100,9 @@ pub fn parse_windows_probe_output(stdout: &str) -> Result<ProbeResult, String> {
     };
 
     let mut driver: Option<String> = None;
+    let mut installed = false;
+    let mut state: Option<String> = None;
+    let mut problem_code: Option<u32> = None;
     let mut outputs: BTreeMap<String, ProbeOutput> = BTreeMap::new();
     for line in lines {
         let fields: Vec<&str> = line.split('\t').collect();
@@ -98,6 +119,23 @@ pub fn parse_windows_probe_output(stdout: &str) -> Result<ProbeResult, String> {
                 driver = Some("mttvdd".to_owned());
             } else if normalized == "none" {
                 driver = Some("none".to_owned());
+            }
+            continue;
+        }
+        if tag == "installed" {
+            installed = name.trim() == "1";
+            continue;
+        }
+        if tag == "state" {
+            let normalized = name.trim().to_ascii_lowercase();
+            if matches!(normalized.as_str(), "ready" | "disabled" | "problem" | "absent") {
+                state = Some(normalized);
+            }
+            continue;
+        }
+        if tag == "problem" {
+            if let Ok(code) = name.trim().parse::<u32>() {
+                problem_code = Some(code);
             }
             continue;
         }
@@ -140,6 +178,9 @@ pub fn parse_windows_probe_output(stdout: &str) -> Result<ProbeResult, String> {
     Ok(ProbeResult {
         detected,
         driver,
+        installed: installed || detected,
+        state,
+        problem_code,
         outputs: outputs.into_values().collect(),
     })
 }
@@ -205,13 +246,46 @@ fn windows_managed_reason(
     }
 }
 
+/// Formats a Chinese status reason for an unhealthy (disabled or problem) `SideLanternVDD` devnode.
+pub fn format_unhealthy_vdd_reason(state: &str, problem_code: Option<u32>) -> String {
+    let code = problem_code.unwrap_or(0);
+    if state == "disabled" {
+        format!("SideLantern 虚拟显示驱动已被系统禁用（代码 {code}），请点击重启驱动恢复。")
+    } else {
+        format!("SideLantern 虚拟显示驱动异常（代码 {code}），请点击重启驱动恢复。")
+    }
+}
+
 /// Merges a running host engine's `/api/virtual-display` response with `ProbeVirtualDisplay`
 /// output so an installed `SideLanternVDD` stays accurately reported as available even when idle
-/// or when running an older engine that does not expose `driver`/`driverPresent`.
+/// or when running an older engine that does not expose `driver`/`driverPresent`, and never lies
+/// when Windows has disabled or faulted the driver devnode.
 pub fn merge_windows_managed_with_probe(managed: &Value, probe: Option<&ProbeResult>) -> Value {
     let Some(probe) = probe else {
         return managed.clone();
     };
+    if probe.is_unhealthy_driver() {
+        let state = probe.state.as_deref().unwrap_or("problem");
+        let code = probe.problem_code.unwrap_or(if state == "disabled" { 22 } else { 0 });
+        let mut merged = managed.clone();
+        if let Some(map) = merged.as_object_mut() {
+            map.insert("driver".to_owned(), Value::String("sidelantern-vdd".to_owned()));
+            map.insert("driverPresent".to_owned(), Value::Bool(true));
+            map.insert("installed".to_owned(), Value::Bool(true));
+            map.insert("detected".to_owned(), Value::Bool(true));
+            map.insert("available".to_owned(), Value::Bool(false));
+            map.insert("enabled".to_owned(), Value::Bool(false));
+            map.insert("controllable".to_owned(), Value::Bool(false));
+            map.insert("driverState".to_owned(), Value::String(state.to_owned()));
+            map.insert("driverProblemCode".to_owned(), Value::Number(code.into()));
+            map.insert("outputs".to_owned(), json!([]));
+            map.insert(
+                "reason".to_owned(),
+                Value::String(format_unhealthy_vdd_reason(state, Some(code))),
+            );
+        }
+        return merged;
+    }
     let probe_is_sidelantern = probe.detected
         && probe
             .driver
@@ -337,6 +411,32 @@ pub fn format_windows_managed_status(managed: &Value) -> Value {
         .get("available")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let raw_driver_state = managed
+        .get("driverState")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    let raw_problem_code = managed
+        .get("driverProblemCode")
+        .and_then(Value::as_u64)
+        .map(|v| v as u32);
+    if is_sidelantern && matches!(raw_driver_state, "disabled" | "problem") {
+        let code = raw_problem_code.unwrap_or(if raw_driver_state == "disabled" { 22 } else { 0 });
+        return json!({
+            "available": false,
+            "controllable": false,
+            "detected": true,
+            "installed": true,
+            "driverPresent": true,
+            "driver": "sidelantern-vdd",
+            "driverState": raw_driver_state,
+            "driverProblemCode": code,
+            "enabled": false,
+            "modes": [],
+            "outputs": [],
+            "reason": format_unhealthy_vdd_reason(raw_driver_state, Some(code)),
+        });
+    }
     // SideLanternVDD creates monitors on demand, so an installed driver is available even when idle.
     let available = raw_available || (is_sidelantern && driver_present);
     if !available {
@@ -463,6 +563,23 @@ mod tests {
         let absent = parse_windows_probe_output(absent_stdout).unwrap();
         assert!(!absent.detected);
         assert_eq!(absent.driver.as_deref(), Some("none"));
+        assert!(!absent.is_unhealthy_driver());
+
+        let disabled_stdout =
+            "present\t0\ndriver\tsidelantern-vdd\ninstalled\t1\nstate\tdisabled\nproblem\t22\n";
+        let disabled = parse_windows_probe_output(disabled_stdout).unwrap();
+        assert!(!disabled.detected);
+        assert!(disabled.installed);
+        assert_eq!(disabled.driver.as_deref(), Some("sidelantern-vdd"));
+        assert_eq!(disabled.state.as_deref(), Some("disabled"));
+        assert_eq!(disabled.problem_code, Some(22));
+        assert!(disabled.is_unhealthy_driver());
+
+        let problem_stdout =
+            "present\t0\ndriver\tsidelantern-vdd\ninstalled\t1\nstate\tproblem\nproblem\t43\n";
+        let problem = parse_windows_probe_output(problem_stdout).unwrap();
+        assert!(problem.is_unhealthy_driver());
+        assert_eq!(problem.problem_code, Some(43));
 
         assert!(parse_windows_probe_output("invalid").is_err());
     }
@@ -526,6 +643,9 @@ mod tests {
         let probe_slvdd = ProbeResult {
             detected: true,
             driver: Some("sidelantern-vdd".to_owned()),
+            installed: true,
+            state: Some("ready".to_owned()),
+            problem_code: Some(0),
             outputs: vec![],
         };
         let merged = merge_windows_managed_with_probe(
@@ -555,5 +675,50 @@ mod tests {
             merge_windows_managed_with_probe(&other_live, Some(&probe_slvdd)),
             other_live
         );
+
+        // Disabled or problem SideLanternVDD never reports available=true.
+        let probe_disabled = ProbeResult {
+            detected: false,
+            driver: Some("sidelantern-vdd".to_owned()),
+            installed: true,
+            state: Some("disabled".to_owned()),
+            problem_code: Some(22),
+            outputs: vec![],
+        };
+        let merged_disabled = merge_windows_managed_with_probe(
+            &json!({
+                "available": false,
+                "controllable": false,
+                "detected": false,
+                "enabled": false,
+                "modes": []
+            }),
+            Some(&probe_disabled),
+        );
+        assert_eq!(merged_disabled["available"], false);
+        assert_eq!(merged_disabled["installed"], true);
+        assert_eq!(merged_disabled["driverState"], "disabled");
+        assert_eq!(merged_disabled["driverProblemCode"], 22);
+        let formatted_disabled = format_windows_managed_status(&merged_disabled);
+        assert_eq!(formatted_disabled["available"], false);
+        assert_eq!(formatted_disabled["driverState"], "disabled");
+        assert_eq!(formatted_disabled["driverProblemCode"], 22);
+
+        let probe_problem = ProbeResult {
+            detected: false,
+            driver: Some("sidelantern-vdd".to_owned()),
+            installed: true,
+            state: Some("problem".to_owned()),
+            problem_code: Some(43),
+            outputs: vec![],
+        };
+        let merged_problem = merge_windows_managed_with_probe(
+            &json!({ "available": true, "enabled": true }),
+            Some(&probe_problem),
+        );
+        assert_eq!(merged_problem["available"], false);
+        assert_eq!(merged_problem["enabled"], false);
+        assert_eq!(merged_problem["driverState"], "problem");
+        assert_eq!(merged_problem["driverProblemCode"], 43);
     }
 }

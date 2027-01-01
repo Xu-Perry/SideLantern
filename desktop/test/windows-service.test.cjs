@@ -197,6 +197,11 @@ test('SideLanternService implements persistent dual-role Item 190 invariants and
   assert.match(serviceSource, /uint waitResult = Native\.WaitForSingleObject\(desktop, 150\);/);
   assert.match(serviceSource, /if \(waitResult == Native\.Running\)/);
   assert.match(serviceSource, /Native\.GetExitCodeProcess\(desktop, out exitCode\)/);
+  assert.match(serviceSource, /class VddHealth/);
+  assert.match(serviceSource, /CM_Get_DevNode_Status/);
+  assert.match(serviceSource, /CM_Enable_DevNode/);
+  assert.match(serviceSource, /method == "vdd\.restart"/);
+  assert.match(serviceSource, /MaxAutoRecoveryPerHour = 2/);
   assert.doesNotMatch(serviceSource, /\bnameof\s*\(/);
   assert.doesNotMatch(serviceSource, /\$\"/);
   assert.doesNotMatch(serviceSource, /\?\./);

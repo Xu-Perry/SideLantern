@@ -13,9 +13,20 @@ internal static class ProbeVirtualDisplay
     private const uint Present = 2;
     private const uint HardwareIdsProperty = 2;
     private const uint CurrentMode = UInt32.MaxValue;
+    private const uint DnHasProblem = 0x00000400;
+    private const uint CmProbDisabled = 22;
     private const int InsufficientBuffer = 122;
     private const int NoMoreItems = 259;
     private static readonly IntPtr InvalidHandle = new IntPtr(-1);
+
+    internal struct AdapterNodeStatus
+    {
+        internal bool Found;
+        internal uint Status;
+        internal uint Problem;
+        internal bool Healthy;
+        internal bool Disabled;
+    }
 
     internal static readonly string[] SideLanternHardwareIds = new[]
     {
@@ -109,6 +120,9 @@ internal static class ProbeVirtualDisplay
     [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
     private static extern uint CM_Get_Device_ID(uint node, StringBuilder buffer, uint bufferLen, uint flags);
 
+    [DllImport("cfgmgr32.dll")]
+    private static extern uint CM_Get_DevNode_Status(out uint status, out uint problemNumber, uint devInst, uint flags);
+
     private static bool IsAdapterMatchingHardwareIds(uint node, string[] targetIds)
     {
         var ids = new byte[4096];
@@ -175,6 +189,52 @@ internal static class ProbeVirtualDisplay
         return FindAdapterInstanceIds(MttHardwareIds, flags);
     }
 
+    internal static AdapterNodeStatus QueryAdapterStatus(string[] hardwareIds, uint flags)
+    {
+        var result = new AdapterNodeStatus();
+        var displayClass = new Guid("4d36e968-e325-11ce-bfc1-08002be10318");
+        IntPtr set = SetupDiGetClassDevs(ref displayClass, null, IntPtr.Zero, flags);
+        if (set == InvalidHandle)
+            return result;
+        try
+        {
+            for (uint index = 0; ; index++)
+            {
+                var device = new DeviceInfo { Size = (uint)Marshal.SizeOf(typeof(DeviceInfo)) };
+                if (!SetupDiEnumDeviceInfo(set, index, ref device))
+                    break;
+                if (!IsAdapterMatchingHardwareIds(device.Node, hardwareIds))
+                    continue;
+                uint status = 0;
+                uint problem = 0;
+                uint cr = CM_Get_DevNode_Status(out status, out problem, device.Node, 0);
+                bool disabled = (cr == 0 && problem == CmProbDisabled);
+                bool hasProblem = (cr == 0 && ((status & DnHasProblem) != 0 && problem != 0));
+                bool healthy = (cr == 0 && !disabled && !hasProblem);
+                if (!result.Found || healthy)
+                {
+                    result.Found = true;
+                    result.Status = status;
+                    result.Problem = problem;
+                    result.Disabled = disabled;
+                    result.Healthy = healthy;
+                }
+                if (healthy)
+                    return result;
+            }
+        }
+        finally
+        {
+            SetupDiDestroyDeviceInfoList(set);
+        }
+        return result;
+    }
+
+    internal static AdapterNodeStatus QuerySideLanternStatus(uint flags)
+    {
+        return QueryAdapterStatus(SideLanternHardwareIds, flags);
+    }
+
     internal static bool SideLanternDriverIsPresent(uint flags)
     {
         return FindSideLanternAdapterInstanceIds(flags).Length > 0;
@@ -238,7 +298,18 @@ internal static class ProbeVirtualDisplay
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         try
         {
-            bool sideLanternPresent = SideLanternDriverIsPresent(Present);
+            AdapterNodeStatus sideLanternStatus = QuerySideLanternStatus(0);
+            if (sideLanternStatus.Found && !sideLanternStatus.Healthy)
+            {
+                Console.WriteLine("present\t0");
+                Console.WriteLine("driver\tsidelantern-vdd");
+                Console.WriteLine("installed\t1");
+                Console.WriteLine("state\t{0}", sideLanternStatus.Disabled ? "disabled" : "problem");
+                Console.WriteLine("problem\t{0}", sideLanternStatus.Problem);
+                return 0;
+            }
+
+            bool sideLanternPresent = sideLanternStatus.Found && sideLanternStatus.Healthy;
             bool mttPresent = !sideLanternPresent && MttDriverIsPresent(Present);
             bool detected = sideLanternPresent || mttPresent;
             string driverTag = sideLanternPresent ? "sidelantern-vdd" : (mttPresent ? "mttvdd" : "none");
@@ -246,6 +317,12 @@ internal static class ProbeVirtualDisplay
 
             Console.WriteLine("present\t{0}", detected ? "1" : "0");
             Console.WriteLine("driver\t{0}", driverTag);
+            if (sideLanternPresent)
+            {
+                Console.WriteLine("installed\t1");
+                Console.WriteLine("state\tready");
+                Console.WriteLine("problem\t0");
+            }
             if (!detected)
                 return 0;
 
