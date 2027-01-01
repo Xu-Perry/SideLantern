@@ -1570,6 +1570,29 @@ function renderStream(snapshot) {
         toggle.checked = activeNextGen;
         toggle.disabled = busy || snapshot.phase === 'starting' || snapshot.phase === 'stopping' || !installed;
       }
+      const modeRow = byId('gamepad-mode-row');
+      if (modeRow) {
+        const showGamepadMode = showGamepadDriver && activeNextGen;
+        modeRow.hidden = !showGamepadMode;
+        if (showGamepadMode) {
+          const select = byId('gamepad-mode-select');
+          const ds4Hint = byId('gamepad-mode-ds4-hint');
+          const modeValue = normalizeGamepadModeForSelect(gd?.gamepadMode);
+          setText('gamepad-mode-title', t('gamepadModeTitle'));
+          setText('gamepad-mode-help', t('gamepadModeHelp'));
+          setText('gamepad-mode-ds4-hint', t('gamepadModeDs4Hint'));
+          if (select) {
+            select.value = modeValue;
+            select.disabled = busy || snapshot.phase === 'starting' || snapshot.phase === 'stopping' || !activeNextGen;
+          }
+          if (ds4Hint) {
+            ds4Hint.hidden = modeValue !== 'ds4';
+          }
+        }
+      }
+    } else {
+      const modeRow = byId('gamepad-mode-row');
+      if (modeRow) modeRow.hidden = true;
     }
   }
   const virtualMicCard = byId('host-virtual-mic-card');
@@ -3457,6 +3480,12 @@ byId('update-open-website-btn')?.addEventListener('click', () => {
     setStatusMessage('preferences-feedback', errorText(error));
   });
 });
+function normalizeGamepadModeForSelect(raw) {
+  const value = String(raw || 'auto').trim().toLowerCase();
+  if (value === 'x360' || value === 'xone' || value === 'xseries') return 'xone';
+  if (value === 'ds4' || value === 'ds5' || value === 'switch') return value;
+  return 'auto';
+}
 byId('gamepad-driver-nextgen')?.addEventListener('change', async (event) => {
   const toggle = event.currentTarget || byId('gamepad-driver-nextgen');
   if (busy || !api?.applyGamepadDriver) {
@@ -3473,6 +3502,30 @@ byId('gamepad-driver-nextgen')?.addEventListener('change', async (event) => {
     setStatusMessage('gamepad-driver-feedback', t(next ? 'gamepadDriverSavedOn' : 'gamepadDriverSavedOff'));
   } else if (toggle) {
     toggle.checked = state?.gamepadDriver?.activeDriver === 'sidelantern_hid';
+  }
+});
+byId('gamepad-mode-select')?.addEventListener('change', async (event) => {
+  const select = event.currentTarget || byId('gamepad-mode-select');
+  const currentMode = normalizeGamepadModeForSelect(state?.gamepadDriver?.gamepadMode);
+  const ds4Hint = byId('gamepad-mode-ds4-hint');
+  if (busy || !api?.applyGamepadMode || state?.gamepadDriver?.activeDriver !== 'sidelantern_hid') {
+    if (select) select.value = currentMode;
+    if (ds4Hint) ds4Hint.hidden = currentMode !== 'ds4';
+    return;
+  }
+  const next = normalizeGamepadModeForSelect(select?.value);
+  if (ds4Hint) ds4Hint.hidden = next !== 'ds4';
+  setStatusMessage('gamepad-mode-feedback', t('gamepadModeApplying'));
+  const ok = await run(
+    () => api.applyGamepadMode(next),
+    (msg) => setStatusMessage('gamepad-mode-feedback', msg, true)
+  );
+  if (ok) {
+    setStatusMessage('gamepad-mode-feedback', t('gamepadModeSaved'));
+  } else {
+    const reverted = normalizeGamepadModeForSelect(state?.gamepadDriver?.gamepadMode);
+    if (select) select.value = reverted;
+    if (ds4Hint) ds4Hint.hidden = reverted !== 'ds4';
   }
 });
 byId('virtual-mic-action')?.addEventListener('click', async () => {

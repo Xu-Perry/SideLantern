@@ -604,6 +604,25 @@
                 </div>
                 <label class="switch-label"><input type="checkbox" id="gamepad-driver-nextgen" disabled><span data-i18n="enabled">启用</span></label>
               </div>
+              <div class="setting-row" id="gamepad-mode-row" hidden>
+                <div>
+                  <div class="setting-title">
+                    <label for="gamepad-mode-select" class="setting-label" id="gamepad-mode-title" data-i18n="gamepadModeTitle">虚拟手柄模拟方式</label>
+                  </div>
+                  <p id="gamepad-mode-help" data-i18n="gamepadModeHelp">“自动”会按客户端手柄自动匹配；部分游戏不会向虚拟 DualSense 发送标准震动，切换为 DualShock 4 或 Xbox 可恢复正常震动。</p>
+                  <p id="gamepad-mode-ds4-hint" class="muted" data-i18n="gamepadModeDs4Hint" hidden>保留 PS 键位/陀螺仪/触控板，且走标准震动，适合原生 DualSense 依赖 USB 声卡的游戏。</p>
+                  <p id="gamepad-mode-feedback" class="inline-message" role="status" hidden></p>
+                </div>
+                <div class="inline-controls">
+                  <select id="gamepad-mode-select" aria-labelledby="gamepad-mode-title">
+                    <option value="auto" data-i18n="gamepadModeAuto">自动（按客户端手柄匹配）</option>
+                    <option value="xone" data-i18n="gamepadModeXone">Xbox（One / Series）</option>
+                    <option value="ds4" data-i18n="gamepadModeDs4">DualShock 4（PS4）</option>
+                    <option value="ds5" data-i18n="gamepadModeDs5">DualSense（PS5）</option>
+                    <option value="switch" data-i18n="gamepadModeSwitch">Switch Pro</option>
+                  </select>
+                </div>
+              </div>
             </section>
             <section class="card host-settings-section" id="host-virtual-mic-card" aria-labelledby="virtual-mic-title" hidden>
               <div class="setting-row" id="virtual-mic-row">

@@ -341,11 +341,21 @@ test('Windows service mode wires gamepadDriver across ServicePolicy, DataMigrati
 
   assert.match(serviceCs, /internal string GamepadDriver = "vigembus";/);
   assert.match(serviceCs, /dict\["gamepadDriver"\] = DataMigration\.NormalizeGamepadDriver\(GamepadDriver\);/);
-  assert.match(serviceCs, /LoadGamepadDriverFromSunshineConf\(Path\.Combine\(HostConfigDirectory, "sunshine\.conf"\)\)/);
+  assert.match(serviceCs, /string confPath = Path\.Combine\(HostConfigDirectory, "sunshine\.conf"\);/);
+  assert.match(serviceCs, /LoadGamepadDriverFromSunshineConf\(confPath\)/);
   assert.match(serviceCs, /if \(p\.ContainsKey\("gamepadDriver"\)\)/);
   assert.match(serviceCs, /Invalid gamepadDriver\./);
   assert.match(migrationCs, /ReadGamepadDriverFromSunshineConf/);
   assert.match(migrationCs, /string gamepadDriver\)/);
+  assert.match(migrationCs, /ReadGamepadFromSunshineConf/);
+  assert.match(migrationCs, /TryParseGamepadMode/);
+  assert.match(migrationCs, /string gamepadDriver, string gamepad\)/);
+  assert.match(serviceCs, /internal string Gamepad = "auto";/);
+  assert.match(serviceCs, /dict\["gamepad"\] = DataMigration\.NormalizeGamepadMode\(Gamepad\);/);
+  assert.match(serviceCs, /LoadGamepadFromSunshineConf\(confPath\)/);
+  assert.match(serviceCs, /if \(p\.ContainsKey\("gamepad"\)\)/);
+  assert.match(serviceCs, /Invalid gamepad\./);
+  assert.match(serviceCs, /SimpleJson\.HasBool\(p, "deferRestart", out deferRestart\);/);
 
   // Strict C# 5.0 syntax check for DataMigration.cs and SelfTest.cs.
   for (const [label, src] of [['DataMigration.cs', migrationCs], ['SelfTest.cs', selfTestCs]]) {
@@ -360,6 +370,8 @@ test('Windows service mode wires gamepadDriver across ServicePolicy, DataMigrati
   assert.match(commandsRs, /data_dir\.join\("host"\)\.join\("config"\)\.join\("sunshine\.conf"\)/);
   assert.match(commandsRs, /\.set_policy\(json!\(\{\s*"gamepadDriver":\s*driver\s*\}\)\)/);
   assert.match(commandsRs, /policy\.get\("gamepadDriver"\)/);
+  assert.match(commandsRs, /"gamepad":\s*mode,\s*"deferRestart":\s*defer_restart/);
+  assert.match(commandsRs, /policy\.get\("gamepad"\)/);
 });
 
 test('gamepad driver card stays hidden on macOS/Linux and reflects Windows driver states', async () => {
@@ -505,4 +517,155 @@ test('gamepad driver toggle handles success and reverts checkbox on backend erro
   assert.deepEqual(calls, ['sidelantern_hid', 'vigembus']);
   assert.equal(toggle.checked, true, 'Toggle must revert to active driver when apply fails');
   assert.match(mounted.element('gamepad-driver-feedback').textContent, /Restart failed/);
+});
+
+test('gamepad emulation mode selector is shown ONLY on Windows with SideLanternHID enabled', async () => {
+  const indexHtml = readText('desktop/renderer/index.html');
+  assert.match(indexHtml, /id="gamepad-mode-row"[^>]*hidden/);
+  assert.match(indexHtml, /id="gamepad-mode-select"/);
+  assert.match(indexHtml, /id="gamepad-mode-help"/);
+  assert.match(indexHtml, /id="gamepad-mode-ds4-hint"[^>]*hidden/);
+  assert.match(indexHtml, /id="gamepad-mode-feedback"/);
+  for (const opt of ['auto', 'xone', 'ds4', 'ds5', 'switch']) {
+    assert.match(indexHtml, new RegExp(`<option value="${opt}"`));
+  }
+
+  const baseState = {
+    phase: 'stopped',
+    settings: {
+      encoder: 'auto',
+      encodingQualityPreset: 'auto',
+      maxBitrateMbps: 0,
+      hevc: 'auto',
+      av1: 'auto',
+      audio: true,
+      adaptiveStreaming: true,
+      clipboardSync: true,
+      micForwarding: true
+    },
+    preferences: { theme: 'system', language: 'en', pairingPopupEnabled: true },
+    devices: [],
+    pairings: [],
+    remoteDevices: [],
+    display: { supported: false },
+    virtualMic: { supported: false },
+    remoteAccess: { available: false, enabled: false, phase: 'stopped', peers: [] },
+    easytier: { available: false, enabled: false, phase: 'stopped', peers: [] },
+    player: { available: false, phase: 'idle' }
+  };
+
+  // Hidden on macOS and Linux even if payload claims sidelantern_hid.
+  const mac = mountRenderer({
+    ...baseState,
+    platform: 'darwin',
+    gamepadDriver: { supported: false, installed: false, needsReboot: false, activeDriver: 'sidelantern_hid', fallbackActive: false, gamepadMode: 'ds4' }
+  });
+  await flushMicrotasks();
+  assert.equal(mac.element('gamepad-mode-row').hidden, true);
+
+  const linux = mountRenderer({
+    ...baseState,
+    platform: 'linux',
+    gamepadDriver: { supported: false, installed: false, needsReboot: false, activeDriver: 'sidelantern_hid', fallbackActive: false, gamepadMode: 'ds4' }
+  });
+  await flushMicrotasks();
+  assert.equal(linux.element('gamepad-mode-row').hidden, true);
+
+  // Hidden on Windows when ViGEmBus is active (even when SideLanternHID is installed).
+  const win = mountRenderer({
+    ...baseState,
+    platform: 'win32',
+    gamepadDriver: { supported: true, installed: true, needsReboot: false, activeDriver: 'vigembus', fallbackActive: false, gamepadMode: 'ds4' }
+  });
+  await flushMicrotasks();
+  assert.equal(win.element('host-gamepad-driver-card').hidden, false);
+  assert.equal(win.element('gamepad-mode-row').hidden, true);
+
+  // Shown on Windows when SideLanternHID is active, with persisted mode selected.
+  win.publish({
+    ...baseState,
+    platform: 'win32',
+    gamepadDriver: { supported: true, installed: true, needsReboot: false, activeDriver: 'sidelantern_hid', fallbackActive: false, gamepadMode: 'ds4' }
+  });
+  assert.equal(win.element('gamepad-mode-row').hidden, false);
+  assert.equal(win.element('gamepad-mode-select').value, 'ds4');
+  assert.equal(win.element('gamepad-mode-ds4-hint').hidden, false);
+
+  // Legacy x360/xseries tokens map cleanly to Xbox (xone) in the dropdown.
+  win.publish({
+    ...baseState,
+    platform: 'win32',
+    gamepadDriver: { supported: true, installed: true, needsReboot: false, activeDriver: 'sidelantern_hid', fallbackActive: false, gamepadMode: 'x360' }
+  });
+  assert.equal(win.element('gamepad-mode-select').value, 'xone');
+  assert.equal(win.element('gamepad-mode-ds4-hint').hidden, true);
+
+  // Switching back to ViGEmBus hides the selector again.
+  win.publish({
+    ...baseState,
+    platform: 'win32',
+    gamepadDriver: { supported: true, installed: true, needsReboot: false, activeDriver: 'vigembus', fallbackActive: false, gamepadMode: 'xone' }
+  });
+  assert.equal(win.element('gamepad-mode-row').hidden, true);
+});
+
+test('gamepad emulation mode selector persists changes and reverts on IPC error', async () => {
+  const calls = [];
+  let shouldFail = false;
+  const winState = {
+    phase: 'running',
+    platform: 'win32',
+    settings: {
+      encoder: 'auto',
+      encodingQualityPreset: 'auto',
+      maxBitrateMbps: 0,
+      hevc: 'auto',
+      av1: 'auto',
+      audio: true,
+      adaptiveStreaming: true,
+      clipboardSync: true,
+      micForwarding: true
+    },
+    preferences: { theme: 'system', language: 'en', pairingPopupEnabled: true },
+    devices: [],
+    pairings: [],
+    remoteDevices: [],
+    display: { supported: false },
+    virtualMic: { supported: false },
+    gamepadDriver: { supported: true, installed: true, needsReboot: false, activeDriver: 'sidelantern_hid', fallbackActive: false, gamepadMode: 'auto' },
+    remoteAccess: { available: false, enabled: false, phase: 'stopped', peers: [] },
+    easytier: { available: false, enabled: false, phase: 'stopped', peers: [] },
+    player: { available: false, phase: 'idle' }
+  };
+
+  const mounted = mountRenderer(winState, {
+    async applyGamepadMode(mode) {
+      calls.push(mode);
+      if (shouldFail) throw new Error('Mode restart failed');
+      return {
+        ...winState,
+        gamepadDriver: { ...winState.gamepadDriver, gamepadMode: mode }
+      };
+    }
+  });
+  await flushMicrotasks();
+
+  const select = mounted.element('gamepad-mode-select');
+  const changeHandler = select.handlers.get('change');
+  assert.ok(changeHandler, 'Expected change handler on #gamepad-mode-select');
+
+  select.value = 'ds4';
+  await changeHandler({ currentTarget: select });
+  assert.deepEqual(calls, ['ds4']);
+  assert.equal(select.value, 'ds4');
+  assert.equal(mounted.element('gamepad-mode-ds4-hint').hidden, false);
+  assert.equal(mounted.element('gamepad-mode-feedback').textContent, 'Virtual gamepad emulation mode saved.');
+
+  shouldFail = true;
+  select.value = 'xone';
+  await changeHandler({ currentTarget: select });
+  assert.deepEqual(calls, ['ds4', 'xone']);
+  assert.equal(select.value, 'ds4', 'Select must revert to persisted mode on IPC failure');
+  assert.equal(mounted.element('gamepad-mode-ds4-hint').hidden, false);
+  assert.match(mounted.element('gamepad-mode-feedback').textContent, /Mode restart failed/);
 });

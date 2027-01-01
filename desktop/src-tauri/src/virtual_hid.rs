@@ -12,6 +12,19 @@ pub const GAMEPAD_DRIVER_VIGEMBUS: &str = "vigembus";
 /// Next-gen UMDF 2 + inbox VHF virtual gamepad driver identifier.
 pub const GAMEPAD_DRIVER_SIDELANTERN_HID: &str = "sidelantern_hid";
 
+/// Canonical `sunshine.conf` `gamepad` emulation mode values accepted on Windows.
+pub const GAMEPAD_MODE_AUTO: &str = "auto";
+pub const GAMEPAD_MODE_X360: &str = "x360";
+pub const GAMEPAD_MODE_XONE: &str = "xone";
+pub const GAMEPAD_MODE_XSERIES: &str = "xseries";
+pub const GAMEPAD_MODE_DS4: &str = "ds4";
+pub const GAMEPAD_MODE_DS5: &str = "ds5";
+pub const GAMEPAD_MODE_SWITCH: &str = "switch";
+
+fn default_gamepad_mode() -> String {
+    GAMEPAD_MODE_AUTO.to_owned()
+}
+
 /// Control-node device interface GUID exposed by `SideLanternHID.dll`:
 /// `{6A3C2E81-5D4B-4F19-9E72-1C8B4A0D3F56}`.
 #[cfg(any(target_os = "windows", test))]
@@ -41,6 +54,8 @@ pub struct GamepadDriverStatus {
     pub needs_reboot: bool,
     pub active_driver: String,
     pub fallback_active: bool,
+    #[serde(default = "default_gamepad_mode")]
+    pub gamepad_mode: String,
 }
 
 impl GamepadDriverStatus {
@@ -52,8 +67,43 @@ impl GamepadDriverStatus {
             needs_reboot: false,
             active_driver: GAMEPAD_DRIVER_VIGEMBUS.to_owned(),
             fallback_active: false,
+            gamepad_mode: GAMEPAD_MODE_AUTO.to_owned(),
         }
     }
+}
+
+/// Validates a requested `gamepad` emulation mode value and returns its canonical Sunshine token.
+pub fn parse_gamepad_mode(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        GAMEPAD_MODE_AUTO => Ok(GAMEPAD_MODE_AUTO),
+        GAMEPAD_MODE_X360 => Ok(GAMEPAD_MODE_X360),
+        GAMEPAD_MODE_XONE => Ok(GAMEPAD_MODE_XONE),
+        GAMEPAD_MODE_XSERIES => Ok(GAMEPAD_MODE_XSERIES),
+        GAMEPAD_MODE_DS4 => Ok(GAMEPAD_MODE_DS4),
+        GAMEPAD_MODE_DS5 => Ok(GAMEPAD_MODE_DS5),
+        GAMEPAD_MODE_SWITCH => Ok(GAMEPAD_MODE_SWITCH),
+        _ => Err(format!("Unsupported gamepad value: {raw}")),
+    }
+}
+
+/// Normalizes an arbitrary `gamepad` config value to a canonical token, defaulting to `"auto"`.
+pub fn normalize_gamepad_mode(raw: &str) -> &'static str {
+    parse_gamepad_mode(raw).unwrap_or(GAMEPAD_MODE_AUTO)
+}
+
+/// Reads the configured `gamepad` emulation mode from `sunshine.conf`, defaulting to `"auto"`.
+pub fn read_configured_gamepad_mode(config_path: &Path) -> String {
+    let Ok(content) = fs::read_to_string(config_path) else {
+        return GAMEPAD_MODE_AUTO.to_owned();
+    };
+    for line in content.lines() {
+        if let Some(directive) = parse_sunshine_directive(line) {
+            if directive.key == "gamepad" {
+                return normalize_gamepad_mode(&directive.value).to_owned();
+            }
+        }
+    }
+    GAMEPAD_MODE_AUTO.to_owned()
 }
 
 /// Validates a requested `gamepad_driver` value and returns its canonical identifier.
@@ -102,6 +152,23 @@ pub fn status_from_probe(
     needs_reboot: bool,
     configured_driver: &str,
 ) -> GamepadDriverStatus {
+    status_from_probe_with_mode(
+        is_windows,
+        installed,
+        needs_reboot,
+        configured_driver,
+        GAMEPAD_MODE_AUTO,
+    )
+}
+
+/// Builds a [`GamepadDriverStatus`] including the configured `gamepad` emulation mode.
+pub fn status_from_probe_with_mode(
+    is_windows: bool,
+    installed: bool,
+    needs_reboot: bool,
+    configured_driver: &str,
+    configured_mode: &str,
+) -> GamepadDriverStatus {
     if !is_windows {
         return GamepadDriverStatus::unsupported();
     }
@@ -118,6 +185,7 @@ pub fn status_from_probe(
         needs_reboot,
         active_driver: active_driver.to_owned(),
         fallback_active,
+        gamepad_mode: normalize_gamepad_mode(configured_mode).to_owned(),
     }
 }
 
@@ -238,11 +306,13 @@ pub fn get_gamepad_driver_status(
             .and_then(probe_via_setup_support)
             .unwrap_or_else(|| (probe_via_device_path(), false));
         let configured = read_configured_gamepad_driver(config_path);
-        status_from_probe(
+        let configured_mode = read_configured_gamepad_mode(config_path);
+        status_from_probe_with_mode(
             true,
             installed,
             probe_reboot || needs_reboot_override,
             &configured,
+            &configured_mode,
         )
     }
     #[cfg(not(target_os = "windows"))]
@@ -338,9 +408,113 @@ pub async fn apply_gamepad_driver_change<H: GamepadDriverHooks>(
         return Err(err);
     }
 
-    let updated_status = status_from_probe(true, probe.installed, probe.needs_reboot, target);
+    let updated_status = status_from_probe_with_mode(
+        true,
+        probe.installed,
+        probe.needs_reboot,
+        target,
+        &probe.gamepad_mode,
+    );
     Ok(ApplyGamepadDriverResult {
         driver: target.to_owned(),
+        restarted: host_restarted,
+        status: updated_status,
+    })
+}
+
+/// Dependencies required to validate, persist, restart (single clean cycle), and roll back
+/// a `gamepad` emulation mode change when `SideLanternHID` is active.
+pub trait GamepadModeHooks {
+    fn host_phase(&self) -> String;
+    fn refresh_active_session_count(&self) -> impl Future<Output = Result<usize, String>> + Send;
+    fn probe_status(&self) -> GamepadDriverStatus;
+    /// Persists the `gamepad` value. When `defer_restart` is `true`, service mode writes policy
+    /// and `sunshine.conf` without triggering an asynchronous background restart, so
+    /// [`Self::restart_host`] performs exactly one deterministic restart cycle.
+    fn sync_mode_config(
+        &self,
+        mode: &str,
+        defer_restart: bool,
+    ) -> impl Future<Output = Result<bool, String>> + Send;
+    fn restart_host(&self) -> impl Future<Output = Result<(), String>> + Send;
+    fn sync_remote_access(&self) -> impl Future<Output = Result<(), String>> + Send;
+    fn refresh_display(&self, force: bool) -> impl Future<Output = Result<(), String>> + Send;
+    fn translate(&self, key: &str) -> String;
+}
+
+/// Outcome of [`apply_gamepad_mode_change`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApplyGamepadModeResult {
+    pub mode: String,
+    pub restarted: bool,
+    pub status: GamepadDriverStatus,
+}
+
+/// Applies a `gamepad` emulation mode change with validation, active-driver gating,
+/// session guard, single clean restart when running, and rollback on error.
+pub async fn apply_gamepad_mode_change<H: GamepadModeHooks>(
+    hooks: &H,
+    raw_target_mode: &str,
+    previous_mode: &str,
+) -> Result<ApplyGamepadModeResult, String> {
+    let target = parse_gamepad_mode(raw_target_mode)?;
+    let rollback_mode = normalize_gamepad_mode(previous_mode);
+
+    let probe = hooks.probe_status();
+    if !probe.supported {
+        return Err(hooks.translate("gamepadDriverUnsupported"));
+    }
+
+    if probe.active_driver != GAMEPAD_DRIVER_SIDELANTERN_HID {
+        return Err(hooks.translate("gamepadModeRequiresNextGen"));
+    }
+
+    let phase = hooks.host_phase();
+    if phase == "starting" || phase == "stopping" {
+        return Err(hooks.translate("gamepadModeChangeTransition"));
+    }
+
+    let was_running = phase == "running";
+    if was_running {
+        match hooks.refresh_active_session_count().await {
+            Ok(0) => {}
+            Ok(_) => return Err(hooks.translate("gamepadModeChangeBusy")),
+            Err(_) => return Err(hooks.translate("gamepadModeChangeCheck")),
+        }
+    }
+
+    hooks.sync_mode_config(target, was_running).await?;
+
+    let mut host_restarted = false;
+    let restart_attempt = async {
+        if was_running {
+            hooks.restart_host().await?;
+            host_restarted = true;
+            hooks.sync_remote_access().await?;
+            hooks.refresh_display(true).await?;
+        }
+        Ok::<(), String>(())
+    }
+    .await;
+
+    if let Err(err) = restart_attempt {
+        let _ = hooks.sync_mode_config(rollback_mode, was_running).await;
+        if was_running && hooks.restart_host().await.is_ok() {
+            let _ = hooks.sync_remote_access().await;
+            let _ = hooks.refresh_display(true).await;
+        }
+        return Err(err);
+    }
+
+    let updated_status = status_from_probe_with_mode(
+        true,
+        probe.installed,
+        probe.needs_reboot,
+        &probe.active_driver,
+        target,
+    );
+    Ok(ApplyGamepadModeResult {
+        mode: target.to_owned(),
         restarted: host_restarted,
         status: updated_status,
     })
@@ -375,6 +549,7 @@ mod tests {
                 needs_reboot: false,
                 active_driver: "vigembus".to_owned(),
                 fallback_active: false,
+                gamepad_mode: "auto".to_owned(),
             }
         );
 
@@ -666,6 +841,287 @@ mod tests {
         assert!(!res.restarted);
         assert_eq!(res.driver, GAMEPAD_DRIVER_VIGEMBUS);
         assert_eq!(read_configured_gamepad_driver(&conf), GAMEPAD_DRIVER_VIGEMBUS);
+        let _ = fs::remove_file(&conf);
+    }
+
+    #[test]
+    fn reads_and_validates_gamepad_mode_tokens() {
+        for (raw, expected) in [
+            ("auto", GAMEPAD_MODE_AUTO),
+            ("AUTO", GAMEPAD_MODE_AUTO),
+            (" x360 ", GAMEPAD_MODE_X360),
+            ("xone", GAMEPAD_MODE_XONE),
+            ("xseries", GAMEPAD_MODE_XSERIES),
+            ("DS4", GAMEPAD_MODE_DS4),
+            ("ds5", GAMEPAD_MODE_DS5),
+            ("Switch", GAMEPAD_MODE_SWITCH),
+        ] {
+            assert_eq!(parse_gamepad_mode(raw).unwrap(), expected);
+            assert_eq!(normalize_gamepad_mode(raw), expected);
+        }
+        for bad in ["", "bogus", "generic", "dualsense", "xbox"] {
+            assert!(parse_gamepad_mode(bad).is_err(), "should reject {bad}");
+            assert_eq!(normalize_gamepad_mode(bad), GAMEPAD_MODE_AUTO);
+        }
+
+        let path = temp_conf("mode-read", "# comment\ngamepad = ds4 # PS4\ngamepad = switch\n");
+        assert_eq!(read_configured_gamepad_mode(&path), GAMEPAD_MODE_DS4);
+        let _ = fs::remove_file(&path);
+
+        let fallback = temp_conf("mode-default", "port = 47989\n");
+        assert_eq!(read_configured_gamepad_mode(&fallback), GAMEPAD_MODE_AUTO);
+        let _ = fs::remove_file(&fallback);
+    }
+
+    struct FakeModeHooks {
+        phase: String,
+        status: GamepadDriverStatus,
+        sessions: Result<usize, String>,
+        conf_path: PathBuf,
+        fail_first_restart: Mutex<bool>,
+        log: Mutex<Vec<String>>,
+    }
+
+    impl GamepadModeHooks for FakeModeHooks {
+        fn host_phase(&self) -> String {
+            self.phase.clone()
+        }
+        async fn refresh_active_session_count(&self) -> Result<usize, String> {
+            self.sessions.clone()
+        }
+        fn probe_status(&self) -> GamepadDriverStatus {
+            self.status.clone()
+        }
+        async fn sync_mode_config(&self, mode: &str, defer_restart: bool) -> Result<bool, String> {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("sync:{mode}:defer={defer_restart}"));
+            crate::sunshine_config::sync_gamepad_mode(&self.conf_path, mode)
+        }
+        async fn restart_host(&self) -> Result<(), String> {
+            let mut fail = self.fail_first_restart.lock().unwrap();
+            if *fail {
+                *fail = false;
+                self.log.lock().unwrap().push("restart:fail".to_owned());
+                return Err("restart crashed".to_owned());
+            }
+            self.log.lock().unwrap().push("restart:ok".to_owned());
+            Ok(())
+        }
+        async fn sync_remote_access(&self) -> Result<(), String> {
+            self.log.lock().unwrap().push("sync_remote".to_owned());
+            Ok(())
+        }
+        async fn refresh_display(&self, _force: bool) -> Result<(), String> {
+            self.log.lock().unwrap().push("refresh_display".to_owned());
+            Ok(())
+        }
+        fn translate(&self, key: &str) -> String {
+            key.to_owned()
+        }
+    }
+
+    #[tokio::test]
+    async fn cycles_gamepad_mode_with_real_config_and_single_restart() {
+        let conf = temp_conf(
+            "mode-cycle",
+            "# keep comment\nport = 47989\ngamepad_driver = sidelantern_hid\ngamepad = auto\n",
+        );
+        let sequence = [
+            (GAMEPAD_MODE_AUTO, GAMEPAD_MODE_DS4),
+            (GAMEPAD_MODE_DS4, GAMEPAD_MODE_XONE),
+            (GAMEPAD_MODE_XONE, GAMEPAD_MODE_DS5),
+            (GAMEPAD_MODE_DS5, GAMEPAD_MODE_SWITCH),
+            (GAMEPAD_MODE_SWITCH, GAMEPAD_MODE_AUTO),
+        ];
+        for (prev, next) in sequence {
+            let hooks = FakeModeHooks {
+                phase: "running".to_owned(),
+                status: status_from_probe_with_mode(
+                    true,
+                    true,
+                    false,
+                    GAMEPAD_DRIVER_SIDELANTERN_HID,
+                    prev,
+                ),
+                sessions: Ok(0),
+                conf_path: conf.clone(),
+                fail_first_restart: Mutex::new(false),
+                log: Mutex::new(Vec::new()),
+            };
+            let res = apply_gamepad_mode_change(&hooks, next, prev).await.unwrap();
+            assert_eq!(res.mode, next);
+            assert!(res.restarted);
+            assert_eq!(res.status.gamepad_mode, next);
+            assert_eq!(read_configured_gamepad_mode(&conf), next);
+            assert_eq!(
+                read_configured_gamepad_driver(&conf),
+                GAMEPAD_DRIVER_SIDELANTERN_HID
+            );
+            assert_eq!(
+                hooks.log.lock().unwrap().clone(),
+                vec![
+                    format!("sync:{next}:defer=true"),
+                    "restart:ok".to_owned(),
+                    "sync_remote".to_owned(),
+                    "refresh_display".to_owned(),
+                ]
+            );
+        }
+        assert!(fs::read_to_string(&conf).unwrap().contains("# keep comment\n"));
+        let _ = fs::remove_file(&conf);
+    }
+
+    #[tokio::test]
+    async fn rolls_back_gamepad_mode_on_restart_failure_and_guards_invalid_states() {
+        let conf = temp_conf(
+            "mode-rollback",
+            "gamepad_driver = sidelantern_hid\ngamepad = ds4\n",
+        );
+        let hooks = FakeModeHooks {
+            phase: "running".to_owned(),
+            status: status_from_probe_with_mode(
+                true,
+                true,
+                false,
+                GAMEPAD_DRIVER_SIDELANTERN_HID,
+                GAMEPAD_MODE_DS4,
+            ),
+            sessions: Ok(0),
+            conf_path: conf.clone(),
+            fail_first_restart: Mutex::new(true),
+            log: Mutex::new(Vec::new()),
+        };
+        let err = apply_gamepad_mode_change(&hooks, GAMEPAD_MODE_XONE, GAMEPAD_MODE_DS4)
+            .await
+            .unwrap_err();
+        assert_eq!(err, "restart crashed");
+        assert_eq!(read_configured_gamepad_mode(&conf), GAMEPAD_MODE_DS4);
+        assert_eq!(
+            hooks.log.lock().unwrap().clone(),
+            vec![
+                "sync:xone:defer=true",
+                "restart:fail",
+                "sync:ds4:defer=true",
+                "restart:ok",
+                "sync_remote",
+                "refresh_display",
+            ]
+        );
+
+        // Rejects invalid token without touching config.
+        assert!(apply_gamepad_mode_change(&hooks, "bogus", GAMEPAD_MODE_DS4).await.is_err());
+        assert_eq!(read_configured_gamepad_mode(&conf), GAMEPAD_MODE_DS4);
+
+        // Rejects when ViGEmBus is active.
+        let vigem = FakeModeHooks {
+            phase: "stopped".to_owned(),
+            status: status_from_probe_with_mode(true, true, false, GAMEPAD_DRIVER_VIGEMBUS, GAMEPAD_MODE_DS4),
+            sessions: Ok(0),
+            conf_path: conf.clone(),
+            fail_first_restart: Mutex::new(false),
+            log: Mutex::new(Vec::new()),
+        };
+        assert_eq!(
+            apply_gamepad_mode_change(&vigem, GAMEPAD_MODE_XONE, GAMEPAD_MODE_DS4)
+                .await
+                .unwrap_err(),
+            "gamepadModeRequiresNextGen"
+        );
+
+        // Rejects on non-Windows.
+        let nonwin = FakeModeHooks {
+            phase: "stopped".to_owned(),
+            status: GamepadDriverStatus::unsupported(),
+            sessions: Ok(0),
+            conf_path: conf.clone(),
+            fail_first_restart: Mutex::new(false),
+            log: Mutex::new(Vec::new()),
+        };
+        assert_eq!(
+            apply_gamepad_mode_change(&nonwin, GAMEPAD_MODE_DS4, GAMEPAD_MODE_AUTO)
+                .await
+                .unwrap_err(),
+            "gamepadDriverUnsupported"
+        );
+
+        // Rejects while streaming session is active.
+        let busy = FakeModeHooks {
+            phase: "running".to_owned(),
+            status: status_from_probe_with_mode(true, true, false, GAMEPAD_DRIVER_SIDELANTERN_HID, GAMEPAD_MODE_DS4),
+            sessions: Ok(1),
+            conf_path: conf.clone(),
+            fail_first_restart: Mutex::new(false),
+            log: Mutex::new(Vec::new()),
+        };
+        assert_eq!(
+            apply_gamepad_mode_change(&busy, GAMEPAD_MODE_SWITCH, GAMEPAD_MODE_DS4)
+                .await
+                .unwrap_err(),
+            "gamepadModeChangeBusy"
+        );
+
+        // Rejects during host transition.
+        let transitioning = FakeModeHooks {
+            phase: "starting".to_owned(),
+            status: status_from_probe_with_mode(true, true, false, GAMEPAD_DRIVER_SIDELANTERN_HID, GAMEPAD_MODE_DS4),
+            sessions: Ok(0),
+            conf_path: conf.clone(),
+            fail_first_restart: Mutex::new(false),
+            log: Mutex::new(Vec::new()),
+        };
+        assert_eq!(
+            apply_gamepad_mode_change(&transitioning, GAMEPAD_MODE_SWITCH, GAMEPAD_MODE_DS4)
+                .await
+                .unwrap_err(),
+            "gamepadModeChangeTransition"
+        );
+
+        let _ = fs::remove_file(&conf);
+    }
+
+    #[tokio::test]
+    async fn driver_toggle_preserves_gamepad_mode() {
+        let conf = temp_conf(
+            "driver-preserves-mode",
+            "gamepad_driver = sidelantern_hid\ngamepad = ds4\n",
+        );
+        let hooks = FakeHidHooks {
+            phase: "stopped".to_owned(),
+            status: status_from_probe_with_mode(
+                true,
+                true,
+                false,
+                GAMEPAD_DRIVER_SIDELANTERN_HID,
+                GAMEPAD_MODE_DS4,
+            ),
+            sessions: Ok(0),
+            conf_path: conf.clone(),
+            fail_first_start: Mutex::new(false),
+            log: Mutex::new(Vec::new()),
+        };
+        let off = apply_gamepad_driver_change(
+            &hooks,
+            GAMEPAD_DRIVER_VIGEMBUS,
+            GAMEPAD_DRIVER_SIDELANTERN_HID,
+        )
+        .await
+        .unwrap();
+        assert_eq!(off.driver, GAMEPAD_DRIVER_VIGEMBUS);
+        assert_eq!(off.status.gamepad_mode, GAMEPAD_MODE_DS4);
+        assert_eq!(read_configured_gamepad_mode(&conf), GAMEPAD_MODE_DS4);
+
+        let on = apply_gamepad_driver_change(
+            &hooks,
+            GAMEPAD_DRIVER_SIDELANTERN_HID,
+            GAMEPAD_DRIVER_VIGEMBUS,
+        )
+        .await
+        .unwrap();
+        assert_eq!(on.driver, GAMEPAD_DRIVER_SIDELANTERN_HID);
+        assert_eq!(on.status.gamepad_mode, GAMEPAD_MODE_DS4);
+        assert_eq!(read_configured_gamepad_mode(&conf), GAMEPAD_MODE_DS4);
         let _ = fs::remove_file(&conf);
     }
 }

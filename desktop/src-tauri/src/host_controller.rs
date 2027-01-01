@@ -510,6 +510,52 @@ impl HostController {
         self.start_internal().await
     }
 
+    /// Performs a single atomic service-coordinated restart and re-attach under `op_lock`.
+    ///
+    /// Prevents concurrent start/stop/refresh calls from interleaving while the service
+    /// restarts Sunshine after a policy update (e.g., `gamepad` emulation mode change).
+    pub async fn restart_with_inplace<F, Fut>(&self, inplace_restart: F) -> Result<HostState, String>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<(), String>>,
+    {
+        let _guard = self.op_lock.lock().await;
+        match inplace_restart().await {
+            Ok(()) => {
+                let mut inner = self.inner.lock().await;
+                inner.current = None;
+                inner.session_gen = inner.session_gen.wrapping_add(1);
+                inner.mutation_gen = inner.mutation_gen.wrapping_add(1);
+                inner.state.phase = "stopped".to_owned();
+                inner.state.pairings.clear();
+                inner.state.sessions = None;
+                inner.state.permissions = None;
+                inner.state.legacy_pairing = false;
+                drop(inner);
+                self.start_internal().await
+            }
+            Err(err) => {
+                let snap = {
+                    let mut inner = self.inner.lock().await;
+                    inner.current = None;
+                    inner.session_gen = inner.session_gen.wrapping_add(1);
+                    inner.mutation_gen = inner.mutation_gen.wrapping_add(1);
+                    inner.state.phase = "error".to_owned();
+                    inner.state.error = Some(err.clone());
+                    inner.state.port_conflict = None;
+                    inner.state.recovery = None;
+                    inner.state.pairings.clear();
+                    inner.state.sessions = None;
+                    inner.state.permissions = None;
+                    inner.state.legacy_pairing = false;
+                    inner.state.clone()
+                };
+                self.emit_state(&snap).await;
+                Err(err)
+            }
+        }
+    }
+
     /// Refreshes devices, pairings, active sessions, and permissions from the running engine.
     ///
     /// Coalesces overlapping full refreshes for the same `(session_gen, mutation_gen)` and

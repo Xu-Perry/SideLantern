@@ -161,6 +161,7 @@ pub fn run() {
             commands::uninstall_virtual_mic,
             commands::get_gamepad_driver_status,
             commands::apply_gamepad_driver,
+            commands::apply_gamepad_mode,
             commands::set_remote_access_enabled,
             commands::set_remote_access_listen_port,
             commands::login_remote_access,
