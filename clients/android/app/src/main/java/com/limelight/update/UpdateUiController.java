@@ -6,6 +6,7 @@ import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Typeface;
 import android.net.Uri;
@@ -51,11 +52,21 @@ public final class UpdateUiController {
     private final UpdateStore store;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
+    private static final class DownloadDialogViews {
+        final AlertDialog dialog;
+        final ProgressBar progressBar;
+        final TextView statusText;
+
+        DownloadDialogViews(AlertDialog dialog, ProgressBar progressBar, TextView statusText) {
+            this.dialog = dialog;
+            this.progressBar = progressBar;
+            this.statusText = statusText;
+        }
+    }
+
     private Runnable pendingAutoCheck;
     private UpdateClient.CancellationHandle activeHandle;
     private AlertDialog activeDialog;
-    private ProgressBar downloadProgressBar;
-    private TextView downloadProgressText;
     private boolean checkingOrDownloading = false;
     private boolean activeCheckIsManual = false;
     private boolean activeOperationIsDownload = false;
@@ -350,7 +361,7 @@ public final class UpdateUiController {
         final UpdateClient.CancellationHandle handle = new UpdateClient.CancellationHandle();
         activeHandle = handle;
         final File updatesDir = UpdateClient.getUpdatesDir(activity.getApplicationContext());
-        showDownloadingDialog(manifest, handle);
+        final DownloadDialogViews progressViews = showDownloadingDialog(manifest, handle);
 
         Thread thread = new Thread(() -> {
             File apkFile = null;
@@ -360,8 +371,13 @@ public final class UpdateUiController {
                         manifest,
                         updatesDir,
                         (downloadedBytes, totalBytes) -> mainHandler.post(() -> {
-                            if (activeHandle == handle && !handle.isCancelled()) {
-                                updateDownloadProgress(downloadedBytes, totalBytes);
+                            if (progressViews != null && shouldDispatchDownloadProgress(
+                                    activeHandle,
+                                    handle,
+                                    handle.isCancelled(),
+                                    activeDialog,
+                                    progressViews.dialog)) {
+                                updateDownloadProgress(progressViews, downloadedBytes, totalBytes);
                             }
                         }),
                         handle);
@@ -589,7 +605,8 @@ public final class UpdateUiController {
         presentDialog(dialog, AlertDialog.BUTTON_POSITIVE);
     }
 
-    private void showDownloadingDialog(UpdateManifest manifest, UpdateClient.CancellationHandle handle) {
+    private DownloadDialogViews showDownloadingDialog(UpdateManifest manifest,
+                                                      UpdateClient.CancellationHandle handle) {
         LinearLayout content = new LinearLayout(activity);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setPadding(dp(22), dp(14), dp(22), dp(8));
@@ -600,16 +617,18 @@ public final class UpdateUiController {
         content.addView(status);
 
         ProgressBar progressBar = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
-        progressBar.setIndeterminate(false);
+        progressBar.setIndeterminate(true);
         progressBar.setMax(100);
         progressBar.setProgress(0);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            ColorStateList accent = ColorStateList.valueOf(SideLanternTheme.ACCENT_PINE_DARK);
+            progressBar.setProgressTintList(accent);
+            progressBar.setIndeterminateTintList(accent);
+        }
         LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         pbLp.topMargin = dp(12);
         content.addView(progressBar, pbLp);
-
-        downloadProgressBar = progressBar;
-        downloadProgressText = status;
 
         AlertDialog dialog = new AlertDialog.Builder(activity)
                 .setTitle(activity.getString(R.string.sl_update_downloading_title) + " · " + manifest.version)
@@ -617,16 +636,51 @@ public final class UpdateUiController {
                 .setCancelable(false)
                 .setNegativeButton(R.string.sl_cancel, (d, w) -> handle.cancel())
                 .create();
-        presentDialog(dialog, AlertDialog.BUTTON_NEGATIVE);
+        if (!presentDialog(dialog, AlertDialog.BUTTON_NEGATIVE)) {
+            return null;
+        }
+        return new DownloadDialogViews(dialog, progressBar, status);
     }
 
-    private void updateDownloadProgress(long downloadedBytes, long totalBytes) {
-        if (downloadProgressBar == null || downloadProgressText == null || totalBytes <= 0L) {
+    /**
+     * Pure JVM guard ensuring a posted download progress callback only updates the dialog
+     * created for the currently active, non-cancelled download operation.
+     */
+    static boolean shouldDispatchDownloadProgress(Object currentActiveHandle,
+                                                  Object callbackHandle,
+                                                  boolean cancelled,
+                                                  Object currentActiveDialog,
+                                                  Object progressDialog) {
+        return callbackHandle != null
+                && currentActiveHandle == callbackHandle
+                && !cancelled
+                && progressDialog != null
+                && currentActiveDialog == progressDialog;
+    }
+
+    /**
+     * Computes a clamped {@code 0..100} integer percentage from byte counts without overflow.
+     */
+    static int computeProgressPercent(long downloadedBytes, long totalBytes) {
+        if (totalBytes <= 0L || downloadedBytes <= 0L) {
+            return 0;
+        }
+        if (downloadedBytes >= totalBytes) {
+            return 100;
+        }
+        return (int) Math.min(100L, Math.max(0L, (downloadedBytes * 100L) / totalBytes));
+    }
+
+    private void updateDownloadProgress(DownloadDialogViews views, long downloadedBytes, long totalBytes) {
+        if (views == null || totalBytes <= 0L) {
             return;
         }
-        int percent = (int) Math.min(100L, Math.max(0L, (downloadedBytes * 100L) / totalBytes));
-        downloadProgressBar.setProgress(percent);
-        downloadProgressText.setText(activity.getString(
+        int percent = computeProgressPercent(downloadedBytes, totalBytes);
+        if (views.progressBar.isIndeterminate()) {
+            views.progressBar.setIndeterminate(false);
+        }
+        views.progressBar.setProgress(percent);
+        views.statusText.setText(activity.getString(
                 R.string.sl_update_downloading_progress,
                 percent,
                 formatBytesMb(downloadedBytes),
@@ -674,9 +728,9 @@ public final class UpdateUiController {
         presentDialog(dialog, AlertDialog.BUTTON_POSITIVE);
     }
 
-    private void presentDialog(AlertDialog dialog, int preferredButtonId) {
+    private boolean presentDialog(AlertDialog dialog, int preferredButtonId) {
         if (!canPresentUi()) {
-            return;
+            return false;
         }
         dismissActiveDialog();
         activeDialog = dialog;
@@ -702,11 +756,10 @@ public final class UpdateUiController {
         dialog.setOnDismissListener(d -> {
             if (activeDialog == dialog) {
                 activeDialog = null;
-                downloadProgressBar = null;
-                downloadProgressText = null;
             }
         });
         dialog.show();
+        return true;
     }
 
     private void openDownloadPage() {
@@ -749,8 +802,6 @@ public final class UpdateUiController {
                 // Window already detached
             }
             activeDialog = null;
-            downloadProgressBar = null;
-            downloadProgressText = null;
         }
     }
 

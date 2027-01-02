@@ -38,6 +38,7 @@ public final class UpdateClient {
     public static final long STALE_APK_MAX_AGE_MS = 7L * 24L * 60L * 60L * 1000L;
     private static final int STREAM_BUFFER_SIZE = 16 * 1024;
     private static final long PROGRESS_THROTTLE_MS = 100L;
+    private static final long PROGRESS_THROTTLE_NANOS = TimeUnit.MILLISECONDS.toNanos(PROGRESS_THROTTLE_MS);
 
     public interface ProgressListener {
         void onProgress(long downloadedBytes, long totalBytes);
@@ -419,7 +420,8 @@ public final class UpdateClient {
         }
 
         long totalBytes = 0L;
-        long lastProgressTime = 0L;
+        long lastProgressNanos = 0L;
+        boolean reportedFirstProgress = false;
         boolean completed = false;
         try (FileOutputStream fos = new FileOutputStream(partFile)) {
             byte[] buf = new byte[STREAM_BUFFER_SIZE];
@@ -438,9 +440,12 @@ public final class UpdateClient {
                 fos.write(buf, 0, n);
 
                 if (listener != null) {
-                    long now = System.currentTimeMillis();
-                    if (totalBytes == expectedSizeBytes || (now - lastProgressTime) >= PROGRESS_THROTTLE_MS) {
-                        lastProgressTime = now;
+                    long nowNanos = System.nanoTime();
+                    if (!reportedFirstProgress
+                            || totalBytes == expectedSizeBytes
+                            || (nowNanos - lastProgressNanos) >= PROGRESS_THROTTLE_NANOS) {
+                        reportedFirstProgress = true;
+                        lastProgressNanos = nowNanos;
                         listener.onProgress(totalBytes, expectedSizeBytes);
                     }
                 }
