@@ -687,9 +687,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         controllerHandler = new ControllerHandler(this, conn, this, prefConfig);
         controllerHandler.setTvKeyboardShortcutEnabled(isTelevision);
         controllerHandler.setMouseEmulationStateListener(this::onControllerMouseEmulationChanged);
-        controllerHandler.setOverlayGamepadListener((buttonFlags, leftStickX, leftStickY) -> {
+        controllerHandler.setOverlayGamepadListener((buttonFlags, leftStickX, leftStickY, leftTrigger) -> {
             if (tvKeyboardOverlay != null && tvKeyboardOverlay.isOpen()) {
-                tvKeyboardOverlay.handleUsbGamepadState(buttonFlags, leftStickX, leftStickY);
+                tvKeyboardOverlay.handleUsbGamepadState(buttonFlags, leftStickX, leftStickY, leftTrigger);
             }
         });
         keyboardTranslator = new KeyboardTranslator();

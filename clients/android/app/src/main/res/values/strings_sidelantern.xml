@@ -635,6 +635,8 @@
 
     <string name="sl_tv_kb_title">Keyboard</string>
     <string name="sl_tv_kb_page_symbols">Symbols</string>
+    <string name="sl_tv_kb_pinyin_badge">Pinyin</string>
+    <string name="sl_tv_kb_pinyin_empty_hint">Type pinyin · LT+A/X/B/Y pick · LT+LB/RB page</string>
     <string name="sl_tv_kb_gamepad_hints">A Type · X Backspace · Y Space · LB Shift · RB Symbols · Start Enter · B Close</string>
     <string name="sl_tv_kb_space">Space</string>
     <string name="sl_tv_kb_dock_top">↑ Top</string>

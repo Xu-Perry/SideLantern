@@ -22,12 +22,12 @@ import java.util.concurrent.Executors;
 public final class TvKeyboardSoundPlayer {
 
     public enum Cue {
-        MOVE("move.wav", 0.38f),
-        TYPE("type.wav", 0.55f),
-        BACKSPACE("backspace.wav", 0.52f),
-        ACTION("action.wav", 0.50f),
-        OPEN("open.wav", 0.45f),
-        CLOSE("close.wav", 0.42f);
+        MOVE("move.wav", 0.78f),
+        TYPE("type.wav", 0.96f),
+        BACKSPACE("backspace.wav", 0.92f),
+        ACTION("action.wav", 0.94f),
+        OPEN("open.wav", 0.88f),
+        CLOSE("close.wav", 0.85f);
 
         public final String fileName;
         public final float volume;
@@ -39,7 +39,7 @@ public final class TvKeyboardSoundPlayer {
     }
 
     public static final int SAMPLE_RATE = 44100;
-    private static final String CACHE_DIR_NAME = "sl_tv_kb_sfx_v1";
+    private static final String CACHE_DIR_NAME = "sl_tv_kb_sfx_v2";
 
     private final SoundPool soundPool;
     private final Map<Cue, Integer> soundIds = new EnumMap<>(Cue.class);
@@ -137,17 +137,17 @@ public final class TvKeyboardSoundPlayer {
     static short[] synthesizePcm(Cue cue) {
         switch (cue) {
             case MOVE:
-                return synthSweep(20, 520.0, 420.0, 0.26, 0.18, 9.0);
+                return synthSweep(22, 540.0, 430.0, 0.58, 0.22, 7.5);
             case TYPE:
-                return synthSweep(26, 920.0, 740.0, 0.38, 0.25, 7.5);
+                return synthSweep(28, 940.0, 740.0, 0.78, 0.28, 6.2);
             case BACKSPACE:
-                return synthSweep(30, 600.0, 340.0, 0.36, 0.12, 6.5);
+                return synthSweep(32, 620.0, 340.0, 0.74, 0.16, 5.5);
             case ACTION:
-                return synthTwoTone(20, 680.0, 26, 1020.0, 0.36);
+                return synthTwoTone(22, 680.0, 28, 1020.0, 0.74);
             case OPEN:
-                return synthTwoTone(26, 523.25, 34, 783.99, 0.32);
+                return synthTwoTone(28, 523.25, 36, 783.99, 0.68);
             case CLOSE:
-                return synthTwoTone(24, 659.25, 30, 440.0, 0.30);
+                return synthTwoTone(26, 659.25, 32, 440.0, 0.64);
             default:
                 return new short[0];
         }

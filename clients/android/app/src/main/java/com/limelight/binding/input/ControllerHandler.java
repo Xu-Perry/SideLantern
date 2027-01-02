@@ -99,7 +99,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
      * (e.g. Android TV on-screen keyboard navigation via USB-driver gamepads).
      */
     public interface OverlayGamepadListener {
-        void onOverlayGamepadState(int buttonFlags, float leftStickX, float leftStickY);
+        void onOverlayGamepadState(int buttonFlags, float leftStickX, float leftStickY, float leftTrigger);
     }
 
     /**
@@ -3393,7 +3393,8 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                     final int buttons = buttonFlags;
                     final float lx = leftStickX;
                     final float ly = leftStickY;
-                    mainThreadHandler.post(() -> listener.onOverlayGamepadState(buttons, lx, ly));
+                    final float lt = leftTrigger;
+                    mainThreadHandler.post(() -> listener.onOverlayGamepadState(buttons, lx, ly, lt));
                 }
                 return;
             }

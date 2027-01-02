@@ -635,6 +635,8 @@
 
     <string name="sl_tv_kb_title">电视键盘</string>
     <string name="sl_tv_kb_page_symbols">符号与功能键</string>
+    <string name="sl_tv_kb_pinyin_badge">中文拼音</string>
+    <string name="sl_tv_kb_pinyin_empty_hint">输入拼音 · LT+A/X/B/Y 选词 · LT+L1/R1 翻页</string>
     <string name="sl_tv_kb_gamepad_hints">A 输入 · X 退格 · Y 空格 · LB 大小写 · RB 符号 · Start 回车 · B 关闭</string>
     <string name="sl_tv_kb_space">空格</string>
     <string name="sl_tv_kb_dock_top">↑ 置顶</string>

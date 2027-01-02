@@ -1,0 +1,819 @@
+nihao	你好
+xiexie	谢谢
+haode	好的
+keyi	可以
+buxing	不行
+meiwenti	没问题
+dengyixia	等一下
+mashang	马上
+laila	来啦
+kaishi	开始
+jieshu	结束
+jiayou	加油
+lihai	厉害
+haha	哈哈
+hahaha	哈哈哈
+zaijian	再见
+wanan	晚安
+zaoshanghao	早上好
+wanshanghao	晚上好
+buhaoyisi	不好意思
+duibuqi	对不起
+meishi	没事
+zhidao	知道
+buzhidao	不知道
+shenme	什么
+zenme	怎么
+weishenme	为什么
+nali	哪里 那里
+xianzai	现在
+jintian	今天
+mingtian	明天
+zuotian	昨天
+yiqi	一起
+pengyou	朋友
+dajia	大家
+women	我们
+nimen	你们
+tamen	他们
+ziji	自己
+zhende	真的
+feichang	非常
+bucuo	不错
+tinghao	挺好
+youdian	有点
+taihaole	太好了
+dengdeng	等等
+huilai	回来
+shangxian	上线
+xiaxian	下线
+zudui	组队
+kaihei	开黑
+yuyin	语音
+maikefeng	麦克风
+tingbudao	听不到
+kale	卡了
+diaoxian	掉线
+chonglian	重连
+yanchi	延迟
+zhenlv	帧率
+zhenlu	帧率
+huazhi	画质
+shengyin	声音
+jingyin	静音
+quanping	全屏
+chuangkou	窗口
+qiehuan	切换
+meiyou	没有
+zheme	这么
+name	那么
+yijing	已经
+yinwei	因为
+suoyi	所以
+danshi	但是
+ruguo	如果
+suiran	虽然
+keneng	可能
+yinggai	应该
+xuyao	需要
+xihuan	喜欢
+kaixin	开心
+fangxin	放心
+xiwang	希望
+ganxie	感谢
+gongxi	恭喜
+wanle	完了
+haole	好了
+guolai	过来
+guoqu	过去
+chulai	出来
+jinqu	进去
+kankan	看看
+shishi	试试
+xiangxiang	想想
+shuoshuo	说说
+zenmeyang	怎么样
+shenmeshihou	什么时候
+meiguanxi	没关系
+buyongxie	不用谢
+bukeqi	不客气
+wusuowei	无所谓
+suibian	随便
+douxing	都行
+haoba	好吧
+xingba	行吧
+duide	对的
+shide	是的
+bushi	不是
+meicuo	没错
+qishi	其实
+ranhou	然后
+erqie	而且
+huozhe	或者
+haishi	还是
+zhiyao	只要
+zhiyou	只有
+bixu	必须
+yiding	一定
+kending	肯定
+yiban	一般
+tebie	特别
+bijiao	比较
+juede	觉得
+renwei	认为
+yiwei	以为
+mingbai	明白
+dongle	懂了
+wangji	忘记
+jide	记得
+shijian	时间
+difang	地方
+dongxi	东西
+shiqing	事情
+wenti	问题
+banfa	办法
+jihui	机会
+jieguo	结果
+yuanyin	原因
+yisi	意思
+ganjue	感觉
+qingkuang	情况
+gongzuo	工作
+xuexi	学习
+shenghuo	生活
+xiuxi	休息
+shuijiao	睡觉
+chifan	吃饭
+heshui	喝水
+chumen	出门
+huijia	回家
+shangban	上班
+xiaban	下班
+fangjia	放假
+zhoumo	周末
+tianqi	天气
+xiayu	下雨
+xiaxue	下雪
+zhanghao	账号
+mima	密码
+denglu	登录
+zhuce	注册
+yanzhengma	验证码
+youxiang	邮箱
+shouji	手机
+diannao	电脑
+dianshi	电视
+keting	客厅
+woshi	卧室 我是
+shufang	书房
+zhuji	主机
+kehuduan	客户端
+shoubing	手柄
+jianpan	键盘
+shubiao	鼠标
+yaokongqi	遥控器
+shezhi	设置
+wangluo	网络
+lianjie	连接
+duankai	断开
+chongqi	重启
+guanji	关机
+shuimian	睡眠
+zhuomian	桌面
+wenjian	文件
+xiazai	下载
+anzhuang	安装
+gengxin	更新
+sousuo	搜索
+liulanqi	浏览器
+shurufa	输入法
+zhongwen	中文
+yingwen	英文
+queren	确认
+quxiao	取消
+queding	确定
+fanhui	返回
+baocun	保存
+shanchu	删除
+fuzhi	复制
+zhantie	粘贴
+guanbi	关闭
+dakai	打开
+qidong	启动
+tuichu	退出
+zanting	暂停
+jixu	继续
+xiayiji	下一集
+shangyiji	上一集
+dianying	电影
+dianshiju	电视剧
+dongman	动漫
+zongyi	综艺
+yinyue	音乐
+shipin	视频
+zhibo	直播
+youxi	游戏
+chuanliu	串流
+tideng	提灯
+bilili	哔哩哔哩
+bilibili	哔哩哔哩
+douyin	抖音
+weixin	微信
+tengxun	腾讯
+wangyi	网易
+mihayou	米哈游
+yuanshen	原神
+heishenhua	黑神话
+wukong	悟空
+yingxionglianmeng	英雄联盟
+wangzherongyao	王者荣耀
+hepingjingying	和平精英
+juediqiusheng	绝地求生
+saibopengke	赛博朋克
+aierdengfahuan	艾尔登法环
+saierda	塞尔达
+maliao	马里奥
+rentiantang	任天堂
+suoni	索尼
+weiruan	微软
+guge	谷歌
+pingguo	苹果
+xiaomi	小米
+huawei	华为
+leiniao	雷鸟
+haixin	海信
+chuangwei	创维
+zhongguo	中国
+beijing	北京
+shanghai	上海
+guangzhou	广州
+shenzhen	深圳
+hangzhou	杭州
+chengdu	成都
+wuhan	武汉
+nanjing	南京
+xunlei	迅雷
+baidu	百度
+wangpan	网盘
+aliyun	阿里云
+fenbianlv	分辨率
+fenbianlu	分辨率
+malv	码率
+malu	码率
+yinxiao	音效
+zhendong	震动
+fuping	副屏
+zhuping	主屏
+xuniping	虚拟屏
+suoping	锁屏
+jiesuo	解锁
+kaiji	开机
+yuancheng	远程
+juyuwang	局域网
+zhilian	直连
+zhongji	中继
+yingpan	硬盘
+neicun	内存
+xianka	显卡
+xitong	系统
+ruanjian	软件
+yingyong	应用
+chengxu	程序
+gongju	工具
+bianji	编辑
+shuru	输入
+shuchu	输出
+fasong	发送
+jieshou	接收
+shangchuan	上传
+fenxiang	分享
+tongbu	同步
+jianqieban	剪贴板
+kuaijiejian	快捷键
+bangzhu	帮助
+fankui	反馈
+liaotian	聊天
+xiaoxi	消息
+tongzhi	通知
+tishi	提示
+cuowu	错误
+chenggong	成功
+shibai	失败
+zhengchang	正常
+yichang	异常
+anquan	安全
+mianfei	免费
+huiyuan	会员
+kaiguan	开关
+xuanze	选择
+xuanxiang	选项
+moshi	模式
+zidong	自动
+shoudong	手动
+moren	默认
+zidingyi	自定义
+gaoji	高级
+jichu	基础
+jiandan	简单
+fuza	复杂
+fangbian	方便
+shufu	舒服
+haokan	好看
+haowan	好玩
+haoting	好听
+haochi	好吃
+yixia	一下
+yidian	一点
+yige	一个
+liangge	两个
+sange	三个
+jige	几个
+duoshao	多少
+xianzaide	现在的
+dengwo	等我
+wozai	我在
+woyou	我有
+woyao	我要
+woxiang	我想
+wokan	我看
+wode	我的
+nide	你的
+tade	他的
+zhege	这个
+nage	那个
+zhexie	这些
+naxie	那些
+zheli	这里
+keyima	可以吗
+haoma	好吗
+duima	对吗
+shima	是吗
+zenmele	怎么了
+meibanfa	没办法
+meishijian	没时间
+buhuiba	不会吧
+zhendema	真的吗
+taihaowan	太好玩
+daguai	打怪
+shengji	升级
+zhuangbei	装备
+fuben	副本
+renwu	任务
+ditu	地图
+jineng	技能
+xueliang	血量
+fuhuo	复活
+shengli	胜利
+dazhao	大招
+baozha	爆炸
+cheli	撤离
+jiuyuan	救援
+baohu	保护
+gongji	攻击
+fangyu	防御
+zhiliao	治疗
+fuzhu	辅助
+danye	打野
+zhongdan	中单
+shangdan	上单
+xiadan	下路
+tanke	坦克
+fashi	法师
+sheshou	射手
+cike	刺客
+zhanshi	战士
+nandu	难度
+cundang	存档
+dudang	读档
+tongguan	通关
+chengjiu	成就
+paihang	排行
+saiji	赛季
+duanwei	段位
+pipei	匹配
+paiwei	排位
+juese	角色
+mingzi	名字
+nicheng	昵称
+touxiang	头像
+qianming	签名
+haoyou	好友
+gonghui	公会
+zhandui	战队
+shangdian	商店
+beibao	背包
+cangku	仓库
+jinbi	金币
+zuanshi	钻石
+chouka	抽卡
+baodi	保底
+huodong	活动
+fuli	福利
+libao	礼包
+duihuan	兑换
+duihuanma	兑换码
+kefu	客服
+jubao	举报
+lahei	拉黑
+pingbi	屏蔽
+de	的 地 得 德
+di	的 地 第 低 弟 递 提 堤 滴 迪 敌 笛 狄 涤 翟 嫡 抵 底 蒂 帝 缔
+yi	一 以 已 意 亿 宜 椅 衣 壹 医 揖 铱 依 伊 颐 夷 遗 移 仪 胰 疑 沂 姨 彝 蚁 倚 乙 矣 艺 抑 易 邑 屹 役 臆 逸 肄 疫 亦 裔 毅 忆 义 益 溢 诣 议 谊 译 异 翼 翌 绎
+shi	是 时 事 十 实 使 世 市 师 视 室 始 识 似 匙 失 狮 施 湿 诗 尸 虱 石 拾 食 蚀 史 矢 屎 驶 式 示 士 柿 拭 誓 逝 势 嗜 噬 适 仕 侍 释 饰 氏 恃 试
+bu	不 部 步 补 布 捕 哺 埠 簿 怖 埔
+le	了 乐
+liao	了 聊 辽 撩 僚 疗 燎 寥 潦 撂 镣 廖 料
+zai	在 再 载 栽 哉 灾 宰
+ren	人 任 壬 仁 忍 韧 认 刃 妊 纫
+you	有 又 由 游 友 右 油 幽 优 悠 忧 尤 邮 铀 犹 酉 佑 釉 诱 幼
+wo	我 握 卧 窝 涡 蜗 喔 挝 斡 沃
+ta	他 她 它 塔 踏 塌 獭 挞 蹋 拓
+zhe	这 着 者 浙 折 遮 哲 蛰 辙 锗 蔗
+zhong	中 种 重 盅 忠 钟 衷 终 肿 仲 众
+da	大 打 哒 搭 达 答 瘩
+lai	来 莱 赖
+shang	上 墒 伤 商 赏 晌 尚 裳
+guo	国 过 郭 锅 果 裹
+ge	个 哥 歌 搁 戈 鸽 胳 疙 割 革 葛 格 阁 隔 铬 各 咯
+dao	到 道 倒 刀 捣 蹈 岛 祷 导 稻 悼 盗
+shuo	说 硕 朔 烁
+men	们 门 闷
+wei	为 位 魏 威 巍 微 危 韦 违 桅 围 唯 惟 潍 维 苇 萎 委 伟 伪 尾 纬 未 蔚 味 畏 胃 喂 渭 谓 尉 慰 卫
+zi	子 自 紫 兹 咨 资 姿 滋 淄 孜 仔 籽 滓 渍 字
+he	和 喝 河 何 吓 呵 荷 菏 核 禾 合 盒 阂 涸 赫 褐 鹤 贺
+huo	和 活 火 豁 伙 获 或 惑 霍 货 祸
+ni	你 尼 泥 拟 逆 妮 霓 倪 匿 腻 溺
+chu	出 处 初 橱 厨 躇 锄 雏 滁 除 楚 础 储 矗 搐 触 畜
+ye	也 业 爷 叶 椰 噎 耶 野 冶 页 掖 曳 腋 夜 液
+nian	年 念 蔫 拈 碾 撵 捻
+dei	得
+jiu	就 九 揪 究 纠 玖 韭 久 灸 酒 厩 救 旧 臼 舅 咎 疚
+na	那 拿 哪 呐 钠 娜 纳
+yao	要 邀 腰 妖 瑶 摇 尧 遥 窑 谣 姚 咬 舀 药 耀 钥
+xia	下 吓 瞎 虾 匣 霞 辖 暇 峡 侠 狭 夏
+sheng	生 声 省 盛 甥 牲 升 绳 剩 胜 圣
+hui	会 回 灰 挥 辉 徽 恢 蛔 毁 悔 慧 卉 惠 晦 贿 秽 烩 汇 讳 诲 绘
+kuai	会 快 块 筷 侩
+zhao	着 找 赵 朝 招 昭 沼 照 罩 兆 肇 召 爪
+zhuo	着 桌 捉 拙 卓 茁 酌 啄 灼 浊
+qu	去 取 曲 趋 区 蛆 躯 屈 驱 渠 娶 龋 趣
+zhi	之 只 知 置 制 芝 枝 支 吱 蜘 肢 脂 汁 织 职 直 植 殖 执 值 侄 址 指 止 趾 旨 纸 志 挚 掷 至 致 帜 峙 智 秩 稚 质 炙 痔 滞 治 窒
+jia	家 加 嘉 枷 夹 佳 荚 颊 贾 甲 钾 假 稼 价 架 驾 嫁 茄
+xue	学 雪 血 削 靴 薛 穴
+dui	对 堆 兑 队
+ke	可 客 坷 苛 柯 棵 磕 颗 科 壳 渴 克 刻 课
+li	里 理 力 立 厉 李 厘 梨 犁 黎 篱 狸 离 漓 鲤 礼 莉 荔 吏 栗 丽 励 砾 历 利 傈 例 俐 痢 粒 沥 隶 璃 哩
+hou	后 喉 侯 猴 吼 厚 候
+xiao	小 笑 消 肖 萧 硝 霄 哮 嚣 销 宵 淆 晓 孝 校 啸 效
+me	么
+xin	心 新 信 薪 芯 锌 欣 辛 忻 衅
+duo	多 度 掇 哆 夺 垛 躲 朵 跺 舵 剁 惰 堕
+tian	天 田 添 填 甜 恬 舔 腆
+er	而 二 儿 耳 尔 饵 洱 贰
+neng	能
+hao	好 号 豪 毫 耗 浩 壕 嚎 郝 貉
+dou	都 兜 抖 斗 陡 豆 逗 痘
+du	都 读 杜 度 督 毒 犊 独 堵 睹 赌 镀 肚 渡 妒
+ran	然 燃 冉 染
+mei	没 美 妹 玫 枚 梅 酶 霉 煤 眉 媒 镁 每 昧 寐 媚
+mo	没 模 摸 摹 蘑 膜 磨 摩 魔 抹 末 莫 墨 默 沫 漠 寞 陌
+ri	日
+yu	于 与 鱼 雨 余 豫 渝 迂 淤 盂 榆 虞 愚 舆 俞 逾 愉 渔 隅 予 娱 屿 禹 宇 语 羽 玉 域 芋 郁 遇 喻 峪 御 愈 欲 狱 育 誉 浴 寓 裕 预 驭
+qi	起 其 气 期 七 奇 欺 栖 戚 妻 凄 漆 柒 沏 棋 歧 畦 崎 脐 齐 旗 祈 祁 骑 岂 乞 企 启 契 砌 器 迄 弃 汽 泣 讫
+hai	还 海 害 骸 孩 氦 亥 骇 咳
+huan	还 换 欢 环 桓 缓 患 唤 痪 豢 焕 涣 宦 幻
+fa	发 法 罚 筏 伐 乏 阀 珐
+cheng	成 程 称 盛 撑 城 橙 呈 乘 惩 澄 诚 承 逞 骋 秤
+zuo	作 坐 左 昨 琢 佐 做 座
+dang	当 挡 党 荡 档
+xiang	想 向 相 箱 湘 降 厢 镶 香 襄 乡 翔 祥 详 响 享 项 巷 橡 像 象
+kan	看 槛 刊 堪 勘 坎 砍
+wen	文 问 稳 瘟 温 蚊 闻 纹 吻 紊
+wu	无 五 午 吴 巫 呜 钨 乌 污 诬 屋 芜 梧 吾 毋 武 捂 舞 伍 侮 坞 戊 雾 晤 物 勿 务 悟 误
+kai	开 揩 楷 凯 慨
+shou	手 收 首 守 寿 授 售 受 瘦 兽
+yong	用 拥 佣 臃 痈 庸 雍 踊 蛹 咏 泳 涌 永 恿 勇
+zhu	主 住 注 助 朱 珠 株 蛛 猪 诸 诛 逐 竹 烛 煮 拄 瞩 嘱 著 柱 蛀 贮 铸 筑 祝 驻
+xing	行 性 星 省 兴 腥 猩 惺 刑 型 形 邢 醒 幸 杏 姓
+hang	行 夯 杭 航
+fang	方 放 房 坊 芳 肪 防 妨 仿 访 纺
+ru	如 入 茹 蠕 儒 孺 辱 乳 汝 褥
+qian	前 歉 千 钱 牵 扦 钎 铅 迁 签 仟 谦 乾 黔 钳 潜 遣 浅 谴 堑 嵌 欠
+suo	所 索 蓑 梭 唆 缩 琐 锁
+ben	本 奔 苯 笨
+jian	见 间 键 简 歼 监 坚 尖 笺 煎 兼 肩 艰 奸 缄 茧 检 柬 碱 硷 拣 捡 俭 剪 减 荐 鉴 践 贱 箭 件 健 舰 剑 饯 渐 溅 涧 建
+jing	经 京 荆 兢 茎 睛 晶 鲸 惊 精 粳 井 警 景 颈 静 境 敬 镜 径 痉 靖 竟 竞 净
+tou	头 偷 投 透
+mian	面 免 棉 眠 绵 冕 勉 娩 缅
+gong	公 工 恭 供 攻 功 龚 躬 宫 弓 巩 汞 拱 贡 共
+tong	同 通 桐 酮 瞳 铜 彤 童 桶 捅 筒 统 痛
+san	三 散 叁 伞
+lao	老 捞 劳 牢 佬 姥 酪 烙 涝
+cong	从 聪 葱 囱 匆 丛
+dong	动 东 董 冬 懂 栋 侗 恫 冻 洞
+liang	两 亮 梁 粮 凉 粱 良 辆 量 晾 谅
+chang	长 场 常 唱 昌 猖 尝 偿 肠 厂 敞 畅 倡
+zhang	长 张 账 涨 樟 章 彰 漳 掌 杖 丈 帐 仗 胀 瘴 障
+min	民 闽 抿 皿 敏 悯
+yang	样 阳 杨 殃 央 鸯 秧 扬 佯 疡 羊 洋 氧 仰 痒 养 漾
+xian	现 先 掀 锨 仙 鲜 纤 咸 贤 衔 舷 闲 涎 弦 嫌 显 险 献 县 腺 馅 羡 宪 陷 限 线
+fen	分 粉 芬 酚 吩 氛 纷 坟 焚 汾 奋 份 忿 愤 粪
+jiang	将 强 蒋 降 僵 姜 浆 江 疆 桨 奖 讲 匠 酱
+wai	外 歪
+dan	但 担 单 弹 耽 丹 郸 掸 胆 旦 氮 惮 淡 诞 蛋
+shen	身 什 神 砷 申 呻 伸 深 娠 绅 沈 审 婶 甚 肾 慎 渗
+xie	些 写 谢 解 血 楔 歇 蝎 鞋 协 挟 携 邪 斜 胁 谐 械 卸 蟹 懈 泄 泻 屑
+gao	高 篙 皋 膏 羔 糕 搞 镐 稿 告
+jin	进 金 近 今 津 晋 禁 尽 巾 筋 斤 襟 紧 锦 仅 谨 靳 烬 浸 劲
+ba	吧 把 爸 八 巴 拔 芭 捌 扒 叭 笆 疤 跋 靶 耙 坝 霸 罢
+ci	此 次 疵 茨 磁 雌 辞 慈 瓷 词 刺 赐 伺
+dian	电 点 店 典 垫 颠 滇 掂 碘 靛 佃 甸 惦 奠 淀 殿
+yue	月 乐 粤 曰 约 越 跃 岳 悦 阅
+ming	明 名 命 螟 鸣 铭
+quan	全 圈 颧 权 醛 泉 痊 拳 犬 券 劝
+ji	己 机 几 冀 吉 奇 系 击 圾 基 畸 稽 积 箕 肌 饥 迹 激 讥 鸡 姬 绩 缉 极 棘 辑 籍 集 及 急 疾 汲 即 嫉 级 挤 脊 蓟 技 季 伎 祭 剂 悸 济 寄 寂 计 记 既 忌 际 妓 继 纪 藉
+hua	话 化 华 画 花 划 哗 猾 滑
+qing	情 清 轻 青 氢 倾 卿 擎 晴 氰 顷 请 庆
+zheng	正 政 郑 蒸 挣 睁 征 狰 争 怔 整 拯 症 证
+ding	定 订 丁 盯 叮 钉 顶 鼎 锭
+nv	女
+nu	女 奴 努 怒
+gei	给
+deng	等 登 灯 邓 蹬 瞪 凳
+hen	很 痕 狠 恨
+zui	最 嘴 醉 罪
+bian	便 鞭 边 编 贬 扁 变 卞 辨 辩 辫 遍
+pian	便 篇 偏 片 骗
+yin	因 音 银 茵 荫 殷 阴 姻 吟 淫 寅 饮 尹 引 隐 印
+chong	重 充 冲 虫 崇 宠
+bei	被 北 杯 碑 悲 卑 辈 背 贝 钡 倍 狈 备 惫 焙
+zou	走 邹 奏 揍
+si	四 似 斯 撕 嘶 思 私 司 丝 死 肆 寺 嗣 饲 巳
+kou	口 抠 扣 寇
+jiao	教 角 觉 蕉 椒 礁 焦 胶 交 郊 浇 骄 娇 搅 铰 矫 侥 脚 狡 饺 缴 绞 剿 酵 轿 较 叫 窖
+xi	西 戏 喜 希 洗 系 昔 熙 析 硒 矽 晰 嘻 吸 锡 牺 稀 息 悉 膝 夕 惜 熄 烯 溪 汐 犀 檄 袭 席 习 媳 铣 隙 细
+ping	平 屏 乒 坪 苹 萍 凭 瓶 评
+zhen	真 珍 斟 甄 砧 臻 贞 针 侦 枕 疹 诊 震 振 镇 阵 帧
+ting	听 厅 烃 汀 廷 停 亭 庭 挺 艇
+shao	少 梢 捎 稍 烧 芍 勺 韶 哨 邵 绍
+guan	关 棺 官 冠 观 管 馆 罐 惯 灌 贯
+bing	并 柄 冰 兵 丙 秉 饼 炳 病
+nei	内 馁
+que	却 确 缺 炔 瘸 鹊 榷 雀
+dai	代 呆 歹 傣 戴 带 殆 贷 袋 待 逮 怠
+jun	军 均 菌 钧 君 峻 俊 竣 浚 郡 骏
+chan	产 搀 掺 蝉 馋 谗 缠 铲 阐 颤
+shan	山 删 单 陕 珊 苫 杉 煽 衫 闪 擅 赡 膳 善 汕 扇 缮
+tai	太 台 胎 苔 抬 泰 酞 态 汰
+shui	水 睡 税
+wan	万 玩 晚 皖 豌 弯 湾 顽 丸 烷 完 碗 挽 惋 宛 婉 腕
+yan	眼 焉 咽 阉 烟 淹 盐 严 研 蜒 岩 延 言 颜 阎 炎 沿 奄 掩 衍 演 艳 堰 燕 厌 砚 雁 唁 彦 焰 宴 谚 验
+ti	体 提 梯 剔 踢 锑 题 蹄 啼 替 嚏 惕 涕 剃 屉
+bie	别 鳖 憋 瘪
+zong	总 鬃 棕 踪 宗 综 纵
+cai	才 蔡 猜 裁 材 财 睬 踩 采 彩 菜
+shu	书 数 鼠 输 树 蔬 枢 梳 殊 抒 叔 舒 淑 疏 赎 孰 熟 薯 暑 曙 署 蜀 黍 属 术 述 束 戍 竖 墅 庶 漱 恕
+bi	比 逼 鼻 鄙 笔 彼 碧 蓖 蔽 毕 毙 毖 币 庇 痹 闭 敝 弊 必 壁 臂 避 陛
+yuan	员 远 元 袁 鸳 渊 冤 垣 原 援 辕 园 圆 猿 源 缘 苑 愿 怨 院
+mu	目 模 拇 牡 亩 姆 母 墓 暮 幕 募 慕 木 睦 牧 穆
+bao	报 抱 苞 胞 包 褒 薄 雹 保 堡 饱 宝 暴 豹 鲍 爆
+ma	吗 马 妈 码 麻 玛 蚂 骂 嘛
+nan	难 南 男
+wang	网 望 王 汪 亡 枉 往 旺 忘 妄
+luo	络 罗 落 萝 螺 逻 锣 箩 骡 裸 洛 骆
+mi	密 眯 醚 靡 糜 迷 谜 弥 米 秘 觅 泌 蜜 幂
+lu	录 绿 路 吕 鲁 率 旅 芦 卢 颅 庐 炉 掳 卤 虏 麓 碌 露 赂 鹿 潞 禄 陆 戮 驴 铝 侣 履 屡 缕 虑 氯 律 滤
+ce	册 厕 策 侧 测
+pan	盘 潘 攀 磐 盼 畔 判 叛
+biao	标 彪 膘 表
+she	设 舍 折 奢 赊 蛇 舌 赦 摄 射 慑 涉 社
+sou	搜 艘 擞 嗽
+pin	频 拼 贫 品 聘
+ying	影 英 应 樱 婴 鹰 缨 莹 萤 营 荧 蝇 迎 赢 盈 颖 硬 映
+peng	朋 彭 砰 抨 烹 澎 蓬 棚 硼 篷 膨 鹏 捧 碰
+tui	退 推 颓 腿 蜕 褪
+fan	返 繁 藩 帆 番 翻 樊 矾 钒 凡 烦 反 范 贩 犯 饭 泛
+bang	帮 棒 邦 梆 榜 膀 绑 磅 蚌 镑 傍 谤
+a	啊 阿
+ne	呢
+ya	呀 压 押 鸦 鸭 丫 芽 牙 蚜 崖 衙 涯 雅 哑 亚 讶 轧
+wa	哇 挖 蛙 洼 娃 瓦 袜
+o	哦 喔
+ha	哈 蛤
+hei	嘿 黑
+en	嗯 恩
+ng	嗯
+ai	唉 哎 爱 埃 挨 哀 皑 癌 蔼 矮 艾 碍 隘
+yo	哟
+chi	吃 痴 持 池 迟 弛 驰 耻 齿 侈 尺 赤 翅 斥 炽
+mai	买 卖 埋 麦 迈 脉
+tiao	跳 调 挑 条 迢 眺
+pao	跑 抛 咆 刨 炮 袍 泡
+fei	飞 费 菲 非 啡 肥 匪 诽 吠 肺 废 沸
+zhan	站 粘 占 瞻 毡 詹 沾 盏 斩 辗 崭 展 蘸 栈 战 湛 绽
+la	拉 落 垃 喇 蜡 腊 辣 啦
+an	按 暗 鞍 氨 安 俺 岸 胺 案
+xuan	选 旋 轩 喧 宣 悬 玄 癣 眩 绚
+gai	改 该 概 钙 盖 溉
+cha	查 差 插 叉 茬 茶 碴 搽 察 岔 诧
+chuan	传 船 川 穿 椽 喘 串
+zhuan	传 转 专 砖 撰 赚 篆
+lian	连 联 莲 镰 廉 怜 涟 帘 敛 脸 链 恋 炼 练
+duan	断 短 端 锻 段 缎
+shua	刷 耍
+fu	复 佛 夫 敷 肤 孵 扶 拂 辐 幅 氟 符 伏 俘 服 浮 涪 福 袱 弗 甫 抚 辅 俯 釜 斧 腑 府 腐 赴 副 覆 赋 傅 付 阜 父 腹 负 富 讣 附 妇 缚 咐
+tie	贴 铁 帖
+jie	截 姐 结 解 揭 接 皆 秸 街 阶 劫 节 桔 杰 捷 睫 竭 洁 戒 芥 界 借 介 疥 诫 届
+bo	播 剥 玻 菠 拨 钵 波 博 勃 搏 铂 箔 伯 帛 舶 脖 膊 渤 驳 卜
+bai	白 百 柏 摆 佰 败 拜 稗
+hong	红 轰 哄 烘 虹 鸿 洪 宏 弘
+huang	黄 荒 慌 磺 蝗 簧 皇 凰 惶 煌 晃 幌 恍 谎
+lan	蓝 婪 栏 拦 篮 阑 兰 澜 谰 揽 览 懒 缆 烂 滥
+lv	绿 吕 率 旅 驴 铝 侣 履 屡 缕 虑 氯 律 滤
+man	慢 埋 瞒 馒 蛮 满 蔓 曼 漫 谩
+leng	冷 棱 楞
+re	热 惹
+zao	早 遭 糟 凿 藻 枣 澡 蚤 躁 噪 造 皂 灶 燥
+nai	奶 氖 乃 耐 奈
+pa	怕 啪 趴 爬 帕 琶
+gan	感 赣 甘 干 杆 柑 竿 肝 赶 秆 敢
+ku	酷 枯 哭 窟 苦 库 裤
+zan	赞 咱 攒 暂
+qiang	强 枪 呛 腔 羌 墙 蔷 抢
+ruo	弱 若
+zhou	周 舟 州 洲 诌 粥 轴 肘 帚 咒 皱 宙 昼 骤
+miao	秒 苗 描 瞄 藐 渺 庙 妙
+ling	零 玲 菱 龄 铃 伶 羚 凌 灵 陵 岭 领 另 令
+liu	六 刘 溜 琉 榴 硫 馏 留 瘤 流 柳
+ban	半 斑 班 搬 扳 般 颁 板 版 扮 拌 伴 瓣 办 绊
+gui	贵 桂 瑰 规 圭 硅 归 龟 闺 轨 鬼 诡 癸 柜 跪 刽
+che	车 扯 撤 掣 彻 澈
+qiao	桥 橇 锹 敲 悄 瞧 乔 侨 巧 鞘 撬 翘 峭 俏 窍
+chuang	窗 床 疮 幢 闯 创
+kong	空 恐 孔 控
+diao	调 碉 叼 雕 凋 刁 掉 吊 钓
+gou	狗 钩 勾 沟 苟 垢 构 购 够
+mao	猫 茅 锚 毛 矛 铆 卯 茂 冒 帽 貌 贸
+niao	鸟 尿
+cao	草 曹 操 糙 槽
+feng	风 冯 丰 封 枫 蜂 峰 锋 疯 烽 逢 缝 讽 奉 凤
+yun	云 耘 郧 匀 陨 允 运 蕴 酝 晕 韵 孕
+lei	雷 勒 镭 蕾 磊 累 儡 垒 擂 肋 类 泪
+guang	光 广 逛
+hu	湖 胡 沪 呼 乎 忽 瑚 壶 葫 蝴 狐 糊 弧 虎 唬 护 互 户
+chen	陈 称 郴 臣 辰 尘 晨 忱 沉 趁 衬
+xu	徐 许 墟 戌 需 虚 嘘 须 蓄 酗 叙 旭 序 恤 絮 婿 绪 续 吁
+sun	孙 损 笋
+lin	林 琳 磷 霖 临 邻 鳞 淋 凛 赁 吝 拎
+song	宋 松 耸 怂 颂 送 讼 诵
+tang	唐 汤 塘 搪 堂 棠 膛 糖 倘 躺 淌 趟 烫
+han	韩 酣 憨 邯 含 涵 寒 函 喊 罕 翰 撼 捍 旱 憾 悍 焊 汗 汉
+ceng	曾 层 蹭
+su	苏 宿 酥 俗 素 速 粟 僳 塑 溯 诉 肃
+e	鄂 蛾 峨 鹅 俄 额 讹 娥 恶 厄 扼 遏 饿
+qiong	琼 穷
+ning	宁 柠 狞 凝 拧 泞
+cang	藏 苍 舱 仓 沧
+zang	藏 脏 赃 葬
+gang	港 冈 刚 钢 缸 肛 纲 岗 杠
+ao	澳 凹 敖 熬 翱 袄 傲 奥 懊
+jue	觉 嚼 撅 攫 抉 掘 倔 爵 决 诀 绝
+shuai	率 摔 衰 甩 帅
+lve	略 掠
+lue	略 掠
+tan	弹 坍 摊 贪 瘫 滩 坛 檀 痰 潭 谭 谈 坦 毯 袒 碳 探 叹 炭
+chai	差 拆 柴 豺
+chao	朝 超 抄 钞 嘲 潮 巢 吵 炒
+geng	更 耕 庚 羹 埂 耿 梗
+hun	混 荤 昏 婚 魂 浑
+juan	卷 圈 捐 鹃 娟 倦 眷 绢
+ka	卡 喀 咖
+qia	卡 掐 恰 洽
+qie	切 且 怯 窃
+qin	亲 钦 侵 秦 琴 勤 芹 擒 禽 寝 沁
+sai	塞 腮 鳃 赛
+se	塞 瑟 色 涩
+xiu	宿 休 修 羞 朽 嗅 锈 秀 袖 绣
+tu	吐 凸 秃 突 图 徒 途 涂 屠 土 兔
+zuan	钻 纂
+sha	啥 莎 砂 杀 刹 沙 纱 傻 煞 厦
+lia	俩
+ang	肮 昂 盎
+beng	崩 绷 甭 泵 蹦 迸
+pi	辟 坯 砒 霹 批 披 劈 琵 毗 啤 脾 疲 皮 匹 痞 僻 屁 譬
+bin	彬 斌 濒 滨 宾 摈
+po	泊 坡 泼 颇 婆 破 魄 迫 粕
+ca	擦
+can	餐 参 蚕 残 惭 惨 灿
+chou	抽 酬 畴 踌 稠 愁 筹 仇 绸 瞅 丑 臭
+chuai	揣
+chui	吹 炊 捶 锤 垂
+chun	春 椿 醇 唇 淳 纯 蠢
+chuo	戳 绰
+cou	凑
+cu	粗 醋 簇 促
+cuan	蹿 篡 窜
+cui	摧 崔 催 脆 瘁 粹 淬 翠
+cun	村 存 寸
+cuo	磋 撮 搓 措 挫 错
+die	跌 爹 碟 蝶 迭 谍 叠
+diu	丢
+dun	墩 吨 蹲 敦 顿 囤 钝 盾 遁
+fou	否
+pu	脯 扑 铺 仆 莆 葡 菩 蒲 朴 圃 普 浦 谱 曝 瀑
+ga	噶 嘎
+gen	根 跟
+gu	辜 菇 咕 箍 估 沽 孤 姑 鼓 古 蛊 骨 谷 股 故 顾 固 雇
+gua	刮 瓜 剐 寡 挂 褂
+guai	乖 拐 怪
+gun	辊 滚 棍
+heng	哼 亨 横 衡 恒
+huai	槐 徊 怀 淮 坏
+jiong	炯 窘
+ju	鞠 拘 狙 疽 居 驹 菊 局 咀 矩 举 沮 聚 拒 据 巨 具 距 踞 锯 俱 句 惧 炬 剧
+kang	康 慷 糠 扛 抗 亢 炕
+kao	考 拷 烤 靠
+ken	肯 啃 垦 恳
+keng	坑 吭
+kua	夸 垮 挎 跨 胯
+kuan	宽 款
+kuang	匡 筐 狂 框 矿 眶 旷 况
+kui	亏 盔 岿 窥 葵 奎 魁 傀 馈 愧 溃
+kun	坤 昆 捆 困
+kuo	括 扩 廓 阔
+lang	琅 榔 狼 廊 郎 朗 浪
+lie	列 裂 烈 劣 猎
+long	龙 聋 咙 笼 窿 隆 垄 拢 陇
+lou	楼 娄 搂 篓 漏 陋
+luan	峦 挛 孪 滦 卵 乱
+lun	抡 轮 伦 仑 沦 纶 论
+mang	芒 茫 盲 氓 忙 莽
+meng	萌 蒙 檬 盟 锰 猛 梦 孟
+mie	蔑 灭
+miu	谬
+mou	谋 牟 某
+nang	囊
+nao	挠 脑 恼 闹 淖
+nen	嫩
+niang	娘 酿
+nie	捏 聂 孽 啮 镊 镍 涅
+nin	您
+niu	牛 扭 钮 纽
+nong	脓 浓 农 弄
+nuan	暖
+nve	虐 疟
+nue	虐 疟
+nuo	挪 懦 糯 诺
+ou	欧 鸥 殴 藕 呕 偶 沤
+pai	拍 排 牌 徘 湃 派
+pang	乓 庞 旁 耪 胖
+pei	呸 胚 培 裴 赔 陪 配 佩 沛
+pen	喷 盆
+piao	飘 漂 瓢 票
+pie	撇 瞥
+pou	剖
+qiu	秋 丘 邱 球 求 囚 酋 泅
+qun	裙 群
+rang	瓤 壤 攘 嚷 让
+rao	饶 扰 绕
+reng	扔 仍
+rong	戎 茸 蓉 荣 融 熔 溶 容 绒 冗
+rou	揉 柔 肉
+ruan	软 阮
+rui	蕊 瑞 锐
+run	闰 润
+sa	撒 洒 萨
+sang	桑 嗓 丧
+sao	搔 骚 扫 嫂
+sen	森
+seng	僧
+shai	筛 晒
+shuan	栓 拴
+shuang	霜 双 爽
+shei	谁
+shun	吮 瞬 顺 舜
+suan	酸 蒜 算
+sui	虽 隋 随 绥 髓 碎 岁 穗 遂 隧 祟
+tao	掏 涛 滔 绦 萄 桃 逃 淘 陶 讨 套
+te	特
+teng	藤 腾 疼 誊
+tuan	湍 团
+tun	吞 屯 臀
+tuo	拖 托 脱 鸵 陀 驮 驼 椭 妥 唾
+weng	嗡 翁 瓮
+xiong	兄 凶 胸 匈 汹 雄 熊
+xun	勋 熏 循 旬 询 寻 驯 巡 殉 汛 训 讯 逊 迅
+za	匝 砸 杂 咋
+ze	责 择 则 泽
+zei	贼
+zen	怎
+zeng	增 憎 赠
+zha	扎 喳 渣 札 铡 闸 眨 栅 榨 乍 炸 诈 柞
+zhai	摘 斋 宅 窄 债 寨
+zhua	抓
+zhuai	拽
+zhuang	桩 庄 装 妆 撞 壮 状
+zhui	椎 锥 追 赘 坠 缀
+zhun	谆 准
+zu	租 足 卒 族 祖 诅 阻 组
+zun	尊 遵

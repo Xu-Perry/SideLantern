@@ -42,6 +42,7 @@ public final class TvKeyboardModel {
         VIRTUAL_KEY,
         SHIFT,
         TOGGLE_PAGE,
+        TOGGLE_PINYIN,
         TOGGLE_DOCK_POSITION,
         SYSTEM_IME,
         CLOSE
@@ -211,6 +212,7 @@ public final class TvKeyboardModel {
     private boolean macOsHost;
     private Page currentPage = Page.ALPHA;
     private DockPosition dockPosition = DockPosition.BOTTOM;
+    private boolean pinyinMode = false;
     private ShiftState shiftState = ShiftState.OFF;
     private int focusRow = DEFAULT_ALPHA_ROW;
     private int focusCol = DEFAULT_ALPHA_COL;
@@ -266,6 +268,18 @@ public final class TvKeyboardModel {
         dockPosition = (dockPosition == DockPosition.BOTTOM)
                 ? DockPosition.TOP
                 : DockPosition.BOTTOM;
+    }
+
+    public boolean isPinyinMode() {
+        return pinyinMode;
+    }
+
+    public void setPinyinMode(boolean enabled) {
+        this.pinyinMode = enabled;
+    }
+
+    public void togglePinyinMode() {
+        this.pinyinMode = !this.pinyinMode;
     }
 
     public ShiftState getShiftState() {
@@ -379,6 +393,9 @@ public final class TvKeyboardModel {
                 return ActivationResult.stateChanged();
             case TOGGLE_PAGE:
                 togglePage();
+                return ActivationResult.stateChanged();
+            case TOGGLE_PINYIN:
+                togglePinyinMode();
                 return ActivationResult.stateChanged();
             case TOGGLE_DOCK_POSITION:
                 toggleDockPosition();
@@ -494,14 +511,10 @@ public final class TvKeyboardModel {
         r3.add(KeySpec.vk("vk:esc", "Esc", VK_ESCAPE, 0, 1.0f, false, true));
         rows.add(Collections.unmodifiableList(r3));
 
-        // Row 4: Symbols + Host IME Toggle + Space + Left + Right + Dock Top/Bottom + System IME + Close (total weight 12.5)
+        // Row 4: Symbols + Pinyin Toggle + Space + Left + Right + Dock Top/Bottom + System IME + Close (total weight 12.5)
         List<KeySpec> r4 = new ArrayList<>(8);
         r4.add(KeySpec.control("ctrl:page", "#+=", KeyType.TOGGLE_PAGE, 1.5f));
-        if (macOs) {
-            r4.add(KeySpec.vk("vk:ime_toggle", "中/EN", VK_SPACE, KeyboardShortcut.MOD_CTRL, 1.4f, false, true));
-        } else {
-            r4.add(KeySpec.vk("vk:ime_toggle", "中/EN", VK_SHIFT, 0, 1.4f, false, true));
-        }
+        r4.add(KeySpec.control("ctrl:pinyin", "中/EN", KeyType.TOGGLE_PINYIN, 1.4f));
         r4.add(KeySpec.vk("vk:space", "Space", VK_SPACE, 0, 2.8f, false, true));
         r4.add(KeySpec.vk("vk:left", "←", VK_LEFT, 0, 0.9f, false, true));
         r4.add(KeySpec.vk("vk:right", "→", VK_RIGHT, 0, 0.9f, false, true));

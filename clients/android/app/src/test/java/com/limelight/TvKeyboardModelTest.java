@@ -63,29 +63,26 @@ public class TvKeyboardModelTest {
         assertTrue(ids.contains("vk:space"));
         assertTrue(ids.contains("ctrl:shift"));
         assertTrue(ids.contains("ctrl:page"));
-        assertTrue(ids.contains("vk:ime_toggle"));
+        assertTrue(ids.contains("ctrl:pinyin"));
         assertTrue(ids.contains("ctrl:dock"));
         assertTrue(ids.contains("ctrl:ime"));
         assertTrue(ids.contains("ctrl:close"));
     }
 
     @Test
-    public void hostImeToggleAdaptsToWindowsAndMacOs() {
-        TvKeyboardModel winModel = new TvKeyboardModel(false);
-        KeySpec winIme = findById(winModel.getCurrentRows(), "vk:ime_toggle");
-        assertNotNull(winIme);
-        ActivationResult winRes = winModel.activateKey(winIme);
-        assertEquals(ActionType.SEND_VIRTUAL_KEY, winRes.actionType);
-        assertEquals(TvKeyboardModel.VK_SHIFT, winRes.vk);
-        assertEquals(0, winRes.modifiers);
+    public void pinyinToggleFlipsPinyinMode() {
+        TvKeyboardModel model = new TvKeyboardModel(false);
+        assertFalse(model.isPinyinMode());
+        KeySpec pinyinKey = findById(model.getCurrentRows(), "ctrl:pinyin");
+        assertNotNull(pinyinKey);
 
-        TvKeyboardModel macModel = new TvKeyboardModel(true);
-        KeySpec macIme = findById(macModel.getCurrentRows(), "vk:ime_toggle");
-        assertNotNull(macIme);
-        ActivationResult macRes = macModel.activateKey(macIme);
-        assertEquals(ActionType.SEND_VIRTUAL_KEY, macRes.actionType);
-        assertEquals(TvKeyboardModel.VK_SPACE, macRes.vk);
-        assertEquals(KeyboardShortcut.MOD_CTRL, macRes.modifiers);
+        ActivationResult toZh = model.activateKey(pinyinKey);
+        assertEquals(ActionType.STATE_CHANGED, toZh.actionType);
+        assertTrue(model.isPinyinMode());
+
+        ActivationResult toEn = model.activateKey(pinyinKey);
+        assertEquals(ActionType.STATE_CHANGED, toEn.actionType);
+        assertFalse(model.isPinyinMode());
     }
 
     @Test
