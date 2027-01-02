@@ -5,6 +5,7 @@ import android.view.KeyEvent;
 
 import com.limelight.binding.input.ControllerHandler;
 import com.limelight.binding.input.ControllerHandler.SidebarComboLatch;
+import com.limelight.binding.input.ControllerHandler.TvKeyboardComboLatch;
 import com.limelight.nvstream.input.ControllerPacket;
 import com.limelight.ui.TvFocusHelper;
 import com.limelight.ui.TvFocusHelper.TvKeyAction;
@@ -225,5 +226,52 @@ public class GamepadSidebarComboTest {
                     isTv, KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.ACTION_DOWN, 0,
                     InputDevice.SOURCE_GAMEPAD, true, false, false, false, false));
         }
+    }
+
+    @Test
+    public void selectPlusXActivatesTvKeyboardComboWithoutCollidingWithSidebarOrEmulationCombos() {
+        int selectX = ControllerPacket.BACK_FLAG | ControllerPacket.X_FLAG;
+        assertTrue(ControllerHandler.isTvKeyboardShortcutComboActive(selectX));
+
+        // Partial inputs must not activate.
+        assertFalse(ControllerHandler.isTvKeyboardShortcutComboActive(0));
+        assertFalse(ControllerHandler.isTvKeyboardShortcutComboActive(ControllerPacket.BACK_FLAG));
+        assertFalse(ControllerHandler.isTvKeyboardShortcutComboActive(ControllerPacket.X_FLAG));
+
+        // Holding Start, LB, RB, or full sidebar combo alongside Select+X must NOT trigger TV keyboard.
+        assertFalse(ControllerHandler.isTvKeyboardShortcutComboActive(selectX | ControllerPacket.PLAY_FLAG));
+        assertFalse(ControllerHandler.isTvKeyboardShortcutComboActive(selectX | ControllerPacket.LB_FLAG));
+        assertFalse(ControllerHandler.isTvKeyboardShortcutComboActive(selectX | ControllerPacket.RB_FLAG));
+        assertFalse(ControllerHandler.isTvKeyboardShortcutComboActive(SIDEBAR_COMBO | ControllerPacket.X_FLAG));
+    }
+
+    @Test
+    public void tvKeyboardComboLatchIsEdgeTriggeredAndRearmsOnReleaseOrReset() {
+        int selectX = ControllerPacket.BACK_FLAG | ControllerPacket.X_FLAG;
+        TvKeyboardComboLatch latch = new TvKeyboardComboLatch();
+
+        assertFalse(latch.isLatched());
+        assertFalse(latch.update(ControllerPacket.BACK_FLAG));
+        assertTrue(latch.update(selectX));
+        assertTrue(latch.isLatched());
+
+        // Held state does not re-fire.
+        assertFalse(latch.update(selectX));
+        assertTrue(latch.isLatched());
+
+        // Releasing X rearms.
+        assertFalse(latch.update(ControllerPacket.BACK_FLAG));
+        assertFalse(latch.isLatched());
+        assertTrue(latch.update(selectX));
+
+        // Releasing Select rearms.
+        assertFalse(latch.update(ControllerPacket.X_FLAG));
+        assertFalse(latch.isLatched());
+        assertTrue(latch.update(selectX));
+
+        // Reset rearms.
+        latch.reset();
+        assertFalse(latch.isLatched());
+        assertTrue(latch.update(selectX));
     }
 }

@@ -632,4 +632,22 @@
     <string name="sl_card_clipboard_status_no_active_stream">No active stream for clipboard sync.</string>
     <string name="sl_card_clipboard_status_failed">Failed to send clipboard to host.</string>
     <string name="sl_card_shortcuts_title">Shortcuts</string>
+
+    <string name="sl_tv_kb_title">Keyboard</string>
+    <string name="sl_tv_kb_page_symbols">Symbols</string>
+    <string name="sl_tv_kb_lt_badge">LT 1-8 / Page</string>
+    <string name="sl_tv_kb_gamepad_hints">A Type · X Del · Y Space · Select IME · Select+X Dock/Close · LT+Dir/ABXY 1-8 · LT+L1/R1 Page</string>
+    <string name="sl_tv_kb_space">Space</string>
+    <string name="sl_tv_kb_dock_top">↑ Top</string>
+    <string name="sl_tv_kb_dock_bottom">↓ Bottom</string>
+    <string name="sl_tv_kb_system_ime">System IME</string>
+    <string name="sl_tv_kb_system_ime_title">System Keyboard Input</string>
+    <string name="sl_tv_kb_system_ime_hint">Type or use voice input, then press Send</string>
+    <string name="sl_tv_kb_close">Close</string>
+
+    <string name="sl_tv_mouse_mode_title">Gamepad Mouse Mode</string>
+    <string name="sl_tv_mouse_mode_hint">Stick moves cursor · A Left-click · B Right-click · D-pad scrolls · Hold Start to toggle</string>
+    <string name="sl_tv_mouse_mode_on">Gamepad Mouse Mode: On</string>
+    <string name="sl_tv_mouse_mode_off">Gamepad Mouse Mode: Off</string>
+    <string name="sl_tv_mouse_mode_banner">Mouse Mode · A Left-click · B Right-click · Hold Start to exit</string>
 </resources>

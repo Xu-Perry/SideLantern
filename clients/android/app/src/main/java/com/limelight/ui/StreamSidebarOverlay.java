@@ -69,6 +69,7 @@ public class StreamSidebarOverlay extends FrameLayout {
         void onCustomizeGamepadLayout();
         default void onSelectCustomGamepadPreset(String presetId) {}
         void onStatisticsOverlayChanged(boolean enabled);
+        default void onMouseEmulationChanged(boolean enabled) {}
         default void onMicModeSelected(MicMode mode) {}
         default void onMicToggleMuteOrManual() {}
         void onTriggerShortcut(KeyboardShortcut shortcut);
@@ -117,6 +118,7 @@ public class StreamSidebarOverlay extends FrameLayout {
     private final TextView headerTitle;
     private final TextView exitButton;
     private final TextView quitAppButton;
+    private final TextView tvKeyboardButton;
     private final TextView desktopButton;
 
     // Content tabs
@@ -155,6 +157,8 @@ public class StreamSidebarOverlay extends FrameLayout {
     private final TextView micActionButton;
     private final TextView micStatusView;
     private final LinearLayout statsRow;
+    private final LinearLayout tvMouseModeGroup;
+    private final LinearLayout tvMouseModeRow;
 
     private int activeTab = TAB_STREAM;
     private String hostPlatform;
@@ -173,6 +177,7 @@ public class StreamSidebarOverlay extends FrameLayout {
     private List<VirtualGamepadLayoutDocument.CustomPreset> customGamepadPresets = new ArrayList<>();
     private String activeCustomGamepadPresetId = null;
     private boolean statsEnabled = false;
+    private boolean mouseEmulationActive = false;
     private StatusSnapshot micSnapshot = null;
     private boolean updatingSeekBar = false;
     private boolean updatingTrackpadSpeedSeekBar = false;
@@ -320,6 +325,25 @@ public class StreamSidebarOverlay extends FrameLayout {
         TvFocusHelper.applyFocusRing(quitAppButton, 10f);
         TvFocusHelper.setFocusKey(quitAppButton, "sidebar:quit_app");
 
+        tvKeyboardButton = new TextView(context);
+        tvKeyboardButton.setText(R.string.sl_sidebar_keyboard);
+        tvKeyboardButton.setTextColor(SideLanternTheme.textPrimary(context));
+        tvKeyboardButton.setTextSize(13);
+        tvKeyboardButton.setTypeface(null, Typeface.BOLD);
+        tvKeyboardButton.setGravity(Gravity.CENTER);
+        tvKeyboardButton.setMaxLines(1);
+        tvKeyboardButton.setEllipsize(TextUtils.TruncateAt.END);
+        tvKeyboardButton.setPadding(dp(10), dp(10), dp(10), dp(10));
+        tvKeyboardButton.setBackground(SideLanternTheme.roundedRectBordered(
+                SideLanternTheme.surface(context), SideLanternTheme.divider(context), dp(1), dp(10)));
+        tvKeyboardButton.setOnClickListener(v -> {
+            if (callbacks != null) {
+                callbacks.onToggleKeyboard();
+            }
+        });
+        TvFocusHelper.applyFocusRing(tvKeyboardButton, 10f);
+        TvFocusHelper.setFocusKey(tvKeyboardButton, "sidebar:tv_keyboard");
+
         desktopButton = new TextView(context);
         desktopButton.setText(R.string.sl_sidebar_desktop);
         desktopButton.setTextColor(SideLanternTheme.textPrimary(context));
@@ -357,12 +381,25 @@ public class StreamSidebarOverlay extends FrameLayout {
             quickActionRow.addView(tvExitRow, new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-            LinearLayout.LayoutParams desktopLp = new LinearLayout.LayoutParams(
+            LinearLayout tvToolsRow = new LinearLayout(context);
+            tvToolsRow.setOrientation(LinearLayout.HORIZONTAL);
+            tvToolsRow.setGravity(Gravity.CENTER_VERTICAL);
+            TvFocusHelper.allowChildFocusOverflow(tvToolsRow);
+
+            LinearLayout.LayoutParams kbLp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            kbLp.rightMargin = dp(8);
+            tvToolsRow.addView(tvKeyboardButton, kbLp);
+            tvToolsRow.addView(desktopButton, new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            LinearLayout.LayoutParams toolsLp = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            desktopLp.topMargin = dp(8);
-            quickActionRow.addView(desktopButton, desktopLp);
+            toolsLp.topMargin = dp(8);
+            quickActionRow.addView(tvToolsRow, toolsLp);
         } else {
             quitAppButton.setVisibility(GONE);
+            tvKeyboardButton.setVisibility(GONE);
             desktopButton.setVisibility(GONE);
 
             LinearLayout.LayoutParams rotateLp = new LinearLayout.LayoutParams(
@@ -407,6 +444,27 @@ public class StreamSidebarOverlay extends FrameLayout {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         noticeLp.bottomMargin = dp(10);
         settingsBody.addView(statusNoticeView, noticeLp);
+
+        // Gamepad Mouse Mode toggle (Android TV only — exposes Start long-press mouse emulation)
+        tvMouseModeGroup = new LinearLayout(context);
+        tvMouseModeGroup.setOrientation(LinearLayout.VERTICAL);
+        TvFocusHelper.allowChildFocusOverflow(tvMouseModeGroup);
+        tvMouseModeGroup.addView(makeSectionLabel(context.getString(R.string.sl_tv_mouse_mode_title)));
+        tvMouseModeRow = new LinearLayout(context);
+        tvMouseModeRow.setOrientation(LinearLayout.HORIZONTAL);
+        TvFocusHelper.allowChildFocusOverflow(tvMouseModeRow);
+        tvMouseModeGroup.addView(tvMouseModeRow);
+        TextView tvMouseModeHint = new TextView(context);
+        tvMouseModeHint.setText(R.string.sl_tv_mouse_mode_hint);
+        tvMouseModeHint.setTextColor(SideLanternTheme.textSecondary(context));
+        tvMouseModeHint.setTextSize(11);
+        tvMouseModeHint.setPadding(dp(2), dp(6), dp(2), 0);
+        tvMouseModeGroup.addView(tvMouseModeHint, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (!isTelevision) {
+            tvMouseModeGroup.setVisibility(GONE);
+        }
+        settingsBody.addView(tvMouseModeGroup);
 
         // Manual Video Group (only visible when supported by host)
         manualVideoGroup = new LinearLayout(context);
@@ -1128,6 +1186,13 @@ public class StreamSidebarOverlay extends FrameLayout {
         rebuildControlToggles();
     }
 
+    public void setMouseEmulationActive(boolean active) {
+        if (this.mouseEmulationActive != active) {
+            this.mouseEmulationActive = active;
+            rebuildControlToggles();
+        }
+    }
+
     public void updateTrackpadSettings(String scrollDirection, String threeFingerMode) {
         updateTrackpadSettings(scrollDirection, threeFingerMode, this.trackpadPointerSpeed);
     }
@@ -1328,6 +1393,31 @@ public class StreamSidebarOverlay extends FrameLayout {
         String prevThreeFingerFocusKey = isOpen() ? TvFocusHelper.captureFocusKey(trackpadThreeFingerRow) : null;
         String prevOscFocusKey = isOpen() ? TvFocusHelper.captureFocusKey(oscRow) : null;
         String prevStatsFocusKey = isOpen() ? TvFocusHelper.captureFocusKey(statsRow) : null;
+        String prevTvMouseFocusKey = isOpen() ? TvFocusHelper.captureFocusKey(tvMouseModeRow) : null;
+
+        // TV Gamepad Mouse Mode (Android TV only)
+        if (isTelevision) {
+            tvMouseModeRow.removeAllViews();
+            TextView mouseOff = makeOptionChip(getContext().getString(R.string.sl_settings_off),
+                    !mouseEmulationActive, "sidebar:tv_mouse:off");
+            mouseOff.setOnClickListener(v -> {
+                if (mouseEmulationActive && callbacks != null) {
+                    callbacks.onMouseEmulationChanged(false);
+                }
+            });
+            TextView mouseOn = makeOptionChip(getContext().getString(R.string.sl_settings_on),
+                    mouseEmulationActive, "sidebar:tv_mouse:on");
+            mouseOn.setOnClickListener(v -> {
+                if (!mouseEmulationActive && callbacks != null) {
+                    callbacks.onMouseEmulationChanged(true);
+                }
+            });
+            tvMouseModeRow.addView(mouseOff, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            LinearLayout.LayoutParams moLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            moLp.leftMargin = dp(6);
+            tvMouseModeRow.addView(mouseOn, moLp);
+            restoreContainerFocusIfNeeded(tvMouseModeRow, prevTvMouseFocusKey);
+        }
 
         // Touch mode: Touchpad | Touchscreen [| Multi-Touch on non-macOS hosts] (hidden on TV)
         touchModeRow.removeAllViews();

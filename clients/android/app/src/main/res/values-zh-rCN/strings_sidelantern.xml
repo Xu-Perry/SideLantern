@@ -632,4 +632,22 @@
     <string name="sl_card_clipboard_status_no_active_stream">当前没有活动串流会话。</string>
     <string name="sl_card_clipboard_status_failed">发送到主机失败，请重试。</string>
     <string name="sl_card_shortcuts_title">快捷键</string>
+
+    <string name="sl_tv_kb_title">电视键盘</string>
+    <string name="sl_tv_kb_page_symbols">符号与功能键</string>
+    <string name="sl_tv_kb_lt_badge">LT 快捷 1-8 / 翻页</string>
+    <string name="sl_tv_kb_gamepad_hints">A 输入 · X 退格 · Y 空格 · Select 切中英 · Select+X 置顶/关 · LT+方向/ABXY 1-8 · LT+L1/R1 翻页</string>
+    <string name="sl_tv_kb_space">空格</string>
+    <string name="sl_tv_kb_dock_top">↑ 置顶</string>
+    <string name="sl_tv_kb_dock_bottom">↓ 置底</string>
+    <string name="sl_tv_kb_system_ime">系统键盘</string>
+    <string name="sl_tv_kb_system_ime_title">系统键盘输入</string>
+    <string name="sl_tv_kb_system_ime_hint">输入中文或语音识别后点击发送</string>
+    <string name="sl_tv_kb_close">关闭</string>
+
+    <string name="sl_tv_mouse_mode_title">手柄模拟鼠标</string>
+    <string name="sl_tv_mouse_mode_hint">摇杆移光标 · A 左键 · B 右键 · 方向键滚轮 · 长按 Start 也可切换</string>
+    <string name="sl_tv_mouse_mode_on">手柄模拟鼠标：已开启</string>
+    <string name="sl_tv_mouse_mode_off">手柄模拟鼠标：已关闭</string>
+    <string name="sl_tv_mouse_mode_banner">鼠标模式 · A 左键 · B 右键 · 长按 Start 退出</string>
 </resources>

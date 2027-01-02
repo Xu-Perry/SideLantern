@@ -73,6 +73,7 @@ import com.limelight.ui.StreamSettingsButton;
 import com.limelight.ui.StreamSidebarOverlay;
 import com.limelight.ui.StreamView;
 import com.limelight.ui.TvFocusHelper;
+import com.limelight.ui.TvKeyboardOverlay;
 import com.limelight.ui.VirtualControllerEditorOverlay;
 import com.limelight.utils.Dialog;
 import com.limelight.utils.NetHelper;
@@ -347,7 +348,15 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     // SideLantern in-stream UI overlays
     private FrameLayout rootOverlayContainer;
     private StreamSettingsButton settingsButton;
+    private static final long TV_MOUSE_MODE_BANNER_AUTO_HIDE_MS = 5000L;
+
     private StreamSidebarOverlay sidebarOverlay;
+    private TvKeyboardOverlay tvKeyboardOverlay;
+    private TextView tvMouseModeBadge;
+    private android.app.AlertDialog tvSystemImeDialog;
+    private boolean tvMouseModeBannerPending = false;
+    private boolean tvMouseModeBannerVisible = false;
+    private final Runnable hideTvMouseModeBadgeRunnable = this::hideTvMouseModeBadge;
     private StreamRadialMenuOverlay radialMenuOverlay;
     private StreamPopoverCardOverlay popoverCardOverlay;
     private StreamDisconnectConfirmOverlay disconnectConfirmOverlay;
@@ -676,6 +685,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         // Initialize the connection
         conn = createNvConnection(config);
         controllerHandler = new ControllerHandler(this, conn, this, prefConfig);
+        controllerHandler.setTvKeyboardShortcutEnabled(isTelevision);
+        controllerHandler.setMouseEmulationStateListener(this::onControllerMouseEmulationChanged);
+        controllerHandler.setOverlayGamepadListener((buttonFlags, leftStickX, leftStickY, leftTrigger) -> {
+            if (tvKeyboardOverlay != null && tvKeyboardOverlay.isOpen()) {
+                tvKeyboardOverlay.handleUsbGamepadState(buttonFlags, leftStickX, leftStickY, leftTrigger);
+            }
+        });
         keyboardTranslator = new KeyboardTranslator();
 
         InputManager inputManager = (InputManager) getSystemService(Context.INPUT_SERVICE);
@@ -806,6 +822,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 if (sidebarOverlay != null) {
                     sidebarOverlay.dismiss();
                 }
+                if (tvKeyboardOverlay != null && tvKeyboardOverlay.isOpen()) {
+                    tvKeyboardOverlay.dismiss();
+                }
+                dismissTvSystemImeDialog();
+                hideTvMouseModeBadge();
                 if (radialMenuOverlay != null && radialMenuOverlay.isPresented()) {
                     radialMenuOverlay.dismissImmediately();
                 }
@@ -854,6 +875,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 if (micStatusBadge != null && isTelevision) {
                     micStatusBadge.setOverlaysHidden(false);
                 }
+                updateTvMouseModeBadgeVisibility();
                 syncGravityOrientationMonitorState();
 
                 // Enable sensors again after exiting PiP
@@ -1037,6 +1059,10 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
         if (sidebarOverlay != null && sidebarOverlay.isOpen()) {
             sidebarOverlay.dismiss();
+            return;
+        }
+        if (tvKeyboardOverlay != null && tvKeyboardOverlay.isOpen()) {
+            tvKeyboardOverlay.dismiss();
             return;
         }
         if (softKeyboardVisible) {
@@ -1417,6 +1443,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     prefConfig.trackpadThreeFingerMode,
                     prefConfig.trackpadPointerSpeed);
         }
+        if (tvKeyboardOverlay != null) {
+            tvKeyboardOverlay.setHostPlatform(hostPlatform);
+        }
         syncTouchHubControlState();
         maybeNotifyMacOsNativeTouchFallback();
         updatePipAutoEnter();
@@ -1696,6 +1725,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (sidebarOverlay != null && sidebarOverlay.isOpen()) {
             sidebarOverlay.dismiss();
         }
+        if (tvKeyboardOverlay != null && tvKeyboardOverlay.isOpen()) {
+            tvKeyboardOverlay.dismiss();
+        }
+        dismissTvSystemImeDialog();
+        hideTvMouseModeBadge();
         if (radialMenuOverlay != null && radialMenuOverlay.isPresented()) {
             radialMenuOverlay.dismissImmediately();
         }
@@ -2044,9 +2078,19 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
+    private boolean isTvKeyboardVisible() {
+        return tvKeyboardOverlay != null && tvKeyboardOverlay.isOpen();
+    }
+
+    private boolean isTvSystemImeDialogVisible() {
+        return tvSystemImeDialog != null && tvSystemImeDialog.isShowing();
+    }
+
     private boolean isOverlayBlockingStreamInput() {
         return isStreamLoadingOverlayBlocking()
                 || isDisconnectConfirmVisible()
+                || isTvKeyboardVisible()
+                || isTvSystemImeDialogVisible()
                 || (sidebarOverlay != null && sidebarOverlay.isOpen())
                 || isRadialOrPopoverVisible()
                 || isResumeOverlayVisible();
@@ -2161,6 +2205,17 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             default:
                 break;
         }
+        if (isTvKeyboardVisible()) {
+            boolean handledByKb = tvKeyboardOverlay.handleKeyEvent(event);
+            if (handledByKb) {
+                if (!isTvKeyboardVisible() && event != null) {
+                    swallowedBackOrMenuKeyCode = keyCode;
+                    swallowedBackOrMenuDeviceId = event.getDeviceId();
+                }
+                return true;
+            }
+            return super.onKeyDown(keyCode, event);
+        }
         RadialPopoverKeyAction radialPopoverAction = resolveRadialOrPopoverKeyAction(
                 isRadialOrPopoverVisible(),
                 keyCode,
@@ -2221,6 +2276,14 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             case PASSTHROUGH_TO_STREAM:
             default:
                 break;
+        }
+        if (isTvKeyboardVisible()) {
+            boolean handledByKb = tvKeyboardOverlay.handleKeyEvent(event);
+            if (handledByKb && !isTvKeyboardVisible() && event != null) {
+                swallowedBackOrMenuKeyCode = event.getKeyCode();
+                swallowedBackOrMenuDeviceId = event.getDeviceId();
+            }
+            return handledByKb;
         }
         RadialPopoverKeyAction radialPopoverAction = resolveRadialOrPopoverKeyAction(
                 isRadialOrPopoverVisible(),
@@ -2362,6 +2425,12 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             default:
                 break;
         }
+        if (isTvKeyboardVisible()) {
+            if (tvKeyboardOverlay.handleKeyEvent(event)) {
+                return true;
+            }
+            return super.onKeyUp(keyCode, event);
+        }
         RadialPopoverKeyAction radialPopoverAction = resolveRadialOrPopoverKeyAction(
                 isRadialOrPopoverVisible(),
                 keyCode,
@@ -2410,6 +2479,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             case PASSTHROUGH_TO_STREAM:
             default:
                 break;
+        }
+        if (isTvKeyboardVisible()) {
+            return tvKeyboardOverlay.handleKeyEvent(event);
         }
         RadialPopoverKeyAction radialPopoverAction = resolveRadialOrPopoverKeyAction(
                 isRadialOrPopoverVisible(),
@@ -2540,11 +2612,32 @@ public class Game extends Activity implements SurfaceHolder.Callback,
     @Override
     public void toggleKeyboard() {
         LimeLog.info("Toggling keyboard overlay");
+        if (isTelevision && tvKeyboardOverlay != null) {
+            toggleTvKeyboardOverlay();
+            return;
+        }
         if (softKeyboardVisible) {
             hideSoftKeyboard();
         } else {
             showSoftKeyboard();
         }
+    }
+
+    @Override
+    public void toggleTvKeyboardFromGamepad() {
+        runOnUiThread(() -> {
+            if (!isTelevision || tvKeyboardOverlay == null
+                    || isFinishing() || isDestroyed() || isHidingOverlays) {
+                return;
+            }
+            if (isStreamLoadingOverlayBlocking()
+                    || isDisconnectConfirmVisible()
+                    || isResumeOverlayVisible()
+                    || (gamepadLayoutEditorOverlay != null && gamepadLayoutEditorOverlay.isOpen())) {
+                return;
+            }
+            toggleTvKeyboardOverlay();
+        });
     }
 
     @Override
@@ -3517,6 +3610,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
+        if (isTvKeyboardVisible() && tvKeyboardOverlay.handleGenericMotionEvent(event)) {
+            return true;
+        }
         if (isOverlayBlockingStreamInput()) {
             return super.onGenericMotionEvent(event);
         }
@@ -4580,6 +4676,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 syncControllerOverlayBlocking(true);
                 restoreStreamViewFocus();
                 hideSystemUi(300);
+                updateTvMouseModeBadgeVisibility();
             }
 
             @Override
@@ -4602,6 +4699,13 @@ public class Game extends Activity implements SurfaceHolder.Callback,
 
             @Override
             public void onToggleKeyboard() {
+                if (isTelevision && tvKeyboardOverlay != null) {
+                    if (sidebarOverlay != null && sidebarOverlay.isOpen()) {
+                        sidebarOverlay.dismiss();
+                    }
+                    openTvKeyboardOverlay();
+                    return;
+                }
                 if (softKeyboardVisible) {
                     hideSoftKeyboard();
                 } else {
@@ -4693,6 +4797,16 @@ public class Game extends Activity implements SurfaceHolder.Callback,
             }
 
             @Override
+            public void onMouseEmulationChanged(boolean enabled) {
+                if (controllerHandler != null) {
+                    controllerHandler.setMouseEmulationActive(enabled, true);
+                }
+                if (sidebarOverlay != null) {
+                    sidebarOverlay.setMouseEmulationActive(enabled);
+                }
+            }
+
+            @Override
             public void onMicModeSelected(MicMode mode) {
                 if (prefConfig != null) {
                     prefConfig.micForwardingMode = mode;
@@ -4724,6 +4838,77 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         });
         rootOverlayContainer.addView(sidebarOverlay, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        // Android TV lightweight on-screen keyboard + gamepad mouse mode status pill
+        if (isTelevision) {
+            tvMouseModeBadge = new TextView(this);
+            tvMouseModeBadge.setText(R.string.sl_tv_mouse_mode_banner);
+            tvMouseModeBadge.setTextColor(0xFFEAF7F0);
+            tvMouseModeBadge.setTextSize(12);
+            tvMouseModeBadge.setBackground(SideLanternTheme.roundedRectBordered(
+                    0xD9101613, SideLanternTheme.ACCENT_PINE_DARK,
+                    SideLanternTheme.dp(this, 1), SideLanternTheme.dp(this, 16)));
+            tvMouseModeBadge.setPadding(
+                    SideLanternTheme.dp(this, 14),
+                    SideLanternTheme.dp(this, 6),
+                    SideLanternTheme.dp(this, 14),
+                    SideLanternTheme.dp(this, 6));
+            tvMouseModeBadge.setFocusable(false);
+            tvMouseModeBadge.setFocusableInTouchMode(false);
+            tvMouseModeBadge.setVisibility(View.GONE);
+            FrameLayout.LayoutParams mouseBadgeLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+            mouseBadgeLp.bottomMargin = SideLanternTheme.dp(this, 18);
+            rootOverlayContainer.addView(tvMouseModeBadge, mouseBadgeLp);
+
+            tvKeyboardOverlay = new TvKeyboardOverlay(this);
+            tvKeyboardOverlay.setHostPlatform(hostPlatform);
+            tvKeyboardOverlay.setFlipFaceButtons(prefConfig != null && prefConfig.flipFaceButtons);
+            tvKeyboardOverlay.setCallbacks(new TvKeyboardOverlay.Callbacks() {
+                @Override
+                public void onSendText(String text) {
+                    if (conn == null || text == null || text.isEmpty()) {
+                        return;
+                    }
+                    if (utf8TextSender != null) {
+                        utf8TextSender.send(text, false);
+                    } else {
+                        conn.sendUtf8Text(text);
+                    }
+                }
+
+                @Override
+                public void onSendVirtualKey(int vk, int modifiers) {
+                    if (conn == null) {
+                        return;
+                    }
+                    if (modifiers == 0 && utf8TextSender != null) {
+                        utf8TextSender.sendVirtualKeyTap(vk, 0);
+                    } else {
+                        KeyboardShortcut.sendVirtualKeyTap(conn, vk, modifiers);
+                    }
+                }
+
+                @Override
+                public void onSwitchToSystemIme() {
+                    syncControllerOverlayBlocking(true);
+                    updateTvMouseModeBadgeVisibility();
+                    openSystemImeFromTvKeyboard();
+                }
+
+                @Override
+                public void onDismissed() {
+                    syncControllerOverlayBlocking(true);
+                    restoreStreamViewFocus();
+                    hideSystemUi(300);
+                    updateTvMouseModeBadgeVisibility();
+                }
+            });
+            rootOverlayContainer.addView(tvKeyboardOverlay, new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        }
 
         // Mobile Dual-Ring Radial Control Hub + 6 Dedicated Domain Micro-Cards + Micro-Toast + Gravity Auto-Rotate
         // (Strictly touch phones/tablets only — Android TV retains StreamSidebarOverlay untouched!)
@@ -4990,6 +5175,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                         prefConfig.trackpadScrollDirection,
                         prefConfig.trackpadThreeFingerMode,
                         prefConfig.trackpadPointerSpeed);
+            }
+            if (tvKeyboardOverlay != null) {
+                tvKeyboardOverlay.setHostPlatform(hostPlatform);
             }
             syncTouchHubControlState();
             maybeNotifyMacOsNativeTouchFallback();
@@ -5395,10 +5583,190 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         }
     }
 
+    private void onControllerMouseEmulationChanged(boolean active) {
+        if (sidebarOverlay != null) {
+            sidebarOverlay.setMouseEmulationActive(active);
+        }
+        if (active) {
+            tvMouseModeBannerPending = true;
+            updateTvMouseModeBadgeVisibility();
+        } else {
+            tvMouseModeBannerPending = false;
+            hideTvMouseModeBadge();
+        }
+    }
+
+    private void hideTvMouseModeBadge() {
+        mainHandler.removeCallbacks(hideTvMouseModeBadgeRunnable);
+        tvMouseModeBannerVisible = false;
+        if (tvMouseModeBadge != null) {
+            tvMouseModeBadge.animate().cancel();
+            tvMouseModeBadge.setAlpha(1f);
+            tvMouseModeBadge.setVisibility(View.GONE);
+        }
+    }
+
+    private void updateTvMouseModeBadgeVisibility() {
+        if (tvMouseModeBadge == null) {
+            return;
+        }
+        boolean canShow = isTelevision
+                && !isHidingOverlays
+                && controllerHandler != null
+                && controllerHandler.isMouseEmulationActive()
+                && !isTvKeyboardVisible()
+                && !isTvSystemImeDialogVisible()
+                && (sidebarOverlay == null || !sidebarOverlay.isOpen());
+        if (!canShow) {
+            if (tvMouseModeBannerVisible) {
+                hideTvMouseModeBadge();
+            }
+            return;
+        }
+        if (tvMouseModeBannerPending) {
+            tvMouseModeBannerPending = false;
+            tvMouseModeBannerVisible = true;
+            mainHandler.removeCallbacks(hideTvMouseModeBadgeRunnable);
+            tvMouseModeBadge.animate().cancel();
+            tvMouseModeBadge.setAlpha(1f);
+            tvMouseModeBadge.setVisibility(View.VISIBLE);
+            mainHandler.postDelayed(hideTvMouseModeBadgeRunnable, TV_MOUSE_MODE_BANNER_AUTO_HIDE_MS);
+        }
+    }
+
+    private void dismissTvSystemImeDialog() {
+        if (tvSystemImeDialog != null) {
+            try {
+                if (tvSystemImeDialog.isShowing()) {
+                    tvSystemImeDialog.dismiss();
+                }
+            } catch (Throwable ignored) {
+            }
+            tvSystemImeDialog = null;
+        }
+    }
+
+    private void toggleTvKeyboardOverlay() {
+        if (tvKeyboardOverlay == null) {
+            return;
+        }
+        if (tvKeyboardOverlay.isOpen()) {
+            tvKeyboardOverlay.dismiss();
+        } else {
+            openTvKeyboardOverlay();
+        }
+    }
+
+    private void openTvKeyboardOverlay() {
+        if (tvKeyboardOverlay == null) {
+            return;
+        }
+        clearSwallowedBackOrMenuKey();
+        cancelAllTouches();
+        hideSoftKeyboard();
+        dismissTvSystemImeDialog();
+        if (sidebarOverlay != null && sidebarOverlay.isOpen()) {
+            sidebarOverlay.dismiss();
+        }
+        if (controllerHandler != null) {
+            controllerHandler.setOverlayBlockingInput(true);
+            controllerHandler.clearInputState();
+        }
+        if (streamView != null) {
+            streamView.setFocusable(false);
+            streamView.setFocusableInTouchMode(false);
+            streamView.clearFocus();
+        }
+        tvKeyboardOverlay.setHostPlatform(hostPlatform);
+        tvKeyboardOverlay.setFlipFaceButtons(prefConfig != null && prefConfig.flipFaceButtons);
+        tvKeyboardOverlay.open();
+        updateTvMouseModeBadgeVisibility();
+    }
+
+    private void openSystemImeFromTvKeyboard() {
+        if (!isTelevision) {
+            if (composeInputBar != null) {
+                composeModeEnabled = true;
+            }
+            showSoftKeyboard();
+            return;
+        }
+        dismissTvSystemImeDialog();
+        if (controllerHandler != null) {
+            controllerHandler.setOverlayBlockingInput(true);
+            controllerHandler.clearInputState();
+        }
+        final EditText input = new EditText(this);
+        input.setSingleLine(true);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEND);
+        input.setHint(R.string.sl_tv_kb_system_ime_hint);
+        int padH = SideLanternTheme.dp(this, 20);
+        int padV = SideLanternTheme.dp(this, 12);
+        FrameLayout container = new FrameLayout(this);
+        container.setPadding(padH, padV, padH, padV);
+        container.addView(input, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final Runnable sendAndClose = () -> {
+            String text = input.getText() != null ? input.getText().toString() : "";
+            if (!text.isEmpty() && conn != null) {
+                if (utf8TextSender != null) {
+                    utf8TextSender.send(text, false);
+                } else {
+                    conn.sendUtf8Text(text);
+                }
+            }
+            dismissTvSystemImeDialog();
+        };
+
+        input.setOnEditorActionListener((v, actionId, event) -> {
+            boolean isEnter = event != null
+                    && event.getAction() == KeyEvent.ACTION_DOWN
+                    && (event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                        || event.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER);
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEND
+                    || actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                    || isEnter) {
+                sendAndClose.run();
+                return true;
+            }
+            return false;
+        });
+
+        android.app.AlertDialog dialog = new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.sl_tv_kb_system_ime_title)
+                .setView(container)
+                .setPositiveButton(R.string.sl_compose_send, (d, which) -> sendAndClose.run())
+                .setNegativeButton(R.string.sl_cancel, null)
+                .create();
+        dialog.setOnDismissListener(d -> {
+            if (tvSystemImeDialog == dialog) {
+                tvSystemImeDialog = null;
+            }
+            syncControllerOverlayBlocking(true);
+            restoreStreamViewFocus();
+            hideSystemUi(300);
+            updateTvMouseModeBadgeVisibility();
+        });
+        if (dialog.getWindow() != null) {
+            dialog.getWindow().setSoftInputMode(
+                    WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        }
+        tvSystemImeDialog = dialog;
+        dialog.show();
+        input.requestFocus();
+    }
+
     private void openSidebarOverlay() {
         clearSwallowedBackOrMenuKey();
         cancelAllTouches();
         hideSoftKeyboard();
+        if (tvKeyboardOverlay != null && tvKeyboardOverlay.isOpen()) {
+            tvKeyboardOverlay.dismiss();
+        }
+        dismissTvSystemImeDialog();
+        hideTvMouseModeBadge();
         if (manualVideoController != null && manualVideoController.canRetryRefresh()) {
             manualVideoController.refresh();
         }
@@ -5411,6 +5779,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                     getEffectiveTouchMode(),
                     prefConfig.onscreenController,
                     prefConfig.enablePerfOverlay);
+            sidebarOverlay.setMouseEmulationActive(
+                    controllerHandler != null && controllerHandler.isMouseEmulationActive());
             sidebarOverlay.updateTrackpadSettings(
                     prefConfig.trackpadScrollDirection,
                     prefConfig.trackpadThreeFingerMode,
@@ -5422,6 +5792,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 streamView.clearFocus();
             }
             sidebarOverlay.open();
+            updateTvMouseModeBadgeVisibility();
         }
     }
 
@@ -5484,6 +5855,11 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (sidebarOverlay != null && sidebarOverlay.isOpen()) {
             sidebarOverlay.dismiss();
         }
+        if (tvKeyboardOverlay != null && tvKeyboardOverlay.isOpen()) {
+            tvKeyboardOverlay.dismiss();
+        }
+        dismissTvSystemImeDialog();
+        hideTvMouseModeBadge();
         if (radialMenuOverlay != null && radialMenuOverlay.isPresented()) {
             radialMenuOverlay.dismissImmediately();
         }
@@ -7240,6 +7616,9 @@ public class Game extends Activity implements SurfaceHolder.Callback,
         if (target == null) return;
         if (sidebarOverlay != null && sidebarOverlay.isOpen()) {
             sidebarOverlay.dismiss();
+        }
+        if (tvKeyboardOverlay != null && tvKeyboardOverlay.isOpen()) {
+            tvKeyboardOverlay.dismissSilently();
         }
         if (composeInputBar != null) {
             composeInputBar.setVisibility(composeModeEnabled ? View.VISIBLE : View.GONE);
