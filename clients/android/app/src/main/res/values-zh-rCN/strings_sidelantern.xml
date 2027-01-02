@@ -637,6 +637,8 @@
     <string name="sl_tv_kb_page_symbols">符号与功能键</string>
     <string name="sl_tv_kb_gamepad_hints">A 输入 · X 退格 · Y 空格 · LB 大小写 · RB 符号 · Start 回车 · B 关闭</string>
     <string name="sl_tv_kb_space">空格</string>
+    <string name="sl_tv_kb_dock_top">↑ 置顶</string>
+    <string name="sl_tv_kb_dock_bottom">↓ 置底</string>
     <string name="sl_tv_kb_system_ime">系统键盘</string>
     <string name="sl_tv_kb_close">关闭</string>
 

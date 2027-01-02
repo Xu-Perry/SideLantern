@@ -192,6 +192,14 @@ public class TvKeyboardOverlay extends FrameLayout {
         this.flipFaceButtons = flipFaceButtons;
     }
 
+    public void setDockPosition(TvKeyboardModel.DockPosition position) {
+        if (position != null && model.getDockPosition() != position) {
+            model.setDockPosition(position);
+            updateCardSize();
+            refreshKeyLabelsAndStyles();
+        }
+    }
+
     public boolean isOpen() {
         return getVisibility() == VISIBLE;
     }
@@ -259,17 +267,28 @@ public class TvKeyboardOverlay extends FrameLayout {
     private void updateCardSize() {
         int parentW = getWidth();
         int parentH = getHeight();
-        if (parentW <= 0 || parentH <= 0) {
-            return;
+        int targetW = dp(880);
+        int edgeMargin = dp(18);
+        if (parentW > 0 && parentH > 0) {
+            targetW = Math.min(dp(920), Math.max(dp(560), (int) (parentW * 0.90f)));
+            if (targetW > parentW - dp(24)) {
+                targetW = Math.max(dp(320), parentW - dp(24));
+            }
+            edgeMargin = Math.max(dp(12), Math.min(dp(24), (int) (parentH * 0.03f)));
         }
-        int targetW = Math.min(dp(920), Math.max(dp(560), (int) (parentW * 0.90f)));
-        if (targetW > parentW - dp(24)) {
-            targetW = Math.max(dp(320), parentW - dp(24));
-        }
+        boolean dockTop = model.getDockPosition() == TvKeyboardModel.DockPosition.TOP;
+        int targetGravity = (dockTop ? Gravity.TOP : Gravity.BOTTOM) | Gravity.CENTER_HORIZONTAL;
+        int topMargin = dockTop ? edgeMargin : 0;
+        int bottomMargin = dockTop ? 0 : edgeMargin;
+
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) cardContainer.getLayoutParams();
-        int bottomMargin = Math.max(dp(12), Math.min(dp(24), (int) (parentH * 0.03f)));
-        if (lp.width != targetW || lp.bottomMargin != bottomMargin) {
+        if (lp.width != targetW
+                || lp.gravity != targetGravity
+                || lp.topMargin != topMargin
+                || lp.bottomMargin != bottomMargin) {
             lp.width = targetW;
+            lp.gravity = targetGravity;
+            lp.topMargin = topMargin;
             lp.bottomMargin = bottomMargin;
             cardContainer.setLayoutParams(lp);
         }
@@ -568,6 +587,7 @@ public class TvKeyboardOverlay extends FrameLayout {
                 dispatchVirtualKey(result.vk, result.modifiers);
                 break;
             case STATE_CHANGED:
+                updateCardSize();
                 if (model.getCurrentPage() != renderedPage) {
                     rebuildRows();
                 } else {
@@ -759,6 +779,12 @@ public class TvKeyboardOverlay extends FrameLayout {
     }
 
     private String resolveKeyLabel(TvKeyboardModel.KeySpec spec) {
+        if (spec.type == TvKeyboardModel.KeyType.TOGGLE_DOCK_POSITION) {
+            return getContext().getString(
+                    model.getDockPosition() == TvKeyboardModel.DockPosition.BOTTOM
+                            ? R.string.sl_tv_kb_dock_top
+                            : R.string.sl_tv_kb_dock_bottom);
+        }
         if (spec.type == TvKeyboardModel.KeyType.SYSTEM_IME) {
             return getContext().getString(R.string.sl_tv_kb_system_ime);
         }

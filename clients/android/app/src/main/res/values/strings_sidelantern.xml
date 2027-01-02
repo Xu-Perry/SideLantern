@@ -637,6 +637,8 @@
     <string name="sl_tv_kb_page_symbols">Symbols</string>
     <string name="sl_tv_kb_gamepad_hints">A Type · X Backspace · Y Space · LB Shift · RB Symbols · Start Enter · B Close</string>
     <string name="sl_tv_kb_space">Space</string>
+    <string name="sl_tv_kb_dock_top">↑ Top</string>
+    <string name="sl_tv_kb_dock_bottom">↓ Bottom</string>
     <string name="sl_tv_kb_system_ime">System IME</string>
     <string name="sl_tv_kb_close">Close</string>
 

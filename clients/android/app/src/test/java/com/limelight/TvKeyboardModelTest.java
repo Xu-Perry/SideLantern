@@ -4,6 +4,7 @@ import com.limelight.binding.input.KeyboardShortcut;
 import com.limelight.ui.TvKeyboardModel;
 import com.limelight.ui.TvKeyboardModel.ActionType;
 import com.limelight.ui.TvKeyboardModel.ActivationResult;
+import com.limelight.ui.TvKeyboardModel.DockPosition;
 import com.limelight.ui.TvKeyboardModel.KeySpec;
 import com.limelight.ui.TvKeyboardModel.KeyType;
 import com.limelight.ui.TvKeyboardModel.Page;
@@ -62,6 +63,7 @@ public class TvKeyboardModelTest {
         assertTrue(ids.contains("vk:space"));
         assertTrue(ids.contains("ctrl:shift"));
         assertTrue(ids.contains("ctrl:page"));
+        assertTrue(ids.contains("ctrl:dock"));
         assertTrue(ids.contains("ctrl:ime"));
         assertTrue(ids.contains("ctrl:close"));
     }
@@ -193,6 +195,30 @@ public class TvKeyboardModelTest {
         assertEquals(ShiftState.OFF, model.getShiftState());
         assertEquals(TvKeyboardModel.DEFAULT_ALPHA_ROW, model.getFocusRow());
         assertEquals(TvKeyboardModel.DEFAULT_ALPHA_COL, model.getFocusCol());
+    }
+
+    @Test
+    public void dockPositionTogglesTopAndBottomAndPersistsAcrossReopen() {
+        TvKeyboardModel model = new TvKeyboardModel(false);
+        assertEquals(DockPosition.BOTTOM, model.getDockPosition());
+
+        KeySpec alphaDock = findById(model.getCurrentRows(), "ctrl:dock");
+        assertNotNull(alphaDock);
+        ActivationResult toTop = model.activateKey(alphaDock);
+        assertEquals(ActionType.STATE_CHANGED, toTop.actionType);
+        assertEquals(DockPosition.TOP, model.getDockPosition());
+
+        // Reopening in the same stream session preserves user's chosen dock position.
+        model.resetForOpen();
+        assertEquals(DockPosition.TOP, model.getDockPosition());
+
+        // Symbols page also exposes the dock toggle and flips back to BOTTOM.
+        model.togglePage();
+        KeySpec symbolDock = findById(model.getCurrentRows(), "ctrl:dock");
+        assertNotNull(symbolDock);
+        ActivationResult toBottom = model.activateKey(symbolDock);
+        assertEquals(ActionType.STATE_CHANGED, toBottom.actionType);
+        assertEquals(DockPosition.BOTTOM, model.getDockPosition());
     }
 
     @Test

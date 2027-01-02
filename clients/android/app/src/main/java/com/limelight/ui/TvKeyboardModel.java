@@ -26,6 +26,11 @@ public final class TvKeyboardModel {
         SYMBOLS
     }
 
+    public enum DockPosition {
+        BOTTOM,
+        TOP
+    }
+
     public enum ShiftState {
         OFF,
         ONCE,
@@ -37,6 +42,7 @@ public final class TvKeyboardModel {
         VIRTUAL_KEY,
         SHIFT,
         TOGGLE_PAGE,
+        TOGGLE_DOCK_POSITION,
         SYSTEM_IME,
         CLOSE
     }
@@ -184,6 +190,7 @@ public final class TvKeyboardModel {
 
     private boolean macOsHost;
     private Page currentPage = Page.ALPHA;
+    private DockPosition dockPosition = DockPosition.BOTTOM;
     private ShiftState shiftState = ShiftState.OFF;
     private int focusRow = DEFAULT_ALPHA_ROW;
     private int focusCol = DEFAULT_ALPHA_COL;
@@ -222,6 +229,22 @@ public final class TvKeyboardModel {
 
     public Page getCurrentPage() {
         return currentPage;
+    }
+
+    public DockPosition getDockPosition() {
+        return dockPosition;
+    }
+
+    public void setDockPosition(DockPosition position) {
+        if (position != null) {
+            this.dockPosition = position;
+        }
+    }
+
+    public void toggleDockPosition() {
+        dockPosition = (dockPosition == DockPosition.BOTTOM)
+                ? DockPosition.TOP
+                : DockPosition.BOTTOM;
     }
 
     public ShiftState getShiftState() {
@@ -330,6 +353,9 @@ public final class TvKeyboardModel {
                 return ActivationResult.stateChanged();
             case TOGGLE_PAGE:
                 togglePage();
+                return ActivationResult.stateChanged();
+            case TOGGLE_DOCK_POSITION:
+                toggleDockPosition();
                 return ActivationResult.stateChanged();
             case SYSTEM_IME:
                 return ActivationResult.switchToSystemIme();
@@ -442,14 +468,15 @@ public final class TvKeyboardModel {
         r3.add(KeySpec.vk("vk:esc", "Esc", VK_ESCAPE, 0, 1.0f, false, true));
         rows.add(Collections.unmodifiableList(r3));
 
-        // Row 4: Symbols + Space + Left + Right + System IME + Close (total weight 12.5)
-        List<KeySpec> r4 = new ArrayList<>(6);
-        r4.add(KeySpec.control("ctrl:page", "#+=", KeyType.TOGGLE_PAGE, 2.0f));
-        r4.add(KeySpec.vk("vk:space", "Space", VK_SPACE, 0, 4.5f, false, true));
+        // Row 4: Symbols + Space + Left + Right + Dock Top/Bottom + System IME + Close (total weight 12.5)
+        List<KeySpec> r4 = new ArrayList<>(7);
+        r4.add(KeySpec.control("ctrl:page", "#+=", KeyType.TOGGLE_PAGE, 1.8f));
+        r4.add(KeySpec.vk("vk:space", "Space", VK_SPACE, 0, 3.7f, false, true));
         r4.add(KeySpec.vk("vk:left", "←", VK_LEFT, 0, 1.0f, false, true));
         r4.add(KeySpec.vk("vk:right", "→", VK_RIGHT, 0, 1.0f, false, true));
-        r4.add(KeySpec.control("ctrl:ime", "IME", KeyType.SYSTEM_IME, 2.2f));
-        r4.add(KeySpec.control("ctrl:close", "Close", KeyType.CLOSE, 1.8f));
+        r4.add(KeySpec.control("ctrl:dock", "↑ Top", KeyType.TOGGLE_DOCK_POSITION, 1.6f));
+        r4.add(KeySpec.control("ctrl:ime", "IME", KeyType.SYSTEM_IME, 1.9f));
+        r4.add(KeySpec.control("ctrl:close", "Close", KeyType.CLOSE, 1.5f));
         rows.add(Collections.unmodifiableList(r4));
 
         return Collections.unmodifiableList(rows);
@@ -504,10 +531,10 @@ public final class TvKeyboardModel {
         r3.add(KeySpec.vk("vk:esc", "Esc", VK_ESCAPE, 0, 1.5f, false, true));
         rows.add(Collections.unmodifiableList(r3));
 
-        // Row 4: ABC + Space + Switch Window + Close Window + System IME + Close (total weight 12.5)
-        List<KeySpec> r4 = new ArrayList<>(6);
-        r4.add(KeySpec.control("ctrl:page", "ABC", KeyType.TOGGLE_PAGE, 2.0f));
-        r4.add(KeySpec.vk("vk:space", "Space", VK_SPACE, 0, 4.0f, false, true));
+        // Row 4: ABC + Space + Switch Window + Close Window + Dock Top/Bottom + System IME + Close (total weight 12.5)
+        List<KeySpec> r4 = new ArrayList<>(7);
+        r4.add(KeySpec.control("ctrl:page", "ABC", KeyType.TOGGLE_PAGE, 1.6f));
+        r4.add(KeySpec.vk("vk:space", "Space", VK_SPACE, 0, 2.9f, false, true));
         if (macOs) {
             r4.add(KeySpec.vk("vk:switch_app", "⌘Tab", VK_TAB, KeyboardShortcut.MOD_WIN, 1.5f, false, true));
             r4.add(KeySpec.vk("vk:close_app", "⌘Q", 'Q', KeyboardShortcut.MOD_WIN, 1.5f, false, true));
@@ -515,7 +542,8 @@ public final class TvKeyboardModel {
             r4.add(KeySpec.vk("vk:switch_app", "Alt+Tab", VK_TAB, KeyboardShortcut.MOD_ALT, 1.5f, false, true));
             r4.add(KeySpec.vk("vk:close_app", "Alt+F4", VK_F4, KeyboardShortcut.MOD_ALT, 1.5f, false, true));
         }
-        r4.add(KeySpec.control("ctrl:ime", "IME", KeyType.SYSTEM_IME, 2.0f));
+        r4.add(KeySpec.control("ctrl:dock", "↑ Top", KeyType.TOGGLE_DOCK_POSITION, 1.6f));
+        r4.add(KeySpec.control("ctrl:ime", "IME", KeyType.SYSTEM_IME, 1.9f));
         r4.add(KeySpec.control("ctrl:close", "Close", KeyType.CLOSE, 1.5f));
         rows.add(Collections.unmodifiableList(r4));
 
