@@ -74,10 +74,32 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             ControllerPacket.LB_FLAG | ControllerPacket.RB_FLAG
                     | ControllerPacket.PLAY_FLAG | ControllerPacket.BACK_FLAG;
 
+    public static final int TV_KEYBOARD_COMBO_BUTTON_MASK =
+            ControllerPacket.BACK_FLAG | ControllerPacket.X_FLAG;
+
+    public static final int TV_KEYBOARD_COMBO_DISALLOWED_MASK =
+            ControllerPacket.PLAY_FLAG | ControllerPacket.LB_FLAG | ControllerPacket.RB_FLAG;
+
     private enum SidebarComboAction {
         PASS_THROUGH,
         SUPPRESS,
-        OPEN_SIDEBAR
+        OPEN_SIDEBAR,
+        TOGGLE_TV_KEYBOARD
+    }
+
+    /**
+     * Listener notified when gamepad mouse emulation state changes (from Start long-press or UI toggle).
+     */
+    public interface MouseEmulationStateListener {
+        void onMouseEmulationChanged(boolean active);
+    }
+
+    /**
+     * Listener receiving raw USB gamepad packets while an in-stream overlay blocks normal host input
+     * (e.g. Android TV on-screen keyboard navigation via USB-driver gamepads).
+     */
+    public interface OverlayGamepadListener {
+        void onOverlayGamepadState(int buttonFlags, float leftStickX, float leftStickY);
     }
 
     /**
@@ -195,6 +217,43 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         }
     }
 
+    /**
+     * Evaluates whether the Android TV on-screen keyboard shortcut combo ({@code Select + X})
+     * is currently active, excluding Start/LB/RB so it never collides with the 4-button sidebar
+     * combo or button emulation combos.
+     */
+    public static boolean isTvKeyboardShortcutComboActive(int inputMap) {
+        return (inputMap & TV_KEYBOARD_COMBO_BUTTON_MASK) == TV_KEYBOARD_COMBO_BUTTON_MASK
+                && (inputMap & TV_KEYBOARD_COMBO_DISALLOWED_MASK) == 0;
+    }
+
+    /**
+     * Edge-triggered latch for the Android TV {@code Select + X} keyboard shortcut combo.
+     */
+    public static final class TvKeyboardComboLatch {
+        private boolean latched;
+
+        public boolean update(int inputMap) {
+            if (!isTvKeyboardShortcutComboActive(inputMap)) {
+                latched = false;
+                return false;
+            }
+            if (latched) {
+                return false;
+            }
+            latched = true;
+            return true;
+        }
+
+        public boolean isLatched() {
+            return latched;
+        }
+
+        public void reset() {
+            latched = false;
+        }
+    }
+
     @SuppressLint("InlinedApi")
     private static final Map<Integer, Integer> ANDROID_TO_LI_BUTTON_MAP = Map.ofEntries(
             Map.entry(KeyEvent.KEYCODE_BUTTON_A, ControllerPacket.A_FLAG),
@@ -251,6 +310,10 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
     private final Handler backgroundThreadHandler;
     private final Object inputLock = new Object();
     private volatile boolean overlayBlockingInput = false;
+    private volatile boolean tvKeyboardShortcutEnabled = false;
+    private volatile boolean preferredMouseEmulationActive = false;
+    private volatile MouseEmulationStateListener mouseEmulationStateListener;
+    private volatile OverlayGamepadListener overlayGamepadListener;
     private boolean hasGameController;
     private volatile boolean stopped = false;
 
@@ -716,6 +779,10 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         context.rightStickDeadzoneRadius = (float) stickDeadzone;
         context.triggerDeadzone = 0.13f;
 
+        if (preferredMouseEmulationActive) {
+            context.setMouseEmulationActive(true);
+        }
+
         return context;
     }
 
@@ -1150,6 +1217,10 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         LimeLog.info("Analog stick deadzone: "+context.leftStickDeadzoneRadius+" "+context.rightStickDeadzoneRadius);
         LimeLog.info("Trigger deadzone: "+context.triggerDeadzone);
 
+        if (preferredMouseEmulationActive) {
+            context.setMouseEmulationActive(true);
+        }
+
         return context;
     }
 
@@ -1354,6 +1425,72 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         return overlayBlockingInput;
     }
 
+    public void setTvKeyboardShortcutEnabled(boolean enabled) {
+        this.tvKeyboardShortcutEnabled = enabled;
+    }
+
+    public void setMouseEmulationStateListener(MouseEmulationStateListener listener) {
+        this.mouseEmulationStateListener = listener;
+    }
+
+    public void setOverlayGamepadListener(OverlayGamepadListener listener) {
+        this.overlayGamepadListener = listener;
+    }
+
+    public boolean isMouseEmulationActive() {
+        synchronized (inputLock) {
+            if (preferredMouseEmulationActive || defaultContext.mouseEmulationActive) {
+                return true;
+            }
+            for (int i = 0; i < inputDeviceContexts.size(); i++) {
+                if (inputDeviceContexts.valueAt(i).mouseEmulationActive) {
+                    return true;
+                }
+            }
+            for (int i = 0; i < usbDeviceContexts.size(); i++) {
+                if (usbDeviceContexts.valueAt(i).mouseEmulationActive) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    public void setMouseEmulationActive(boolean active) {
+        setMouseEmulationActive(active, true);
+    }
+
+    public void setMouseEmulationActive(boolean active, boolean showToast) {
+        boolean changed;
+        synchronized (inputLock) {
+            changed = (preferredMouseEmulationActive != active);
+            preferredMouseEmulationActive = active;
+            changed |= defaultContext.setMouseEmulationActive(active);
+            for (int i = 0; i < inputDeviceContexts.size(); i++) {
+                changed |= inputDeviceContexts.valueAt(i).setMouseEmulationActive(active);
+            }
+            for (int i = 0; i < usbDeviceContexts.size(); i++) {
+                changed |= usbDeviceContexts.valueAt(i).setMouseEmulationActive(active);
+            }
+        }
+        if (changed) {
+            notifyMouseEmulationChanged(active, showToast);
+        }
+    }
+
+    private void notifyMouseEmulationChanged(final boolean active, final boolean showToast) {
+        mainThreadHandler.post(() -> {
+            if (showToast && !stopped) {
+                int msgRes = active ? R.string.sl_tv_mouse_mode_on : R.string.sl_tv_mouse_mode_off;
+                Toast.makeText(activityContext, msgRes, Toast.LENGTH_SHORT).show();
+            }
+            MouseEmulationStateListener listener = mouseEmulationStateListener;
+            if (listener != null) {
+                listener.onMouseEmulationChanged(active);
+            }
+        });
+    }
+
     private void sendControllerInputPacket(GenericControllerContext originalContext) {
         sendControllerInputPacket(originalContext, false);
     }
@@ -1363,8 +1500,17 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         synchronized (inputLock) {
             comboAction = sendControllerInputPacketLocked(originalContext, fromOnScreenController);
         }
-        if (comboAction == SidebarComboAction.OPEN_SIDEBAR && gestures != null) {
+        dispatchGamepadComboAction(comboAction);
+    }
+
+    private void dispatchGamepadComboAction(SidebarComboAction comboAction) {
+        if (gestures == null) {
+            return;
+        }
+        if (comboAction == SidebarComboAction.OPEN_SIDEBAR) {
             gestures.openSidebarFromGamepad();
+        } else if (comboAction == SidebarComboAction.TOGGLE_TV_KEYBOARD) {
+            gestures.toggleTvKeyboardFromGamepad();
         }
     }
 
@@ -1432,6 +1578,13 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                     controllerNumber, inputMap);
             if (comboAction != SidebarComboAction.PASS_THROUGH) {
                 return comboAction;
+            }
+            if (tvKeyboardShortcutEnabled) {
+                SidebarComboAction kbAction = handleTvKeyboardShortcutComboLocked(
+                        controllerNumber, inputMap);
+                if (kbAction != SidebarComboAction.PASS_THROUGH) {
+                    return kbAction;
+                }
             }
         }
 
@@ -1587,6 +1740,72 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         return SidebarComboAction.OPEN_SIDEBAR;
     }
 
+    private SidebarComboAction handleTvKeyboardShortcutComboLocked(short controllerNumber,
+                                                                   int inputMap) {
+        boolean defaultMatches = defaultContext.assignedControllerNumber
+                && defaultContext.controllerNumber == controllerNumber;
+        boolean alreadyLatched = defaultMatches && defaultContext.tvKeyboardComboLatch.isLatched();
+        for (int i = 0; i < inputDeviceContexts.size(); i++) {
+            InputDeviceContext context = inputDeviceContexts.valueAt(i);
+            if (context.assignedControllerNumber && context.controllerNumber == controllerNumber) {
+                alreadyLatched |= context.tvKeyboardComboLatch.isLatched();
+            }
+        }
+        for (int i = 0; i < usbDeviceContexts.size(); i++) {
+            UsbDeviceContext context = usbDeviceContexts.valueAt(i);
+            if (context.assignedControllerNumber && context.controllerNumber == controllerNumber) {
+                alreadyLatched |= context.tvKeyboardComboLatch.isLatched();
+            }
+        }
+
+        if (!isTvKeyboardShortcutComboActive(inputMap)) {
+            if (alreadyLatched) {
+                if (defaultMatches) {
+                    defaultContext.tvKeyboardComboLatch.update(inputMap);
+                }
+                for (int i = 0; i < inputDeviceContexts.size(); i++) {
+                    InputDeviceContext context = inputDeviceContexts.valueAt(i);
+                    if (context.assignedControllerNumber && context.controllerNumber == controllerNumber) {
+                        context.tvKeyboardComboLatch.update(inputMap);
+                    }
+                }
+                for (int i = 0; i < usbDeviceContexts.size(); i++) {
+                    UsbDeviceContext context = usbDeviceContexts.valueAt(i);
+                    if (context.assignedControllerNumber && context.controllerNumber == controllerNumber) {
+                        context.tvKeyboardComboLatch.update(inputMap);
+                    }
+                }
+            }
+            return SidebarComboAction.PASS_THROUGH;
+        }
+
+        if (alreadyLatched) {
+            return SidebarComboAction.SUPPRESS;
+        }
+
+        if (defaultMatches) {
+            defaultContext.tvKeyboardComboLatch.update(inputMap);
+        }
+        for (int i = 0; i < inputDeviceContexts.size(); i++) {
+            InputDeviceContext context = inputDeviceContexts.valueAt(i);
+            if (context.assignedControllerNumber && context.controllerNumber == controllerNumber) {
+                context.tvKeyboardComboLatch.update(inputMap);
+            }
+        }
+        for (int i = 0; i < usbDeviceContexts.size(); i++) {
+            UsbDeviceContext context = usbDeviceContexts.valueAt(i);
+            if (context.assignedControllerNumber && context.controllerNumber == controllerNumber) {
+                context.tvKeyboardComboLatch.update(inputMap);
+            }
+        }
+
+        if (conn != null) {
+            conn.sendControllerInput(controllerNumber, getActiveControllerMask(),
+                    (short)0, (byte)0, (byte)0, (short)0, (short)0, (short)0, (short)0);
+        }
+        return SidebarComboAction.TOGGLE_TV_KEYBOARD;
+    }
+
     /**
      * Clears cached held controller input state across all contexts and sends a zeroed
      * controller packet for any assigned controller that had non-zero state (unless stopped).
@@ -1627,6 +1846,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         context.rightStickX = 0;
         context.rightStickY = 0;
         context.sidebarComboLatch.reset();
+        context.tvKeyboardComboLatch.reset();
         if (!stopped && hadState && context.assignedControllerNumber && conn != null) {
             conn.sendControllerInput(context.controllerNumber, getActiveControllerMask(),
                     (short)0, (byte)0, (byte)0, (short)0, (short)0, (short)0, (short)0);
@@ -2727,7 +2947,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                     context.startDownTime,
                     event.getEventTime(),
                     prefConfig.mouseEmulation)) {
-                context.toggleMouseEmulation();
+                setMouseEmulationActive(!isMouseEmulationActive(), true);
             }
             context.suppressNextStartMouseToggle = false;
             context.startDownTime = 0;
@@ -3164,7 +3384,17 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
                                       float leftTrigger, float rightTrigger) {
         SidebarComboAction comboAction;
         synchronized (inputLock) {
-            if (stopped || overlayBlockingInput) {
+            if (stopped) {
+                return;
+            }
+            if (overlayBlockingInput) {
+                OverlayGamepadListener listener = overlayGamepadListener;
+                if (listener != null) {
+                    final int buttons = buttonFlags;
+                    final float lx = leftStickX;
+                    final float ly = leftStickY;
+                    mainThreadHandler.post(() -> listener.onOverlayGamepadState(buttons, lx, ly));
+                }
                 return;
             }
 
@@ -3202,9 +3432,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             comboAction = sendControllerInputPacketLocked(context, false);
         }
 
-        if (comboAction == SidebarComboAction.OPEN_SIDEBAR && gestures != null) {
-            gestures.openSidebarFromGamepad();
-        }
+        dispatchGamepadComboAction(comboAction);
     }
 
     @Override
@@ -3260,6 +3488,7 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
         public final int mouseEmulationReportPeriod = 50;
 
         public final SidebarComboLatch sidebarComboLatch = new SidebarComboLatch();
+        public final TvKeyboardComboLatch tvKeyboardComboLatch = new TvKeyboardComboLatch();
 
         public final Runnable mouseEmulationRunnable = new Runnable() {
             @Override
@@ -3289,14 +3518,32 @@ public class ControllerHandler implements InputManager.InputDeviceListener, UsbD
             }
         };
 
-        public void toggleMouseEmulation() {
+        public boolean setMouseEmulationActive(boolean active) {
+            if (mouseEmulationActive == active) {
+                return false;
+            }
             mainThreadHandler.removeCallbacks(mouseEmulationRunnable);
-            mouseEmulationActive = !mouseEmulationActive;
-            Toast.makeText(activityContext, "Mouse emulation is: " + (mouseEmulationActive ? "ON" : "OFF"), Toast.LENGTH_SHORT).show();
-
+            if (!active && conn != null) {
+                if ((mouseEmulationLastInputMap & ControllerPacket.A_FLAG) != 0) {
+                    conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_LEFT);
+                }
+                if ((mouseEmulationLastInputMap & ControllerPacket.B_FLAG) != 0) {
+                    conn.sendMouseButtonUp(MouseButtonPacket.BUTTON_RIGHT);
+                }
+            }
+            mouseEmulationLastInputMap = 0;
+            mouseEmulationActive = active;
             if (mouseEmulationActive) {
                 mainThreadHandler.postDelayed(mouseEmulationRunnable, mouseEmulationReportPeriod);
             }
+            return true;
+        }
+
+        public void toggleMouseEmulation() {
+            boolean next = !mouseEmulationActive;
+            setMouseEmulationActive(next);
+            preferredMouseEmulationActive = next;
+            notifyMouseEmulationChanged(next, true);
         }
 
         public void destroy() {
