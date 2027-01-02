@@ -4664,6 +4664,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 syncControllerOverlayBlocking(true);
                 restoreStreamViewFocus();
                 hideSystemUi(300);
+                updateTvMouseModeBadgeVisibility();
             }
 
             @Override
@@ -5585,7 +5586,8 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 && !isHidingOverlays
                 && controllerHandler != null
                 && controllerHandler.isMouseEmulationActive()
-                && !isTvKeyboardVisible();
+                && !isTvKeyboardVisible()
+                && (sidebarOverlay == null || !sidebarOverlay.isOpen());
         tvMouseModeBadge.setVisibility(active ? View.VISIBLE : View.GONE);
     }
 
@@ -5664,6 +5666,7 @@ public class Game extends Activity implements SurfaceHolder.Callback,
                 streamView.clearFocus();
             }
             sidebarOverlay.open();
+            updateTvMouseModeBadgeVisibility();
         }
     }
 
