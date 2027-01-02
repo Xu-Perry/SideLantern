@@ -54,6 +54,7 @@ public class TvKeyboardOverlay extends FrameLayout {
     private static final int DIR_RIGHT = 4;
 
     private final TvKeyboardModel model = new TvKeyboardModel(false);
+    private final TvKeyboardSoundPlayer soundPlayer;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final LinearLayout cardContainer;
     private final TextView titleView;
@@ -95,6 +96,7 @@ public class TvKeyboardOverlay extends FrameLayout {
 
     public TvKeyboardOverlay(Context context) {
         super(context);
+        this.soundPlayer = new TvKeyboardSoundPlayer(context);
         setVisibility(GONE);
         setClickable(true);
         setFocusable(false);
@@ -219,6 +221,7 @@ public class TvKeyboardOverlay extends FrameLayout {
         rebuildRows();
         setVisibility(VISIBLE);
         bringToFront();
+        soundPlayer.play(TvKeyboardSoundPlayer.Cue.OPEN);
     }
 
     public void dismiss() {
@@ -243,8 +246,11 @@ public class TvKeyboardOverlay extends FrameLayout {
         usbReadyForButtons = false;
         if (getVisibility() != GONE) {
             setVisibility(GONE);
-            if (notify && callbacks != null) {
-                callbacks.onDismissed();
+            if (notify) {
+                soundPlayer.play(TvKeyboardSoundPlayer.Cue.CLOSE);
+                if (callbacks != null) {
+                    callbacks.onDismissed();
+                }
             }
         }
     }
@@ -262,6 +268,7 @@ public class TvKeyboardOverlay extends FrameLayout {
         super.onDetachedFromWindow();
         stopStickRepeat();
         mainHandler.removeCallbacks(clearFlashRunnable);
+        soundPlayer.release();
     }
 
     private void updateCardSize() {
@@ -366,28 +373,33 @@ public class TvKeyboardOverlay extends FrameLayout {
                         dismiss();
                     }
                 } else {
+                    soundPlayer.play(TvKeyboardSoundPlayer.Cue.BACKSPACE);
                     dispatchVirtualKey(TvKeyboardModel.VK_BACK, 0);
                 }
                 return true;
             case KeyEvent.KEYCODE_BUTTON_Y:
                 if (repeat == 0) {
+                    soundPlayer.play(TvKeyboardSoundPlayer.Cue.TYPE);
                     dispatchVirtualKey(TvKeyboardModel.VK_SPACE, 0);
                 }
                 return true;
             case KeyEvent.KEYCODE_BUTTON_L1:
                 if (repeat == 0) {
+                    soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
                     model.cycleShift();
                     refreshKeyLabelsAndStyles();
                 }
                 return true;
             case KeyEvent.KEYCODE_BUTTON_R1:
                 if (repeat == 0) {
+                    soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
                     model.togglePage();
                     rebuildRows();
                 }
                 return true;
             case KeyEvent.KEYCODE_BUTTON_START:
                 if (repeat == 0) {
+                    soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
                     dispatchVirtualKey(TvKeyboardModel.VK_RETURN, 0);
                 }
                 return true;
@@ -467,20 +479,25 @@ public class TvKeyboardOverlay extends FrameLayout {
             activateFocusedWithFeedback();
         }
         if ((pressed & ControllerPacket.X_FLAG) != 0) {
+            soundPlayer.play(TvKeyboardSoundPlayer.Cue.BACKSPACE);
             dispatchVirtualKey(TvKeyboardModel.VK_BACK, 0);
         }
         if ((pressed & ControllerPacket.Y_FLAG) != 0) {
+            soundPlayer.play(TvKeyboardSoundPlayer.Cue.TYPE);
             dispatchVirtualKey(TvKeyboardModel.VK_SPACE, 0);
         }
         if ((pressed & ControllerPacket.LB_FLAG) != 0) {
+            soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
             model.cycleShift();
             refreshKeyLabelsAndStyles();
         }
         if ((pressed & ControllerPacket.RB_FLAG) != 0) {
+            soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
             model.togglePage();
             rebuildRows();
         }
         if ((pressed & ControllerPacket.PLAY_FLAG) != 0) {
+            soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
             dispatchVirtualKey(TvKeyboardModel.VK_RETURN, 0);
         }
 
@@ -546,6 +563,7 @@ public class TvKeyboardOverlay extends FrameLayout {
             default:
                 return;
         }
+        soundPlayer.play(TvKeyboardSoundPlayer.Cue.MOVE);
         refreshKeyStyles();
     }
 
@@ -576,6 +594,7 @@ public class TvKeyboardOverlay extends FrameLayout {
         }
         switch (result.actionType) {
             case SEND_TEXT:
+                soundPlayer.play(TvKeyboardSoundPlayer.Cue.TYPE);
                 if (callbacks != null && result.text != null) {
                     callbacks.onSendText(result.text);
                 }
@@ -584,12 +603,14 @@ public class TvKeyboardOverlay extends FrameLayout {
                 }
                 break;
             case SEND_VIRTUAL_KEY:
+                soundPlayer.play(resolveCueForVirtualKey(result.vk, result.modifiers));
                 dispatchVirtualKey(result.vk, result.modifiers);
                 if (result.layoutStateChanged) {
                     refreshKeyLabelsAndStyles();
                 }
                 break;
             case STATE_CHANGED:
+                soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
                 updateCardSize();
                 if (model.getCurrentPage() != renderedPage) {
                     rebuildRows();
@@ -598,6 +619,7 @@ public class TvKeyboardOverlay extends FrameLayout {
                 }
                 break;
             case SWITCH_TO_SYSTEM_IME:
+                soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
                 dismissSilently();
                 if (callbacks != null) {
                     callbacks.onSwitchToSystemIme();
@@ -610,6 +632,21 @@ public class TvKeyboardOverlay extends FrameLayout {
             default:
                 break;
         }
+    }
+
+    private static TvKeyboardSoundPlayer.Cue resolveCueForVirtualKey(int vk, int modifiers) {
+        if (vk == TvKeyboardModel.VK_BACK || vk == TvKeyboardModel.VK_DELETE) {
+            return TvKeyboardSoundPlayer.Cue.BACKSPACE;
+        }
+        if (vk == TvKeyboardModel.VK_RETURN
+                || vk == TvKeyboardModel.VK_ESCAPE
+                || vk == TvKeyboardModel.VK_TAB
+                || vk == TvKeyboardModel.VK_SHIFT
+                || vk == TvKeyboardModel.VK_WIN
+                || (modifiers & ~KeyboardShortcut.MOD_SHIFT) != 0) {
+            return TvKeyboardSoundPlayer.Cue.ACTION;
+        }
+        return TvKeyboardSoundPlayer.Cue.TYPE;
     }
 
     private void dispatchVirtualKey(int vk, int modifiers) {
