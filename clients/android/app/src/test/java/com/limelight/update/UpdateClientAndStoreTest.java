@@ -101,6 +101,69 @@ public class UpdateClientAndStoreTest {
     }
 
     @Test
+    public void downloadProgressPercentAndDialogBindingGuardsWorkCleanly() {
+        assertEquals(0, UpdateUiController.computeProgressPercent(0L, 1_000L));
+        assertEquals(0, UpdateUiController.computeProgressPercent(-10L, 1_000L));
+        assertEquals(0, UpdateUiController.computeProgressPercent(500L, 0L));
+        assertEquals(25, UpdateUiController.computeProgressPercent(250L, 1_000L));
+        assertEquals(50, UpdateUiController.computeProgressPercent(25_000_000L, 50_000_000L));
+        assertEquals(100, UpdateUiController.computeProgressPercent(1_000L, 1_000L));
+        assertEquals(100, UpdateUiController.computeProgressPercent(2_000L, 1_000L));
+
+        Object activeHandle = new Object();
+        Object staleHandle = new Object();
+        Object downloadDialog = new Object();
+        Object previousDialog = new Object();
+
+        // Active download handle + matching downloading dialog receives progress updates.
+        assertTrue(UpdateUiController.shouldDispatchDownloadProgress(
+                activeHandle, activeHandle, false, downloadDialog, downloadDialog));
+        // Cancelled, stale handle, dismissed dialog, or replaced dialog must ignore progress.
+        assertFalse(UpdateUiController.shouldDispatchDownloadProgress(
+                activeHandle, activeHandle, true, downloadDialog, downloadDialog));
+        assertFalse(UpdateUiController.shouldDispatchDownloadProgress(
+                activeHandle, staleHandle, false, downloadDialog, downloadDialog));
+        assertFalse(UpdateUiController.shouldDispatchDownloadProgress(
+                activeHandle, activeHandle, false, null, downloadDialog));
+        assertFalse(UpdateUiController.shouldDispatchDownloadProgress(
+                activeHandle, activeHandle, false, previousDialog, downloadDialog));
+    }
+
+    @Test
+    public void streamAndVerifyReportsFirstChunkAndFinalProgressAcrossChunks() throws Exception {
+        byte[] payload = new byte[64 * 1024];
+        for (int i = 0; i < payload.length; i++) {
+            payload[i] = (byte) (i & 0xFF);
+        }
+        String digest = sha256Hex(payload);
+
+        File dir = tempFolder.newFolder("updates-progress");
+        File target = new File(dir, "SideLantern-progress.apk");
+        File part = new File(dir, "SideLantern-progress.apk.part");
+        List<Long> reportedBytes = new ArrayList<>();
+
+        File out = UpdateClient.streamAndVerify(
+                new ByteArrayInputStream(payload),
+                part,
+                target,
+                payload.length,
+                digest,
+                (downloaded, total) -> {
+                    assertEquals(payload.length, total);
+                    reportedBytes.add(downloaded);
+                },
+                new UpdateClient.CancellationHandle());
+
+        assertTrue(out.isFile());
+        assertTrue("Expected at least initial + final progress callbacks", reportedBytes.size() >= 2);
+        assertEquals(16 * 1024L, reportedBytes.get(0).longValue());
+        assertEquals((long) payload.length, reportedBytes.get(reportedBytes.size() - 1).longValue());
+        for (int i = 1; i < reportedBytes.size(); i++) {
+            assertTrue("Progress must be non-decreasing", reportedBytes.get(i) >= reportedBytes.get(i - 1));
+        }
+    }
+
+    @Test
     public void readBoundedUtf8EnforcesCap() throws IOException {
         byte[] okData = "hello".getBytes(StandardCharsets.UTF_8);
         assertEquals("hello", UpdateClient.readBoundedUtf8(new ByteArrayInputStream(okData), 5, null));
