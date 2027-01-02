@@ -68,9 +68,12 @@ public final class TvKeyboardModel {
     public static final int VK_RIGHT = 0x27;
     public static final int VK_DOWN = 0x28;
     public static final int VK_DELETE = 0x2E;
+    public static final int VK_SHIFT = KeyboardShortcut.VK_SHIFT;
     public static final int VK_WIN = KeyboardShortcut.VK_WIN;
     public static final int VK_F4 = 0x73;
     public static final int VK_F11 = 0x7A;
+    public static final int VK_OEM_PLUS = 0xBB;  // '='
+    public static final int VK_OEM_MINUS = 0xBD; // '-'
 
     public static final int DEFAULT_ALPHA_ROW = 2;
     public static final int DEFAULT_ALPHA_COL = 4; // 'g' — centered for minimum travel distance
@@ -114,13 +117,26 @@ public final class TvKeyboardModel {
 
         public static KeySpec letter(String lower) {
             String upper = lower.toUpperCase(java.util.Locale.ROOT);
+            int vk = upper.charAt(0); // Win32 VK_A (0x41) .. VK_Z (0x5A)
             return new KeySpec("char:" + lower, lower, upper, KeyType.CHAR,
-                    lower, upper, 0, 0, 1.0f, false, false);
+                    lower, upper, vk, 0, 1.0f, false, false);
+        }
+
+        public static KeySpec digit(char d) {
+            String s = String.valueOf(d);
+            // Win32 VK_0 (0x30) .. VK_9 (0x39) so digits select host IME candidates & work in games/lockscreen
+            return new KeySpec("char:" + s, s, s, KeyType.CHAR,
+                    s, s, (int) d, 0, 1.0f, false, false);
         }
 
         public static KeySpec literal(String value) {
             return new KeySpec("char:" + value, value, value, KeyType.CHAR,
                     value, value, 0, 0, 1.0f, false, false);
+        }
+
+        public static KeySpec literalWithVk(String value, int vk) {
+            return new KeySpec("char:" + value, value, value, KeyType.CHAR,
+                    value, value, vk, 0, 1.0f, false, false);
         }
 
         public static KeySpec vk(String id, String label, int vk, int modifiers, float weight,
@@ -171,6 +187,10 @@ public final class TvKeyboardModel {
             return new ActivationResult(ActionType.SEND_VIRTUAL_KEY, null, vk, modifiers, false);
         }
 
+        public static ActivationResult sendVirtualKey(int vk, int modifiers, boolean layoutStateChanged) {
+            return new ActivationResult(ActionType.SEND_VIRTUAL_KEY, null, vk, modifiers, layoutStateChanged);
+        }
+
         public static ActivationResult stateChanged() {
             return new ActivationResult(ActionType.STATE_CHANGED, null, 0, 0, true);
         }
@@ -196,12 +216,12 @@ public final class TvKeyboardModel {
     private int focusCol = DEFAULT_ALPHA_COL;
     private float preferredNormalizedX = 0.5f;
 
-    private final List<List<KeySpec>> alphaRows;
+    private List<List<KeySpec>> alphaRows;
     private List<List<KeySpec>> symbolRows;
 
     public TvKeyboardModel(boolean macOsHost) {
         this.macOsHost = macOsHost;
-        this.alphaRows = buildAlphaRows();
+        this.alphaRows = buildAlphaRows(macOsHost);
         this.symbolRows = buildSymbolRows(macOsHost);
         resetForOpen();
     }
@@ -209,6 +229,7 @@ public final class TvKeyboardModel {
     public void setMacOsHost(boolean macOsHost) {
         if (this.macOsHost != macOsHost) {
             this.macOsHost = macOsHost;
+            this.alphaRows = buildAlphaRows(macOsHost);
             this.symbolRows = buildSymbolRows(macOsHost);
             clampFocus();
         }
@@ -338,12 +359,17 @@ public final class TvKeyboardModel {
         switch (key.type) {
             case CHAR: {
                 boolean shifted = shiftState != ShiftState.OFF;
-                String out = shifted && key.shiftText != null ? key.shiftText : key.text;
                 boolean shiftChanged = false;
                 if (shiftState == ShiftState.ONCE) {
                     shiftState = ShiftState.OFF;
                     shiftChanged = true;
                 }
+                if (key.vk != 0) {
+                    boolean isLetter = key.shiftText != null && !key.shiftText.equals(key.text);
+                    int mods = (shifted && isLetter) ? KeyboardShortcut.MOD_SHIFT : 0;
+                    return ActivationResult.sendVirtualKey(key.vk, mods, shiftChanged);
+                }
+                String out = shifted && key.shiftText != null ? key.shiftText : key.text;
                 return ActivationResult.sendText(out, shiftChanged);
             }
             case VIRTUAL_KEY:
@@ -424,16 +450,16 @@ public final class TvKeyboardModel {
         return bestCol;
     }
 
-    private static List<List<KeySpec>> buildAlphaRows() {
+    private static List<List<KeySpec>> buildAlphaRows(boolean macOs) {
         List<List<KeySpec>> rows = new ArrayList<>(5);
 
-        // Row 0: Digits + '-' + Backspace (total weight 12.5)
+        // Row 0: Digits (VK_0..9 for IME candidate selection & games) + '-' (VK_OEM_MINUS for IME page-up) + Backspace (total 12.5)
         List<KeySpec> r0 = new ArrayList<>(12);
         for (char c = '1'; c <= '9'; c++) {
-            r0.add(KeySpec.literal(String.valueOf(c)));
+            r0.add(KeySpec.digit(c));
         }
-        r0.add(KeySpec.literal("0"));
-        r0.add(KeySpec.literal("-"));
+        r0.add(KeySpec.digit('0'));
+        r0.add(KeySpec.literalWithVk("-", VK_OEM_MINUS));
         r0.add(KeySpec.vk("vk:backspace", "⌫", VK_BACK, 0, 1.5f, false, true));
         rows.add(Collections.unmodifiableList(r0));
 
@@ -468,12 +494,17 @@ public final class TvKeyboardModel {
         r3.add(KeySpec.vk("vk:esc", "Esc", VK_ESCAPE, 0, 1.0f, false, true));
         rows.add(Collections.unmodifiableList(r3));
 
-        // Row 4: Symbols + Space + Left + Right + Dock Top/Bottom + System IME + Close (total weight 12.5)
-        List<KeySpec> r4 = new ArrayList<>(7);
-        r4.add(KeySpec.control("ctrl:page", "#+=", KeyType.TOGGLE_PAGE, 1.8f));
-        r4.add(KeySpec.vk("vk:space", "Space", VK_SPACE, 0, 3.7f, false, true));
-        r4.add(KeySpec.vk("vk:left", "←", VK_LEFT, 0, 1.0f, false, true));
-        r4.add(KeySpec.vk("vk:right", "→", VK_RIGHT, 0, 1.0f, false, true));
+        // Row 4: Symbols + Host IME Toggle + Space + Left + Right + Dock Top/Bottom + System IME + Close (total weight 12.5)
+        List<KeySpec> r4 = new ArrayList<>(8);
+        r4.add(KeySpec.control("ctrl:page", "#+=", KeyType.TOGGLE_PAGE, 1.5f));
+        if (macOs) {
+            r4.add(KeySpec.vk("vk:ime_toggle", "中/EN", VK_SPACE, KeyboardShortcut.MOD_CTRL, 1.4f, false, true));
+        } else {
+            r4.add(KeySpec.vk("vk:ime_toggle", "中/EN", VK_SHIFT, 0, 1.4f, false, true));
+        }
+        r4.add(KeySpec.vk("vk:space", "Space", VK_SPACE, 0, 2.8f, false, true));
+        r4.add(KeySpec.vk("vk:left", "←", VK_LEFT, 0, 0.9f, false, true));
+        r4.add(KeySpec.vk("vk:right", "→", VK_RIGHT, 0, 0.9f, false, true));
         r4.add(KeySpec.control("ctrl:dock", "↑ Top", KeyType.TOGGLE_DOCK_POSITION, 1.6f));
         r4.add(KeySpec.control("ctrl:ime", "IME", KeyType.SYSTEM_IME, 1.9f));
         r4.add(KeySpec.control("ctrl:close", "Close", KeyType.CLOSE, 1.5f));
@@ -486,11 +517,12 @@ public final class TvKeyboardModel {
         List<List<KeySpec>> rows = new ArrayList<>(5);
         int primaryMod = macOs ? KeyboardShortcut.MOD_WIN : KeyboardShortcut.MOD_CTRL;
 
-        // Row 0: ! @ # $ % ^ & * ( ) = + Backspace (total weight 12.5)
+        // Row 0: ! @ # $ % ^ & * ( ) = (VK_OEM_PLUS for IME page-down) + Backspace (total weight 12.5)
         List<KeySpec> r0 = new ArrayList<>(12);
-        for (String ch : new String[]{"!", "@", "#", "$", "%", "^", "&", "*", "(", ")", "="}) {
+        for (String ch : new String[]{"!", "@", "#", "$", "%", "^", "&", "*", "(", ")"}) {
             r0.add(KeySpec.literal(ch));
         }
+        r0.add(KeySpec.literalWithVk("=", VK_OEM_PLUS));
         r0.add(KeySpec.vk("vk:backspace", "⌫", VK_BACK, 0, 1.5f, false, true));
         rows.add(Collections.unmodifiableList(r0));
 

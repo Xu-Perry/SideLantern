@@ -63,9 +63,29 @@ public class TvKeyboardModelTest {
         assertTrue(ids.contains("vk:space"));
         assertTrue(ids.contains("ctrl:shift"));
         assertTrue(ids.contains("ctrl:page"));
+        assertTrue(ids.contains("vk:ime_toggle"));
         assertTrue(ids.contains("ctrl:dock"));
         assertTrue(ids.contains("ctrl:ime"));
         assertTrue(ids.contains("ctrl:close"));
+    }
+
+    @Test
+    public void hostImeToggleAdaptsToWindowsAndMacOs() {
+        TvKeyboardModel winModel = new TvKeyboardModel(false);
+        KeySpec winIme = findById(winModel.getCurrentRows(), "vk:ime_toggle");
+        assertNotNull(winIme);
+        ActivationResult winRes = winModel.activateKey(winIme);
+        assertEquals(ActionType.SEND_VIRTUAL_KEY, winRes.actionType);
+        assertEquals(TvKeyboardModel.VK_SHIFT, winRes.vk);
+        assertEquals(0, winRes.modifiers);
+
+        TvKeyboardModel macModel = new TvKeyboardModel(true);
+        KeySpec macIme = findById(macModel.getCurrentRows(), "vk:ime_toggle");
+        assertNotNull(macIme);
+        ActivationResult macRes = macModel.activateKey(macIme);
+        assertEquals(ActionType.SEND_VIRTUAL_KEY, macRes.actionType);
+        assertEquals(TvKeyboardModel.VK_SPACE, macRes.vk);
+        assertEquals(KeyboardShortcut.MOD_CTRL, macRes.modifiers);
     }
 
     @Test
@@ -132,26 +152,31 @@ public class TvKeyboardModelTest {
     }
 
     @Test
-    public void shiftCyclesOnceCapsOffAndOnceAutoClearsAfterTyping() {
+    public void shiftCyclesOnceCapsOffAndLettersEmitHardwareVkForHostIme() {
         TvKeyboardModel model = new TvKeyboardModel(false);
         model.setFocus(2, 0); // 'a'
 
         ActivationResult lower = model.activateFocusedKey();
-        assertEquals(ActionType.SEND_TEXT, lower.actionType);
-        assertEquals("a", lower.text);
+        assertEquals(ActionType.SEND_VIRTUAL_KEY, lower.actionType);
+        assertEquals('A', lower.vk);
+        assertEquals(0, lower.modifiers);
         assertFalse(lower.layoutStateChanged);
 
         // OFF -> ONCE
         model.cycleShift();
         assertEquals(ShiftState.ONCE, model.getShiftState());
         ActivationResult upperOnce = model.activateFocusedKey();
-        assertEquals(ActionType.SEND_TEXT, upperOnce.actionType);
-        assertEquals("A", upperOnce.text);
+        assertEquals(ActionType.SEND_VIRTUAL_KEY, upperOnce.actionType);
+        assertEquals('A', upperOnce.vk);
+        assertEquals(KeyboardShortcut.MOD_SHIFT, upperOnce.modifiers);
         assertTrue(upperOnce.layoutStateChanged);
         assertEquals(ShiftState.OFF, model.getShiftState());
 
-        // Next character returns to lowercase
-        assertEquals("a", model.activateFocusedKey().text);
+        // Next character returns to lowercase (no Shift modifier)
+        ActivationResult backLower = model.activateFocusedKey();
+        assertEquals(ActionType.SEND_VIRTUAL_KEY, backLower.actionType);
+        assertEquals('A', backLower.vk);
+        assertEquals(0, backLower.modifiers);
 
         // OFF -> ONCE -> CAPS_LOCK
         model.cycleShift();
@@ -159,10 +184,29 @@ public class TvKeyboardModelTest {
         assertEquals(ShiftState.CAPS_LOCK, model.getShiftState());
         ActivationResult caps1 = model.activateFocusedKey();
         ActivationResult caps2 = model.activateFocusedKey();
-        assertEquals("A", caps1.text);
-        assertEquals("A", caps2.text);
+        assertEquals(ActionType.SEND_VIRTUAL_KEY, caps1.actionType);
+        assertEquals('A', caps1.vk);
+        assertEquals(KeyboardShortcut.MOD_SHIFT, caps1.modifiers);
+        assertEquals(ActionType.SEND_VIRTUAL_KEY, caps2.actionType);
+        assertEquals('A', caps2.vk);
+        assertEquals(KeyboardShortcut.MOD_SHIFT, caps2.modifiers);
         assertFalse(caps1.layoutStateChanged);
         assertEquals(ShiftState.CAPS_LOCK, model.getShiftState());
+
+        // Digits emit VK_0..VK_9 without Shift so host IME candidate selection works even under CAPS
+        KeySpec digit1 = findById(model.getCurrentRows(), "char:1");
+        assertNotNull(digit1);
+        ActivationResult digitRes = model.activateKey(digit1);
+        assertEquals(ActionType.SEND_VIRTUAL_KEY, digitRes.actionType);
+        assertEquals('1', digitRes.vk);
+        assertEquals(0, digitRes.modifiers);
+
+        // Account punctuation stays UTF-8 text so host Chinese IME never turns '@' / '.' into full-width
+        KeySpec atKey = findById(model.getCurrentRows(), "char:@");
+        assertNotNull(atKey);
+        ActivationResult atRes = model.activateKey(atKey);
+        assertEquals(ActionType.SEND_TEXT, atRes.actionType);
+        assertEquals("@", atRes.text);
 
         // CAPS_LOCK -> OFF
         model.cycleShift();

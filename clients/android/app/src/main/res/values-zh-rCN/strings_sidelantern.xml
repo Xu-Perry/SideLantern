@@ -640,6 +640,8 @@
     <string name="sl_tv_kb_dock_top">↑ 置顶</string>
     <string name="sl_tv_kb_dock_bottom">↓ 置底</string>
     <string name="sl_tv_kb_system_ime">系统键盘</string>
+    <string name="sl_tv_kb_system_ime_title">系统键盘输入</string>
+    <string name="sl_tv_kb_system_ime_hint">输入中文或语音识别后点击发送</string>
     <string name="sl_tv_kb_close">关闭</string>
 
     <string name="sl_tv_mouse_mode_title">手柄模拟鼠标</string>

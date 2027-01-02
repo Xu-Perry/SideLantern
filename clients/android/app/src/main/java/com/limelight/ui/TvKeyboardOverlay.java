@@ -585,6 +585,9 @@ public class TvKeyboardOverlay extends FrameLayout {
                 break;
             case SEND_VIRTUAL_KEY:
                 dispatchVirtualKey(result.vk, result.modifiers);
+                if (result.layoutStateChanged) {
+                    refreshKeyLabelsAndStyles();
+                }
                 break;
             case STATE_CHANGED:
                 updateCardSize();
