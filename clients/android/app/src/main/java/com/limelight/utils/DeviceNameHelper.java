@@ -84,13 +84,32 @@ public final class DeviceNameHelper {
         if (value == null) {
             return null;
         }
-        String trimmed = value.trim();
+        StringBuilder cleaned = new StringBuilder(value.length());
+        for (int i = 0; i < value.length(); ) {
+            int cp = value.codePointAt(i);
+            i += Character.charCount(cp);
+            if (!Character.isISOControl(cp)) {
+                cleaned.appendCodePoint(cp);
+            }
+        }
+        String trimmed = cleaned.toString().trim();
         return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static boolean hasLetterOrDigit(String value) {
+        for (int i = 0; i < value.length(); ) {
+            int cp = value.codePointAt(i);
+            i += Character.charCount(cp);
+            if (Character.isLetterOrDigit(cp)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isBlankOrGeneric(String value) {
         String trimmed = trimToNull(value);
-        if (trimmed == null) {
+        if (trimmed == null || !hasLetterOrDigit(trimmed)) {
             return true;
         }
         return GENERIC_NAMES.contains(trimmed.toLowerCase(Locale.US));

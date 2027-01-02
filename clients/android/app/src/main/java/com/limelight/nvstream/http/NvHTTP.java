@@ -748,13 +748,18 @@ public class NvHTTP {
         activeClipboardCalls.clear();
     }
 
-    private HttpUrl getCompleteUrl(HttpUrl baseUrl, String path, String query) {
+    public static HttpUrl buildCompleteUrl(HttpUrl baseUrl, String path, String encodedQuery,
+                                           String uniqueId, String uuid) {
         return baseUrl.newBuilder()
                 .addPathSegment(path)
-                .query(query)
+                .encodedQuery(encodedQuery)
                 .addQueryParameter("uniqueid", uniqueId)
-                .addQueryParameter("uuid", UUID.randomUUID().toString())
+                .addQueryParameter("uuid", uuid)
                 .build();
+    }
+
+    private HttpUrl getCompleteUrl(HttpUrl baseUrl, String path, String query) {
+        return buildCompleteUrl(baseUrl, path, query, uniqueId, UUID.randomUUID().toString());
     }
 
     private ResponseBody openHttpConnection(OkHttpClient client, HttpUrl baseUrl, String path) throws IOException {
