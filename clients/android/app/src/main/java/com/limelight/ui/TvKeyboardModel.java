@@ -42,7 +42,6 @@ public final class TvKeyboardModel {
         VIRTUAL_KEY,
         SHIFT,
         TOGGLE_PAGE,
-        TOGGLE_PINYIN,
         TOGGLE_DOCK_POSITION,
         SYSTEM_IME,
         CLOSE
@@ -78,6 +77,74 @@ public final class TvKeyboardModel {
 
     public static final int DEFAULT_ALPHA_ROW = 2;
     public static final int DEFAULT_ALPHA_COL = 4; // 'g' — centered for minimum travel distance
+
+    public static final int LT_DIR_UP = 1;
+    public static final int LT_DIR_DOWN = 2;
+    public static final int LT_DIR_LEFT = 3;
+    public static final int LT_DIR_RIGHT = 4;
+
+    public static final int LT_FACE_A = 1;
+    public static final int LT_FACE_B = 2;
+    public static final int LT_FACE_X = 3;
+    public static final int LT_FACE_Y = 4;
+
+    /**
+     * Resolves LT + D-pad shortcut to Win32 VK_1..VK_4 (Up=1, Down=2, Left=3, Right=4).
+     */
+    public static int resolveLtDirectionDigitVk(int dir) {
+        switch (dir) {
+            case LT_DIR_UP:
+                return '1';
+            case LT_DIR_DOWN:
+                return '2';
+            case LT_DIR_LEFT:
+                return '3';
+            case LT_DIR_RIGHT:
+                return '4';
+            default:
+                return 0;
+        }
+    }
+
+    /**
+     * Resolves LT + Face button shortcut to Win32 VK_5..VK_8 (A=5, B=6, X=7, Y=8).
+     */
+    public static int resolveLtFaceDigitVk(int faceButton) {
+        switch (faceButton) {
+            case LT_FACE_A:
+                return '5';
+            case LT_FACE_B:
+                return '6';
+            case LT_FACE_X:
+                return '7';
+            case LT_FACE_Y:
+                return '8';
+            default:
+                return 0;
+        }
+    }
+
+    /**
+     * Returns the LT shortcut hint suffix shown on row-0 digit keys while LT is held.
+     */
+    public static String getLtOverlayLabelForKeyId(String keyId) {
+        if (keyId == null) {
+            return null;
+        }
+        switch (keyId) {
+            case "char:1": return "1 ↑";
+            case "char:2": return "2 ↓";
+            case "char:3": return "3 ←";
+            case "char:4": return "4 →";
+            case "char:5": return "5 A";
+            case "char:6": return "6 B";
+            case "char:7": return "7 X";
+            case "char:8": return "8 Y";
+            case "char:-": return "- L1";
+            case "char:=": return "= R1";
+            default: return null;
+        }
+    }
 
     public static final class KeySpec {
         public final String id;
@@ -212,7 +279,6 @@ public final class TvKeyboardModel {
     private boolean macOsHost;
     private Page currentPage = Page.ALPHA;
     private DockPosition dockPosition = DockPosition.BOTTOM;
-    private boolean pinyinMode = false;
     private ShiftState shiftState = ShiftState.OFF;
     private int focusRow = DEFAULT_ALPHA_ROW;
     private int focusCol = DEFAULT_ALPHA_COL;
@@ -241,13 +307,60 @@ public final class TvKeyboardModel {
         return macOsHost;
     }
 
+    /**
+     * Returns the Win32 VK code used to toggle the host input method (Shift on Windows, Ctrl+Space on macOS).
+     */
+    public int getHostImeToggleVk() {
+        return macOsHost ? VK_SPACE : VK_SHIFT;
+    }
+
+    /**
+     * Returns the modifier mask paired with {@link #getHostImeToggleVk()}.
+     */
+    public int getHostImeToggleModifiers() {
+        return macOsHost ? KeyboardShortcut.MOD_CTRL : 0;
+    }
+
+    /**
+     * Finds the {@code [row, col]} coordinates of a key by ID on the active page, or {@code null}.
+     */
+    public int[] findKeyCoordsById(String keyId) {
+        if (keyId == null) {
+            return null;
+        }
+        List<List<KeySpec>> rows = getCurrentRows();
+        for (int r = 0; r < rows.size(); r++) {
+            List<KeySpec> row = rows.get(r);
+            for (int c = 0; c < row.size(); c++) {
+                if (keyId.equals(row.get(c).id)) {
+                    return new int[]{r, c};
+                }
+            }
+        }
+        return null;
+    }
+
     public void resetForOpen() {
         currentPage = Page.ALPHA;
+        dockPosition = DockPosition.BOTTOM;
         shiftState = ShiftState.OFF;
         focusRow = DEFAULT_ALPHA_ROW;
         focusCol = DEFAULT_ALPHA_COL;
         clampFocus();
         preferredNormalizedX = computeKeyCenterX(getCurrentRows().get(focusRow), focusCol);
+    }
+
+    /**
+     * Advances the {@code Select + X} 3-state cycle while the keyboard is open:
+     * {@code BOTTOM -> TOP} (returns {@code false}, keep open) and
+     * {@code TOP -> CLOSE} (returns {@code true}, caller should dismiss).
+     */
+    public boolean advanceSelectXCycle() {
+        if (dockPosition == DockPosition.BOTTOM) {
+            dockPosition = DockPosition.TOP;
+            return false;
+        }
+        return true;
     }
 
     public Page getCurrentPage() {
@@ -268,18 +381,6 @@ public final class TvKeyboardModel {
         dockPosition = (dockPosition == DockPosition.BOTTOM)
                 ? DockPosition.TOP
                 : DockPosition.BOTTOM;
-    }
-
-    public boolean isPinyinMode() {
-        return pinyinMode;
-    }
-
-    public void setPinyinMode(boolean enabled) {
-        this.pinyinMode = enabled;
-    }
-
-    public void togglePinyinMode() {
-        this.pinyinMode = !this.pinyinMode;
     }
 
     public ShiftState getShiftState() {
@@ -393,9 +494,6 @@ public final class TvKeyboardModel {
                 return ActivationResult.stateChanged();
             case TOGGLE_PAGE:
                 togglePage();
-                return ActivationResult.stateChanged();
-            case TOGGLE_PINYIN:
-                togglePinyinMode();
                 return ActivationResult.stateChanged();
             case TOGGLE_DOCK_POSITION:
                 toggleDockPosition();
@@ -511,10 +609,13 @@ public final class TvKeyboardModel {
         r3.add(KeySpec.vk("vk:esc", "Esc", VK_ESCAPE, 0, 1.0f, false, true));
         rows.add(Collections.unmodifiableList(r3));
 
-        // Row 4: Symbols + Pinyin Toggle + Space + Left + Right + Dock Top/Bottom + System IME + Close (total weight 12.5)
+        // Row 4: Symbols + Host IME Toggle + Space + Left + Right + Dock Top/Bottom + System IME + Close (total weight 12.5)
         List<KeySpec> r4 = new ArrayList<>(8);
         r4.add(KeySpec.control("ctrl:page", "#+=", KeyType.TOGGLE_PAGE, 1.5f));
-        r4.add(KeySpec.control("ctrl:pinyin", "中/EN", KeyType.TOGGLE_PINYIN, 1.4f));
+        r4.add(KeySpec.vk("vk:ime_toggle", "中/EN",
+                macOs ? VK_SPACE : VK_SHIFT,
+                macOs ? KeyboardShortcut.MOD_CTRL : 0,
+                1.4f, false, true));
         r4.add(KeySpec.vk("vk:space", "Space", VK_SPACE, 0, 2.8f, false, true));
         r4.add(KeySpec.vk("vk:left", "←", VK_LEFT, 0, 0.9f, false, true));
         r4.add(KeySpec.vk("vk:right", "→", VK_RIGHT, 0, 0.9f, false, true));

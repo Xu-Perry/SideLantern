@@ -63,26 +63,65 @@ public class TvKeyboardModelTest {
         assertTrue(ids.contains("vk:space"));
         assertTrue(ids.contains("ctrl:shift"));
         assertTrue(ids.contains("ctrl:page"));
-        assertTrue(ids.contains("ctrl:pinyin"));
+        assertTrue(ids.contains("vk:ime_toggle"));
         assertTrue(ids.contains("ctrl:dock"));
         assertTrue(ids.contains("ctrl:ime"));
         assertTrue(ids.contains("ctrl:close"));
     }
 
     @Test
-    public void pinyinToggleFlipsPinyinMode() {
+    public void hostImeToggleAdaptsToWindowsAndMacOs() {
+        TvKeyboardModel winModel = new TvKeyboardModel(false);
+        assertEquals(TvKeyboardModel.VK_SHIFT, winModel.getHostImeToggleVk());
+        assertEquals(0, winModel.getHostImeToggleModifiers());
+        KeySpec winIme = findById(winModel.getCurrentRows(), "vk:ime_toggle");
+        assertNotNull(winIme);
+        ActivationResult winRes = winModel.activateKey(winIme);
+        assertEquals(ActionType.SEND_VIRTUAL_KEY, winRes.actionType);
+        assertEquals(winModel.getHostImeToggleVk(), winRes.vk);
+        assertEquals(winModel.getHostImeToggleModifiers(), winRes.modifiers);
+
+        TvKeyboardModel macModel = new TvKeyboardModel(true);
+        assertEquals(TvKeyboardModel.VK_SPACE, macModel.getHostImeToggleVk());
+        assertEquals(KeyboardShortcut.MOD_CTRL, macModel.getHostImeToggleModifiers());
+        KeySpec macIme = findById(macModel.getCurrentRows(), "vk:ime_toggle");
+        assertNotNull(macIme);
+        ActivationResult macRes = macModel.activateKey(macIme);
+        assertEquals(ActionType.SEND_VIRTUAL_KEY, macRes.actionType);
+        assertEquals(macModel.getHostImeToggleVk(), macRes.vk);
+        assertEquals(macModel.getHostImeToggleModifiers(), macRes.modifiers);
+    }
+
+    @Test
+    public void keyCoordLookupFindsImeToggleAndDockKeys() {
         TvKeyboardModel model = new TvKeyboardModel(false);
-        assertFalse(model.isPinyinMode());
-        KeySpec pinyinKey = findById(model.getCurrentRows(), "ctrl:pinyin");
-        assertNotNull(pinyinKey);
+        int[] imeCoords = model.findKeyCoordsById("vk:ime_toggle");
+        assertNotNull(imeCoords);
+        assertEquals(4, imeCoords[0]);
+        assertNotNull(model.findKeyCoordsById("ctrl:dock"));
 
-        ActivationResult toZh = model.activateKey(pinyinKey);
-        assertEquals(ActionType.STATE_CHANGED, toZh.actionType);
-        assertTrue(model.isPinyinMode());
+        model.togglePage();
+        assertEquals(null, model.findKeyCoordsById("vk:ime_toggle"));
+        assertNotNull(model.findKeyCoordsById("ctrl:dock"));
+    }
 
-        ActivationResult toEn = model.activateKey(pinyinKey);
-        assertEquals(ActionType.STATE_CHANGED, toEn.actionType);
-        assertFalse(model.isPinyinMode());
+    @Test
+    public void ltDigitShortcutsMapDpadTo1Through4AndAbxyTo5Through8() {
+        assertEquals('1', TvKeyboardModel.resolveLtDirectionDigitVk(TvKeyboardModel.LT_DIR_UP));
+        assertEquals('2', TvKeyboardModel.resolveLtDirectionDigitVk(TvKeyboardModel.LT_DIR_DOWN));
+        assertEquals('3', TvKeyboardModel.resolveLtDirectionDigitVk(TvKeyboardModel.LT_DIR_LEFT));
+        assertEquals('4', TvKeyboardModel.resolveLtDirectionDigitVk(TvKeyboardModel.LT_DIR_RIGHT));
+
+        assertEquals('5', TvKeyboardModel.resolveLtFaceDigitVk(TvKeyboardModel.LT_FACE_A));
+        assertEquals('6', TvKeyboardModel.resolveLtFaceDigitVk(TvKeyboardModel.LT_FACE_B));
+        assertEquals('7', TvKeyboardModel.resolveLtFaceDigitVk(TvKeyboardModel.LT_FACE_X));
+        assertEquals('8', TvKeyboardModel.resolveLtFaceDigitVk(TvKeyboardModel.LT_FACE_Y));
+
+        assertEquals("1 ↑", TvKeyboardModel.getLtOverlayLabelForKeyId("char:1"));
+        assertEquals("4 →", TvKeyboardModel.getLtOverlayLabelForKeyId("char:4"));
+        assertEquals("5 A", TvKeyboardModel.getLtOverlayLabelForKeyId("char:5"));
+        assertEquals("8 Y", TvKeyboardModel.getLtOverlayLabelForKeyId("char:8"));
+        assertEquals("- L1", TvKeyboardModel.getLtOverlayLabelForKeyId("char:-"));
     }
 
     @Test
@@ -239,21 +278,26 @@ public class TvKeyboardModelTest {
     }
 
     @Test
-    public void dockPositionTogglesTopAndBottomAndPersistsAcrossReopen() {
+    public void dockPositionTogglesAndSelectXCyclesBottomTopClose() {
         TvKeyboardModel model = new TvKeyboardModel(false);
         assertEquals(DockPosition.BOTTOM, model.getDockPosition());
 
+        // Select+X cycle: BOTTOM -> TOP (keep open), then TOP -> CLOSE (returns true)
+        assertFalse(model.advanceSelectXCycle());
+        assertEquals(DockPosition.TOP, model.getDockPosition());
+        assertTrue(model.advanceSelectXCycle());
+
+        // Reopening resets dock position back to BOTTOM so the next Select+X cycle starts fresh.
+        model.resetForOpen();
+        assertEquals(DockPosition.BOTTOM, model.getDockPosition());
+
+        // On-screen dock button works on both Alpha and Symbols pages.
         KeySpec alphaDock = findById(model.getCurrentRows(), "ctrl:dock");
         assertNotNull(alphaDock);
         ActivationResult toTop = model.activateKey(alphaDock);
         assertEquals(ActionType.STATE_CHANGED, toTop.actionType);
         assertEquals(DockPosition.TOP, model.getDockPosition());
 
-        // Reopening in the same stream session preserves user's chosen dock position.
-        model.resetForOpen();
-        assertEquals(DockPosition.TOP, model.getDockPosition());
-
-        // Symbols page also exposes the dock toggle and flips back to BOTTOM.
         model.togglePage();
         KeySpec symbolDock = findById(model.getCurrentRows(), "ctrl:dock");
         assertNotNull(symbolDock);

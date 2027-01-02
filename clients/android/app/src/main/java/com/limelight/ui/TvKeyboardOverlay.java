@@ -23,19 +23,15 @@ import com.limelight.binding.input.KeyboardShortcut;
 import com.limelight.nvstream.input.ControllerPacket;
 
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
-import java.util.Locale;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
 
 /**
  * Lightweight half-screen on-screen keyboard overlay built for Android TV.
  *
- * <p>Occupies only the lower half of the display so the host game / Windows sign-in field stays
- * fully visible above it. Navigates natively via TV remote D-pad, Bluetooth/USB gamepads (D-pad
- * or left analog stick), or USB mouse clicks, and provides a one-click fallback to the system IME
- * when CJK/voice input is needed.
+ * <p>Supports top/bottom docking (Steam Deck style), synthesized sound effects via {@link SoundPool},
+ * and an {@code LT} quick-digit layer ({@code LT + Up/Down/Left/Right -> 1-4},
+ * {@code LT + A/B/X/Y -> 5-8}, {@code LT + L1/R1 -> -/=}) so users can pick candidates directly
+ * from the host OS input method without moving focus off the keyboard.
  */
 public class TvKeyboardOverlay extends FrameLayout {
 
@@ -52,54 +48,39 @@ public class TvKeyboardOverlay extends FrameLayout {
     private static final long REPEAT_INTERVAL_MS = 105L;
     private static final long PRESS_FLASH_MS = 90L;
 
-    private static final String[] CANDIDATE_KEY_BADGES = new String[]{"A", "X", "B", "Y"};
-
     private static final int DIR_NONE = 0;
-    private static final int DIR_UP = 1;
-    private static final int DIR_DOWN = 2;
-    private static final int DIR_LEFT = 3;
-    private static final int DIR_RIGHT = 4;
+    private static final int DIR_UP = TvKeyboardModel.LT_DIR_UP;
+    private static final int DIR_DOWN = TvKeyboardModel.LT_DIR_DOWN;
+    private static final int DIR_LEFT = TvKeyboardModel.LT_DIR_LEFT;
+    private static final int DIR_RIGHT = TvKeyboardModel.LT_DIR_RIGHT;
 
     private final TvKeyboardModel model = new TvKeyboardModel(false);
     private final TvKeyboardSoundPlayer soundPlayer;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
-    private final ExecutorService pinyinLoaderExecutor;
     private final LinearLayout cardContainer;
     private final TextView titleView;
     private final TextView shiftBadgeView;
     private final TextView hintView;
-    private final LinearLayout candidateBarRow;
-    private final TextView pinyinCompositionView;
-    private final TextView pinyinEmptyHintView;
-    private final LinearLayout candidateSlotsRow;
-    private final LinearLayout[] candidateSlotContainers = new LinearLayout[TvPinyinEngine.PAGE_SIZE];
-    private final TextView[] candidateBadgeViews = new TextView[TvPinyinEngine.PAGE_SIZE];
-    private final TextView[] candidateWordViews = new TextView[TvPinyinEngine.PAGE_SIZE];
-    private final LinearLayout candidatePagerGroup;
-    private final TextView candidatePrevBtn;
-    private final TextView candidatePageIndicator;
-    private final TextView candidateNextBtn;
     private final LinearLayout rowsContainer;
     private final List<List<TextView>> keyViews = new ArrayList<>();
-
-    private volatile TvPinyinEngine pinyinEngine;
-    private final StringBuilder pinyinBuffer = new StringBuilder();
-    private List<TvPinyinEngine.Candidate> pinyinCandidates = Collections.emptyList();
-    private int pinyinPageIndex = 0;
-    private boolean leftTriggerHeld = false;
-    private boolean leftTriggerAxisHeld = false;
-    private boolean leftTriggerKeyHeld = false;
 
     private Callbacks callbacks;
     private boolean flipFaceButtons = false;
     private long openedAtUptimeMs = 0L;
     private boolean selectHeldAfterOpen = false;
+    private boolean selectChordUsed = false;
     private TvKeyboardModel.Page renderedPage = TvKeyboardModel.Page.ALPHA;
+
+    // LT quick-digit modifier state (Bluetooth axis/L2 key + USB trigger)
+    private boolean leftTriggerHeld = false;
+    private boolean leftTriggerAxisHeld = false;
+    private boolean leftTriggerKeyHeld = false;
 
     // Analog stick / USB gamepad repeat state
     private int activeStickDir = DIR_NONE;
     private int lastUsbButtons = 0;
     private boolean usbReadyForButtons = false;
+    private boolean usbSelectChordUsed = false;
 
     // Transient press flash highlight
     private int flashRow = -1;
@@ -113,7 +94,7 @@ public class TvKeyboardOverlay extends FrameLayout {
     private final Runnable stickRepeatRunnable = new Runnable() {
         @Override
         public void run() {
-            if (!isOpen() || activeStickDir == DIR_NONE) {
+            if (!isOpen() || activeStickDir == DIR_NONE || leftTriggerHeld) {
                 return;
             }
             stepDirection(activeStickDir);
@@ -124,21 +105,6 @@ public class TvKeyboardOverlay extends FrameLayout {
     public TvKeyboardOverlay(Context context) {
         super(context);
         this.soundPlayer = new TvKeyboardSoundPlayer(context);
-        this.pinyinLoaderExecutor = Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "SideLantern-TvPinyinDict");
-            t.setDaemon(true);
-            return t;
-        });
-        final Context appCtx = context.getApplicationContext();
-        this.pinyinLoaderExecutor.execute(() -> {
-            TvPinyinEngine loaded = TvPinyinEngine.loadFromAssets(appCtx);
-            pinyinEngine = loaded;
-            mainHandler.post(() -> {
-                if (pinyinBuffer.length() > 0) {
-                    refreshPinyinCandidates();
-                }
-            });
-        });
         setVisibility(GONE);
         setClickable(true);
         setFocusable(false);
@@ -154,7 +120,7 @@ public class TvKeyboardOverlay extends FrameLayout {
         addView(dismissMask, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // Bottom-anchored glass keyboard card
+        // Glass keyboard card (bottom-anchored by default, toggleable to top)
         cardContainer = new LinearLayout(context);
         cardContainer.setOrientation(LinearLayout.VERTICAL);
         cardContainer.setClickable(true);
@@ -172,7 +138,7 @@ public class TvKeyboardOverlay extends FrameLayout {
         cardLp.bottomMargin = dp(18);
         addView(cardContainer, cardLp);
 
-        // Compact header strip: title + shift status badge + gamepad hints
+        // Compact header strip: title + status badge (Shift/Caps/Symbols/LT) + gamepad hints
         LinearLayout headerRow = new LinearLayout(context);
         headerRow.setOrientation(LinearLayout.HORIZONTAL);
         headerRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -210,108 +176,6 @@ public class TvKeyboardOverlay extends FrameLayout {
 
         cardContainer.addView(headerRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        // Inline Pinyin candidate strip (4 slots: LT+A/X/B/Y pick, LT+L1/R1 page)
-        candidateBarRow = new LinearLayout(context);
-        candidateBarRow.setOrientation(LinearLayout.HORIZONTAL);
-        candidateBarRow.setGravity(Gravity.CENTER_VERTICAL);
-        candidateBarRow.setPadding(dp(8), dp(5), dp(8), dp(5));
-        candidateBarRow.setBackground(SideLanternTheme.roundedRectBordered(
-                0xFF141E19, 0xFF283A32, dp(1), dp(10)));
-        candidateBarRow.setVisibility(GONE);
-
-        pinyinCompositionView = new TextView(context);
-        pinyinCompositionView.setTextColor(SideLanternTheme.ACCENT_PINE_DARK);
-        pinyinCompositionView.setTextSize(14);
-        pinyinCompositionView.setTypeface(null, Typeface.BOLD);
-        pinyinCompositionView.setSingleLine(true);
-        pinyinCompositionView.setEllipsize(TextUtils.TruncateAt.START);
-        pinyinCompositionView.setPadding(dp(6), dp(2), dp(10), dp(2));
-        pinyinCompositionView.setMinWidth(dp(72));
-        candidateBarRow.addView(pinyinCompositionView, new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        pinyinEmptyHintView = new TextView(context);
-        pinyinEmptyHintView.setText(R.string.sl_tv_kb_pinyin_empty_hint);
-        pinyinEmptyHintView.setTextColor(0xFF9EB0A6);
-        pinyinEmptyHintView.setTextSize(12);
-        pinyinEmptyHintView.setSingleLine(true);
-        pinyinEmptyHintView.setEllipsize(TextUtils.TruncateAt.END);
-        candidateBarRow.addView(pinyinEmptyHintView, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        candidateSlotsRow = new LinearLayout(context);
-        candidateSlotsRow.setOrientation(LinearLayout.HORIZONTAL);
-        candidateSlotsRow.setGravity(Gravity.CENTER_VERTICAL);
-        candidateSlotsRow.setVisibility(GONE);
-        for (int i = 0; i < TvPinyinEngine.PAGE_SIZE; i++) {
-            final int slotIdx = i;
-            LinearLayout slot = new LinearLayout(context);
-            slot.setOrientation(LinearLayout.HORIZONTAL);
-            slot.setGravity(Gravity.CENTER_VERTICAL);
-            slot.setPadding(dp(8), dp(4), dp(8), dp(4));
-            slot.setClickable(true);
-            slot.setFocusable(false);
-            slot.setFocusableInTouchMode(false);
-            slot.setOnClickListener(v -> selectPinyinCandidate(slotIdx));
-
-            TextView badge = new TextView(context);
-            badge.setText(CANDIDATE_KEY_BADGES[i]);
-            badge.setTextSize(11);
-            badge.setTypeface(null, Typeface.BOLD);
-            badge.setGravity(Gravity.CENTER);
-            badge.setMinWidth(dp(20));
-            badge.setPadding(dp(5), dp(1), dp(5), dp(1));
-            slot.addView(badge, new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-
-            TextView word = new TextView(context);
-            word.setTextSize(15);
-            word.setTypeface(null, Typeface.BOLD);
-            word.setSingleLine(true);
-            word.setEllipsize(TextUtils.TruncateAt.END);
-            LinearLayout.LayoutParams wordLp = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            wordLp.leftMargin = dp(7);
-            slot.addView(word, wordLp);
-
-            LinearLayout.LayoutParams slotLp = new LinearLayout.LayoutParams(
-                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-            if (i > 0) {
-                slotLp.leftMargin = dp(6);
-            }
-            candidateSlotsRow.addView(slot, slotLp);
-            candidateSlotContainers[i] = slot;
-            candidateBadgeViews[i] = badge;
-            candidateWordViews[i] = word;
-        }
-        candidateBarRow.addView(candidateSlotsRow, new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-        candidatePagerGroup = new LinearLayout(context);
-        candidatePagerGroup.setOrientation(LinearLayout.HORIZONTAL);
-        candidatePagerGroup.setGravity(Gravity.CENTER_VERTICAL);
-        candidatePagerGroup.setVisibility(GONE);
-
-        candidatePrevBtn = makePagerButton("◀", () -> stepPinyinPage(-1));
-        candidatePageIndicator = new TextView(context);
-        candidatePageIndicator.setTextColor(0xFF9EB0A6);
-        candidatePageIndicator.setTextSize(11);
-        candidatePageIndicator.setPadding(dp(6), 0, dp(6), 0);
-        candidateNextBtn = makePagerButton("▶", () -> stepPinyinPage(1));
-
-        candidatePagerGroup.addView(candidatePrevBtn);
-        candidatePagerGroup.addView(candidatePageIndicator);
-        candidatePagerGroup.addView(candidateNextBtn);
-        LinearLayout.LayoutParams pagerLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        pagerLp.leftMargin = dp(8);
-        candidateBarRow.addView(candidatePagerGroup, pagerLp);
-
-        LinearLayout.LayoutParams candBarLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        candBarLp.bottomMargin = dp(7);
-        cardContainer.addView(candidateBarRow, candBarLp);
 
         rowsContainer = new LinearLayout(context);
         rowsContainer.setOrientation(LinearLayout.VERTICAL);
@@ -357,17 +221,17 @@ public class TvKeyboardOverlay extends FrameLayout {
         flashCol = -1;
         openedAtUptimeMs = SystemClock.uptimeMillis();
         selectHeldAfterOpen = false;
+        selectChordUsed = false;
         leftTriggerHeld = false;
         leftTriggerAxisHeld = false;
         leftTriggerKeyHeld = false;
         lastUsbButtons = 0;
         usbReadyForButtons = false;
-        clearPinyinBuffer();
+        usbSelectChordUsed = false;
 
         model.resetForOpen();
         updateCardSize();
         rebuildRows();
-        refreshCandidateBar();
         setVisibility(VISIBLE);
         bringToFront();
         soundPlayer.play(TvKeyboardSoundPlayer.Cue.OPEN);
@@ -391,12 +255,13 @@ public class TvKeyboardOverlay extends FrameLayout {
         flashRow = -1;
         flashCol = -1;
         selectHeldAfterOpen = false;
+        selectChordUsed = false;
         leftTriggerHeld = false;
         leftTriggerAxisHeld = false;
         leftTriggerKeyHeld = false;
         lastUsbButtons = 0;
         usbReadyForButtons = false;
-        clearPinyinBuffer();
+        usbSelectChordUsed = false;
         if (getVisibility() != GONE) {
             setVisibility(GONE);
             if (notify) {
@@ -422,7 +287,6 @@ public class TvKeyboardOverlay extends FrameLayout {
         stopStickRepeat();
         mainHandler.removeCallbacks(clearFlashRunnable);
         soundPlayer.release();
-        pinyinLoaderExecutor.shutdownNow();
     }
 
     private void updateCardSize() {
@@ -479,13 +343,19 @@ public class TvKeyboardOverlay extends FrameLayout {
             if (action == KeyEvent.ACTION_UP
                     && (keyCode == KeyEvent.KEYCODE_BUTTON_SELECT || keyCode == KeyEvent.KEYCODE_BACK)) {
                 selectHeldAfterOpen = false;
+                selectChordUsed = false;
             }
             return true;
         }
 
         if (action == KeyEvent.ACTION_UP) {
             if (keyCode == KeyEvent.KEYCODE_BUTTON_SELECT) {
+                boolean shouldToggleIme = selectHeldAfterOpen && !selectChordUsed;
                 selectHeldAfterOpen = false;
+                selectChordUsed = false;
+                if (shouldToggleIme) {
+                    fireHostImeToggleWithFeedback();
+                }
             } else if (keyCode == KeyEvent.KEYCODE_BUTTON_L2) {
                 leftTriggerKeyHeld = false;
                 updateLeftTriggerState();
@@ -506,29 +376,15 @@ public class TvKeyboardOverlay extends FrameLayout {
             return true;
         }
 
-        // LT chord shortcuts for Pinyin candidate picking (LT + A/X/B/Y) and paging (LT + L1/R1)
-        if (leftTriggerHeld && hasActivePinyinCandidates()) {
-            switch (keyCode) {
-                case KeyEvent.KEYCODE_BUTTON_A:
-                    if (repeat == 0) selectPinyinCandidate(0);
-                    return true;
-                case KeyEvent.KEYCODE_BUTTON_X:
-                    if (repeat == 0) selectPinyinCandidate(1);
-                    return true;
-                case KeyEvent.KEYCODE_BUTTON_B:
-                    if (repeat == 0) selectPinyinCandidate(2);
-                    return true;
-                case KeyEvent.KEYCODE_BUTTON_Y:
-                    if (repeat == 0) selectPinyinCandidate(3);
-                    return true;
-                case KeyEvent.KEYCODE_BUTTON_L1:
-                    if (repeat == 0) stepPinyinPage(-1);
-                    return true;
-                case KeyEvent.KEYCODE_BUTTON_R1:
-                    if (repeat == 0) stepPinyinPage(1);
-                    return true;
-                default:
-                    break;
+        // Any other button pressed while holding Select marks a chord so Select release won't toggle IME.
+        if (selectHeldAfterOpen && keyCode != KeyEvent.KEYCODE_BUTTON_SELECT) {
+            selectChordUsed = true;
+        }
+
+        // LT chord layer: LT + Up/Down/Left/Right -> 1-4, LT + A/B/X/Y -> 5-8, LT + L1/R1 -> -/=
+        if (leftTriggerHeld) {
+            if (tryHandleLtKeyShortcut(keyCode, repeat)) {
+                return true;
             }
         }
 
@@ -556,15 +412,14 @@ public class TvKeyboardOverlay extends FrameLayout {
             case KeyEvent.KEYCODE_BUTTON_SELECT:
                 if (repeat == 0) {
                     selectHeldAfterOpen = true;
+                    selectChordUsed = false;
                 }
                 return true;
             case KeyEvent.KEYCODE_BUTTON_X:
                 if (selectHeldAfterOpen) {
                     if (repeat == 0) {
-                        dismiss();
+                        handleSelectXCycle();
                     }
-                } else if (hasPinyinBuffer()) {
-                    backspacePinyinBuffer();
                 } else {
                     soundPlayer.play(TvKeyboardSoundPlayer.Cue.BACKSPACE);
                     dispatchVirtualKey(TvKeyboardModel.VK_BACK, 0);
@@ -572,12 +427,8 @@ public class TvKeyboardOverlay extends FrameLayout {
                 return true;
             case KeyEvent.KEYCODE_BUTTON_Y:
                 if (repeat == 0) {
-                    if (hasPinyinBuffer()) {
-                        commitFirstCandidateOrRawPinyin();
-                    } else {
-                        soundPlayer.play(TvKeyboardSoundPlayer.Cue.TYPE);
-                        dispatchVirtualKey(TvKeyboardModel.VK_SPACE, 0);
-                    }
+                    soundPlayer.play(TvKeyboardSoundPlayer.Cue.TYPE);
+                    dispatchVirtualKey(TvKeyboardModel.VK_SPACE, 0);
                 }
                 return true;
             case KeyEvent.KEYCODE_BUTTON_L1:
@@ -590,20 +441,14 @@ public class TvKeyboardOverlay extends FrameLayout {
             case KeyEvent.KEYCODE_BUTTON_R1:
                 if (repeat == 0) {
                     soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
-                    clearPinyinBuffer();
                     model.togglePage();
                     rebuildRows();
-                    refreshCandidateBar();
                 }
                 return true;
             case KeyEvent.KEYCODE_BUTTON_START:
                 if (repeat == 0) {
-                    if (hasPinyinBuffer()) {
-                        commitRawPinyinBuffer();
-                    } else {
-                        soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
-                        dispatchVirtualKey(TvKeyboardModel.VK_RETURN, 0);
-                    }
+                    soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
+                    dispatchVirtualKey(TvKeyboardModel.VK_RETURN, 0);
                 }
                 return true;
             case KeyEvent.KEYCODE_BUTTON_B:
@@ -611,13 +456,7 @@ public class TvKeyboardOverlay extends FrameLayout {
             case KeyEvent.KEYCODE_ESCAPE:
             case KeyEvent.KEYCODE_MENU:
                 if (repeat == 0) {
-                    if (hasPinyinBuffer()) {
-                        soundPlayer.play(TvKeyboardSoundPlayer.Cue.BACKSPACE);
-                        clearPinyinBuffer();
-                        refreshCandidateBar();
-                    } else {
-                        dismiss();
-                    }
+                    dismiss();
                 }
                 return true;
             default:
@@ -677,6 +516,7 @@ public class TvKeyboardOverlay extends FrameLayout {
             if ((buttonFlags & (ControllerPacket.BACK_FLAG | ControllerPacket.X_FLAG)) == 0) {
                 usbReadyForButtons = true;
                 lastUsbButtons = buttonFlags;
+                usbSelectChordUsed = false;
             }
             return;
         }
@@ -688,69 +528,93 @@ public class TvKeyboardOverlay extends FrameLayout {
         }
 
         int pressed = buttonFlags & ~lastUsbButtons;
+        int released = lastUsbButtons & ~buttonFlags;
         lastUsbButtons = buttonFlags;
 
-        boolean selectDown = (buttonFlags & ControllerPacket.BACK_FLAG) != 0;
-        if (selectDown && (pressed & ControllerPacket.X_FLAG) != 0) {
-            dismiss();
-            return;
+        if ((pressed & ControllerPacket.BACK_FLAG) != 0) {
+            usbSelectChordUsed = false;
         }
 
-        if (leftTriggerHeld && hasActivePinyinCandidates()) {
-            if ((pressed & ControllerPacket.A_FLAG) != 0) {
-                selectPinyinCandidate(0);
-                return;
+        boolean selectDown = (buttonFlags & ControllerPacket.BACK_FLAG) != 0;
+        if (selectDown) {
+            int otherPressed = pressed & ~ControllerPacket.BACK_FLAG;
+            if (otherPressed != 0) {
+                usbSelectChordUsed = true;
             }
             if ((pressed & ControllerPacket.X_FLAG) != 0) {
-                selectPinyinCandidate(1);
+                handleSelectXCycle();
+                return;
+            }
+        }
+
+        if ((released & ControllerPacket.BACK_FLAG) != 0) {
+            boolean shouldToggleIme = !usbSelectChordUsed;
+            usbSelectChordUsed = false;
+            if (shouldToggleIme) {
+                fireHostImeToggleWithFeedback();
+            }
+        }
+
+        if (leftTriggerHeld) {
+            if ((pressed & ControllerPacket.UP_FLAG) != 0) {
+                fireLtDigitVk(TvKeyboardModel.resolveLtDirectionDigitVk(DIR_UP));
+                return;
+            }
+            if ((pressed & ControllerPacket.DOWN_FLAG) != 0) {
+                fireLtDigitVk(TvKeyboardModel.resolveLtDirectionDigitVk(DIR_DOWN));
+                return;
+            }
+            if ((pressed & ControllerPacket.LEFT_FLAG) != 0) {
+                fireLtDigitVk(TvKeyboardModel.resolveLtDirectionDigitVk(DIR_LEFT));
+                return;
+            }
+            if ((pressed & ControllerPacket.RIGHT_FLAG) != 0) {
+                fireLtDigitVk(TvKeyboardModel.resolveLtDirectionDigitVk(DIR_RIGHT));
+                return;
+            }
+            if ((pressed & ControllerPacket.A_FLAG) != 0) {
+                fireLtDigitVk(TvKeyboardModel.resolveLtFaceDigitVk(TvKeyboardModel.LT_FACE_A));
                 return;
             }
             if ((pressed & ControllerPacket.B_FLAG) != 0) {
-                selectPinyinCandidate(2);
+                fireLtDigitVk(TvKeyboardModel.resolveLtFaceDigitVk(TvKeyboardModel.LT_FACE_B));
+                return;
+            }
+            if ((pressed & ControllerPacket.X_FLAG) != 0) {
+                fireLtDigitVk(TvKeyboardModel.resolveLtFaceDigitVk(TvKeyboardModel.LT_FACE_X));
                 return;
             }
             if ((pressed & ControllerPacket.Y_FLAG) != 0) {
-                selectPinyinCandidate(3);
+                fireLtDigitVk(TvKeyboardModel.resolveLtFaceDigitVk(TvKeyboardModel.LT_FACE_Y));
                 return;
             }
             if ((pressed & ControllerPacket.LB_FLAG) != 0) {
-                stepPinyinPage(-1);
+                fireLtPageVk(TvKeyboardModel.VK_OEM_MINUS);
                 return;
             }
             if ((pressed & ControllerPacket.RB_FLAG) != 0) {
-                stepPinyinPage(1);
+                fireLtPageVk(TvKeyboardModel.VK_OEM_PLUS);
                 return;
             }
+            // Allow analog stick edge push while holding LT to fire 1-4 as well
+            updateStickDirection(resolveDirectionFromAxes(leftStickX, leftStickY));
+            return;
         }
 
         if ((pressed & ControllerPacket.B_FLAG) != 0) {
-            if (hasPinyinBuffer()) {
-                soundPlayer.play(TvKeyboardSoundPlayer.Cue.BACKSPACE);
-                clearPinyinBuffer();
-                refreshCandidateBar();
-            } else {
-                dismiss();
-            }
+            dismiss();
             return;
         }
         if ((pressed & ControllerPacket.A_FLAG) != 0) {
             activateFocusedWithFeedback();
         }
         if ((pressed & ControllerPacket.X_FLAG) != 0) {
-            if (hasPinyinBuffer()) {
-                backspacePinyinBuffer();
-            } else {
-                soundPlayer.play(TvKeyboardSoundPlayer.Cue.BACKSPACE);
-                dispatchVirtualKey(TvKeyboardModel.VK_BACK, 0);
-            }
+            soundPlayer.play(TvKeyboardSoundPlayer.Cue.BACKSPACE);
+            dispatchVirtualKey(TvKeyboardModel.VK_BACK, 0);
         }
         if ((pressed & ControllerPacket.Y_FLAG) != 0) {
-            if (hasPinyinBuffer()) {
-                commitFirstCandidateOrRawPinyin();
-            } else {
-                soundPlayer.play(TvKeyboardSoundPlayer.Cue.TYPE);
-                dispatchVirtualKey(TvKeyboardModel.VK_SPACE, 0);
-            }
+            soundPlayer.play(TvKeyboardSoundPlayer.Cue.TYPE);
+            dispatchVirtualKey(TvKeyboardModel.VK_SPACE, 0);
         }
         if ((pressed & ControllerPacket.LB_FLAG) != 0) {
             soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
@@ -759,18 +623,12 @@ public class TvKeyboardOverlay extends FrameLayout {
         }
         if ((pressed & ControllerPacket.RB_FLAG) != 0) {
             soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
-            clearPinyinBuffer();
             model.togglePage();
             rebuildRows();
-            refreshCandidateBar();
         }
         if ((pressed & ControllerPacket.PLAY_FLAG) != 0) {
-            if (hasPinyinBuffer()) {
-                commitRawPinyinBuffer();
-            } else {
-                soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
-                dispatchVirtualKey(TvKeyboardModel.VK_RETURN, 0);
-            }
+            soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
+            dispatchVirtualKey(TvKeyboardModel.VK_RETURN, 0);
         }
 
         // D-pad or left stick navigation
@@ -787,6 +645,98 @@ public class TvKeyboardOverlay extends FrameLayout {
             dir = resolveDirectionFromAxes(leftStickX, leftStickY);
         }
         updateStickDirection(dir);
+    }
+
+    private boolean tryHandleLtKeyShortcut(int keyCode, int repeat) {
+        switch (keyCode) {
+            case KeyEvent.KEYCODE_DPAD_UP:
+                if (repeat == 0) fireLtDigitVk(TvKeyboardModel.resolveLtDirectionDigitVk(DIR_UP));
+                return true;
+            case KeyEvent.KEYCODE_DPAD_DOWN:
+                if (repeat == 0) fireLtDigitVk(TvKeyboardModel.resolveLtDirectionDigitVk(DIR_DOWN));
+                return true;
+            case KeyEvent.KEYCODE_DPAD_LEFT:
+                if (repeat == 0) fireLtDigitVk(TvKeyboardModel.resolveLtDirectionDigitVk(DIR_LEFT));
+                return true;
+            case KeyEvent.KEYCODE_DPAD_RIGHT:
+                if (repeat == 0) fireLtDigitVk(TvKeyboardModel.resolveLtDirectionDigitVk(DIR_RIGHT));
+                return true;
+            case KeyEvent.KEYCODE_BUTTON_A:
+                if (repeat == 0) fireLtDigitVk(TvKeyboardModel.resolveLtFaceDigitVk(TvKeyboardModel.LT_FACE_A));
+                return true;
+            case KeyEvent.KEYCODE_BUTTON_B:
+                if (repeat == 0) fireLtDigitVk(TvKeyboardModel.resolveLtFaceDigitVk(TvKeyboardModel.LT_FACE_B));
+                return true;
+            case KeyEvent.KEYCODE_BUTTON_X:
+                if (repeat == 0) fireLtDigitVk(TvKeyboardModel.resolveLtFaceDigitVk(TvKeyboardModel.LT_FACE_X));
+                return true;
+            case KeyEvent.KEYCODE_BUTTON_Y:
+                if (repeat == 0) fireLtDigitVk(TvKeyboardModel.resolveLtFaceDigitVk(TvKeyboardModel.LT_FACE_Y));
+                return true;
+            case KeyEvent.KEYCODE_BUTTON_L1:
+                if (repeat == 0) fireLtPageVk(TvKeyboardModel.VK_OEM_MINUS);
+                return true;
+            case KeyEvent.KEYCODE_BUTTON_R1:
+                if (repeat == 0) fireLtPageVk(TvKeyboardModel.VK_OEM_PLUS);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private void fireLtDigitVk(int vk) {
+        if (vk == 0) {
+            return;
+        }
+        soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
+        dispatchVirtualKey(vk, 0);
+        if (model.getCurrentPage() == TvKeyboardModel.Page.ALPHA && vk >= '1' && vk <= '8') {
+            triggerPressFlash(0, vk - '1');
+        }
+    }
+
+    private void fireLtPageVk(int vk) {
+        soundPlayer.play(TvKeyboardSoundPlayer.Cue.MOVE);
+        dispatchVirtualKey(vk, 0);
+        if (model.getCurrentPage() == TvKeyboardModel.Page.ALPHA && vk == TvKeyboardModel.VK_OEM_MINUS) {
+            triggerPressFlash(0, 10);
+        } else if (model.getCurrentPage() == TvKeyboardModel.Page.SYMBOLS && vk == TvKeyboardModel.VK_OEM_PLUS) {
+            triggerPressFlash(0, 10);
+        }
+    }
+
+    private void updateLeftTriggerState() {
+        boolean next = leftTriggerAxisHeld || leftTriggerKeyHeld;
+        if (next != leftTriggerHeld) {
+            leftTriggerHeld = next;
+            if (leftTriggerHeld) {
+                mainHandler.removeCallbacks(stickRepeatRunnable);
+            }
+            refreshKeyLabelsAndStyles();
+        }
+    }
+
+    private void handleSelectXCycle() {
+        if (model.advanceSelectXCycle()) {
+            dismiss();
+            return;
+        }
+        soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
+        updateCardSize();
+        refreshKeyLabelsAndStyles();
+        int[] coords = model.findKeyCoordsById("ctrl:dock");
+        if (coords != null) {
+            triggerPressFlash(coords[0], coords[1]);
+        }
+    }
+
+    private void fireHostImeToggleWithFeedback() {
+        soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
+        dispatchVirtualKey(model.getHostImeToggleVk(), model.getHostImeToggleModifiers());
+        int[] coords = model.findKeyCoordsById("vk:ime_toggle");
+        if (coords != null) {
+            triggerPressFlash(coords[0], coords[1]);
+        }
     }
 
     private int resolveDirectionFromAxes(float x, float y) {
@@ -808,8 +758,13 @@ public class TvKeyboardOverlay extends FrameLayout {
         stopStickRepeat();
         activeStickDir = nextDir;
         if (nextDir != DIR_NONE) {
-            stepDirection(nextDir);
-            mainHandler.postDelayed(stickRepeatRunnable, REPEAT_INITIAL_DELAY_MS);
+            if (leftTriggerHeld) {
+                // Edge-triggered digit 1-4 when LT is held (no auto-repeat spam)
+                fireLtDigitVk(TvKeyboardModel.resolveLtDirectionDigitVk(nextDir));
+            } else {
+                stepDirection(nextDir);
+                mainHandler.postDelayed(stickRepeatRunnable, REPEAT_INITIAL_DELAY_MS);
+            }
         }
     }
 
@@ -843,269 +798,13 @@ public class TvKeyboardOverlay extends FrameLayout {
         int r = model.getFocusRow();
         int c = model.getFocusCol();
         triggerPressFlash(r, c);
-        TvKeyboardModel.KeySpec key = model.getFocusedKey();
-        if (tryHandleKeyInPinyinMode(key)) {
-            return;
-        }
         handleActivationResult(model.activateFocusedKey());
     }
 
     private void activateKeyAt(int row, int col) {
         model.setFocus(row, col);
         triggerPressFlash(row, col);
-        TvKeyboardModel.KeySpec key = model.getFocusedKey();
-        if (tryHandleKeyInPinyinMode(key)) {
-            return;
-        }
         handleActivationResult(model.activateFocusedKey());
-    }
-
-    private boolean tryHandleKeyInPinyinMode(TvKeyboardModel.KeySpec key) {
-        if (key == null || !model.isPinyinMode() || model.getCurrentPage() != TvKeyboardModel.Page.ALPHA) {
-            return false;
-        }
-        // Lowercase letter in Pinyin mode appends to composition buffer
-        if (key.type == TvKeyboardModel.KeyType.CHAR
-                && key.vk >= 'A' && key.vk <= 'Z'
-                && model.getShiftState() == TvKeyboardModel.ShiftState.OFF
-                && key.text != null && key.text.length() == 1) {
-            if (pinyinBuffer.length() < 24) {
-                pinyinBuffer.append(key.text.toLowerCase(Locale.ROOT));
-                pinyinPageIndex = 0;
-                refreshPinyinCandidates();
-            }
-            soundPlayer.play(TvKeyboardSoundPlayer.Cue.TYPE);
-            return true;
-        }
-        if (!hasPinyinBuffer()) {
-            return false;
-        }
-        // While composing pinyin, remote/D-pad users can also pick candidates with 1-4, page with -,
-        // commit 1st with Space, commit raw letters with Enter, or backspace/clear with Backspace/Esc.
-        if (key.type == TvKeyboardModel.KeyType.CHAR && key.vk >= '1' && key.vk <= '4') {
-            selectPinyinCandidate(key.vk - '1');
-            return true;
-        }
-        if ("vk:backspace".equals(key.id)) {
-            backspacePinyinBuffer();
-            return true;
-        }
-        if ("vk:space".equals(key.id)) {
-            commitFirstCandidateOrRawPinyin();
-            return true;
-        }
-        if ("vk:enter".equals(key.id)) {
-            commitRawPinyinBuffer();
-            return true;
-        }
-        if ("vk:esc".equals(key.id)) {
-            soundPlayer.play(TvKeyboardSoundPlayer.Cue.BACKSPACE);
-            clearPinyinBuffer();
-            refreshCandidateBar();
-            return true;
-        }
-        if (key.vk == TvKeyboardModel.VK_OEM_MINUS) {
-            stepPinyinPage(-1);
-            return true;
-        }
-        return false;
-    }
-
-    private boolean hasPinyinBuffer() {
-        return pinyinBuffer.length() > 0;
-    }
-
-    private boolean hasActivePinyinCandidates() {
-        return model.isPinyinMode() && !pinyinCandidates.isEmpty();
-    }
-
-    private void clearPinyinBuffer() {
-        pinyinBuffer.setLength(0);
-        pinyinCandidates = Collections.emptyList();
-        pinyinPageIndex = 0;
-    }
-
-    private void backspacePinyinBuffer() {
-        if (pinyinBuffer.length() > 0) {
-            pinyinBuffer.deleteCharAt(pinyinBuffer.length() - 1);
-            pinyinPageIndex = 0;
-            refreshPinyinCandidates();
-            soundPlayer.play(TvKeyboardSoundPlayer.Cue.BACKSPACE);
-        }
-    }
-
-    private void refreshPinyinCandidates() {
-        TvPinyinEngine engine = pinyinEngine;
-        if (engine != null && pinyinBuffer.length() > 0) {
-            pinyinCandidates = engine.lookup(pinyinBuffer.toString());
-        } else {
-            pinyinCandidates = Collections.emptyList();
-        }
-        int pages = TvPinyinEngine.pageCount(pinyinCandidates.size());
-        if (pages == 0) {
-            pinyinPageIndex = 0;
-        } else if (pinyinPageIndex >= pages) {
-            pinyinPageIndex = pages - 1;
-        }
-        refreshCandidateBar();
-    }
-
-    private void stepPinyinPage(int delta) {
-        int pages = TvPinyinEngine.pageCount(pinyinCandidates.size());
-        if (pages <= 1) {
-            return;
-        }
-        pinyinPageIndex = (pinyinPageIndex + delta + pages) % pages;
-        soundPlayer.play(TvKeyboardSoundPlayer.Cue.MOVE);
-        refreshCandidateBar();
-    }
-
-    private void selectPinyinCandidate(int slotIndex) {
-        List<TvPinyinEngine.Candidate> page = TvPinyinEngine.pageSlice(pinyinCandidates, pinyinPageIndex);
-        if (slotIndex < 0 || slotIndex >= page.size()) {
-            return;
-        }
-        TvPinyinEngine.Candidate chosen = page.get(slotIndex);
-        soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
-        if (callbacks != null && chosen.text != null && !chosen.text.isEmpty()) {
-            callbacks.onSendText(chosen.text);
-        }
-        int consume = Math.max(1, Math.min(chosen.consumedLength, pinyinBuffer.length()));
-        pinyinBuffer.delete(0, consume);
-        pinyinPageIndex = 0;
-        refreshPinyinCandidates();
-    }
-
-    private void commitFirstCandidateOrRawPinyin() {
-        if (!pinyinCandidates.isEmpty()) {
-            selectPinyinCandidate(0);
-        } else {
-            commitRawPinyinBuffer();
-        }
-    }
-
-    private void commitRawPinyinBuffer() {
-        if (pinyinBuffer.length() == 0) {
-            return;
-        }
-        String raw = pinyinBuffer.toString();
-        clearPinyinBuffer();
-        refreshCandidateBar();
-        soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
-        if (callbacks != null) {
-            callbacks.onSendText(raw);
-        }
-    }
-
-    private void updateLeftTriggerState() {
-        boolean next = leftTriggerAxisHeld || leftTriggerKeyHeld;
-        if (next != leftTriggerHeld) {
-            leftTriggerHeld = next;
-            if (model.isPinyinMode()) {
-                refreshCandidateBar();
-            }
-        }
-    }
-
-    /**
-     * Helper used by debug preview tooling to showcase the Pinyin candidate bar & LT active state.
-     */
-    public void setPinyinPreviewState(String pinyin, boolean ltHeld) {
-        model.setPinyinMode(true);
-        leftTriggerAxisHeld = ltHeld;
-        leftTriggerHeld = ltHeld;
-        pinyinBuffer.setLength(0);
-        if (pinyin != null) {
-            pinyinBuffer.append(pinyin);
-        }
-        pinyinPageIndex = 0;
-        if (pinyinEngine == null) {
-            pinyinEngine = TvPinyinEngine.loadFromAssets(getContext());
-        }
-        refreshPinyinCandidates();
-        refreshKeyLabelsAndStyles();
-    }
-
-    private TextView makePagerButton(String glyph, Runnable onClick) {
-        TextView btn = new TextView(getContext());
-        btn.setText(glyph);
-        btn.setTextColor(0xFFD4E2DA);
-        btn.setTextSize(12);
-        btn.setGravity(Gravity.CENTER);
-        btn.setPadding(dp(7), dp(3), dp(7), dp(3));
-        btn.setBackground(SideLanternTheme.roundedRectBordered(
-                0xFF202C26, 0xFF33443C, dp(1), dp(6)));
-        btn.setClickable(true);
-        btn.setFocusable(false);
-        btn.setFocusableInTouchMode(false);
-        btn.setOnClickListener(v -> onClick.run());
-        return btn;
-    }
-
-    private void refreshCandidateBar() {
-        boolean showBar = model.isPinyinMode() && model.getCurrentPage() == TvKeyboardModel.Page.ALPHA;
-        candidateBarRow.setVisibility(showBar ? VISIBLE : GONE);
-        if (!showBar) {
-            return;
-        }
-        int pine = SideLanternTheme.ACCENT_PINE_DARK;
-        boolean hasBuf = pinyinBuffer.length() > 0;
-        pinyinCompositionView.setText(hasBuf ? pinyinBuffer.toString() : getContext().getString(R.string.sl_tv_kb_pinyin_badge));
-
-        if (!hasBuf) {
-            pinyinEmptyHintView.setVisibility(VISIBLE);
-            candidateSlotsRow.setVisibility(GONE);
-            candidatePagerGroup.setVisibility(GONE);
-            return;
-        }
-
-        pinyinEmptyHintView.setVisibility(GONE);
-        candidateSlotsRow.setVisibility(VISIBLE);
-
-        List<TvPinyinEngine.Candidate> page = TvPinyinEngine.pageSlice(pinyinCandidates, pinyinPageIndex);
-        int totalPages = TvPinyinEngine.pageCount(pinyinCandidates.size());
-        boolean ltGlow = leftTriggerHeld && !page.isEmpty();
-
-        for (int i = 0; i < TvPinyinEngine.PAGE_SIZE; i++) {
-            LinearLayout slot = candidateSlotContainers[i];
-            TextView badge = candidateBadgeViews[i];
-            TextView word = candidateWordViews[i];
-            if (i < page.size()) {
-                slot.setVisibility(VISIBLE);
-                slot.setEnabled(true);
-                word.setText(page.get(i).text);
-                if (ltGlow) {
-                    slot.setBackground(SideLanternTheme.roundedRectBordered(
-                            SideLanternTheme.withAlpha(pine, 0x3A), pine, Math.max(2, dp(1.5f)), dp(8)));
-                    badge.setBackground(SideLanternTheme.roundedRect(pine, dp(5)));
-                    badge.setTextColor(0xFF0B1410);
-                    word.setTextColor(Color.WHITE);
-                } else {
-                    slot.setBackground(SideLanternTheme.roundedRectBordered(
-                            0xFF1E2924, 0xFF304239, dp(1), dp(8)));
-                    badge.setBackground(SideLanternTheme.roundedRect(
-                            SideLanternTheme.withAlpha(pine, 0x33), dp(5)));
-                    badge.setTextColor(pine);
-                    word.setTextColor(0xFFF2F7F4);
-                }
-            } else {
-                slot.setVisibility(INVISIBLE);
-                slot.setEnabled(false);
-            }
-        }
-
-        if (totalPages > 1) {
-            candidatePagerGroup.setVisibility(VISIBLE);
-            candidatePageIndicator.setText((pinyinPageIndex + 1) + "/" + totalPages);
-            int pagerBorder = ltGlow ? pine : 0xFF33443C;
-            int pagerText = ltGlow ? Color.WHITE : 0xFFD4E2DA;
-            candidatePrevBtn.setBackground(SideLanternTheme.roundedRectBordered(0xFF202C26, pagerBorder, dp(1), dp(6)));
-            candidateNextBtn.setBackground(SideLanternTheme.roundedRectBordered(0xFF202C26, pagerBorder, dp(1), dp(6)));
-            candidatePrevBtn.setTextColor(pagerText);
-            candidateNextBtn.setTextColor(pagerText);
-        } else {
-            candidatePagerGroup.setVisibility(GONE);
-        }
     }
 
     private void triggerPressFlash(int row, int col) {
@@ -1139,16 +838,12 @@ public class TvKeyboardOverlay extends FrameLayout {
                 break;
             case STATE_CHANGED:
                 soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
-                if (!model.isPinyinMode() || model.getCurrentPage() != TvKeyboardModel.Page.ALPHA) {
-                    clearPinyinBuffer();
-                }
                 updateCardSize();
                 if (model.getCurrentPage() != renderedPage) {
                     rebuildRows();
                 } else {
                     refreshKeyLabelsAndStyles();
                 }
-                refreshCandidateBar();
                 break;
             case SWITCH_TO_SYSTEM_IME:
                 soundPlayer.play(TvKeyboardSoundPlayer.Cue.ACTION);
@@ -1257,17 +952,17 @@ public class TvKeyboardOverlay extends FrameLayout {
     }
 
     private void updateShiftBadge() {
-        TvKeyboardModel.ShiftState shift = model.getShiftState();
-        if (model.getCurrentPage() == TvKeyboardModel.Page.SYMBOLS) {
-            shiftBadgeView.setText(R.string.sl_tv_kb_page_symbols);
+        if (leftTriggerHeld) {
+            shiftBadgeView.setText(R.string.sl_tv_kb_lt_badge);
             shiftBadgeView.setTextColor(0xFF0E1411);
             shiftBadgeView.setBackground(SideLanternTheme.roundedRect(
                     SideLanternTheme.ACCENT_PINE_DARK, dp(6)));
             shiftBadgeView.setVisibility(VISIBLE);
             return;
         }
-        if (model.isPinyinMode() && shift == TvKeyboardModel.ShiftState.OFF) {
-            shiftBadgeView.setText(R.string.sl_tv_kb_pinyin_badge);
+        TvKeyboardModel.ShiftState shift = model.getShiftState();
+        if (model.getCurrentPage() == TvKeyboardModel.Page.SYMBOLS) {
+            shiftBadgeView.setText(R.string.sl_tv_kb_page_symbols);
             shiftBadgeView.setTextColor(0xFF0E1411);
             shiftBadgeView.setBackground(SideLanternTheme.roundedRect(
                     SideLanternTheme.ACCENT_PINE_DARK, dp(6)));
@@ -1305,10 +1000,10 @@ public class TvKeyboardOverlay extends FrameLayout {
                 TextView btn = rowViews.get(c);
                 boolean focused = (r == focusRow && c == focusCol);
                 boolean flashing = (r == flashRow && c == flashCol);
-                boolean shiftActive = (spec.type == TvKeyboardModel.KeyType.SHIFT
-                        && model.getShiftState() != TvKeyboardModel.ShiftState.OFF)
-                        || (spec.type == TvKeyboardModel.KeyType.TOGGLE_PINYIN
-                        && model.isPinyinMode());
+                boolean shiftActive = spec.type == TvKeyboardModel.KeyType.SHIFT
+                        && model.getShiftState() != TvKeyboardModel.ShiftState.OFF;
+                boolean ltMapped = leftTriggerHeld
+                        && TvKeyboardModel.getLtOverlayLabelForKeyId(spec.id) != null;
 
                 int fill;
                 int border;
@@ -1320,6 +1015,11 @@ public class TvKeyboardOverlay extends FrameLayout {
                     border = Color.WHITE;
                     strokePx = dp(2);
                     textColor = 0xFF0B1410;
+                } else if (ltMapped) {
+                    fill = SideLanternTheme.withAlpha(pine, 0x38);
+                    border = pine;
+                    strokePx = Math.max(2, dp(1.5f));
+                    textColor = Color.WHITE;
                 } else if (focused) {
                     fill = spec.accentStyle
                             ? pine
@@ -1352,15 +1052,21 @@ public class TvKeyboardOverlay extends FrameLayout {
                 GradientDrawable bg = SideLanternTheme.roundedRectBordered(fill, border, strokePx, dp(8));
                 btn.setBackground(bg);
                 btn.setTextColor(textColor);
-                float scale = focused ? 1.05f : 1.0f;
+                float scale = (focused && !leftTriggerHeld) ? 1.05f : 1.0f;
                 btn.setScaleX(scale);
                 btn.setScaleY(scale);
-                btn.setElevation(focused ? dp(6) : 0f);
+                btn.setElevation((focused && !leftTriggerHeld) ? dp(6) : 0f);
             }
         }
     }
 
     private String resolveKeyLabel(TvKeyboardModel.KeySpec spec) {
+        if (leftTriggerHeld) {
+            String ltLabel = TvKeyboardModel.getLtOverlayLabelForKeyId(spec.id);
+            if (ltLabel != null) {
+                return ltLabel;
+            }
+        }
         if (spec.type == TvKeyboardModel.KeyType.TOGGLE_DOCK_POSITION) {
             return getContext().getString(
                     model.getDockPosition() == TvKeyboardModel.DockPosition.BOTTOM
@@ -1381,12 +1087,29 @@ public class TvKeyboardOverlay extends FrameLayout {
 
     private boolean isGamepadKeyEvent(KeyEvent event) {
         int source = event.getSource();
-        return (source & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
-                || (source & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+        if ((source & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                || (source & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) {
+            return true;
+        }
+        InputDevice dev = event.getDevice();
+        if (dev != null) {
+            int devSources = dev.getSources();
+            return (devSources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                    || (devSources & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+        }
+        return false;
     }
 
     private int normalizeGamepadKeyCode(int keyCode, boolean fromGamepad) {
-        if (!fromGamepad || !flipFaceButtons) {
+        if (!fromGamepad) {
+            return keyCode;
+        }
+        // Many Bluetooth gamepads (e.g. Xbox View button) report Select as KEYCODE_BACK;
+        // TV remotes do not carry SOURCE_GAMEPAD/SOURCE_JOYSTICK and still dismiss on BACK.
+        if (keyCode == KeyEvent.KEYCODE_BACK) {
+            return KeyEvent.KEYCODE_BUTTON_SELECT;
+        }
+        if (!flipFaceButtons) {
             return keyCode;
         }
         switch (keyCode) {
