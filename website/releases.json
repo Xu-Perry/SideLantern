@@ -1,10 +1,10 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2027-01-01T15:30:02Z",
-  "latestTag": "v0.0.6-rc.9",
-  "releaseDate": "2027-01-01",
+  "updatedAt": "2027-01-02T08:51:07Z",
+  "latestTag": "v0.0.6-rc.10",
+  "releaseDate": "2027-01-02",
   "repoUrl": "https://github.com/Xu-Perry/SideLantern",
-  "checksumsUrl": "https://dl.sidelantern.com/v0.0.6-rc.9/SHA256SUMS.txt",
+  "checksumsUrl": "https://dl.sidelantern.com/v0.0.6-rc.10/SHA256SUMS.txt",
   "platforms": {
     "macos-arm64": {
       "version": "0.0.6-rc.9",
@@ -160,23 +160,31 @@
       }
     },
     "android-apk": {
-      "version": "0.0.6-rc.9",
+      "version": "0.0.6-rc.10",
       "channel": "prerelease",
-      "tag": "v0.0.6-rc.9",
-      "publishedAt": "2027-01-01T15:30:02Z",
-      "versionCode": 335,
+      "tag": "v0.0.6-rc.10",
+      "publishedAt": "2027-01-02T08:51:07Z",
+      "versionCode": 336,
       "minSdk": 21,
-      "filename": "SideLantern-0.0.6-rc.9-android.apk",
-      "url": "https://dl.sidelantern.com/v0.0.6-rc.9/SideLantern-0.0.6-rc.9-android.apk",
-      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.9/SideLantern-0.0.6-rc.9-android.apk",
-      "sha256": "9c5878df4dca90a70e17b77bd1bf2da76e63940f484c52d1a583fdd0e8109a54",
-      "sizeBytes": 53595509,
+      "filename": "SideLantern-0.0.6-rc.10-android.apk",
+      "url": "https://dl.sidelantern.com/v0.0.6-rc.10/SideLantern-0.0.6-rc.10-android.apk",
+      "fallbackUrl": "https://github.com/Xu-Perry/SideLantern/releases/download/v0.0.6-rc.10/SideLantern-0.0.6-rc.10-android.apk",
+      "sha256": "85bdc9c83991b323aa7cdf6f5f1ab1688239ed29eb819ec08bcca9c82886716f",
+      "sizeBytes": 53614711,
       "notes": {
         "zh": [
-          "新增 PS5、PS4、Switch Pro 手柄有线连接原生支持，改善部分手机和平板插线无法识别或按键异常的问题"
+          "Android TV 新增轻量屏幕键盘：串流中按 Select + X 可在「底部弹出 → 切换置顶 → 关闭」间轮换，支持手柄与遥控器操作并带按键音效；单按 Select 可切换电脑中英文输入法，按住 LT 搭配方向键/ABXY 与 L1/R1 可快速选数字 1–8 与翻页",
+          "Android TV 侧边栏新增「键盘」入口与「手柄模拟鼠标」开关，模拟鼠标提示条 5 秒后自动隐藏不挡画面",
+          "修复部分电视设备配对时名称显示为乱码符号的问题",
+          "修复 Android 应用内更新下载时进度条卡在 0% 不动的问题",
+          "macOS、Windows、Steam Deck / Linux 与 iOS 本版无改动，继续使用 v0.0.6-rc.9"
         ],
         "en": [
-          "Added native wired USB controller support for PS5, PS4, and Switch Pro gamepads"
+          "Added a lightweight on-screen keyboard for Android TV: press Select + X during a stream to cycle between bottom dock, top dock, and close, with gamepad/remote navigation and subtle key sounds; tap Select to switch host input language, and hold LT with D-pad/ABXY or L1/R1 for quick digits 1–8 and candidate paging",
+          "Added a Keyboard button and Gamepad Mouse Mode toggle to the Android TV sidebar, with the mouse mode hint auto-hiding after 5 seconds",
+          "Fixed garbled symbol device names when pairing on some Android TV devices",
+          "Fixed the in-app update download progress bar staying stuck at 0% on Android",
+          "macOS, Windows, Steam Deck / Linux, and iOS are unchanged and remain on v0.0.6-rc.9"
         ]
       },
       "website": {

@@ -2,12 +2,12 @@
 // Hosted installer binaries are served from Cloudflare R2 (https://dl.sidelantern.com/)
 // with GitHub Releases preserved for release notes and historical versions.
 window.SIDELANTERN_RELEASE = {
-  version: "v0.0.6-rc.9",
-  releaseDate: "2027-01-01",
+  version: "v0.0.6-rc.10",
+  releaseDate: "2027-01-02",
   repoUrl: "https://github.com/Xu-Perry/SideLantern",
-  releasesUrl: "https://github.com/Xu-Perry/SideLantern/releases/tag/v0.0.6-rc.9",
+  releasesUrl: "https://github.com/Xu-Perry/SideLantern/releases/tag/v0.0.6-rc.10",
   allReleasesUrl: "https://github.com/Xu-Perry/SideLantern/releases",
-  checksumsUrl: "https://dl.sidelantern.com/v0.0.6-rc.9/SHA256SUMS.txt",
+  checksumsUrl: "https://dl.sidelantern.com/v0.0.6-rc.10/SHA256SUMS.txt",
   platforms: {
     macos: {
       id: "macos",
@@ -71,9 +71,9 @@ window.SIDELANTERN_RELEASE = {
       badgeEn: "Signed APK",
       requirementZh: "Android 5.0+",
       requirementEn: "Android 5.0+",
-      filename: "SideLantern-0.0.6-rc.9-android.apk",
+      filename: "SideLantern-0.0.6-rc.10-android.apk",
       size: "51 MB",
-      url: "https://dl.sidelantern.com/v0.0.6-rc.9/SideLantern-0.0.6-rc.9-android.apk",
+      url: "https://dl.sidelantern.com/v0.0.6-rc.10/SideLantern-0.0.6-rc.10-android.apk",
       noteZh: "手机、平板与 Android TV 客户端",
       noteEn: "One APK for phone, tablet & TV"
     }
